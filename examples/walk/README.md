@@ -7,6 +7,8 @@ status: implemented-bounded-specimen
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-20 }
 updated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-22 }
 sources:
+  - resource: "opencode://ses_e61d98bcaffeiaFqKs1lWbNlhq"
+    title: Adds a guided tutorial on semantic continuation and runtime composition
   - resource: "opencode://ses_e9d314c29ffeboK450qrHM3qhF"
     title: Updated the standalone package and facade imports without changing feature selection, local codec dependencies or saved schema identities
   - resource: "opencode://ses_ea7b7c0a4ffe1KVm1nvPn7svzl"
@@ -34,6 +36,9 @@ verification:
 This standalone nested crate demonstrates **real byte copying, effectful directory
 finishes and continuation through four processes**. It does not modify core, sync
 or the original [assessment-only cursor](/examples/cursor/README.md).
+
+For a guided explanation of saved obligations, request/acknowledgment and
+replaceable runtime components, see the [semantic continuation tutorial](TUTORIAL.md).
 
 Package `diff-dirs-examples-walk` remains a standalone `[workspace]` with its own
 lockfile and target directory. Rust imports use `diff_dirs_examples_walk`; the
