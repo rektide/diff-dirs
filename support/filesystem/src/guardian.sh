@@ -25,6 +25,9 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
+# Owner death before READY closes stdout too. Turn EPIPE into a command failure
+# so set -e runs EXIT cleanup rather than terminating the shell via SIGPIPE.
+trap '' PIPE
 mkdir "$base/root"
 # truncate creates a sparse image; never preallocate a large test payload.
 truncate -s 256M "$base/image"
