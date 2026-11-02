@@ -7,6 +7,8 @@ status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
 updated: { by: "model:zai-coding-plan/glm-5.3#max", at: 2026-11-02 }
 sources:
+  - resource: "opencode://ses_e61d98bcaffeiaFqKs1lWbNlhq"
+    title: Maps Kubeless reconciliation and native execution to diff-dirs and identifies execution-composition gaps
   - resource: "opencode://ses_e61b46566ffepjbUHB3WwYrJZd"
     title: Links the implemented loop Btrfs correctness rig with explicit unprivileged verification limits
   - resource: "opencode://ses_e61db1e41ffe6iC2LUKA5tNSqr"
@@ -72,6 +74,10 @@ The [root specification](../README.md) owns the current public contract.
   Design only; defaults and production code are unchanged.
 
 ## Start here: the rebuild and its design sequence
+
+- [Kubeless and execution composition](architecture/kubeless-execution0.gpt61t.md):
+  source-grounded correspondence, missing policy/routing and native execution
+  seams, and a proposed bounded cross-project inquiry. Research, not an integration.
 
 Work anchor: `diffdir-tree-coordinated`; its readable child IDs track delivered
 capabilities and the remaining measurement follow-up. The current account below
