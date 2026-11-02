@@ -9,11 +9,16 @@ diff-dirs-tree-api = { path = "../../tree/api", version = "=0.10.0", features = 
 diff-dirs-transfer-sync = { path = "../../transfer/sync", version = "=0.10.0", features = ["parallel"] }
 diff-dirs-perf-runner = { path = "../runner", version = "=0.0.0" }
 rayon = "1.12"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [features]
 default = ["checks"]
 checks = []
+# Diagnosed builds carry per-run phase counters through the whole library
+# stack; they are separate artifact identities, never timing controls.
+phase-diagnostics = ["diff-dirs-tree-api/phase-diagnostics", "diff-dirs-transfer-sync/phase-diagnostics"]
+phase-histograms = ["phase-diagnostics", "diff-dirs-tree-api/phase-histograms", "diff-dirs-transfer-sync/phase-histograms"]
 
 [dev-dependencies]
 tempfile = "3"

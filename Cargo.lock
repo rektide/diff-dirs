@@ -248,6 +248,7 @@ dependencies = [
  "diff-dirs-transfer-sync",
  "diff-dirs-tree-api",
  "rayon",
+ "serde",
  "serde_json",
  "tempfile",
 ]
