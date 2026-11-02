@@ -1,5 +1,5 @@
 [workspace]
-members = ["tree/observe", "tree/inspect", "tree/compare", "tree/api", "transfer/sync", "app/cli", "perf/runner", "perf/operation"]
+members = ["tree/observe", "tree/inspect", "tree/compare", "tree/api", "transfer/sync", "app/cli", "perf/runner", "perf/operation", "support/filesystem"]
 exclude = ["examples/cursor", "examples/walk", "examples/reconcile"]
 resolver = "3"
 

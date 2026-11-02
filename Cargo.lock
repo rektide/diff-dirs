@@ -262,6 +262,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "diff-dirs-test-filesystem"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "tempfile",
+]
+
+[[package]]
 name = "diff-dirs-transfer-sync"
 version = "0.9.0"
 dependencies = [
