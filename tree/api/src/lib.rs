@@ -30,7 +30,8 @@ pub use diff_dirs_tree_compare::ParallelDiagnostics;
 pub use diff_dirs_tree_inspect::PhaseContext;
 #[cfg(feature = "phase-diagnostics")]
 pub use diff_dirs_tree_inspect::{
-    PhaseClass, PhaseDenominators, PhaseMergeError, PhaseOutcome, PhaseRecorderConfig, PhaseRunRecorder, PhaseSnapshot, PhaseValidity,
+    PhaseClass, PhaseDenominators, PhaseDomain, PhaseMergeError, PhaseOutcome, PhaseRecorderConfig, PhaseRunRecorder, PhaseSnapshot, PhaseStatus,
+    PhaseValidity,
 };
 #[cfg(feature = "parallel")]
 pub use diff_dirs_tree_compare::{
