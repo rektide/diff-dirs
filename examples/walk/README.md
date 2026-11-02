@@ -37,8 +37,10 @@ This standalone nested crate demonstrates **real byte copying, effectful directo
 finishes and continuation through four processes**. It does not modify core, sync
 or the original [assessment-only cursor](/examples/cursor/README.md).
 
-For a guided explanation of saved obligations, request/acknowledgment and
-replaceable runtime components, see the [semantic continuation tutorial](TUTORIAL.md).
+For an imagined interpretation of draft 0's saved obligations,
+request/acknowledgment and runtime composition, illustrated by this specimen,
+see the [semantic continuation tutorial](TUTORIAL.md). It is not a guide to
+the current production API.
 
 Package `diff-dirs-examples-walk` remains a standalone `[workspace]` with its own
 lockfile and target directory. Rust imports use `diff_dirs_examples_walk`; the

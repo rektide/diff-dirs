@@ -1,13 +1,13 @@
 ---
 type: Tutorial
-title: Semantic continuation and runtime composition
-description: A worked tour of the walking specimen's saved obligations, request/acknowledgment protocol, component reconstruction and limits, with the broader architecture distinguished from delivered APIs.
+title: Imagining semantic continuation from architecture draft 0
+description: A tutorial interpretation of draft 0's proposed semantic continuation and runtime composition, illustrated by the bounded walking specimen rather than presented as a description of current production APIs.
 resource: /examples/walk/TUTORIAL.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-terra#high", at: 2026-11-02 }
 sources:
   - resource: "opencode://ses_e61d98bcaffeiaFqKs1lWbNlhq"
-    title: Requests and develops a tutorial on semantic continuation and runtime machinery
+    title: Requests a tutorial on semantic continuation and clarifies that it presents the author's hypothetical interpretation of draft 0
   - resource: /design/architecture/draft0.gpt6a.md
     title: Original design for typed work, continuation, component construction and resource ownership
   - resource: /examples/walk/README.md
@@ -24,12 +24,14 @@ sources:
     title: Current architecture and delivered production continuation standing
 ---
 
-# Semantic continuation and runtime composition
+# Imagining semantic continuation from architecture draft 0
 
 How can a tree operation stop, be saved, and continue in another process without
-serializing a file handle or a suspended Rust call stack? This tutorial follows
-the component-built [walking specimen](/examples/walk/README.md) to explain the
-boundary, then connects it to the broader [architecture draft](/design/architecture/draft0.gpt6a.md).
+serializing a file handle or a suspended Rust call stack? This tutorial presents
+**my imagined interpretation of the hypothetical architecture in
+[draft 0](/design/architecture/draft0.gpt6a.md)**, using the component-built
+[walking specimen](/examples/walk/README.md) to make that interpretation concrete.
+It is a teaching account of the draft, not a specification of current `diff-dirs`.
 
 **Scope and standing.** The specimen is a real, bounded Unix byte-copy and
 manifest example, not the production sync API. The original draft predates later
@@ -37,7 +39,10 @@ delivery: production coordinated reconciliation and continuation also exist;
 see the [current architecture](/doc/architecture/README.md) and
 [production reconciliation example](/examples/reconcile/README.md). The
 specimen makes the underlying ideas easy to see, but its types should not be
-mistaken for a universal production protocol.
+mistaken for a universal production protocol. Statements about actual specimen
+types or code concern that bounded example; the broader architecture and future
+composition described here are imagined from the draft, not claims about the
+production implementation.
 
 ## 1. Separate meaning from machinery
 
