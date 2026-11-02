@@ -397,8 +397,14 @@ implementation completion.
 - [Kernel-side accounting map](performance/kernel-accounting0.glm53max.md): which
   accounting layer (procfs, strace, perf, BPF, fadvise cache shaping) answers which
   timing question, with privilege needs and honesty limits for each.
-- Independent pool-occupancy, phase-counter and dedupe/FIEMAP-backend waves are
-  commissioned; their model-suffixed documents join this group as they land.
+- Independent pool-occupancy waves have landed: Terra
+  [boundaries and windows](performance/pool-occupancy0.gpt61tm.md), Astra
+  [attributed residence](performance/pool-occupancy0.gpt6am.md), and GLM
+  [exact occupancy integrals](performance/pool-occupancy0.glm53max.md), with
+  the parent [synthesis](performance/pool-occupancy0-syn0.glm53max.md)
+  selecting the first slice. The Sol-high
+  [phase-counter design](performance/phase-counters0.sol61h.md) is the
+  implementation-ready counters specification beside the parent proposal.
 
 ## Performance opportunities — research, not implementation selection
 
