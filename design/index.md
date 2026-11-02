@@ -5,8 +5,10 @@ description: Reading paths through consumer fit, I/O research, implementation de
 resource: /design/index.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:zai-coding-plan/glm-5.3#max", at: 2026-11-02 }
+updated: { by: "model:openai/gpt-6.1-sol#high", at: "2026-11-03" }
 sources:
+  - resource: "opencode://ses_e61a523a6ffef0z5ECCK5z73dC"
+    title: Rechecks enumeration-fact and backing-check plans against provider0.10 and current JW adoption, linking the focused integration assessment
   - resource: "opencode://ses_e61d98bcaffeiaFqKs1lWbNlhq"
     title: Maps Kubeless reconciliation and native execution to diff-dirs and identifies execution-composition gaps
   - resource: "opencode://ses_e61b46566ffepjbUHB3WwYrJZd"
@@ -67,6 +69,11 @@ The [root specification](../README.md) owns the current public contract.
 
 ## Optional comparison research
 
+- [Current backing-check integration assessment](observation/backing-integration0.sol61h.md):
+  rechecks pairwise comparison against another snapshot and later-stage dirent
+  access against provider0.10/JW0.12. Keeps the owner map, but remates early-fact
+  exposure, both acquisition schedules, live evidence, cross-subvolume scope and
+  delivered diagnostics. Proposed integration, not backend implementation.
 - [Donor-sharing observation and proof-qualified retention](comparison/reflink0.gpt6a.md):
   proposed Btrfs FIEMAP profile, compressed/inline limitations, ephemeral evidence
   and an explicit ensure-sharing tracked intent for JW. Explains why an ordinary
