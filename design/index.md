@@ -411,6 +411,15 @@ implementation completion.
   selecting the first slice. The Sol-high
   [phase-counter design](performance/phase-counters0.sol61h.md) is the
   implementation-ready counters specification beside the parent proposal.
+- [Phase counters implementation](performance/phase-counters-implementation0.glm53max.md):
+  the landed implementation wave — the `measure/phases` recorder crate,
+  `phase-diagnostics`/`phase-histograms` feature forwards, explicit
+  session/epoch context propagation with diagnosed mirror constructors and
+  the `compare_with_phases` seam, schema-two instrument rows with
+  per-destination recorders and overhead self-report, the runner's
+  dual-contract validation, and the full verification matrix with its
+  recorded coverage limits and resolved forks. Instrumented rows remain
+  diagnostic controls, never timing evidence.
 
 ## Performance opportunities — research, not implementation selection
 
