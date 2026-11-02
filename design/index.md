@@ -5,8 +5,10 @@ description: Reading paths through consumer fit, I/O research, implementation de
 resource: /design/index.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:openai/gpt-6-astra#medium", at: 2026-10-30 }
+updated: { by: "model:zai-coding-plan/glm-5.3#max", at: 2026-11-02 }
 sources:
+  - resource: "opencode://ses_e61db1e41ffe6iC2LUKA5tNSqr"
+    title: Adds the measurement-methods group linking the parent counters proposal and kernel-accounting map
   - resource: opencode://ses_e74ed67f6ffeB43O854roApY4C
     title: Links the commissioned optional reflink-aware retention design and its provider/native contract boundaries
   - resource: opencode://ses_e7a2771c3ffez3sv1oPgD5gPH4
@@ -369,6 +371,19 @@ implementation completion.
   in-process timing, variant provenance and schema gaps, and consolidation
   proposals. Historical predecessor account; Rust replacement is now implemented.
   Scratch/evidence cleanup was not performed or implied.
+
+## Measurement methods — parent proposals and commissioned waves
+
+- [Parent phase-class counters proposal](performance/phase-counters-parent0.glm53max.md):
+  feature-gated per-class count/duration accumulators with optional log-bucket
+  histograms at the comparator, observation and effect seams, emitted through the
+  instruments into paired campaigns. One of several independent waves; nothing
+  accepted yet.
+- [Kernel-side accounting map](performance/kernel-accounting0.glm53max.md): which
+  accounting layer (procfs, strace, perf, BPF, fadvise cache shaping) answers which
+  timing question, with privilege needs and honesty limits for each.
+- Independent pool-occupancy, phase-counter and dedupe/FIEMAP-backend waves are
+  commissioned; their model-suffixed documents join this group as they land.
 
 ## Performance opportunities — research, not implementation selection
 
