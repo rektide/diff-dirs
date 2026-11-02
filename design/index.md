@@ -7,6 +7,8 @@ status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
 updated: { by: "model:zai-coding-plan/glm-5.3#max", at: 2026-11-02 }
 sources:
+  - resource: "opencode://ses_e61b46566ffepjbUHB3WwYrJZd"
+    title: Links the implemented loop Btrfs correctness rig with explicit unprivileged verification limits
   - resource: "opencode://ses_e61db1e41ffe6iC2LUKA5tNSqr"
     title: Adds the measurement-methods group linking the parent counters proposal and kernel-accounting map
   - resource: opencode://ses_e74ed67f6ffeB43O854roApY4C
@@ -371,6 +373,13 @@ implementation completion.
   in-process timing, variant provenance and schema gaps, and consolidation
   proposals. Historical predecessor account; Rust replacement is now implemented.
   Scratch/evidence cleanup was not performed or implied.
+
+## Filesystem correctness testing
+
+- [Owned loop Btrfs rig](testing/loop-rig0.sol61m.md): test-support builder with
+  selectable compression, explicit capability skips, tiny fixtures and external
+  cleanup ownership. Both real-mount smoke bodies skipped on the unprivileged
+  build host; privileged acceptance remains outstanding. Not a benchmark rig.
 
 ## Measurement methods — parent proposals and commissioned waves
 
