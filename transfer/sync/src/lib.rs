@@ -15,6 +15,10 @@ mod seed;
 mod visitor;
 
 pub use apply::{PhysicalExecutionDemand, clear, clear_with_visitor};
+
+#[cfg(all(test, feature = "phase-diagnostics"))]
+#[path = "phase_tests.rs"]
+mod phase_tests;
 pub use authority::{Absence, NeverRemove, RemoveAll};
 pub use binding::{EffectBinding, Postcheck};
 pub use coordinated::{SyncCursor, SyncRuntime, SyncTarget};
