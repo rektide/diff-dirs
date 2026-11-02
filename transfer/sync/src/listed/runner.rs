@@ -369,6 +369,7 @@ fn group<G: ListedGuard>(source: &SourceSession, epoch: &InspectionEpoch, lanes:
                                     .known()
                                     .expect("compatible regular comparison requires attributes"),
                                 executable,
+                                kernel::Phases::NONE,
                             )?);
                         }
                         frame.work.retained += 1;
@@ -383,6 +384,7 @@ fn group<G: ListedGuard>(source: &SourceSession, epoch: &InspectionEpoch, lanes:
                             &output,
                             state.selector.target.binding.copy_policy(),
                             state.selector.target.binding.postcheck(),
+                            kernel::Phases::NONE,
                         )?;
                         frame.work.add(kernel::publish_leaf(
                             leaf,
@@ -491,6 +493,7 @@ fn group<G: ListedGuard>(source: &SourceSession, epoch: &InspectionEpoch, lanes:
                             &output,
                             state.selector.target.binding.copy_policy(),
                             state.selector.target.binding.postcheck(),
+                            kernel::Phases::NONE,
                         )?;
                         let removed = remove_tree(source, epoch, lanes, frame.job.lane, removal, &frame.scope);
                         frame.work.join(removed);

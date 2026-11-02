@@ -316,16 +316,17 @@ impl<P: SelectionPolicy, M: Comparator> Applier<P, M> {
         if paths::exists(&self.target)? {
             return Err(Failure::invalid("initialize", &self.target, "target already exists"));
         }
-        self.root_reported(&SourceSession::new(&self.original), false, parallel)
+        self.root_reported(&crate::RunScope::plain(Arc::new(SourceSession::new(&self.original))), false, parallel)
     }
     pub(crate) fn replace_root_reported(&self, parallel: bool) -> Result<Report, Failure> {
         if !self.replace_root {
             return Err(Failure::invalid("replace root", &self.target, "requires explicit replacing root binding"));
         }
-        self.root_reported(&SourceSession::new(&self.original), true, parallel)
+        self.root_reported(&crate::RunScope::plain(Arc::new(SourceSession::new(&self.original))), true, parallel)
     }
-    fn root_reported(&self, source: &SourceSession, present: bool, parallel: bool) -> Result<Report, Failure> {
-        let epoch = InspectionEpoch::new();
+    fn root_reported(&self, scope: &crate::RunScope, present: bool, parallel: bool) -> Result<Report, Failure> {
+        let epoch = scope.epoch();
+        let source = &scope.source;
         let lane = LaneCall::new(self);
         let call = EffectCall {
             source,
@@ -342,12 +343,21 @@ impl<P: SelectionPolicy, M: Comparator> Applier<P, M> {
         let prepared = lane.inspect(&call, &place, &self.selection.initial_context(), true, true)?;
         lane.finish(lane.apply_ready(&call, prepared, place, RecursionOwner::ThisCall, None))
     }
-    pub(crate) fn whole_root(&self, source: &SourceSession, parallel: bool) -> Result<Option<Report>, Failure> {
-        match std::fs::symlink_metadata(&self.target) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.root_reported(source, false, parallel).map(Some),
+    pub(crate) fn whole_root(&self, scope: &crate::RunScope, parallel: bool) -> Result<Option<Report>, Failure> {
+        // The run-time target-root observation is a real metadata acquisition;
+        // with diagnostics attached it records against the run's context.
+        #[cfg(not(feature = "phase-diagnostics"))]
+        let observed = std::fs::symlink_metadata(&self.target);
+        #[cfg(feature = "phase-diagnostics")]
+        let observed = match scope.phases.as_ref() {
+            Some(phases) => phases.operation(diff_dirs_measure_phases::Class::OBSERVE_METADATA, || std::fs::symlink_metadata(&self.target)),
+            None => std::fs::symlink_metadata(&self.target),
+        };
+        match observed {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.root_reported(scope, false, parallel).map(Some),
             Err(e) => Err(Failure::io("inspect target root", &self.target, e)),
             Ok(m) if m.is_dir() => Ok(None),
-            Ok(_) if self.replace_root => self.root_reported(source, true, parallel).map(Some),
+            Ok(_) if self.replace_root => self.root_reported(scope, true, parallel).map(Some),
             Ok(_) => Err(Failure::invalid("replace root", &self.target, "requires explicit replacing root binding")),
         }
     }

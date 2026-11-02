@@ -55,6 +55,31 @@ pub trait Comparator: Sync {
     fn identity(&self) -> &SemanticId;
     fn demand(&self, shape: Shape) -> SideDemands;
     fn compare(&self, input: ComparisonInput<'_>) -> Result<Comparison, CheckError>;
+    /// Additive diagnostic seam: the default records one `compare.custom`
+    /// span around the existing [`Comparator::compare`] and preserves the
+    /// result exactly. Built-ins override it to time each reached expression
+    /// of the same `compare_leaves` evaluation. It changes neither
+    /// [`ComparisonInput`] nor the comparator's semantic identity, and the
+    /// ordinary method keeps working without any recorder attached.
+    #[cfg(feature = "phase-diagnostics")]
+    fn compare_with_phases(
+        &self,
+        input: ComparisonInput<'_>,
+        phases: &diff_dirs_measure_phases::PhaseContext,
+    ) -> Result<Comparison, CheckError> {
+        use diff_dirs_measure_phases::Outcome;
+        phases.comparison(
+            diff_dirs_measure_phases::Class::COMPARE_CUSTOM,
+            || self.compare(input),
+            |compared| match compared {
+                Comparison::Equal => Outcome::Equal,
+                Comparison::Different => Outcome::Different,
+                Comparison::Unsupported { .. } => Outcome::Unsupported,
+                Comparison::Unresolved { .. } => Outcome::Unresolved,
+                Comparison::NotAssessed => Outcome::NotAssessed,
+            },
+        )
+    }
 }
 
 impl<M: Comparator + ?Sized> Comparator for &M {
@@ -66,6 +91,16 @@ impl<M: Comparator + ?Sized> Comparator for &M {
     }
     fn compare(&self, input: ComparisonInput<'_>) -> Result<Comparison, CheckError> {
         (**self).compare(input)
+    }
+    // Borrowed comparators must keep their detailed events; forwarding only
+    // `compare` would collapse every borrowed dispatch into `compare.custom`.
+    #[cfg(feature = "phase-diagnostics")]
+    fn compare_with_phases(
+        &self,
+        input: ComparisonInput<'_>,
+        phases: &diff_dirs_measure_phases::PhaseContext,
+    ) -> Result<Comparison, CheckError> {
+        (**self).compare_with_phases(input, phases)
     }
 }
 #[derive(Clone, Copy, Debug, Default)]
@@ -172,6 +207,14 @@ impl Comparator for StatKey {
     fn compare(&self, input: ComparisonInput<'_>) -> Result<Comparison, CheckError> {
         compare_leaves(input, StatChecks::default())
     }
+    #[cfg(feature = "phase-diagnostics")]
+    fn compare_with_phases(
+        &self,
+        input: ComparisonInput<'_>,
+        phases: &diff_dirs_measure_phases::PhaseContext,
+    ) -> Result<Comparison, CheckError> {
+        compare_leaves_phased(input, StatChecks::default(), phases)
+    }
 }
 impl Comparator for SizeAndLink {
     fn identity(&self) -> &SemanticId {
@@ -183,6 +226,14 @@ impl Comparator for SizeAndLink {
     fn compare(&self, input: ComparisonInput<'_>) -> Result<Comparison, CheckError> {
         compare_leaves(input, StatChecks::SIZE)
     }
+    #[cfg(feature = "phase-diagnostics")]
+    fn compare_with_phases(
+        &self,
+        input: ComparisonInput<'_>,
+        phases: &diff_dirs_measure_phases::PhaseContext,
+    ) -> Result<Comparison, CheckError> {
+        compare_leaves_phased(input, StatChecks::SIZE, phases)
+    }
 }
 impl Comparator for StatComparator {
     fn identity(&self) -> &SemanticId {
@@ -193,6 +244,14 @@ impl Comparator for StatComparator {
     }
     fn compare(&self, input: ComparisonInput<'_>) -> Result<Comparison, CheckError> {
         compare_leaves(input, self.checks)
+    }
+    #[cfg(feature = "phase-diagnostics")]
+    fn compare_with_phases(
+        &self,
+        input: ComparisonInput<'_>,
+        phases: &diff_dirs_measure_phases::PhaseContext,
+    ) -> Result<Comparison, CheckError> {
+        compare_leaves_phased(input, self.checks, phases)
     }
 }
 fn compare_leaves(input: ComparisonInput<'_>, checks: StatChecks) -> Result<Comparison, CheckError> {
@@ -215,6 +274,41 @@ fn compare_leaves(input: ComparisonInput<'_>, checks: StatChecks) -> Result<Comp
             return Err("literal link was not requested".into());
         };
         s.as_os_str() == t.as_os_str()
+    };
+    Ok(if equal { Comparison::Equal } else { Comparison::Different })
+}
+
+/// The same evaluation with each *reached* expression timed separately. The
+/// boolean structure is identical to [`compare_leaves`]: a false size outcome
+/// still prevents both `modified()` extractions, mtime source extraction
+/// still precedes target extraction, and a source timestamp error still
+/// skips the target read and the mode check.
+#[cfg(feature = "phase-diagnostics")]
+fn compare_leaves_phased(
+    input: ComparisonInput<'_>,
+    checks: StatChecks,
+    phases: &diff_dirs_measure_phases::PhaseContext,
+) -> Result<Comparison, CheckError> {
+    use diff_dirs_measure_phases::Class;
+    let source = input.facts.source.ok_or("missing compatible source facts")?;
+    let target = input.facts.target.ok_or("missing compatible target facts")?;
+    let equal = if source.kind == Kind::File {
+        let s = source.attributes.known().ok_or("source attributes were not requested")?;
+        let t = target.attributes.known().ok_or("target attributes were not requested")?;
+        (!checks.contains(StatChecks::SIZE) || phases.predicate(Class::COMPARE_SIZE, || Ok::<_, crate::CheckError>(s.len() == t.len()))?)
+            && (!checks.contains(StatChecks::MTIME)
+                || phases.predicate(Class::COMPARE_MTIME, || {
+                    Ok::<_, crate::CheckError>(s.modified()
+                        .map_err(|e| crate::Error::io(input.source_path.to_owned(), "read modification time", e))?
+                        == t.modified()
+                            .map_err(|e| crate::Error::io(input.target_path.to_owned(), "read modification time", e))?)
+                })?)
+            && (!checks.contains(StatChecks::MODE) || phases.predicate(Class::COMPARE_MODE, || Ok::<_, crate::CheckError>(same_mode(s, t)))?)
+    } else {
+        let (Available::Known(s), Available::Known(t)) = (source.literal_link, target.literal_link) else {
+            return Err("literal link was not requested".into());
+        };
+        phases.predicate(Class::COMPARE_LITERAL_LINK, || Ok::<_, crate::CheckError>(s.as_os_str() == t.as_os_str()))?
     };
     Ok(if equal { Comparison::Equal } else { Comparison::Different })
 }

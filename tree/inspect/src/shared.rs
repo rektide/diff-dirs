@@ -171,7 +171,7 @@ pub fn inspect_group_with_work<P: Policy, M: Comparator, E: ExecutionDemand>(
                 .collect());
         }
     }
-    let mut outcomes = inspect_group_work_using(source, at, lanes, execution_demand, execution, &Physical(source.resources()), None, work)?;
+    let mut outcomes = inspect_group_work_using(source, at, lanes, execution_demand, execution, &source.physical(), None, work)?;
     for (lane, outcome) in lanes.iter().zip(&mut outcomes) {
         if let Ok(prepared) = &outcome.outcome {
             let reused = (|| {
@@ -650,6 +650,10 @@ fn assess_admitted<P: Policy, M: Comparator, E: ExecutionDemand>(
             execution,
             |((p, c), facts)| {
                 if c.assessment == Assessment::Omit {
+                    #[cfg(feature = "phase-diagnostics")]
+                    if let Some(phases) = source.phases() {
+                        phases.denominator_omitted_comparison();
+                    }
                     Ok(Comparison::NotAssessed)
                 } else {
                     compare(p, c.shape, facts.masked(lane.comparator.demand(c.shape)), source, at, lane, acquire)
@@ -854,6 +858,10 @@ fn compare<P: Policy, M: Comparator>(
     _acquire: &impl Acquire,
 ) -> Result<Comparison, Arc<Error>> {
     if let Some(compared) = structural(shape) {
+        #[cfg(feature = "phase-diagnostics")]
+        if let Some(phases) = source.phases() {
+            phases.denominator_structural_conclusion();
+        }
         return Ok(compared);
     }
     let relative = if pair.source.as_ref().is_some_and(|s| s.hints().origin() == FactOrigin::RootMetadata) {
@@ -863,21 +871,25 @@ fn compare<P: Policy, M: Comparator>(
     };
     #[cfg(test)]
     _acquire.before_compare(&source.root().join(&relative)).map_err(Arc::new)?;
+    let input = ComparisonInput {
+        shape,
+        facts,
+        source_path: &source.root().join(&relative),
+        target_path: &lane.logical_root.join(&relative),
+    };
+    #[cfg(feature = "phase-diagnostics")]
+    let compared = crate::phase::worker(source.phases())
+        .map(|phases| {
+            crate::phase::dispatch_denominators(&phases, shape);
+            lane.comparator.compare_with_phases(input, &phases)
+        })
+        .unwrap_or_else(|| lane.comparator.compare(input))
+        .map_err(|cause| comparison_cause(lane, &relative, cause))?;
+    #[cfg(not(feature = "phase-diagnostics"))]
     let compared = lane
         .comparator
-        .compare(ComparisonInput {
-            shape,
-            facts,
-            source_path: &source.root().join(&relative),
-            target_path: &lane.logical_root.join(&relative),
-        })
-        .map_err(|cause| {
-            // Built-in timestamp failures retain their original structured I/O cause.
-            match cause.downcast::<Error>() {
-                Ok(e) => Arc::new(*e),
-                Err(cause) => Arc::new(refusal(&lane.logical_root.join(&relative), cause)),
-            }
-        })?;
+        .compare(input)
+        .map_err(|cause| comparison_cause(lane, &relative, cause))?;
     if compared == Comparison::NotAssessed {
         return Err(Arc::new(refusal(
             &lane.logical_root.join(&relative),
@@ -885,6 +897,14 @@ fn compare<P: Policy, M: Comparator>(
         )));
     }
     Ok(compared)
+}
+
+/// Built-in timestamp failures retain their original structured I/O cause.
+fn comparison_cause<P: Policy, M: Comparator>(lane: &TargetInspection<'_, P, M>, relative: &Path, cause: crate::CheckError) -> Arc<Error> {
+    match cause.downcast::<Error>() {
+        Ok(e) => Arc::new(*e),
+        Err(cause) => Arc::new(refusal(&lane.logical_root.join(relative), cause)),
+    }
 }
 
 pub(crate) fn indexed_map<T: Sync, U: Send>(items: &[T], execution: Execution, map: impl Fn(&T) -> U + Sync + Send) -> Vec<U> {
@@ -920,7 +940,7 @@ impl SharedRoots {
         Self::bind_using(
             source.as_ref(),
             targets.into_iter().map(|p| p.as_ref().to_owned()).collect(),
-            &Physical(&resources),
+            &Physical::new(&resources),
         )
     }
     fn bind_using(source: &Path, targets: Vec<PathBuf>, acquire: &impl Acquire) -> Result<Self, SharedBindError> {
@@ -958,7 +978,7 @@ impl SharedRoots {
         targets: &[TargetVisitor<'_, V>],
         execution: Execution,
     ) -> Result<Vec<TargetComparison>, SharedInputError> {
-        self.inspect_using(dir, targets, execution, &Physical(self.source.resources()))
+        self.inspect_using(dir, targets, execution, &self.source.physical())
     }
     pub fn inspect_with<V: Visitor, T>(
         &self,
@@ -967,7 +987,7 @@ impl SharedRoots {
         execution: Execution,
         lower: impl FnMut(usize, DirectoryPlan) -> T,
     ) -> Result<Vec<TargetComparison<T>>, SharedInputError> {
-        self.inspect_lowered_using(InspectionAt::RootGated(dir), targets, execution, &Physical(self.source.resources()), lower)
+        self.inspect_lowered_using(InspectionAt::RootGated(dir), targets, execution, &self.source.physical(), lower)
     }
     pub fn inspect_admitted_visitor<V: Visitor>(
         &self,
@@ -988,7 +1008,7 @@ impl SharedRoots {
             InspectionAt::AlreadyAdmitted(dir),
             targets,
             execution,
-            &Physical(self.source.resources()),
+            &self.source.physical(),
             lower,
         )
     }
@@ -1112,7 +1132,7 @@ pub(crate) fn inspect_legacy_root<V: Visitor>(
 }
 pub(crate) fn inspect_legacy_root_paths<V: Visitor>(source: &Path, target: &Path, purpose: Purpose, visitor: &V) -> Result<DirectoryPlan, Error> {
     let resources = ObservationResources::default();
-    let acquire = Physical(&resources);
+    let acquire = Physical::new(&resources);
     let s = Arc::new(AcquisitionCell::bound(source.to_owned(), diff_dirs_tree_observe::symlink_metadata(source)?));
     // A source readlink error precedes even target structural metadata failure.
     s.full(true, true, &acquire).map_err(owned_error)?;
@@ -1160,7 +1180,7 @@ fn inspect_legacy_root_cells<V: Visitor>(
         true,
         &NoExecutionDemand,
         Execution::Sequential,
-        &Physical(session.resources()),
+        &session.physical(),
     )
     .map(|prepared| DirectoryPlan { prepared })
     .map_err(owned_error)

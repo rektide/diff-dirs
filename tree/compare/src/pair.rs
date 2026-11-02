@@ -25,10 +25,14 @@ impl Roots {
     }
 
     pub fn with_source(source: Arc<SourceSession>, target: impl AsRef<Path>) -> Result<Self, Error> {
-        Ok(Self {
-            paired: PairedRoots::new(source.root(), target)?,
-            source,
-        })
+        // Root-binding observations are attributed to the session's explicit
+        // diagnostic context when one is attached; the binding itself is
+        // unchanged.
+        #[cfg(not(feature = "phase-diagnostics"))]
+        let paired = PairedRoots::new(source.root(), target)?;
+        #[cfg(feature = "phase-diagnostics")]
+        let paired = PairedRoots::new_diagnosed(&source, target)?;
+        Ok(Self { paired, source })
     }
 
     pub fn source_session(&self) -> &Arc<SourceSession> {

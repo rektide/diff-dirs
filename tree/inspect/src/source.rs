@@ -210,6 +210,8 @@ pub struct SourceSession {
     resources: ObservationResources,
     cache: Mutex<Cache>,
     counters: Arc<[WorkCounters; 3]>,
+    #[cfg(feature = "phase-diagnostics")]
+    phases: Option<diff_dirs_measure_phases::PhaseContext>,
 }
 impl std::fmt::Debug for SourceSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -243,6 +245,34 @@ impl SourceSession {
                 evictions: 0,
             }),
             counters: Arc::new(std::array::from_fn(|_| WorkCounters::default())),
+            #[cfg(feature = "phase-diagnostics")]
+            phases: None,
+        }
+    }
+    /// A session whose inspection work is attributed to one explicit
+    /// diagnostic context. Cross-call cache hits still never charge the
+    /// recorder: only actual backend acquisitions record events.
+    #[cfg(feature = "phase-diagnostics")]
+    pub fn with_phases(root: impl AsRef<Path>, phases: diff_dirs_measure_phases::PhaseContext) -> Self {
+        let mut session = Self::new(root);
+        session.phases = Some(phases);
+        session
+    }
+    /// The run's explicit diagnostic context, when one is attached.
+    #[cfg(feature = "phase-diagnostics")]
+    pub fn phases(&self) -> Option<&diff_dirs_measure_phases::PhaseContext> {
+        self.phases.as_ref()
+    }
+    /// Physical acquisition decorator bound to this session's resources and,
+    /// when compiled in and attached, its diagnostic context.
+    pub(crate) fn physical(&self) -> crate::acquire::Physical<'_> {
+        #[cfg(not(feature = "phase-diagnostics"))]
+        {
+            crate::acquire::Physical::new(&self.resources)
+        }
+        #[cfg(feature = "phase-diagnostics")]
+        {
+            crate::acquire::Physical::with_phases(&self.resources, self.phases.as_ref())
         }
     }
     pub fn root(&self) -> &Path {
@@ -471,7 +501,7 @@ mod tests {
         file(&f.original.join("entry"), b"shared actual observation");
         let source = SourceSession::new(&f.original);
         let counted = Counted {
-            physical: Physical(source.resources()),
+            physical: Physical::new(source.resources()),
             listings: AtomicUsize::new(0),
             metadata: AtomicUsize::new(0),
         };
@@ -505,7 +535,7 @@ mod tests {
         file(&f.original.join("unqueried"), b"must enumerate");
         let session = SourceSession::new(&f.original);
         let lease = session.checkout(Path::new(""), SourceWork::Declared);
-        let physical = Physical(session.resources());
+        let physical = Physical::new(session.resources());
         let entry = physical.list(&f.original).unwrap().into_iter().find(|e| e.file_name() == "known").unwrap();
         let hints = entry.hints();
         let cell = Arc::new(SuccessfulCell::listed(entry));
@@ -539,7 +569,7 @@ mod tests {
         );
         let list = |name: &str| {
             let lease = session.checkout(Path::new(name), SourceWork::Opaque);
-            lease.listed(&f.original.join(name), &Physical(session.resources())).unwrap();
+            lease.listed(&f.original.join(name), &Physical::new(session.resources())).unwrap();
         };
         list("a");
         list("b");
@@ -556,7 +586,7 @@ mod tests {
         });
         assert_eq!(session.diagnostics().retained_batches, 0);
         assert_eq!(session.diagnostics().active_batches, 1);
-        active.listed(&f.original.join("a"), &Physical(session.resources())).unwrap();
+        active.listed(&f.original.join("a"), &Physical::new(session.resources())).unwrap();
         drop(active);
         assert!(session.cache.lock().unwrap().entries.is_empty());
         assert_eq!(session.cache.lock().unwrap().entries.capacity(), 0);

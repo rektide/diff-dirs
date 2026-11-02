@@ -27,10 +27,51 @@ pub use seed::seed_leaves;
 pub use visitor::{Prune, Seed, Steering, Update};
 
 use diff_dirs_tree_inspect::{
-    Check, Comparator, DirDiff, FullVisitor, NoCheck, NoScope, NoVisitor, Policy as SelectionPolicy, Scope, SourceSession, StatKey, Visitor,
+    Check, Comparator, DirDiff, FullVisitor, InspectionEpoch, NoCheck, NoScope, NoVisitor, Policy as SelectionPolicy, Scope, SourceSession, StatKey,
+    Visitor,
 };
 use std::path::Path;
 use std::sync::Arc;
+
+#[cfg(feature = "phase-diagnostics")]
+pub use diff_dirs_tree_inspect::{PhaseRecorderConfig, PhaseRunRecorder};
+
+/// Per-run session/epoch channel shared by ordinary and diagnosed mirror
+/// execution. Feature-off it is exactly the source session; feature-on it
+/// also carries the run's explicit diagnostic context into every epoch the
+/// run creates. Existing unchecked and checked operation modes construct the
+/// plain scope through the same path.
+pub(crate) struct RunScope {
+    source: Arc<SourceSession>,
+    #[cfg(feature = "phase-diagnostics")]
+    phases: Option<diff_dirs_measure_phases::PhaseContext>,
+}
+impl RunScope {
+    fn plain(source: Arc<SourceSession>) -> Self {
+        Self {
+            source,
+            #[cfg(feature = "phase-diagnostics")]
+            phases: None,
+        }
+    }
+    #[cfg(feature = "phase-diagnostics")]
+    fn diagnosed(source: Arc<SourceSession>, recorder: &diff_dirs_measure_phases::RunRecorder) -> Self {
+        Self {
+            source,
+            phases: Some(recorder.context()),
+        }
+    }
+    fn epoch(&self) -> InspectionEpoch {
+        #[cfg(not(feature = "phase-diagnostics"))]
+        {
+            InspectionEpoch::new()
+        }
+        #[cfg(feature = "phase-diagnostics")]
+        {
+            InspectionEpoch::with_phases(self.phases.as_ref())
+        }
+    }
+}
 
 /// Owned compatibility interpretation, in check/scope/absence/late-visitor order.
 pub type FullPolicy<C = NoCheck, S = NoScope, A = RemoveAll, V = NoVisitor> = FullVisitor<Steering<C, S, A, V>>;
@@ -142,10 +183,21 @@ impl<P: SelectionPolicy, M: Comparator> Applier<P, M> {
     /// publication acquires execution inputs, including work in comparison-clean
     /// batches. No audit or second driver precedes execution.
     pub fn run(&self) -> Result<Report, Failure> {
-        let source = Arc::new(SourceSession::new(&self.original));
-        if let Some(report) = self.whole_root(&source, false)? {
+        self.run_scoped(RunScope::plain(Arc::new(SourceSession::new(&self.original))))
+    }
+    /// Ordinary mirror with per-run phase diagnostics: the recorder is
+    /// attached before any run-time root observation, and the same binding
+    /// and run implementations execute — there is no diagnostic-only walk.
+    #[cfg(feature = "phase-diagnostics")]
+    pub fn mirror_diagnosed(&self, recorder: &diff_dirs_measure_phases::RunRecorder) -> Result<Report, Failure> {
+        self.run_scoped(RunScope::diagnosed(Arc::new(SourceSession::with_phases(&self.original, recorder.context())), recorder))
+    }
+    fn run_scoped(&self, scope: RunScope) -> Result<Report, Failure> {
+        if let Some(report) = self.whole_root(&scope, false)? {
             return Ok(report);
         }
+        let epoch = scope.epoch();
+        let source = scope.source;
         let mut walk = diff_dirs_tree_compare::walk_with_source(
             Arc::clone(&source),
             &self.target,
@@ -161,7 +213,6 @@ impl<P: SelectionPolicy, M: Comparator> Applier<P, M> {
             policy: Policy::default(),
             observed: None,
         };
-        let epoch = diff_dirs_tree_inspect::InspectionEpoch::new();
         while let Some(item) = walk.next() {
             let result = item
                 .map_err(Failure::comparison)
@@ -200,10 +251,27 @@ impl<P: SelectionPolicy, M: Comparator> Applier<P, M> {
     }
     #[cfg(feature = "parallel")]
     pub fn run_in_pool(&self, pool: &rayon::ThreadPool, limits: diff_dirs_tree_compare::ParallelLimits) -> Result<Report, Failure> {
-        let source = Arc::new(SourceSession::new(&self.original));
-        if let Some(report) = pool.install(|| self.whole_root(&source, true))? {
+        self.run_in_pool_scoped(RunScope::plain(Arc::new(SourceSession::new(&self.original))), pool, limits)
+    }
+    /// Borrowed-pool mirror with per-run phase diagnostics, attaching the
+    /// recorder before any run-time root observation exactly as the serial
+    /// diagnosed constructor does.
+    #[cfg(all(feature = "parallel", feature = "phase-diagnostics"))]
+    pub fn mirror_in_pool_diagnosed(
+        &self,
+        recorder: &diff_dirs_measure_phases::RunRecorder,
+        pool: &rayon::ThreadPool,
+        limits: diff_dirs_tree_compare::ParallelLimits,
+    ) -> Result<Report, Failure> {
+        self.run_in_pool_scoped(RunScope::diagnosed(Arc::new(SourceSession::with_phases(&self.original, recorder.context())), recorder), pool, limits)
+    }
+    #[cfg(feature = "parallel")]
+    fn run_in_pool_scoped(&self, scope: RunScope, pool: &rayon::ThreadPool, limits: diff_dirs_tree_compare::ParallelLimits) -> Result<Report, Failure> {
+        if let Some(report) = pool.install(|| self.whole_root(&scope, true))? {
             return Ok(report);
         }
+        let epoch = scope.epoch();
+        let source = scope.source;
         let mut walk = diff_dirs_tree_compare::walk_in_pool_with_source(
             Arc::clone(&source),
             &self.target,
@@ -215,14 +283,12 @@ impl<P: SelectionPolicy, M: Comparator> Applier<P, M> {
         )
         .map_err(Failure::comparison)?;
         // The borrowed-pool walk owns the same session used by every opaque call.
-        let source = Arc::clone(walk.source_session());
         let mut accumulated = Report {
             planned: 0,
             completed: Progress::default(),
             policy: Policy::default(),
             observed: None,
         };
-        let epoch = diff_dirs_tree_inspect::InspectionEpoch::new();
         while let Some(item) = walk.next() {
             let result = item
                 .map_err(Failure::comparison)

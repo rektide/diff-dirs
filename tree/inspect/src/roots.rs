@@ -40,7 +40,10 @@ impl PairedRoots {
         }
         let target = self.target.join(dir);
         let from = self.original.join(dir);
+        #[cfg(not(feature = "phase-diagnostics"))]
         let epoch = crate::InspectionEpoch::new();
+        #[cfg(feature = "phase-diagnostics")]
+        let epoch = crate::InspectionEpoch::with_phases(source.phases());
         for path in [&from, &target] {
             let absolute = std::path::absolute(path).map_err(|source| Error::Io {
                 path: path.to_owned(),
@@ -71,7 +74,7 @@ impl PairedRoots {
             }],
             demand,
             execution,
-            &crate::visitor::shared::Physical(source.resources()),
+            &source.physical(),
             Some((&self.original_metadata, std::slice::from_ref(&self.target_metadata))),
         )
         .map_err(|e| Error::Io {
@@ -124,6 +127,35 @@ impl PairedRoots {
                 }
                 .check(check)?;
             }
+            if !metadata.is_dir() {
+                return Err(Error::NotDirectory { path: path.to_path_buf() });
+            }
+            Ok(metadata)
+        };
+        let original_metadata = inspect(&original, Side::Original)?;
+        let target_metadata = inspect(&target, Side::Target)?;
+        Ok(Self {
+            original,
+            target,
+            original_metadata,
+            target_metadata,
+        })
+    }
+
+    /// The same mandatory no-follow root binding with each binding observation
+    /// attributed to the run's explicit diagnostic context. Nothing else
+    /// differs: checks, ordering and retained facts are identical.
+    #[cfg(feature = "phase-diagnostics")]
+    pub fn new_diagnosed(source: &crate::SourceSession, target: impl AsRef<Path>) -> Result<Self, Error> {
+        let target = target.as_ref().to_path_buf();
+        let original = source.root().to_owned();
+        let inspect = |path: &Path, side| {
+            let read = || diff_dirs_tree_observe::symlink_metadata(path).map_err(Error::root_observation);
+            let metadata = match source.phases() {
+                Some(phases) => phases.operation(diff_dirs_measure_phases::Class::OBSERVE_METADATA, read)?,
+                None => read()?,
+            };
+            let _ = side;
             if !metadata.is_dir() {
                 return Err(Error::NotDirectory { path: path.to_path_buf() });
             }

@@ -26,6 +26,12 @@
 
 #[cfg(feature = "parallel-diagnostics")]
 pub use diff_dirs_tree_compare::ParallelDiagnostics;
+#[cfg(feature = "phase-diagnostics")]
+pub use diff_dirs_tree_inspect::PhaseContext;
+#[cfg(feature = "phase-diagnostics")]
+pub use diff_dirs_tree_inspect::{
+    PhaseClass, PhaseDenominators, PhaseMergeError, PhaseOutcome, PhaseRecorderConfig, PhaseRunRecorder, PhaseSnapshot, PhaseValidity,
+};
 #[cfg(feature = "parallel")]
 pub use diff_dirs_tree_compare::{
     ParallelLimits, ParallelPlanWalk, ParallelPolicyWalk, ParallelWalk, walk_in_pool, walk_in_pool_checked, walk_in_pool_policy, walk_in_pool_scoped,

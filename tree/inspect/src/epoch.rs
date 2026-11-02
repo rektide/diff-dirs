@@ -31,15 +31,46 @@ fn normalized(path: &Path) -> PathBuf {
 /// locks are short; only a per-coordinate cell is held during acquisition. No
 /// callbacks or recursive work run under either lock. Callers must invalidate
 /// their successful namespace/permission changes before further admission.
-#[derive(Debug, Default)]
 pub struct InspectionEpoch {
     entries: Mutex<HashMap<PathBuf, Cell>>,
     checks: AtomicU64,
+    #[cfg(feature = "phase-diagnostics")]
+    phases: Option<diff_dirs_measure_phases::PhaseContext>,
+}
+impl std::fmt::Debug for InspectionEpoch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InspectionEpoch").field("checks", &self.checks.load(Ordering::Relaxed)).finish()
+    }
+}
+impl Default for InspectionEpoch {
+    fn default() -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+            checks: AtomicU64::new(0),
+            #[cfg(feature = "phase-diagnostics")]
+            phases: None,
+        }
+    }
 }
 
 impl InspectionEpoch {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An epoch whose uncached route admissions are attributed to the run's
+    /// explicit diagnostic context. Cached routes never re-record.
+    #[cfg(feature = "phase-diagnostics")]
+    pub fn with_phases(phases: Option<&diff_dirs_measure_phases::PhaseContext>) -> Self {
+        Self {
+            phases: phases.cloned(),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(feature = "phase-diagnostics")]
+    pub fn phases(&self) -> Option<&diff_dirs_measure_phases::PhaseContext> {
+        self.phases.as_ref()
     }
 
     /// Admit every absolute ancestor, not merely the final component. Symlinks
@@ -70,12 +101,19 @@ impl InspectionEpoch {
             let value = cell
                 .get_or_init(|| {
                     self.checks.fetch_add(1, Ordering::Relaxed);
-                    std::fs::symlink_metadata(&prefix)
-                        .map_err(|source| Error::Io {
+                    let read = || {
+                        std::fs::symlink_metadata(&prefix).map_err(|source| Error::Io {
                             path: prefix.clone(),
                             operation: "validate inspection route",
                             source,
                         })
+                    };
+                    #[cfg(feature = "phase-diagnostics")]
+                    let read = || match self.phases.as_ref() {
+                        Some(phases) => phases.operation(diff_dirs_measure_phases::Class::OBSERVE_METADATA, read),
+                        None => read(),
+                    };
+                    read()
                         .and_then(|m| {
                             if m.is_dir() {
                                 Ok(Arc::new(m))

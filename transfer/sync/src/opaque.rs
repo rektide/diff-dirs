@@ -3,7 +3,7 @@ mod cohort;
 use crate::{
     Applier, Failure, Policy, Progress, Report,
     apply::{PhysicalExecutionDemand, inspection_failure, require_execution_inputs},
-    kernel::{self, BoundDestination, DirectoryEnd, DirectoryScope, PreparedLeaf, StageSlot},
+    kernel::{self, BoundDestination, DirectoryEnd, DirectoryScope, Phases, PreparedLeaf, StageSlot},
 };
 pub(crate) use cohort::apply_cohort;
 use diff_dirs_tree_inspect::{
@@ -440,6 +440,7 @@ impl<'a, P: SelectionPolicy, M: Comparator> LaneCall<'a, P, M> {
                     &to,
                     self.binding.policy,
                     self.binding.postcheck,
+                    Phases::from_epoch(call.epoch),
                 )?;
                 return kernel::publish_leaf(
                     leaf,
@@ -463,6 +464,7 @@ impl<'a, P: SelectionPolicy, M: Comparator> LaneCall<'a, P, M> {
                     &to,
                     self.binding.policy,
                     self.binding.postcheck,
+                    Phases::from_epoch(call.epoch),
                 )?;
                 ChildWork::Collapse {
                     slot: staged,

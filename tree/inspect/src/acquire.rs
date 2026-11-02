@@ -133,19 +133,74 @@ pub(crate) trait Acquire: Sync {
     #[cfg(test)]
     fn source_acquired(&self, _: &Arc<Facts>) {}
 }
-pub(crate) struct Physical<'a>(pub &'a observe::ObservationResources);
+/// Physical acquisition decorator. With phase diagnostics compiled in it
+/// carries the run's explicit context and records each *actual* backend
+/// invocation — after every cache decision above it — as one `observe.*`
+/// event. Without the feature it is exactly the resource reference.
+pub(crate) struct Physical<'a> {
+    pub(crate) resources: &'a observe::ObservationResources,
+    #[cfg(feature = "phase-diagnostics")]
+    pub(crate) phases: Option<diff_dirs_measure_phases::PhaseContext>,
+}
+impl<'a> Physical<'a> {
+    pub(crate) fn new(resources: &'a observe::ObservationResources) -> Self {
+        Self {
+            resources,
+            #[cfg(feature = "phase-diagnostics")]
+            phases: None,
+        }
+    }
+    #[cfg(feature = "phase-diagnostics")]
+    pub(crate) fn with_phases(
+        resources: &'a observe::ObservationResources,
+        phases: Option<&diff_dirs_measure_phases::PhaseContext>,
+    ) -> Self {
+        Self {
+            resources,
+            phases: phases.cloned(),
+        }
+    }
+}
 impl Acquire for Physical<'_> {
     fn list(&self, path: &Path) -> Result<Vec<observe::Entry>, Error> {
-        observe::read_directory_with(path, self.0).map_err(Error::from)
+        let read = || observe::read_directory_with(path, self.resources).map_err(Error::from);
+        #[cfg(feature = "phase-diagnostics")]
+        if let Some(phases) = &self.phases {
+            return phases.operation(diff_dirs_measure_phases::Class::OBSERVE_LIST, read);
+        }
+        read()
     }
     fn metadata(&self, entry: observe::Entry) -> Result<Metadata, Error> {
-        entry.metadata().map_err(Error::from)
+        let read = move || entry.metadata().map_err(Error::from);
+        #[cfg(feature = "phase-diagnostics")]
+        if let Some(phases) = &self.phases {
+            return phases.operation(diff_dirs_measure_phases::Class::OBSERVE_METADATA, read);
+        }
+        read()
     }
     fn root_metadata(&self, path: &Path) -> Result<Metadata, Error> {
-        observe::symlink_metadata(path).map_err(Error::root_observation)
+        let read = || observe::symlink_metadata(path).map_err(Error::root_observation);
+        #[cfg(feature = "phase-diagnostics")]
+        if let Some(phases) = &self.phases {
+            return phases.operation(diff_dirs_measure_phases::Class::OBSERVE_METADATA, read);
+        }
+        read()
+    }
+    fn path_metadata(&self, path: &Path) -> Result<Metadata, Error> {
+        let read = || observe::symlink_metadata(path).map_err(Error::from);
+        #[cfg(feature = "phase-diagnostics")]
+        if let Some(phases) = &self.phases {
+            return phases.operation(diff_dirs_measure_phases::Class::OBSERVE_METADATA, read);
+        }
+        read()
     }
     fn link(&self, path: &Path) -> Result<PathBuf, Error> {
-        observe::read_link(path).map_err(Error::from)
+        let read = || observe::read_link(path).map_err(Error::from);
+        #[cfg(feature = "phase-diagnostics")]
+        if let Some(phases) = &self.phases {
+            return phases.operation(diff_dirs_measure_phases::Class::OBSERVE_READLINK, read);
+        }
+        read()
     }
 }
 type Outcome<T> = Result<Arc<T>, Arc<Error>>;

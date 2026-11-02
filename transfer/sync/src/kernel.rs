@@ -9,6 +9,68 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+// Recording probe threaded through effect preparation. Feature-off this is a
+// zero-sized always-inactive value compiled out of every boundary below;
+// feature-on it borrows the run's explicit phase context from its epoch.
+#[derive(Clone, Copy)]
+pub(crate) struct Phases<'a> {
+    #[cfg(feature = "phase-diagnostics")]
+    inner: Option<&'a diff_dirs_measure_phases::PhaseContext>,
+    #[cfg(not(feature = "phase-diagnostics"))]
+    _unused: std::marker::PhantomData<&'a ()>,
+}
+#[cfg(not(feature = "phase-diagnostics"))]
+#[derive(Clone, Copy)]
+pub(crate) struct PhaseClass;
+
+impl<'a> Phases<'a> {
+    #[cfg(not(feature = "phase-diagnostics"))]
+    pub(crate) const NONE: Self = Self { _unused: std::marker::PhantomData };
+    #[cfg(feature = "phase-diagnostics")]
+    pub(crate) const NONE: Self = Self { inner: None };
+    pub(crate) fn from_epoch(epoch: &'a InspectionEpoch) -> Self {
+        #[cfg(not(feature = "phase-diagnostics"))]
+        {
+            let _ = epoch;
+            Self { _unused: std::marker::PhantomData }
+        }
+        #[cfg(feature = "phase-diagnostics")]
+        {
+            Self { inner: epoch.phases() }
+        }
+    }
+    #[allow(unused_variables)]
+    pub(crate) fn operation<T, E>(&self, class: PhaseClass, f: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        #[cfg(feature = "phase-diagnostics")]
+        if let Some(context) = self.inner {
+            return context.operation(class, f);
+        }
+        #[cfg(not(feature = "phase-diagnostics"))]
+        let _ = class;
+        f()
+    }
+}
+#[cfg(feature = "phase-diagnostics")]
+pub(crate) use diff_dirs_measure_phases::Class as PhaseClass;
+
+// Wire class names for each recorded boundary. Feature-off spellings are
+// inert placeholders so call sites stay identical in both builds.
+pub(crate) mod effect {
+    use super::PhaseClass;
+    #[cfg(not(feature = "phase-diagnostics"))]
+    const INACTIVE: PhaseClass = PhaseClass;
+    #[cfg(not(feature = "phase-diagnostics"))]
+    macro_rules! inactive {
+        ($($name:ident),* $(,)?) => { $(pub(crate) const $name: PhaseClass = INACTIVE;)* };
+    }
+    #[cfg(feature = "phase-diagnostics")]
+    macro_rules! inactive {
+        ($($name:ident),* $(,)?) => { $(pub(crate) const $name: PhaseClass = diff_dirs_measure_phases::Class::$name;)* };
+    }
+    inactive!(EFFECT_OPEN_OUTPUT, EFFECT_CLONE, EFFECT_COPY, EFFECT_TRUNCATE, EFFECT_PUBLISH, EFFECT_SYMLINK, EFFECT_REMOVE_LEAF, EFFECT_CREATE_DIRECTORY,
+    EFFECT_REMOVE_DIRECTORY, EFFECT_STAGE_ARENA, EFFECT_SET_MTIME, EFFECT_SET_PERMISSIONS, EFFECT_CLONE_OR_COPY_BACKEND, OBSERVE_METADATA, OBSERVE_OPEN_SOURCE);
+}
+
 pub(crate) fn route(epoch: &InspectionEpoch, path: &Path) -> Result<std::sync::Arc<Metadata>, Failure> {
     epoch.directory(path).map_err(crate::apply::inspection_failure)
 }
@@ -30,14 +92,16 @@ pub(crate) fn discard_private(mut result: Result<Progress, Failure>) -> Result<P
 
 /// Only listed retained acceptance calls this, after binding actual prepared
 /// regular metadata and the manifest expectation. Caller owns stable trees.
-pub(crate) fn conform_retained_executable(path: &Path, metadata: &Metadata, executable: bool) -> Result<bool, Failure> {
+pub(crate) fn conform_retained_executable(path: &Path, metadata: &Metadata, executable: bool, phases: Phases<'_>) -> Result<bool, Failure> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = metadata.permissions().mode();
         if (mode & 0o111 != 0) != executable {
             let mode = if executable { mode | 0o111 } else { mode & !0o111 };
-            fs::set_permissions(path, Permissions::from_mode(mode)).map_err(|e| Failure::io("conform retained executable", path, e))?;
+            phases
+                .operation(effect::EFFECT_SET_PERMISSIONS, || fs::set_permissions(path, Permissions::from_mode(mode)))
+                .map_err(|e| Failure::io("conform retained executable", path, e))?;
             return Ok(true);
         }
     }
@@ -93,7 +157,8 @@ impl<'a> BoundDestination<'a> {
             ));
         }
         route(epoch, self.parent)?;
-        let actual = match fs::symlink_metadata(self.path) {
+        let observed = Phases::from_epoch(epoch).operation(effect::OBSERVE_METADATA, || fs::symlink_metadata(self.path));
+        let actual = match observed {
             Ok(m) => Some(Kind::from_metadata(&m)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(Failure::io("inspect publication destination", self.path, e)),
@@ -127,14 +192,18 @@ pub(crate) fn prepare_leaf(
     to: &Path,
     policy: CopyPolicy,
     postcheck: Postcheck,
+    phases: Phases<'_>,
 ) -> Result<PreparedLeaf, Failure> {
     if facts.kind == Kind::Symlink {
-        platform::symlink(
-            facts.literal_link.known().expect("execution inputs checked"),
-            slot.path(),
-            facts.attributes.known(),
-        )
-        .map_err(|e| Failure::io("prepare symlink", to, e))?;
+        phases
+            .operation(effect::EFFECT_SYMLINK, || {
+                platform::symlink(
+                    facts.literal_link.known().expect("execution inputs checked"),
+                    slot.path(),
+                    facts.attributes.known(),
+                )
+            })
+            .map_err(|e| Failure::io("prepare symlink", to, e))?;
         Ok(PreparedLeaf {
             progress: Progress {
                 symlinks_created: 1,
@@ -151,6 +220,7 @@ pub(crate) fn prepare_leaf(
             facts.attributes.known().expect("execution inputs checked"),
             policy,
             postcheck,
+            phases,
         )
     }
 }
@@ -170,7 +240,9 @@ pub(crate) fn publish_borrowed_leaf(
 
 pub(crate) fn publish(slot: &StageSlot, destination: &BoundDestination<'_>, epoch: &InspectionEpoch) -> Result<(), Failure> {
     destination.check(slot, epoch)?;
-    fs::rename(slot.path(), destination.path).map_err(|e| Failure::io("install prepared node", destination.path, e))?;
+    Phases::from_epoch(epoch)
+        .operation(effect::EFFECT_PUBLISH, || fs::rename(slot.path(), destination.path))
+        .map_err(|e| Failure::io("install prepared node", destination.path, e))?;
     epoch.invalidate_subtree(slot.path());
     epoch.invalidate_subtree(destination.path);
     Ok(())
@@ -180,7 +252,9 @@ pub(crate) fn remove_leaf(path: &Path, facts: SideFacts<'_>, epoch: &InspectionE
     remove_leaf_kind(path, facts.kind, facts.attributes.known(), epoch)
 }
 pub(crate) fn remove_leaf_kind(path: &Path, kind: Kind, attributes: Option<&Metadata>, epoch: &InspectionEpoch) -> Result<Progress, Failure> {
-    platform::remove_leaf(path, kind, attributes).map_err(|e| Failure::io("remove leaf", path, e))?;
+    Phases::from_epoch(epoch)
+        .operation(effect::EFFECT_REMOVE_LEAF, || platform::remove_leaf(path, kind, attributes))
+        .map_err(|e| Failure::io("remove leaf", path, e))?;
     epoch.invalidate_subtree(path);
     Ok(if kind == Kind::Symlink {
         Progress {
@@ -196,13 +270,17 @@ pub(crate) fn remove_leaf_kind(path: &Path, kind: Kind, attributes: Option<&Meta
 }
 
 pub(crate) fn create_directory(scope: &DirectoryScope, epoch: &InspectionEpoch) -> Result<(), Failure> {
-    fs::create_dir(scope.path()).map_err(|e| Failure::io("create directory", scope.path(), e))?;
+    Phases::from_epoch(epoch)
+        .operation(effect::EFFECT_CREATE_DIRECTORY, || fs::create_dir(scope.path()))
+        .map_err(|e| Failure::io("create directory", scope.path(), e))?;
     epoch.invalidate_subtree(scope.path());
     Ok(())
 }
 
 pub(crate) fn remove_directory(path: &Path, epoch: &InspectionEpoch) -> Result<Progress, Failure> {
-    fs::remove_dir(path).map_err(|e| Failure::io("remove directory", path, e))?;
+    Phases::from_epoch(epoch)
+        .operation(effect::EFFECT_REMOVE_DIRECTORY, || fs::remove_dir(path))
+        .map_err(|e| Failure::io("remove directory", path, e))?;
     epoch.invalidate_subtree(path);
     Ok(Progress {
         directories_removed: 1,
@@ -262,7 +340,9 @@ impl DirectoryScope {
             let writable = platform::writable(original.clone(), true);
             let changed = !platform::same_permissions(&original, &writable);
             if changed {
-                fs::set_permissions(&self.path, writable).map_err(|e| Failure::io("relax target directory permissions", &self.path, e))?;
+                Phases::from_epoch(epoch)
+                    .operation(effect::EFFECT_SET_PERMISSIONS, || fs::set_permissions(&self.path, writable))
+                    .map_err(|e| Failure::io("relax target directory permissions", &self.path, e))?;
                 epoch.invalidate_attributes(&self.path);
             }
             *lease = Some((original, changed));
@@ -282,15 +362,17 @@ impl DirectoryScope {
                 builder.permissions(Permissions::from_mode(0o700));
             }
             *temporary = Some(
-                builder
-                    .tempdir_in(&self.path)
+                Phases::from_epoch(epoch)
+                    .operation(effect::EFFECT_STAGE_ARENA, || builder.tempdir_in(&self.path))
                     .map_err(|e| Failure::io("create private staging directory", to, e))?,
             );
             let path = temporary.as_ref().unwrap().path();
             epoch.invalidate_subtree(path);
             // Ownership is recorded before post-umask observation/repair can fail.
             let actual = route(epoch, path)?.permissions();
-            fs::set_permissions(path, platform::writable(actual, true)).map_err(|e| Failure::io("relax private staging directory", path, e))?;
+            Phases::from_epoch(epoch)
+                .operation(effect::EFFECT_SET_PERMISSIONS, || fs::set_permissions(path, platform::writable(actual, true)))
+                .map_err(|e| Failure::io("relax private staging directory", path, e))?;
             epoch.invalidate_attributes(path);
         }
         Ok(StageSlot {
@@ -302,7 +384,9 @@ impl DirectoryScope {
         if let Some(temporary) = self.temporary.lock().expect("arena poisoned").take() {
             let path = temporary.keep();
             let cleaned = if complete {
-                fs::remove_dir(&path).map_err(|e| Failure::io("clean private staging directory", &path, e))
+                Phases::from_epoch(epoch)
+                    .operation(effect::EFFECT_REMOVE_DIRECTORY, || fs::remove_dir(&path))
+                    .map_err(|e| Failure::io("clean private staging directory", &path, e))
             } else {
                 remove_private(&path, epoch)
             };
@@ -334,7 +418,7 @@ impl DirectoryScope {
             _ => None,
         };
         if let Some(permissions) = permissions {
-            match fs::set_permissions(&self.path, permissions) {
+            match Phases::from_epoch(epoch).operation(effect::EFFECT_SET_PERMISSIONS, || fs::set_permissions(&self.path, permissions)) {
                 Ok(()) => {
                     epoch.invalidate_attributes(&self.path);
                     add_progress(
@@ -356,9 +440,13 @@ impl DirectoryScope {
 fn remove_private(path: &Path, epoch: &InspectionEpoch) -> Result<(), Failure> {
     let metadata = fs::symlink_metadata(path).map_err(|e| Failure::io("inspect private removal", path, e))?;
     if !metadata.is_dir() {
-        platform::remove_leaf(path, Kind::from_metadata(&metadata), Some(&metadata)).map_err(|e| Failure::io("remove private leaf", path, e))?;
+        Phases::from_epoch(epoch)
+            .operation(effect::EFFECT_REMOVE_LEAF, || platform::remove_leaf(path, Kind::from_metadata(&metadata), Some(&metadata)))
+            .map_err(|e| Failure::io("remove private leaf", path, e))?;
     } else {
-        fs::set_permissions(path, platform::writable(metadata.permissions(), true)).map_err(|e| Failure::io("relax private directory", path, e))?;
+        Phases::from_epoch(epoch)
+            .operation(effect::EFFECT_SET_PERMISSIONS, || fs::set_permissions(path, platform::writable(metadata.permissions(), true)))
+            .map_err(|e| Failure::io("relax private directory", path, e))?;
         epoch.invalidate_attributes(path);
         let mut names = fs::read_dir(path)
             .map_err(|e| Failure::io("read private directory", path, e))?
@@ -368,19 +456,22 @@ fn remove_private(path: &Path, epoch: &InspectionEpoch) -> Result<(), Failure> {
         for name in names {
             remove_private(&path.join(name), epoch)?;
         }
-        fs::remove_dir(path).map_err(|e| Failure::io("remove private directory", path, e))?;
+        Phases::from_epoch(epoch)
+            .operation(effect::EFFECT_REMOVE_DIRECTORY, || fs::remove_dir(path))
+            .map_err(|e| Failure::io("remove private directory", path, e))?;
     }
     epoch.invalidate_subtree(path);
     Ok(())
 }
 
-fn preserve_file(output: &File, metadata: &Metadata, to: &Path, postcheck: Postcheck) -> Result<(), Failure> {
+fn preserve_file(output: &File, metadata: &Metadata, to: &Path, postcheck: Postcheck, phases: Phases<'_>) -> Result<(), Failure> {
     let modified = metadata.modified().expect("whole-batch execution inputs checked before effects");
-    output.set_modified(modified).map_err(|e| Failure::io("set file mtime", to, e))?;
+    phases
+        .operation(effect::EFFECT_SET_MTIME, || output.set_modified(modified))
+        .map_err(|e| Failure::io("set file mtime", to, e))?;
     if postcheck == Postcheck::Mtime {
-        let actual = output
-            .metadata()
-            .and_then(|m| m.modified())
+        let actual = phases
+            .operation(effect::OBSERVE_METADATA, || output.metadata().and_then(|m| m.modified()))
             .map_err(|e| Failure::io("verify file mtime", to, e))?;
         if modified != actual {
             return Err(Failure::io(
@@ -390,28 +481,43 @@ fn preserve_file(output: &File, metadata: &Metadata, to: &Path, postcheck: Postc
             ));
         }
     }
-    output
-        .set_permissions(metadata.permissions())
+    phases
+        .operation(effect::EFFECT_SET_PERMISSIONS, || output.set_permissions(metadata.permissions()))
         .map_err(|e| Failure::io("set file permissions", to, e))
 }
 
-fn prepare_file(from: &Path, staged: &Path, to: &Path, metadata: &Metadata, policy: CopyPolicy, postcheck: Postcheck) -> Result<PreparedLeaf, Failure> {
+fn prepare_file(
+    from: &Path,
+    staged: &Path,
+    to: &Path,
+    metadata: &Metadata,
+    policy: CopyPolicy,
+    postcheck: Postcheck,
+    phases: Phases<'_>,
+) -> Result<PreparedLeaf, Failure> {
     let (copied, source, output) = match policy {
         policy if policy == CopyPolicy::Copy || cfg!(target_os = "linux") => {
             let operation = if policy == CopyPolicy::Copy { "copy file" } else { "prepare reflink" };
-            let mut source = File::open(from).map_err(|e| Failure::io(operation, from, e))?;
-            let mut output = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .open(staged)
+            let mut source = phases
+                .operation(effect::OBSERVE_OPEN_SOURCE, || File::open(from))
+                .map_err(|e| Failure::io(operation, from, e))?;
+            let mut output = phases
+                .operation(effect::EFFECT_OPEN_OUTPUT, || {
+                    OpenOptions::new().read(true).write(true).create_new(true).open(staged)
+                })
                 .map_err(|e| Failure::io("prepare file", to, e))?;
             let copied = if policy == CopyPolicy::Copy {
-                Some(io::copy(&mut source, &mut output).map_err(|e| Failure::io(operation, from, e))?)
+                Some(
+                    phases
+                        .operation(effect::EFFECT_COPY, || io::copy(&mut source, &mut output))
+                        .map_err(|e| Failure::io(operation, from, e))?,
+                )
             } else {
                 #[cfg(target_os = "linux")]
                 {
-                    match rustix::fs::ioctl_ficlone(&output, &source).map_err(io::Error::from) {
+                    match phases.operation(effect::EFFECT_CLONE, || {
+                        rustix::fs::ioctl_ficlone(&output, &source).map_err(io::Error::from)
+                    }) {
                         Ok(()) => None,
                         Err(e)
                             if policy == CopyPolicy::ReflinkOrCopy
@@ -420,8 +526,14 @@ fn prepare_file(from: &Path, staged: &Path, to: &Path, metadata: &Metadata, poli
                                     io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::AlreadyExists
                                 ) =>
                         {
-                            output.set_len(0).map_err(|e| Failure::io(operation, to, e))?;
-                            Some(io::copy(&mut source, &mut output).map_err(|e| Failure::io(operation, from, e))?)
+                            phases
+                                .operation(effect::EFFECT_TRUNCATE, || output.set_len(0))
+                                .map_err(|e| Failure::io(operation, to, e))?;
+                            Some(
+                                phases
+                                    .operation(effect::EFFECT_COPY, || io::copy(&mut source, &mut output))
+                                    .map_err(|e| Failure::io(operation, from, e))?,
+                            )
                         }
                         Err(e) => return Err(Failure::io(operation, to, e)),
                     }
@@ -429,23 +541,29 @@ fn prepare_file(from: &Path, staged: &Path, to: &Path, metadata: &Metadata, poli
                 #[cfg(not(target_os = "linux"))]
                 unreachable!()
             };
-            preserve_file(&output, metadata, to, postcheck)?;
+            preserve_file(&output, metadata, to, postcheck, phases)?;
             (copied, Some(source), output)
         }
         policy => {
-            let copied = match policy {
-                CopyPolicy::ReflinkRequired => reflink_copy::reflink(from, staged).map(|()| None),
-                CopyPolicy::ReflinkOrCopy => reflink_copy::reflink_or_copy(from, staged),
-                CopyPolicy::Copy => unreachable!(),
-            }
-            .map_err(|e| Failure::io("prepare reflink", to, e))?;
-            fs::set_permissions(staged, platform::writable(metadata.permissions(), false)).map_err(|e| Failure::io("open prepared file permissions", to, e))?;
-            let output = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(staged)
+            // The portable fallback library's internal clone/copy split cannot
+            // honestly be separated: one opaque backend event, never also
+            // counted as effect.clone/effect.copy.
+            let copied = phases
+                .operation(effect::EFFECT_CLONE_OR_COPY_BACKEND, || match policy {
+                    CopyPolicy::ReflinkRequired => reflink_copy::reflink(from, staged).map(|() | None),
+                    CopyPolicy::ReflinkOrCopy => reflink_copy::reflink_or_copy(from, staged),
+                    CopyPolicy::Copy => unreachable!(),
+                })
+                .map_err(|e| Failure::io("prepare reflink", to, e))?;
+            phases
+                .operation(effect::EFFECT_SET_PERMISSIONS, || {
+                    fs::set_permissions(staged, platform::writable(metadata.permissions(), false))
+                })
+                .map_err(|e| Failure::io("open prepared file permissions", to, e))?;
+            let output = phases
+                .operation(effect::EFFECT_OPEN_OUTPUT, || OpenOptions::new().read(true).write(true).open(staged))
                 .map_err(|e| Failure::io("open prepared file", to, e))?;
-            preserve_file(&output, metadata, to, postcheck)?;
+            preserve_file(&output, metadata, to, postcheck, phases)?;
             (copied, None, output)
         }
     };

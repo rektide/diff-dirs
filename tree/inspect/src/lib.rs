@@ -10,6 +10,8 @@ mod declared;
 mod epoch;
 mod error;
 mod model;
+#[cfg(feature = "phase-diagnostics")]
+pub(crate) mod phase;
 mod policy;
 mod prepared;
 mod roots;
@@ -21,6 +23,11 @@ mod visitor;
 pub use acquire::{Available, Demand, EntryFacts, SideDemands, SideFacts};
 pub use check::{Check, CheckError, CheckRef, Entry, NoCheck, Purpose, Side};
 pub use comparison::{Comparator, Comparison, ComparisonInput, SemanticId, SizeAndLink, StatChecks, StatComparator, StatKey};
+#[cfg(feature = "phase-diagnostics")]
+pub use diff_dirs_measure_phases::{
+    Class as PhaseClass, Denominators as PhaseDenominators, MergeError as PhaseMergeError, Outcome as PhaseOutcome, PhaseContext, PhaseSnapshot,
+    RecorderConfig as PhaseRecorderConfig, RunRecorder as PhaseRunRecorder, Validity as PhaseValidity,
+};
 pub use declared::{
     DeclaredCandidate, DeclaredChoice, DeclaredEntryCandidate, DeclaredInspection, DeclaredName, DeclaredNames, DeclaredRequest, DeclaredRouteCandidate,
     DeclaredSelection, inspect_declared_group,

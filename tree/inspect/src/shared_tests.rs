@@ -69,23 +69,23 @@ impl Counted {
 impl Acquire for Counted {
     fn list(&self, path: &Path) -> Result<Vec<observe::Entry>, Error> {
         self.before(Call::List, path, "read directory")?;
-        Physical(&ObservationResources::default()).list(path)
+        Physical::new(&ObservationResources::default()).list(path)
     }
     fn metadata(&self, entry: observe::Entry) -> Result<Metadata, Error> {
         self.before(Call::Stat, &entry.path(), "inspect entry")?;
-        Physical(&ObservationResources::default()).metadata(entry)
+        Physical::new(&ObservationResources::default()).metadata(entry)
     }
     fn root_metadata(&self, path: &Path) -> Result<Metadata, Error> {
         self.before(Call::Root, path, "inspect root")?;
-        Physical(&ObservationResources::default()).root_metadata(path)
+        Physical::new(&ObservationResources::default()).root_metadata(path)
     }
     fn path_metadata(&self, path: &Path) -> Result<Metadata, Error> {
         self.before(Call::Stat, path, "inspect entry")?;
-        Physical(&ObservationResources::default()).path_metadata(path)
+        Physical::new(&ObservationResources::default()).path_metadata(path)
     }
     fn link(&self, path: &Path) -> Result<PathBuf, Error> {
         self.before(Call::Link, path, "read symlink")?;
-        Physical(&ObservationResources::default()).link(path)
+        Physical::new(&ObservationResources::default()).link(path)
     }
     fn source_acquired(&self, facts: &Arc<Facts>) {
         self.facts.lock().unwrap().push(Arc::downgrade(facts));

@@ -6,7 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
-use crate::acquire::{Acquire, AcquisitionCell, EntryRuntime, Physical};
+use crate::acquire::{Acquire, AcquisitionCell, EntryRuntime};
 use crate::prepared::LiveBinding;
 use crate::selection::{native_name, normal_relative};
 use crate::visitor::refusal;
@@ -96,7 +96,7 @@ pub fn inspect_declared_group<L: DeclaredSelection, E: ExecutionDemand>(
     epoch: &InspectionEpoch,
     execution: Execution,
 ) -> Result<Vec<TargetComparison<PreparedDirectory<L::Context>>>, SharedInputError> {
-    inspect_using(source, at, lanes, demand, epoch, execution, &Physical(source.resources()))
+    inspect_using(source, at, lanes, demand, epoch, execution, &source.physical())
 }
 
 struct Slot {
@@ -318,14 +318,27 @@ fn inspect_using<L: DeclaredSelection, E: ExecutionDemand>(
                 if let Some(comparator) = lane.selection.comparator()
                     && comparable(slot)
                 {
-                    candidate.comparison = comparator
-                        .compare(ComparisonInput {
-                            shape: slot.shape,
-                            facts: facts.masked(comparator.demand(slot.shape)),
-                            source_path: &source.root().join(at.relative).join(&slot.name),
-                            target_path: &lane.logical_root.join(at.relative).join(&slot.name),
+                    let input = ComparisonInput {
+                        shape: slot.shape,
+                        facts: facts.masked(comparator.demand(slot.shape)),
+                        source_path: &source.root().join(at.relative).join(&slot.name),
+                        target_path: &lane.logical_root.join(at.relative).join(&slot.name),
+                    };
+                    #[cfg(feature = "phase-diagnostics")]
+                    let compared = crate::phase::worker(source.phases())
+                        .map(|phases| {
+                            crate::phase::dispatch_denominators(&phases, slot.shape);
+                            comparator.compare_with_phases(input, &phases)
                         })
-                        .map_err(entry_error)?;
+                        .unwrap_or_else(|| comparator.compare(input));
+                    #[cfg(not(feature = "phase-diagnostics"))]
+                    let compared = comparator.compare(input);
+                    candidate.comparison = compared.map_err(entry_error)?;
+                } else {
+                    #[cfg(feature = "phase-diagnostics")]
+                    if let Some(phases) = source.phases() {
+                        phases.denominator_omitted_comparison();
+                    }
                 }
                 let choice = lane.selection.select(lane.context, candidate).map_err(entry_error)?;
                 if let Some(interior) = &choice.interior {
@@ -821,7 +834,7 @@ mod tests {
         use std::os::unix::fs::symlink;
         use std::sync::atomic::{AtomicUsize, Ordering};
         struct Fault<'a> {
-            physical: Physical<'a>,
+            physical: crate::acquire::Physical<'a>,
             links: AtomicUsize,
         }
         impl Acquire for Fault<'_> {
@@ -892,7 +905,7 @@ mod tests {
             lane(3, &f.target, None, DeclaredNames::Exact(&old), &weak),
         ];
         let fault = Fault {
-            physical: Physical(source.resources()),
+            physical: crate::acquire::Physical::new(source.resources()),
             links: AtomicUsize::new(0),
         };
         let at = DeclaredRequest {
