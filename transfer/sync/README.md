@@ -7,6 +7,8 @@ status: implemented-awaiting-parent-review
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
 updated: { by: "model:openai/gpt-6.1-sol#high", at: 2026-10-30 }
 sources:
+  - resource: "opencode://ses_e61a61730ffeutznwHTPSh88xz"
+    title: Connects production continuation inspection to accepted-state and coverage obligations
   - resource: "opencode://ses_e74387c29ffep4tyaHAb72eQ86"
     title: Adds explicit retained executable effects for the native consumer and separate listed-only metadata progress
   - resource: "opencode://ses_e744de129ffeJFNaoEhNajEXMV"
@@ -417,6 +419,11 @@ initialization/replacement remains available through the existing applier APIs,
 not through this first coordinated cursor.
 
 ### Traversal and application are different acceptance states
+
+The [production continuation reading guide](/doc/continuation/README.md) maps
+saved parts and live inspection views to these obligations. Its runnable JSON
+fixture shows an accepted A application beside unstarted B and unfinished roots;
+its coverage table distinguishes exhaustion, policy satisfaction and content identity.
 
 `next_group(&runtime)` publishes clean outcomes as well as differences and
 lane-local comparison failures. Each successful ordinary directory receives an

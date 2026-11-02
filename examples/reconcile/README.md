@@ -6,6 +6,8 @@ resource: /examples/reconcile/README.md
 status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-28 }
 sources:
+  - resource: "opencode://ses_e61a61730ffeutznwHTPSh88xz"
+    title: Connects the verified saved-state inspection fixture to the production process example
   - resource: "opencode://ses_e74387c29ffep4tyaHAb72eQ86"
     title: Migrates receiving pins to provider0.9; listed-only metadata effects leave ordinary version4 totals unchanged
   - resource: "opencode://ses_e744de129ffeJFNaoEhNajEXMV"
@@ -89,6 +91,11 @@ paths, their native spelling and their executable interpretation are frozen in
 the snapshot. Only one refusal path per target is supported by this example.
 
 ## Open controls and exact application boundaries
+
+To inspect what a saved checkpoint actually owes, follow the
+[production continuation reading guide](/doc/continuation/README.md#inspect-a-real-a-acceptedb-unstarted-checkpoint).
+Its tiny fixture maps real JSON fields to accepted applications, partial ancestors,
+remaining paired edges and coverage; it is separate from the hypothetical walk tutorial.
 
 `resume` can use the restored current window:
 

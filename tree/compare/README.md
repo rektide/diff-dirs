@@ -11,6 +11,8 @@ verification:
   method: Workspace default and all-feature nextest, affected default/all-feature checks, strict workspace clippy, doctests, Rustdoc, formatting and Rekon document validation
   result: 214 workspace-default and 217 all-feature tests passed; 163 feature-disabled library/consumer tests and 26 focused all-feature coordinated tests passed; 20 workspace all-feature doctests and strict checks passed
 sources:
+  - resource: "opencode://ses_e61a61730ffeutznwHTPSh88xz"
+    title: Links the source-grounded guide to inspecting semantic continuation obligations and coverage
   - resource: "opencode://ses_e7a2771c3ffez3sv1oPgD5gPH4"
     title: Reviews and promotes typed frontiers, initial execution demand, work-only publication and generic v2 comparison continuation
   - resource: /design/architecture/execution1.sol61x.md
@@ -136,6 +138,11 @@ preservation and explicit pruning still prevent `Summary::is_clean()`. An observ
 diff is neither a mutation nor post-reconciliation verification.
 
 ### Parts, binding and token restoration
+
+For a field-by-field reading path and a runnable accepted/pending checkpoint, see
+[reading production semantic continuations](/doc/continuation/README.md). It
+separates accepted assessment, application disposition, directory return and lane
+satisfaction, with prospective metadata/dirent examples kept distinct from delivery.
 
 `new`, `Parts::fresh`, `Parts::validate` and `from_parts` perform no filesystem
 access. Roots must be absolute, lexically normalized native paths. Validation
