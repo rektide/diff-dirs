@@ -1,0 +1,16 @@
+scenario                    median ms   min ms  calls   µs/call  net MiB/s
+--------------------------------------------------------------------------
+open (no ioctl)                  0.48     0.45      —       0.0        0.0
+fresh k=1 (2048x4KiB)           37.38    33.41   2048      18.0      216.8
+fresh k=16 (128x64KiB)           4.72     3.89    128      33.1     1888.1
+fresh k=128 (16x512KiB)          3.03     2.11     16     159.1     3143.5
+fresh all (2x4MiB)               2.52     1.85      2    1021.5     3915.7
+shared k=1 (2048x4KiB)          39.17    34.87   2048      18.9      206.8
+shared all (2x4MiB)              2.40     1.87      2     959.2     4170.0
+differ k=1 (2048x4KiB)           3.81     3.16   2048       1.6     2400.4
+differ all (2x4MiB)              0.55     0.52      2      35.7   112010.3
+open-final (drift check)         0.46     0.43      —       0.0        0.0
+
+per-call fixed overhead (fresh, k=1 vs whole-file): 17.0 µs/call
+whole-file 4 MiB merge net: 1.02 ms (0.255 ms/MiB)
+drift: open-final median minus open median: -0.02 ms
