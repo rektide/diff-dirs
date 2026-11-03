@@ -7,6 +7,8 @@ status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
 updated: { by: "model:openai/gpt-6.1-sol#high", at: "2026-11-03" }
 sources:
+  - resource: "opencode://ses_e607ce2cfffeiMnliEJWFRltXa"
+    title: Implements and connects the original early-fact later-view exposure account
   - resource: "opencode://ses_e61a523a6ffef0z5ECCK5z73dC"
     title: Rechecks enumeration-fact and backing-check plans against provider0.10 and current JW adoption, linking the focused integration assessment
   - resource: "opencode://ses_e61d98bcaffeiaFqKs1lWbNlhq"
@@ -69,6 +71,9 @@ The [root specification](../README.md) owns the current public contract.
 
 ## Optional comparison research
 
+- [Early facts through later inspection](observation/early-views0.gpt61th.md):
+  delivered original type/inode hints in shape, comparison, selection, declared
+  and prepared views, without a new demand or additional observation I/O.
 - [Current backing-check integration assessment](observation/backing-integration0.sol61h.md):
   rechecks pairwise comparison against another snapshot and later-stage dirent
   access against provider0.10/JW0.12. Keeps the owner map, but remates early-fact
