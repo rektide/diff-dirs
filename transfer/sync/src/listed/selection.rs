@@ -398,6 +398,7 @@ pub(super) fn bind_listed_batch<'a, G: ListedGuard>(
         purpose: selected.purpose(),
     };
     for (slot, entry) in selected.entries().enumerate() {
+        let facts = batch.facts(SlotId(slot));
         let mut candidate = DeclaredEntryCandidate {
             info,
             domain: selected.domain(),
@@ -408,6 +409,8 @@ pub(super) fn bind_listed_batch<'a, G: ListedGuard>(
             },
             desired: entry.desired,
             shape: entry.shape(),
+            source_early: facts.source.map(|side| side.early),
+            target_early: facts.target.map(|side| side.early),
             comparison: Comparison::NotAssessed,
         };
         if let Some(comparator) = selector.comparator()
@@ -418,7 +421,7 @@ pub(super) fn bind_listed_batch<'a, G: ListedGuard>(
             candidate.comparison = comparator
                 .compare(ComparisonInput {
                     shape: entry.shape(),
-                    facts: batch.facts(SlotId(slot)),
+                    facts,
                     source_path: &source.root().join(&scope.relative).join(entry.name()),
                     target_path: &selector.target.binding.target().join(&scope.relative).join(entry.name()),
                 })

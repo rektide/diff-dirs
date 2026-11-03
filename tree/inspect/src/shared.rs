@@ -210,10 +210,10 @@ pub fn inspect_group_with_work<P: Policy, M: Comparator, E: ExecutionDemand>(
 
 type Listed = Vec<(OsString, Arc<AcquisitionCell>)>;
 #[derive(Clone)]
-struct PairSlot {
+pub(crate) struct PairSlot {
     name: OsString,
-    source: Option<Arc<AcquisitionCell>>,
-    target: Option<Arc<AcquisitionCell>>,
+    pub(crate) source: Option<Arc<AcquisitionCell>>,
+    pub(crate) target: Option<Arc<AcquisitionCell>>,
 }
 struct Admitted {
     pairs: Vec<PairSlot>,
@@ -621,7 +621,16 @@ fn assess_admitted<P: Policy, M: Comparator, E: ExecutionDemand>(
         (choices, runtime) = observed.into_iter().unzip::<_, _, Vec<_>, Vec<_>>();
         // Full profile is explicit, but still goes through the same shape/final
         // callbacks and validator. FullVisitor itself has no shape behavior.
-        lane.policy.shape(context, &mut ShapeChoices { info, entries: &mut choices }).map_err(error)?;
+        lane.policy
+            .shape(
+                context,
+                &mut ShapeChoices {
+                    info,
+                    entries: &mut choices,
+                    pairs: &admitted.pairs,
+                },
+            )
+            .map_err(error)?;
     } else {
         let shapes = indexed_map(&admitted.pairs, execution, |p| {
             let s = p.source.as_ref().map(|s| s.kind(acquire).map(|(k, _)| k)).transpose()?;
@@ -634,7 +643,16 @@ fn assess_admitted<P: Policy, M: Comparator, E: ExecutionDemand>(
         .into_iter()
         .collect::<Result<Vec<_>, Arc<Error>>>()?;
         choices = admitted.pairs.iter().zip(shapes).map(|(p, s)| choice(p, s, Comparison::NotAssessed)).collect();
-        lane.policy.shape(context, &mut ShapeChoices { info, entries: &mut choices }).map_err(error)?;
+        lane.policy
+            .shape(
+                context,
+                &mut ShapeChoices {
+                    info,
+                    entries: &mut choices,
+                    pairs: &admitted.pairs,
+                },
+            )
+            .map_err(error)?;
         runtime = indexed_map(&admitted.pairs.iter().zip(&choices).collect::<Vec<_>>(), execution, |(p, c)| {
             let comparator_demand = if c.assessment == Assessment::Compare && structural(c.shape).is_none() {
                 lane.comparator.demand(c.shape)

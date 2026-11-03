@@ -46,6 +46,10 @@ pub struct DeclaredEntryCandidate<'a> {
     pub coordinate: Coordinate<'a>,
     pub desired: Option<DesiredInput>,
     pub shape: Shape,
+    /// Original observation if present. Shape distinguishes absent and NotRequested.
+    pub source_early: Option<EarlyFacts>,
+    /// Original target observation if present; no accessor performs I/O.
+    pub target_early: Option<EarlyFacts>,
     /// NotAssessed during guard/demand; selected compatible-leaf assessment at select.
     pub comparison: Comparison,
 }
@@ -118,6 +122,8 @@ impl Slot {
             },
             desired: self.desired,
             shape: self.shape,
+            source_early: self.source.as_ref().map(|side| side.hints()),
+            target_early: self.target.as_ref().map(|side| side.hints()),
             comparison: Comparison::NotAssessed,
         }
     }
@@ -485,6 +491,7 @@ fn guard_routes<L: DeclaredSelection>(
             return Err(error("route demand must name only its directory side attributes".into()));
         }
         let facts = SideFacts {
+            early: EarlyFacts::from_acquired_metadata(&metadata),
             kind: Kind::Directory,
             origin: FactOrigin::AcquiredMetadata,
             attributes: if own.attributes {
@@ -596,8 +603,11 @@ mod tests {
         }
         fn check(&self, _: &(), at: DeclaredCandidate<'_>, facts: EntryFacts<'_>) -> Result<(), CheckError> {
             if let DeclaredCandidate::Entry(entry) = at {
+                assert_eq!(entry.source_early, facts.source.map(|s| s.early));
+                assert_eq!(entry.target_early, facts.target.map(|s| s.early));
                 if entry.desired.is_none() {
                     assert!(facts.source.is_none());
+                    assert_eq!(entry.shape.source, SourceObservation::NotRequested);
                 }
                 if !self.link {
                     assert!(facts.source.is_none_or(|s| s.literal_link == Available::NotRequested));
@@ -734,6 +744,15 @@ mod tests {
         assert!(outcomes[0].outcome.is_ok());
         assert!(outcomes[1].outcome.is_err());
         assert!(outcomes[2].outcome.is_ok());
+        let exact = outcomes[0].outcome.as_ref().unwrap().facts(SlotId(0));
+        let census = outcomes[2].outcome.as_ref().unwrap().facts(SlotId(0));
+        assert!(exact.source.is_none() && census.source.is_none());
+        assert_eq!(exact.target.unwrap().early.origin(), FactOrigin::AcquiredMetadata);
+        assert_eq!(census.target.unwrap().early.origin(), FactOrigin::Listing);
+        assert_eq!(
+            outcomes[2].outcome.as_ref().unwrap().selection().entry(SlotId(0)).shape().source,
+            SourceObservation::NotRequested
+        );
         assert_eq!(source.diagnostics().declared.metadata_acquisitions, 0);
         assert_eq!(source.diagnostics().declared.listings, 0);
     }
@@ -756,12 +775,12 @@ mod tests {
             lane(0, &f.target, Some(&f.target), DeclaredNames::Exact(&names), &selector),
             lane(1, &f.target, None, DeclaredNames::Exact(&names), &selector),
         ];
-        assert!(
-            inspect_declared_group(&source, at, &lanes, &NoExecutionDemand, &InspectionEpoch::new(), Execution::Sequential)
-                .unwrap()
-                .iter()
-                .all(|o| o.outcome.is_ok())
-        );
+        let outcomes = inspect_declared_group(&source, at, &lanes, &NoExecutionDemand, &InspectionEpoch::new(), Execution::Sequential).unwrap();
+        for outcome in &outcomes {
+            let facts = outcome.outcome.as_ref().unwrap().facts(SlotId(0));
+            assert_eq!(facts.source.unwrap().early.origin(), FactOrigin::AcquiredMetadata);
+            assert!(facts.target.is_none());
+        }
         assert_eq!(source.diagnostics().declared.metadata_acquisitions, 1);
         assert_eq!(source.diagnostics().declared.listings, 0);
         let mut outcomes = inspect_group(
@@ -792,6 +811,54 @@ mod tests {
         );
         assert_eq!(source.diagnostics().paired.listings, 1);
         assert_eq!(source.diagnostics().paired.cache_hits, 0);
+    }
+    #[test]
+    fn exact_lookup_reuses_the_original_listing_hints_after_stronger_acquisition() {
+        let f = Fixture::new();
+        file(&f.original.join("entry"), b"source");
+        let source = SourceSession::new(&f.original);
+        let mut listed = inspect_group(
+            &source,
+            DirectoryRequest {
+                relative: Path::new(""),
+                source_directory: Some(&f.original),
+                purpose: Purpose::Compare,
+                admission: DirectoryAdmission::AlreadyAdmitted,
+            },
+            &[TargetInspection {
+                target: 0,
+                logical_root: &f.target,
+                physical_directory: Some(&f.target),
+                context: &(),
+                policy: &Mirror,
+                comparator: &StatKey,
+            }],
+            &NoExecutionDemand,
+            &InspectionEpoch::new(),
+            Execution::Sequential,
+        )
+        .unwrap();
+        let original = listed.pop().unwrap().outcome.unwrap().facts(SlotId(0)).source.unwrap().early;
+        assert_eq!(original.origin(), FactOrigin::Listing);
+        let names = [DeclaredName {
+            name: OsStr::new("entry"),
+            desired: desired(LeafExpectation::SupportedLeaf),
+        }];
+        let selector = Select { link: false };
+        let outcomes = inspect_declared_group(
+            &source,
+            DeclaredRequest {
+                relative: Path::new(""),
+                purpose: Purpose::Copy,
+            },
+            &[lane(0, &f.target, None, DeclaredNames::Exact(&names), &selector)],
+            &NoExecutionDemand,
+            &InspectionEpoch::new(),
+            Execution::Sequential,
+        )
+        .unwrap();
+        assert_eq!(outcomes[0].outcome.as_ref().unwrap().facts(SlotId(0)).source.unwrap().early, original);
+        assert_eq!(source.diagnostics().declared.listings, 0);
     }
     #[cfg(unix)]
     #[test]

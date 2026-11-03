@@ -59,6 +59,9 @@ impl SideDemands {
 /// Present side; absence surrounds this value. Cached stronger facts are masked.
 #[derive(Clone, Copy, Debug)]
 pub struct SideFacts<'a> {
+    /// Original no-follow observation, independent of resolved kind and demand.
+    /// This may be a listing, root binding, or direct lookup; access does no I/O.
+    pub early: EarlyFacts,
     pub kind: Kind,
     pub origin: FactOrigin,
     pub attributes: Available<&'a Metadata>,
@@ -72,6 +75,7 @@ pub struct EntryFacts<'a> {
 
 #[derive(Clone, Debug)]
 pub(crate) struct LiveFacts {
+    pub early: EarlyFacts,
     pub kind: Kind,
     pub origin: FactOrigin,
     pub attributes: Option<Arc<Metadata>>,
@@ -81,6 +85,7 @@ pub(crate) struct LiveFacts {
 impl LiveFacts {
     pub fn view(&self, demand: Demand) -> SideFacts<'_> {
         SideFacts {
+            early: self.early,
             kind: self.kind,
             origin: self.origin,
             attributes: if demand.attributes {
@@ -401,6 +406,7 @@ impl AcquisitionCell {
             .then(|| self.link_locked(&mut state, acquire))
             .transpose()?;
         Ok(LiveFacts {
+            early: self.hints,
             kind,
             origin,
             attributes,
@@ -433,6 +439,7 @@ impl AcquisitionCell {
             })
             .clone();
         Ok(LiveFacts {
+            early: self.hints,
             kind,
             origin: if self.hints.origin() == FactOrigin::RootMetadata {
                 FactOrigin::RootMetadata

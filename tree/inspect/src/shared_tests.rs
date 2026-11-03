@@ -1027,6 +1027,10 @@ fn unknown_kind_attributes_are_reused_but_opportunistic_facts_stay_masked() {
     )
     .unwrap();
     assert!(result.iter().all(|r| r.outcome.is_ok()));
+    let a = result[0].outcome.as_ref().unwrap().facts(SlotId(0)).source.unwrap().early;
+    let b = result[1].outcome.as_ref().unwrap().facts(SlotId(0)).source.unwrap().early;
+    assert_eq!(a, b);
+    assert_eq!(a.origin(), FactOrigin::Listing);
     assert_eq!(counted.count(Call::Stat, &f.original.join("leaf")), 1);
     assert!(matches!(
         result[0].outcome.as_ref().unwrap().facts(SlotId(0)).source.unwrap().attributes,
@@ -1036,6 +1040,104 @@ fn unknown_kind_attributes_are_reused_but_opportunistic_facts_stay_masked() {
         result[1].outcome.as_ref().unwrap().facts(SlotId(0)).source.unwrap().attributes,
         Available::NotRequested
     ));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn comparator_receives_original_hints_without_unrequested_facts_or_extra_acquisition() {
+    struct HintsComparator(SemanticId, Mutex<Vec<(EarlyFacts, EarlyFacts)>>);
+    impl Comparator for HintsComparator {
+        fn identity(&self) -> &SemanticId {
+            &self.0
+        }
+        fn demand(&self, _: Shape) -> SideDemands {
+            SideDemands::default()
+        }
+        fn compare(&self, input: ComparisonInput<'_>) -> Result<Comparison, CheckError> {
+            let s = input.facts.source.unwrap();
+            let t = input.facts.target.unwrap();
+            assert!(matches!(s.attributes, Available::NotRequested));
+            assert!(matches!(t.literal_link, Available::NotRequested));
+            self.1.lock().unwrap().push((s.early, t.early));
+            Ok(Comparison::Equal)
+        }
+    }
+    let f = Fixture::new();
+    file(&f.original.join("leaf"), b"source");
+    file(&f.target.join("leaf"), b"target");
+    let comparator = HintsComparator(SemanticId::new("test.hints", 1, vec![]), Mutex::new(vec![]));
+    let counted = Counted::default();
+    let source = SourceSession::new(&f.original);
+    let result = inspect_group_using(
+        &source,
+        admitted_request(&f.original),
+        &[TargetInspection {
+            target: 0,
+            logical_root: &f.target,
+            physical_directory: Some(&f.target),
+            context: &(),
+            policy: &Mirror,
+            comparator: &comparator,
+        }],
+        &NoExecutionDemand,
+        Execution::Sequential,
+        &counted,
+        None,
+    )
+    .unwrap()
+    .pop()
+    .unwrap()
+    .outcome
+    .unwrap();
+    let captured = comparator.1.lock().unwrap();
+    let facts = result.facts(SlotId(0));
+    assert_eq!(captured.as_slice(), &[(facts.source.unwrap().early, facts.target.unwrap().early)]);
+    assert_eq!(captured[0].0.origin(), FactOrigin::Listing);
+    assert_eq!(captured[0].1.origin(), FactOrigin::Listing);
+    assert_eq!(counted.count(Call::List, &f.original), 1);
+    assert_eq!(counted.count(Call::List, &f.target), 1);
+    assert_eq!(
+        counted.under(Call::Stat, &f.root),
+        if cfg!(all(unix, not(feature = "native-dirent"))) { 2 } else { 0 }
+    );
+    assert_eq!(counted.under(Call::Link, &f.root), 0);
+}
+
+#[test]
+fn legacy_full_preparation_keeps_original_listing_hints_and_metadata() {
+    let f = Fixture::new();
+    file(&f.original.join("leaf"), b"source");
+    let counted = Counted::default();
+    let source = SourceSession::new(&f.original);
+    let prepared = inspect_group_using(
+        &source,
+        admitted_request(&f.original),
+        &[TargetInspection {
+            target: 0,
+            logical_root: &f.target,
+            physical_directory: Some(&f.target),
+            context: &(),
+            policy: &FullVisitor(NoVisitor),
+            comparator: &StatKey,
+        }],
+        &NoExecutionDemand,
+        Execution::Sequential,
+        &counted,
+        None,
+    )
+    .unwrap()
+    .pop()
+    .unwrap()
+    .outcome
+    .unwrap();
+    let facts = prepared.facts(SlotId(0)).source.unwrap();
+    assert_eq!(facts.early.origin(), FactOrigin::Listing);
+    assert_eq!(facts.origin, FactOrigin::AcquiredMetadata);
+    assert!(matches!(facts.attributes, Available::Known(_)));
+    let plan = prepared.into_full_plan().unwrap();
+    assert!(plan.operations().entries().get(0).unwrap().source().is_some());
+    assert_eq!(counted.count(Call::Stat, &f.original.join("leaf")), 1);
+    assert_eq!(counted.under(Call::Link, &f.root), 0);
 }
 
 #[cfg(feature = "native-dirent")]
@@ -1146,10 +1248,20 @@ fn root_derived_context_and_child_context_are_owned_and_validated() {
             assert_eq!(*context, if names.is_root() { 0 } else { 7 });
             Ok(())
         }
+        fn shape(&self, _: &u8, batch: &mut ShapeChoices<'_, u8>) -> Result<(), CheckError> {
+            if batch.info().structural_root {
+                let root = batch.entries_mut().next().unwrap();
+                assert_eq!(root.source_early().unwrap().origin(), FactOrigin::RootMetadata);
+                assert_eq!(root.target_early().unwrap().origin(), FactOrigin::RootMetadata);
+            }
+            Ok(())
+        }
         fn select(&self, context: &u8, batch: &mut Choices<'_, u8>) -> Result<(), CheckError> {
             let root = batch.info().structural_root;
             for mut entry in batch.entries_mut() {
                 if root {
+                    assert_eq!(entry.facts().source.unwrap().early.origin(), FactOrigin::RootMetadata);
+                    assert_eq!(entry.facts().target.unwrap().early.origin(), FactOrigin::RootMetadata);
                     assert_eq!(*context, 0);
                     entry.set_interior(Interior {
                         role: InteriorRole::Paired,
@@ -1358,9 +1470,20 @@ fn source_cache_preserves_original_hints_masks_acquired_attributes_and_bounded_r
             Ok(())
         }
         fn shape(&self, c: &u8, b: &mut ShapeChoices<'_, u8>) -> Result<(), CheckError> {
+            let original = *self.hints.lock().unwrap().last().unwrap();
+            for choice in b.entries_mut() {
+                assert_eq!(choice.source_early(), Some(original));
+                assert_eq!(choice.target_early(), None);
+                assert_eq!(choice.shape().source, SourceObservation::Present(Kind::File));
+            }
             self.inner.shape(c, b)
         }
         fn select(&self, c: &u8, b: &mut Choices<'_, u8>) -> Result<(), CheckError> {
+            let original = *self.hints.lock().unwrap().last().unwrap();
+            for choice in b.entries_mut() {
+                assert_eq!(choice.facts().source.unwrap().early, original);
+                assert!(choice.facts().target.is_none());
+            }
             self.inner.select(c, b)
         }
     }
@@ -1396,13 +1519,24 @@ fn source_cache_preserves_original_hints_masks_acquired_attributes_and_bounded_r
         .outcome
         .unwrap()
     };
-    drop(run(SparseMode::KindOnly));
+    let first = run(SparseMode::KindOnly);
+    let early = first.facts(SlotId(0)).source.unwrap().early;
+    assert_eq!(early, hints.lock().unwrap()[0]);
+    #[cfg(unix)]
+    assert_eq!(
+        early.inode(),
+        Some(std::os::unix::fs::MetadataExt::ino(&fs::symlink_metadata(f.original.join("leaf")).unwrap()))
+    );
+    #[cfg(all(unix, not(feature = "native-dirent")))]
+    assert_eq!(early.kind(), FileKind::Unknown);
+    drop(first);
     let acquired = run(SparseMode::Attributes);
     let weak = Arc::downgrade(acquired.facts[0].source.as_ref().unwrap().attributes.as_ref().unwrap());
     drop(acquired);
     drop(run(SparseMode::KindOnly));
     drop(run(SparseMode::Attributes));
     assert_eq!(counted.count(Call::List, &f.original), 1);
+    assert_eq!(counted.under(Call::Link, &f.root), 0);
     assert_eq!(
         counted.count(Call::Stat, &f.original.join("leaf")),
         1,

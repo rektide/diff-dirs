@@ -100,14 +100,16 @@ pub(crate) struct Choice<C> {
 pub struct ShapeChoices<'a, C> {
     pub(crate) info: BatchInfo<'a>,
     pub(crate) entries: &'a mut [Choice<C>],
+    pub(crate) pairs: &'a [crate::visitor::shared::PairSlot],
 }
 impl<C> ShapeChoices<'_, C> {
     pub fn info(&self) -> BatchInfo<'_> {
         self.info
     }
     pub fn entries_mut(&mut self) -> impl Iterator<Item = ShapeChoice<'_, C>> {
-        self.entries.iter_mut().map(|entry| ShapeChoice {
+        self.entries.iter_mut().zip(self.pairs).map(|(entry, pair)| ShapeChoice {
             entry,
+            pair,
             parent: self.info.relative,
             root: self.info.structural_root,
         })
@@ -115,6 +117,7 @@ impl<C> ShapeChoices<'_, C> {
 }
 pub struct ShapeChoice<'a, C> {
     entry: &'a mut Choice<C>,
+    pair: &'a crate::visitor::shared::PairSlot,
     parent: &'a Path,
     root: bool,
 }
@@ -131,6 +134,14 @@ impl<C> ShapeChoice<'_, C> {
     }
     pub fn shape(&self) -> Shape {
         self.entry.shape
+    }
+    /// Original source observation, not the potentially resolved shape. No I/O.
+    pub fn source_early(&self) -> Option<crate::EarlyFacts> {
+        self.pair.source.as_ref().map(|side| side.hints())
+    }
+    /// Original target observation, or None for an absent target. No I/O.
+    pub fn target_early(&self) -> Option<crate::EarlyFacts> {
+        self.pair.target.as_ref().map(|side| side.hints())
     }
     pub fn request(&mut self, demand: SideDemands) {
         self.entry.demand = self.entry.demand.union(demand);
