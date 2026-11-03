@@ -7,7 +7,9 @@ status: proposed-integration
 generated: { by: "model:openai/gpt-6.1-sol#high", at: "2026-11-03" }
 sources:
   - resource: "opencode://ses_e61a523a6ffef0z5ECCK5z73dC"
-    title: Human requests current-work reassessment and fuller alternatives, tradeoffs and tentative recommendations for pairwise backing checks, fact providers and dirent access
+    title: Human requests current-work reassessment, inspectable recommendations and a G falsification check; parent integrates the narrower enumeration-exposure finding
+  - resource: "opencode://ses_e6097ce54ffeLz11I6guRJ19pT"
+    title: G verifies delivered enumeration carry-through and identifies the small remaining later-view exposure gap through source, tests and history
   - resource: /design/comparison/dedupe-fiemap0-syn0.glm53max.md
     title: Existing owner map, bounded storage stage, fixture relations and five proposed checkpoints
   - resource: /design/comparison/dedupe-fiemap0.gpt6a.md
@@ -88,13 +90,40 @@ accounts retain their own version-bound claims; they are not current source maps
 | Concern | Current ground | Consequence for this work |
 | --- | --- | --- |
 | Linux enumeration | `tree/observe` already uses RawDir under `native-dirent`, captures kind/inode hints and keeps parent handles private. Feature reaches JW; its implementation currently requires nightly. | Reuse it. Do not implement another dirent reader or make FIEMAP depend on this optional enumeration backend. |
-| Early facts during iteration | `Policy::names` exposes original per-side `EarlyFacts`. Shape and comparison/final-selection views do not expose those original inode hints. | Carry the immutable early facts into later borrowed views; distinguish them from resolved kind and demanded metadata. |
+| Enumeration carry-through | Already delivered: per-side names exposure, original-hint preservation in source sessions, acquisition-cell retention and later resolved-kind provenance. Later views also carry requested metadata. Only the original hint bundle is missing from shape/comparison/final-selection views. | Extend the public views additively; do not rebuild the existing carry-through or describe it as absent. Keep original hints distinct from resolved kind and acquired metadata. |
 | Fact providers | Demand, live storage and views are concrete. `Acquire` is crate-private test substitution; `Physical` supplies actual operations. | A new observation is a deliberate interface extension, not registration into an existing public provider registry. |
 | Stat refresh | Configurable comparator, listed comparison, retained coverage and separate native executable correction are implemented. | Do not rebuild those capabilities or change their default heuristic/privacy contract. Generalize their stat-specific selection only where new integration needs it. |
 | FIEMAP/dedupe | Neither backend is implemented. The synthesis remains design, not delivery. | Build acquisition and pure map assessment first. A dedupe effect is not a prerequisite. |
 | Phase diagnostics | Provider0.10 has explicit run context, after-cache physical acquisition recording, diagnosed comparison dispatch and schema-two output. | Extend those seams and their coverage declarations; do not introduce another recorder or use the old schema-one instrument plan unchanged. |
 | Test rig | Owned loop Btrfs setup exists; privilege failures are explicit skips. It does not construct/verify sharing relations yet. | Add relational recipes and cross-subvolume cases; a passing setup/skip is not backend correctness evidence. |
 | Broader execution composition | Kubeless correspondence explicitly identifies native content/extent acquisition as missing work. | Give the new observation a bounded direct-use input/result boundary. Do not require a cross-project adapter, nor seal all new acquisition inside an unreplaceable walker implementation. |
+
+### Enumeration recheck: credit the delivered carry-through
+
+The human remembered that enumeration carry-through had already been added.
+G's subsequent source/history check confirms that memory and narrows the missing
+work. The earlier summary under-credited the delivered infrastructure even though
+its specific claim about original inode hints in later public views was accurate.
+
+- Original `EarlyFacts` and public per-side names exposure landed in the October 19
+  work (`2c8ac0aea10f`, `20c114983e9b`, as identified by G's history review).
+- Source-session retention preserves original listing hints independently of
+  stronger metadata and cache history; the October 29 changes (`51046cc3747a`,
+  `ebe407a8a459`) include the escalating-demand reuse regression in
+  [shared_tests.rs](/tree/inspect/src/shared_tests.rs).
+- `SideFacts.kind` and `SideFacts.origin` already reach comparison, selection and
+  prepared facts. They describe the resolved kind and its provenance, not the
+  original Unknown kind/inode hint bundle. Full compatibility visitors also get
+  acquired `Metadata`, including inode information on Unix; that is a different
+  observation, not loss of all inode access.
+- The actual remaining gap is at `AcquisitionCell::acquire`/`full`: the cell still
+  owns `EarlyFacts`, but the constructed `LiveFacts` and public `SideFacts` omit
+  it. Shape-choice views likewise expose resolved shape rather than those hints.
+
+Thus this part is **an additive later-stage exposure change**, not a new provider
+or broad acquisition redesign. It requires no new demand bit, filesystem query
+or comparator algorithm. It does not change the separate assessment that FIEMAP
+acquisition, its bounded second stage and any public provider interface are new.
 
 ## Decision rationale and current lean
 
