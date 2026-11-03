@@ -40,9 +40,23 @@ sources:
     title: Previous finite-phase and filesystem mechanism proposals
   - resource: /design/comparison/dedupe-fiemap0.gpt61tm.md
     title: Previous mechanism-effect separation and topology-sensitive reset analysis
+  - resource: file:///home/rektide/src/jj-waltz/design/coordinated-refill/dedupe-braindump0.glm53m.md
+    title: Human-directed fan-out dedupe and held fingerprint ideation and its claims
+  - resource: file:///home/rektide/src/bolderfs/experiments/extent-same-bench/README.md
+    title: Single-destination extent-same benchmark and stated limitations
+  - resource: file:///home/rektide/src/bolderfs/experiments/extent-same-bench/esame.c
+    title: Benchmark payload construction, single-destination ioctl and fixture verification
+  - resource: file:///usr/local/src/linux/Makefile
+    title: Local kernel source version, 7.3.0
+  - resource: file:///usr/local/src/linux/fs/btrfs/reflink.c
+    title: Btrfs remap preparation, writeback and extent-same call path
+  - resource: file:///usr/local/src/linux/fs/remap_range.c
+    title: Generic dedupe folio comparison and per-destination result handling
+  - resource: file:///usr/local/src/linux/fs/ioctl.c
+    title: Dedupe ioctl page bound and userspace copy behavior
 verification:
-  method: Read both commissioned accounts fully and inspect named current code and prior research; Markdown and provenance check
-  scope: Proposed design only; no implementation, kernel re-verification, tests, benchmarks or privileged operations
+  method: Read both commissioned accounts fully, inspect named current code and prior research, and trace dedupe in local Linux 7.3 source; Markdown and provenance check
+  scope: Proposed design only; local source is not proof of the running benchmark kernel; no implementation, new tests, benchmarks or privileged operations
 ---
 
 # Decision in brief
@@ -194,6 +208,113 @@ profile needs a separately justified stable/flushed premise or an unresolved res
 Pre/post descriptor stamps and no-follow checks detect some races but do not make
 two maps atomic or fence subsequent writes, dedupe and relocation. State caller
 stability and time scope; serialized decisions are history, not reusable proof.
+
+## Resolution strategies: what question is actually answered?
+
+The accounts above describe the FIEMAP predicate but underdevelop the broader
+resolving strategy. The [JW braindump](file:///home/rektide/src/jj-waltz/design/coordinated-refill/dedupe-braindump0.glm53m.md)
+adds held fingerprints and source-to-many verify-and-merge. These are meaningful
+possible levels of the same observation → assessment → selected work → receipt
+pipeline, **not** interchangeable implementations of one equality question.
+They should be selectable compositions, not an automatic ladder every file pays.
+
+| Strategy | Input and acquisition; domain and group | Predicate / receipt; result and lifetime |
+| --- | --- | --- |
+| Metadata filter | Existing kind, size and requested attributes; one source fact reused across admitted targets. All supported filesystems. | Known unequal size rules out equal whole-file bytes and the chosen equal-EOF backing relation. Equal stat is only a candidate, never a content or sharing proof. Errors retain causes. Ordinary retained stat facts follow existing cache/stability contracts. |
+| Held layout fingerprint | Canonicalized supported FIEMAP intervals, logical offsets, addresses, holes, flags and EOF, hashed with versioned domain/profile; calculate while reading pages, then hold a compact fingerprint per source and candidate target. Source-to-N amortizes source acquisition/hash. Same verified live filesystem address domain only. | Unequal complete fingerprints reject identical normalized layouts; equal hashes are candidates, not collision-free proof. Equal supported maps can instead be checked interval-by-interval to establish the conditional backing relation. Independently allocated equal bytes normally have different layouts; unsupported or incomplete maps yield unknown, not mismatch. Reuse only while object, mapping, domain and observation profile remain stable; writes, remap, dedupe, relocation, changed mount/domain or ambiguous lifetime invalidate. A retained fingerprint cannot turn a stale map into proof. |
+| Held content digest | Hash bytes through an explicit bounded streaming reader, or capture a digest in a trusted producer/receive pipeline under a defined logical-byte contract. Reuse a source digest across N; content digests can compare across address domains if algorithm, canonical byte range and trusted binding match. | Different complete same-algorithm digests reject byte equality; matching digest is a candidate unless the consumer explicitly accepts a named collision-risk contract. It says nothing about backing or prior sharing. Bind to object/version, EOF and observation time; a receive-time digest identifies bytes received, not automatically subsequent file state. Unavailable digest falls back only by explicit policy; I/O errors remain errors. Persistent digests need a trustworthy immutable object/version or fresh verification, not just stat stamps. |
+| Direct corresponding FIEMAP | Supported descriptor-bound maps or streams plus verified live address domain; one source can be shared within one stable group. | Interval-normalized address and hole comparison gives the conditional **backing** result above. Different means different backing, not different bytes; unsupported encoding or unverified domain is unknown. Maps are observational evidence and are invalidated by mapping-changing activity. No effect is authorized. |
+| Authorized dedupe verify-and-merge | Selected source range, N separately authorized destination ranges and bound writable objects on one supported filesystem. Prepare/validate authority and compatible range geometry before calls. | Kernel compares actual ranges and may remap matching destinations; success is an **effect receipt** for the established range, not proof of prior sharing or a read-only comparator. `DIFFERS`, unsupported and per-destination errors remain distinct. Partial changes may precede failure; record per-range/lane progress, invalidate affected layout evidence even on uncertain attempts, and do not infer whole-file success from a partial range. |
+
+Hash-of-layout is useful for repeated lookup and cheap candidate grouping, but it
+does not eliminate the first map read or establish equivalence from hash equality.
+Canonicalization must coalesce semantically equal contiguous mappings before
+hashing or harmless extent segmentation creates false negatives. Physical location
+may move independently of bytes, and equal logical bytes with different extents
+are not a layout match. Conversely a content digest is independent of physical
+placement and cannot establish sharing. A filesystem checksum-tree-derived
+fingerprint is a **research alternative**, not a drop-in content digest: privilege,
+compression, holes, NODATASUM, offset mapping, encoding and stability must be
+established; checksums of physical storage are not automatically canonical
+digests of logical file bytes. No `TREE_SEARCH`-based guarantee is established here.
+
+For the requested snapshot check, prefer metadata eligibility → supported direct
+FIEMAP correspondence → truthful relation report. A streaming normalized layout
+hash can be evaluated when repeated source-to-N comparisons justify it, with a
+direct interval check for positives. A content digest answers a different useful
+question—whether independent candidates plausibly contain the same bytes—and may
+filter a future reclaim operation, but building or persisting a digest inventory
+is not a prerequisite for a pairwise backing check. Do not require byte equality
+before comparing backing or treat a digest mismatch as an I/O failure. Declining
+unsupported evidence produces incomplete coverage unless a separately selected
+stronger resolver can legitimately answer the **same** question.
+
+### Fan-out: useful, effectful, and not already implemented
+
+`FIDEDUPERANGE` can make a valuable one-source-to-many verification-and-reclaim
+operation: choose candidate peers from an admitted joined group; partition by
+verified source object, filesystem, range/offset and authorization; validate
+each destination, aliases, writable bindings, route and fallback **before any
+effect**; then issue bounded destination chunks. A differing destination may be
+reported without action, or an independently authorized policy can choose a
+replacement/fallback. An unsupported destination is not a mismatch. A hard
+failure or interruption must return the actual completed and uncertain range/lane
+receipts; it cannot roll back earlier destinations or assert all-or-nothing.
+No automatic clone fallback, dedupe, native refresh or JW behavior is selected.
+
+The existing coordinated `next_group_prepared` can collect per-lane live
+preparations and has a group control window; its lowering callback is explicitly
+pure, has unspecified order and can precede later lane failures. It is therefore
+**not** the place to issue fan-out ioctls. A later authorized executor could
+collect the group, build validated source-to-N requests after lane outcomes are
+known, perform them under explicit physical effect binding and join results
+before advancing the relevant group barrier. This needs a real cross-lane
+selected-work/authority representation, bounded live descriptor/request ownership,
+per-lane/range receipt and partial-failure/continuation semantics, plus a decision
+about how a failed lane affects healthy peers. Existing per-lane preparations,
+source reuse and barrier help, but they do not already supply this fan-out effect
+or turn a comparison selection into an effect grant. Decide whether the current
+sync owner can express these obligations before designing a wider scheduler.
+
+On the inspected local 7.3 source, [`ioctl.c`](file:///usr/local/src/linux/fs/ioctl.c)
+limits the entire request to `PAGE_SIZE`; with a 4 KiB page, 24-byte header and
+32-byte destination entries this is 127 destinations, **not a universal 127**.
+The generic [`remap_range.c`](file:///usr/local/src/linux/fs/remap_range.c)
+clamps one request to 1 GiB, continues after ordinary per-destination errors, and
+initializes all entries to SAME/zero before its loop. A pending fatal signal can
+break that loop: an unprocessed SAME/zero is not a successful nonzero range.
+More subtly, this version writes `bytes_deduped = len` after any nonnegative
+per-destination return, rather than the returned progress, so that field alone
+is not a reliable universal full-coverage proof. A zero-length request has no
+coverage. The ioctl can also fail copying results back **after** effects, leaving
+outcomes uncertain. Investigate supported kernel behavior and design conservative
+receipts, chunking and postcondition checks before relying on multi-range full
+coverage; never extrapolate one destination's success to its siblings.
+
+### Reconciling the benchmark's mechanism claim
+
+The [benchmark README](file:///home/rektide/src/bolderfs/experiments/extent-same-bench/README.md)
+and braindump state that differing extents are refused by checksums without data
+reads. That explanation is **not supported by their timing** and conflicts with
+the local 7.3 source path: Btrfs [`reflink.c`](file:///usr/local/src/linux/fs/btrfs/reflink.c)
+calls generic remap preparation, which writes/waits and, for non-DAX dedupe,
+obtains folios and executes `memcmp` until the first mismatch. Folios can
+already be cached; a page-cache access need not cause physical disk I/O. The
+observed ~1.6 µs 4 KiB mismatch and 4 MiB differing-first-block case therefore
+cannot distinguish checksum rejection from early cached-byte mismatch. The code
+constructs variant PRNG data and uses `dest_count = 1`; the retained results
+are one host's single-destination benchmark on Linux 7.1, not proof of 127-way
+speedup or of 7.3 behavior on that running kernel. It also uses incompressible
+payloads under a compressed mount: it does not establish compressed-extent
+coverage. The measured comparison and cost patterns remain useful bounded
+observations; source version and cache/writeback conditions belong beside them.
+
+The prior [FIEMAP/dedupe synthesis](/design/comparison/dedupe-fiemap0-syn0.glm53max.md)
+is consistent with this distinction and highlights relation-aware resets.
+Before any future performance claim, measure actual fan-out versus equivalent
+single-destination calls, hot and cold/dirty states, matching, early/late
+mismatches, fragmentation and outcome coverage; separately validate topology
+and compression. Do not conduct that benchmark as part of this design wave.
 
 ## Lifetime and performance: a contract, not a counter
 
