@@ -126,8 +126,17 @@ Drift check: open-final − open = −0.02 ms (stable floor).
 
 **Reading:**
 
-- **~1.6 µs/call refusal floor.** Differing content is detected from extent
-  checksums without reading data — a wrong-pair probe is nearly free.
+- **~1.6 µs/call refusal floor (hot cache).** Mismatch is detected by
+  `vfs_dedupe_file_range_compare` — a folio `memcmp` of both ranges
+  through the page cache (`fs/remap_range.c`), not a checksum fast path;
+  the floor is low because the bench kept pages cache-hot, so a cold
+  wrong-pair probe pays real reads. Bounds and receipts (1 GiB
+  per-request clamp, btrfs 16 MiB internal chunking, per-destination
+  continuation, `bytes_deduped` interpretation) are resolved against the
+  local 7.3 tree in
+  [fact-execution0-syn0](/design/observation/fact-execution0-syn0.glm53max.md);
+  the original "checksum rejection, no data read" reading here was wrong
+  and is corrected on relocation.
 - **~17–19 µs fixed cost per merging call.** Deduping 4 KiB ranges one call
   at a time runs at only ~217 MiB/s; the same bytes as one whole-file call
   sustain ~3.9 GiB/s. Cost model: `t ≈ 18 µs × calls + 0.26 ms/MiB`
