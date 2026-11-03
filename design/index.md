@@ -5,8 +5,10 @@ description: Reading paths through consumer fit, I/O research, implementation de
 resource: /design/index.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:openai/gpt-6.1-sol#high", at: "2026-11-03" }
+updated: { by: "model:zai-coding-plan/glm-5.3#max", at: "2026-11-03" }
 sources:
+  - resource: "opencode://ses_e5f897612ffelH6qULbZqQcpG1"
+    title: Adds the L1 interface map with its five case traces beside the backing assessment
   - resource: "opencode://ses_e607ce2cfffeiMnliEJWFRltXa"
     title: Implements and connects the original early-fact later-view exposure account
   - resource: "opencode://ses_e61a523a6ffef0z5ECCK5z73dC"
@@ -79,6 +81,14 @@ The [root specification](../README.md) owns the current public contract.
   access against provider0.10/JW0.12. Keeps the owner map, but remates early-fact
   exposure, both acquisition schedules, live evidence, cross-subvolume scope and
   delivered diagnostics. Proposed integration, not backend implementation.
+- [L1 interface map](observation/interface-map0.glm53max.md): traces the five
+  agreed cases (enumerated pair, exact declared lookup, unsupported
+  representation, acquisition failure, restored unstarted operation) through the
+  existing stages and the two proposed additions — a typed extent observation
+  unit in `tree/observe` and one post-attribute additional-observation stage
+  shared by both inspection schedules. Records evidence lifetime, budgets,
+  diagnostics activation and the snapshot-scope and provider-publicity forks
+  left to the human. Interface mapping only; no backend implemented.
 - [Donor-sharing observation and proof-qualified retention](comparison/reflink0.gpt6a.md):
   proposed Btrfs FIEMAP profile, compressed/inline limitations, ephemeral evidence
   and an explicit ensure-sharing tracked intent for JW. Explains why an ordinary
