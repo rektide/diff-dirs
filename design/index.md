@@ -5,14 +5,14 @@ description: Reading paths through consumer fit, I/O research, implementation de
 resource: /design/index.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:zai-coding-plan/glm-5.3#max", at: "2026-11-03" }
+updated: { by: "model:openai/gpt-6-astra#xhigh", at: "2026-11-06" }
 sources:
   - resource: "opencode://ses_e5f897612ffelH6qULbZqQcpG1"
     title: Adds the L1 interface map with its five case traces beside the backing assessment
   - resource: "opencode://ses_e607ce2cfffeiMnliEJWFRltXa"
     title: Implements and connects the original early-fact later-view exposure account
   - resource: "opencode://ses_e61a523a6ffef0z5ECCK5z73dC"
-    title: Rechecks enumeration-fact and backing-check plans against provider0.10 and current JW adoption, linking the focused integration assessment
+    title: Rechecks the integration, records delivered hints, and pitches the broader storage-resolution destination with benefits, costs and bounded implementation checkpoints
   - resource: "opencode://ses_e61d98bcaffeiaFqKs1lWbNlhq"
     title: Maps Kubeless reconciliation and native execution to diff-dirs and identifies execution-composition gaps
   - resource: "opencode://ses_e61b46566ffepjbUHB3WwYrJZd"
@@ -73,6 +73,11 @@ The [root specification](../README.md) owns the current public contract.
 
 ## Optional comparison research
 
+- [Storage-resolution pitch](observation/storage-resolution-pitch0.gpt6ax.md):
+  decision-oriented starting point joining exact backing checks, compact layout
+  fingerprints and authorized verify-and-merge. Gives benefits, relative costs,
+  working delivery checkpoints and recommended engineering defaults; distinguishes
+  completed hint work from the proposed build.
 - [Early facts through later inspection](observation/early-views0.gpt61th.md):
   delivered original type/inode hints in shape, comparison, selection, declared
   and prepared views, without a new demand or additional observation I/O.

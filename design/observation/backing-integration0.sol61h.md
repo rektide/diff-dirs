@@ -5,9 +5,12 @@ description: Source-grounded review of the current observation, refresh, diagnos
 resource: /design/observation/backing-integration0.sol61h.md
 status: proposed-integration
 generated: { by: "model:openai/gpt-6.1-sol#high", at: "2026-11-03" }
+updated: { by: "model:openai/gpt-6-astra#xhigh", at: "2026-11-06" }
 sources:
   - resource: "opencode://ses_e61a523a6ffef0z5ECCK5z73dC"
-    title: Human requests reassessment and G verification, commissions Terra hint exposure, and parent records the delivered slice without promoting the remaining backing design
+    title: Human requests reassessment, verification and hint exposure; parent records delivery and the later decision-oriented pitch for integrated storage resolution
+  - resource: /design/observation/storage-resolution-pitch0.gpt6ax.md
+    title: Subsequent pitch joining the check interface map with the broader fingerprint and verify-and-merge destination
   - resource: /design/observation/early-views0.gpt61th.md
     title: Subsequent delivered original-hint exposure, optional-value decision, API0.11 and verification
   - resource: "opencode://ses_e6097ce54ffeLz11I6guRJ19pT"
@@ -74,6 +77,11 @@ verification:
 ---
 
 # Integration verdict
+
+For the subsequent recommendation and a compact cost/benefit and delivery map,
+start with the [storage-resolution pitch](storage-resolution-pitch0.gpt6ax.md).
+It joins this assessment and the completed interface map to the broader
+fingerprint/verify-and-merge proposals, while keeping implementation standing clear.
 
 **Keep the component architecture; revise the integration map before building.**
 The requested pairwise check and later-stage access to enumeration facts fit the
