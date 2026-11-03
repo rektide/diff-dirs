@@ -7,7 +7,9 @@ status: proposed-integration
 generated: { by: "model:openai/gpt-6.1-sol#high", at: "2026-11-03" }
 sources:
   - resource: "opencode://ses_e61a523a6ffef0z5ECCK5z73dC"
-    title: Human requests current-work reassessment, inspectable recommendations and a G falsification check; parent integrates the narrower enumeration-exposure finding
+    title: Human requests reassessment and G verification, commissions Terra hint exposure, and parent records the delivered slice without promoting the remaining backing design
+  - resource: /design/observation/early-views0.gpt61th.md
+    title: Subsequent delivered original-hint exposure, optional-value decision, API0.11 and verification
   - resource: "opencode://ses_e6097ce54ffeLz11I6guRJ19pT"
     title: G verifies delivered enumeration carry-through and identifies the small remaining later-view exposure gap through source, tests and history
   - resource: /design/comparison/dedupe-fiemap0-syn0.glm53max.md
@@ -85,7 +87,24 @@ parent `b9d925ee` (JW0.12, now exact provider0.10 pins). Existing uncommitted
 ticket export and JW inquiry documents were left alone. Older implementation
 accounts retain their own version-bound claims; they are not current source maps.
 
-## What is already present, and what needs adjustment
+## Subsequent delivered slice
+
+The later-stage enumeration exposure below has now been implemented by Terra high:
+diff-dirs `9441a89e` (public API0.11), account `f4fe19c7`, and JW receiving pins
+`7ef915b0`. [The implementation account](early-views0.gpt61th.md) records original
+facts in shape, comparison, selection, declared and prepared views. No global
+switch or demand bit was added: already-obtained hints are available with Unknown
+kind/optional inode and explicit origin, without new observation I/O. Reported
+verification includes 48 standard-backend and 66 native/parallel/diagnosed inspect
+tests, targeted listed tests and provider/receiver checks.
+
+The baseline findings and reasoning below explain why that slice was selected;
+references there to its missing public exposure are historical as of this
+delivery. The FIEMAP/provider-stage, snapshot and operation-policy proposals remain
+unimplemented by this slice. Existing parent-to-directory-child policy context is
+a separate delivered facility, not newly introduced by exposing `EarlyFacts`.
+
+## Baseline findings: what was present, and what needed adjustment
 
 | Concern | Current ground | Consequence for this work |
 | --- | --- | --- |
