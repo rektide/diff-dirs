@@ -127,6 +127,40 @@ pub enum Reason {
     ProfileMismatch,
     MissingBinding,
 }
+impl Reason {
+    /// Global admission/object/domain/name proof failures invalidate every logical
+    /// interval. Mapping stops instead retain their ordered prefix meaning. Keep
+    /// this exhaustive so a new backend failure cannot silently become a map stop.
+    /// This classification applies to existing saved reasons; no inferred or
+    /// fabricated successful final-name proof is added to historical observations.
+    pub fn invalidates_binding(self) -> bool {
+        match self {
+            Self::Platform
+            | Self::Filesystem
+            | Self::UniqueMountId
+            | Self::FilesystemIdentity
+            | Self::SubvolumeIdentity
+            | Self::BootIdentity
+            | Self::NotRegular
+            | Self::ObservedChange
+            | Self::DomainMismatch
+            | Self::ProfileMismatch
+            | Self::MissingBinding => true,
+            Self::FiemapUnavailable
+            | Self::SyncRejected
+            | Self::MalformedPage
+            | Self::InvalidExtent
+            | Self::NoProgress
+            | Self::PageLimit
+            | Self::ExtentLimit
+            | Self::IncompleteCoverage
+            | Self::UnsupportedFlags
+            | Self::PendingAllocation
+            | Self::UnalignedExtent
+            | Self::AddressOverflow => false,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

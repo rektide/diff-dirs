@@ -210,7 +210,7 @@ pub fn relation(a: &Observation, b: &Observation, scope: Scope) -> Relation {
             );
         }
         if let Some(issue) = &o.terminal
-            && (issue.reason == Reason::ObservedChange || issue.offset == 0 && o.pages.is_empty())
+            && (issue.reason.invalidates_binding() || issue.offset == 0 && o.pages.is_empty())
         {
             return Relation::issue(issue.clone());
         }

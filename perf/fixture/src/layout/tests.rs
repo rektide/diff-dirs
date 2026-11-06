@@ -325,3 +325,63 @@ fn layout_stable_starts_require_domain_and_supported_mapping_not_only_ready() {
     ));
     assert!(!inventory::stable(&b, &b).unwrap().complete_and_stable());
 }
+
+#[test]
+fn global_proof_failures_after_pages_never_certify_equality_or_stability() {
+    let good = one(4 * S, vec![extent(0, 100 * S, 4 * S, LAST)]);
+    // All global terminal reasons, not just UniqueMountId. Backend failures can
+    // happen at admission, descriptor binding or the separate final-name query.
+    for reason in [
+        Reason::Platform,
+        Reason::Filesystem,
+        Reason::UniqueMountId,
+        Reason::FilesystemIdentity,
+        Reason::SubvolumeIdentity,
+        Reason::BootIdentity,
+        Reason::NotRegular,
+        Reason::ObservedChange,
+        Reason::DomainMismatch,
+        Reason::ProfileMismatch,
+        Reason::MissingBinding,
+    ] {
+        for scope in [Scope::Full, Scope::Prefix { end: S }] {
+            let mut bad = observation(4 * S, scope, vec![vec![extent(0, 100 * S, 4 * S, LAST)]]);
+            bad.terminal = Some(Issue {
+                category: Category::Unsupported,
+                reason,
+                offset: 0,
+                flags: None,
+                detail: "global proof unavailable after complete requested pages".into(),
+            });
+            for (a, b) in [(&good, &bad), (&bad, &good), (&bad, &bad)] {
+                assert!(matches!(relation(a,b,scope), Relation::Unsupported { issue } if issue.reason == reason));
+            }
+            let inventory = inventory(bad);
+            let coverage = inventory::coverage(&inventory.files, scope);
+            assert_eq!(coverage.full_supported_files, 0);
+            assert_eq!(coverage.requested_scope_supported_files, 0);
+            let stable = inventory::stable(&inventory, &inventory).unwrap();
+            assert!(stable.stable_supported.is_empty());
+            assert!(!stable.complete_and_stable());
+        }
+    }
+    // Ordered map stops still permit an independently supported earlier mismatch,
+    // or a matching requested prefix, but never a matching complete conclusion.
+    let mut partial = observation(4 * S, Scope::Full, vec![vec![extent(0, 100 * S, S, 0)]]);
+    partial.terminal = Some(Issue::unresolved(Reason::PageLimit, S, "later map stop"));
+    assert!(matches!(relation(&partial, &good, Scope::Prefix { end: S }), Relation::PrefixMatch { .. }));
+    assert!(matches!(relation(&partial, &good, Scope::Full), Relation::Unresolved { .. }));
+    partial.pages[0].extents[0].physical += S;
+    assert!(matches!(relation(&partial, &good, Scope::Full), Relation::Different { offset: 0, .. }));
+    let unsupported_suffix = one(4 * S, vec![extent(0, 100 * S, S, 0), extent(S, 200 * S, 3 * S, ENCODED | LAST)]);
+    assert!(matches!(
+        relation(&unsupported_suffix, &good, Scope::Prefix { end: S }),
+        Relation::PrefixMatch { .. }
+    ));
+    let mut different = good.clone();
+    different.pages[0].extents[0].physical += S;
+    assert!(matches!(
+        relation(&unsupported_suffix, &different, Scope::Full),
+        Relation::Different { offset: 0, .. }
+    ));
+}

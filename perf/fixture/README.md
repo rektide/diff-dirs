@@ -5,8 +5,10 @@ description: Versioned seeded reflink fixtures, exact logical/stat/link verifica
 resource: /perf/fixture/README.md
 status: implemented-fixture-and-layout-reference
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: "2026-11-06" }
-updated: { by: "model:openai/gpt-6.1-sol#xhigh", at: "2026-11-06" }
+updated: { by: "model:openai/gpt-6.1-sol#high", at: "2026-11-06" }
 sources:
+  - resource: "opencode://ses_e4f756365ffezqRQBSV8YBoKjQ"
+    title: Corrected global final-name/domain proof failure certification while preserving ordered mapping-prefix evidence
   - resource: "opencode://ses_e4fb24f5fffesL3DEo58vuBJx4"
     title: Integrated fixture and comparison packages into the root workspace and connected the implemented Criterion/native tool
   - resource: "opencode://ses_e500f49c7ffewcK3s5SSQuLIUm"
@@ -301,6 +303,11 @@ Public APIs:
 - `layout::acquire`, `Limits`, `Scope`, `Observation`, `AcquireError`: bounded raw
   acquisition; before/after descriptor stamps and final no-follow name/mount checks.
 - `layout::relation`: independent full or arbitrary clipped-prefix reference result.
+  Global admission, descriptor/domain and final-name proof failures invalidate every
+  interval, even after complete pages. Existing reason codes distinguish these from
+  ordered mapping stops: an independently supported early difference can still
+  precede a later unsupported mapping suffix. Failed binding evidence is never
+  upgraded to equal, prefix-match or supported/stable certification.
 - `layout::inventory::{inventory,coverage,capture,read_capture}`: runtime baselines,
   exact union coordinates, explicit denominators and separate immutable artifacts.
   The lower-level `inventory` requires a caller-verified Ready and caller-owned

@@ -14,6 +14,10 @@ sources:
     title: Original measured source and self-verification receipt, preserved rather than rewritten
   - resource: /perf/comparison/src/cases.rs
     title: Realized semantic Criterion case selection and promised-result validation
+  - resource: /perf/fixture/src/layout/mod.rs
+    title: Exhaustive global binding versus ordered mapping failure classification using existing reason codes
+  - resource: /perf/fixture/src/layout/reference.rs
+    title: Global proof failures invalidate equality and support regardless acquired logical coverage
 verification:
   method: Focused regressions, bounded Criterion correctness smoke and affected strict checks; subsequent stages recorded below
   scope: No algorithm changes or new performance campaigns; existing immutable measurement roots remain read-only
@@ -56,7 +60,27 @@ These are correctness smoke runs, not new calibrated measurements. The original
 clean-first measured case was already truly equal; no historical timing claim is
 invalidated by changing selection for custom fixtures.
 
-## Remaining corrections
+## Finding 2 — global binding failures cannot certify a map
 
-Findings 2 (final-name proof) and 3 (retained reports) are commissioned next, not
-claimed complete by this checkpoint.
+Finding 1 checkpoint: `615e7049`.
+
+Audited every backend terminal assignment: platform/filesystem/admission identity,
+initial/final descriptor probes, observed changes and final pathname mount proofs
+are global; FIEMAP rejection/geometry/progress/page/extent limits are ordered map
+stops. An exhaustive method on the existing `Reason` enum encodes this distinction.
+The reference rejects global terminal failures before considering any interval,
+including complete-page evidence with equal descriptor stamps. No saved schema,
+new inferred after-binding stamp, migration or compatibility shim is introduced.
+
+Focused layout nextest: **11 passed** (nine unrelated fixture tests filtered out),
+including the new all-global-reasons/full-and-prefix/both-sides reference, coverage
+and stable-start regression. Positive controls retain matching-prefix follow-up
+and valid early mismatch before map limits or an encoded suffix. Existing raw UAPI,
+same-mounted cross-subvolume, real reflink/CoW/hole/error tests pass. Real new layout
+capture: 337/474 supported, 137 encoded/flag-unsupported; HolePunch has an explicit
+unsupported-realization skip, not fabricated positive coverage. These are new
+correctness-test roots, not altered historical measurement fixtures.
+
+## Remaining correction
+
+Finding 3 (retained reports) remains commissioned, not claimed complete here.
