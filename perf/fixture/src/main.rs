@@ -49,6 +49,26 @@ enum Command {
     },
     /// Full read-only verification, including inode identity and exact recipes.
     Verify { root: PathBuf },
+    /// Independent raw Btrfs FIEMAP/SYNC evidence in a NEW directory outside the fixture.
+    LayoutCapture {
+        root: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        prefix_end: Option<u64>,
+        #[arg(long, default_value_t = 256)]
+        page_extents: u32,
+        #[arg(long, default_value_t = 4096)]
+        max_pages: u32,
+        #[arg(long, default_value_t = 65536)]
+        max_extents: u32,
+        #[arg(long, default_value_t = 100000)]
+        max_entries: u64,
+        #[arg(long, default_value_t = 10000)]
+        max_files: u64,
+        #[arg(long, default_value_t = 262144)]
+        max_total_extents: u64,
+    },
 }
 
 fn report(plan: &Plan) -> Result<serde_json::Value> {
@@ -111,6 +131,31 @@ fn main() -> Result<()> {
         Command::Verify { root } => {
             let ready = verify(&root)?;
             println!("{}", serde_json::to_string_pretty(&ready)?);
+        }
+        Command::LayoutCapture {
+            root,
+            output,
+            prefix_end,
+            page_extents,
+            max_pages,
+            max_extents,
+            max_entries,
+            max_files,
+            max_total_extents,
+        } => {
+            use diff_dirs_perf_fixture::layout::{Limits, Scope, inventory};
+            let options = inventory::Options {
+                scope: prefix_end.map_or(Scope::Full, |end| Scope::Prefix { end }),
+                limits: Limits {
+                    page_extents,
+                    max_pages,
+                    max_extents,
+                },
+                max_entries,
+                max_files,
+                max_total_extents,
+            };
+            println!("{}", serde_json::to_string_pretty(&inventory::capture(&root, &output, options)?)?);
         }
     }
     Ok(())

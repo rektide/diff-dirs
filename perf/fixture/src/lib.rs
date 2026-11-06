@@ -1,4 +1,5 @@
 //! Deterministic logical recipes and explicitly non-deterministic physical realizations.
+pub mod layout;
 pub mod materialize;
 pub mod mutation;
 pub mod oracle;
