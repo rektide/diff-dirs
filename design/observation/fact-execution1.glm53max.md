@@ -6,6 +6,8 @@ resource: /design/observation/fact-execution1.glm53max.md
 status: proposed synthesis
 generated: { by: "model:zai-coding-plan/glm-5.3#max", at: "2026-11-03" }
 sources:
+  - resource: "opencode://ses_e503d5d5affenySuP15xdDM1ky"
+    title: Human clarifies deduplication was a misunderstanding and comparison alone is intended
   - resource: "opencode://ses_e60a793bdffe1L227QSXE22JzQ"
     title: Human correction that both recommendations were too narrow; commissions this aggressive forward-build addendum defining the hash interface ahead of the parallel Astra algorithm study
   - resource: /design/observation/fact-execution0-syn0.glm53max.md
@@ -66,6 +68,11 @@ verification:
   method: Addendum reasoning over sources already read and verified in this session (both waves, code, kernel tree, braindump, bench); no implementation, benchmark, privileged operation or host mutation; concurrent Terra addendum and Astra hash study not read
   scope: Forward-build recommendation only; nothing here is a human-accepted implementation contract; hash algorithm selection deferred to the parallel Astra shortlist via a pluggable profile contract
 ---
+
+> **Scope correction, 2026-11-06:** There is no intent to perform deduplication;
+> `FIDEDUPERANGE` and verify-and-merge were a misunderstanding. Effect proposals
+> and their implementation choices below are historical, not current plans. See
+> the [comparison-only direction](equality-checks-pitch0.gpt6ax.md).
 
 # What changed and why
 

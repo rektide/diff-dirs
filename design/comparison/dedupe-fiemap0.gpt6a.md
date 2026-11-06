@@ -6,6 +6,8 @@ resource: /design/comparison/dedupe-fiemap0.gpt6a.md
 status: proposed-design
 generated: { by: "model:openai/gpt-6-astra#high", at: "2026-11-02" }
 sources:
+  - resource: "opencode://ses_e503d5d5affenySuP15xdDM1ky"
+    title: Human clarifies FIDEDUPERANGE and deduplication were a misunderstanding; comparison is the intent
   - resource: "opencode://ses_e61b3f01effefQUo43Zo9cM3x0"
     title: Independent Astra design wave grounds selectable backends and discriminating campaigns in current code and rechecked Linux v7.1 sources
   - resource: /design/comparison/reflink0.gpt6a.md
@@ -66,6 +68,11 @@ verification:
   method: Targeted current-source review, independent design and versioned upstream kernel-source recheck; explicit Markdown and OKF checking
   scope: Design only; no backend implementation, ioctl experiment, filesystem mutation or timing campaign performed
 ---
+
+> **Scope correction, 2026-11-06:** Deduplication and `FIDEDUPERANGE` were a
+> misunderstanding, not an intended feature or an open effect-authorization
+> decision. This historical proposal's dedupe executor and related plans are
+> withdrawn. The goal is [comparison only](../observation/equality-checks-pitch0.gpt6ax.md).
 
 # Recommendation
 

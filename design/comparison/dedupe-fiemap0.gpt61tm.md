@@ -6,6 +6,8 @@ resource: /design/comparison/dedupe-fiemap0.gpt61tm.md
 status: proposed-design
 generated: { by: "model:openai/gpt-6.1-terra#medium", at: "2026-11-02" }
 sources:
+  - resource: "opencode://ses_e503d5d5affenySuP15xdDM1ky"
+    title: Human clarifies FIDEDUPERANGE and deduplication were a misunderstanding; comparison is the intent
   - resource: "opencode://ses_e61b3f063ffeBQIyNiPf64AEil"
     title: Independent Terra design of selectable sharing backends and discriminating paired controls
   - resource: /design/comparison/reflink0.gpt6a.md
@@ -38,6 +40,11 @@ verification:
   method: Targeted reading of named source and existing kernel-accounting reference; design reasoning only
   scope: No implementation, kernel-source re-verification, fixture execution, or performance measurements in this wave
 ---
+
+> **Scope correction, 2026-11-06:** Deduplication and `FIDEDUPERANGE` were a
+> misunderstanding, not an intended feature or an open effect-authorization
+> decision. Dedupe controls and executor proposals below are historical. The goal
+> is [comparison only](../observation/equality-checks-pitch0.gpt6ax.md).
 
 # Decision and semantic boundaries
 

@@ -6,6 +6,8 @@ resource: /design/observation/fact-execution1.gpt61th.md
 status: proposed
 generated: { by: "model:openai/gpt-6.1-terra#high", at: "2026-11-03" }
 sources:
+  - resource: "opencode://ses_e503d5d5affenySuP15xdDM1ky"
+    title: Human clarifies deduplication was a misunderstanding and comparison alone is intended
   - resource: "opencode://ses_e60a79350ffezqPiG8ixrplNin"
     title: Human corrects conservative synthesis and commissions an independent broader capability addendum
   - resource: /design/observation/fact-execution0-syn0.gpt61th.md
@@ -44,6 +46,11 @@ verification:
   method: Reconsidered prior independent account under human correction and traced coordinated inspection and sync group boundaries; Markdown and provenance check
   scope: Design only; no implementation, new benchmark, host mutation, privileged operations or reading of concurrent addenda and hash shortlist
 ---
+
+> **Scope correction, 2026-11-06:** There is no intent to perform deduplication;
+> `FIDEDUPERANGE` and fan-out merge were a misunderstanding. Effect proposals
+> and their implementation choices below are historical, not current plans. See
+> the [comparison-only direction](equality-checks-pitch0.gpt6ax.md).
 
 # A bigger, useful build
 

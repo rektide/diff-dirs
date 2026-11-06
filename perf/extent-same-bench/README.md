@@ -7,6 +7,8 @@ status: verified-bounded-experiment
 generated: { by: "model:zai-coding-plan/glm-5.3#high", at: 2026-11-02 }
 updated: { by: "model:zai-coding-plan/glm-5.3#max", at: 2026-11-03 }
 sources:
+  - resource: "opencode://ses_e503d5d5affenySuP15xdDM1ky"
+    title: Human clarifies that deduplication was a misunderstanding in the comparison effort
   - resource: "opencode://ses_e61e1251cffe0mFqTdBC7PlEHc"
     title: Commissioned "hyperfine baseline for file_Extend_same ioctl" in bolderfs; built the fixture, debugged pool accounting and timing noise, executed the baseline and checked it in
   - resource: /perf/extent-same-bench/results/summary.txt
@@ -28,6 +30,11 @@ verification:
 ---
 
 # Extent-same ioctl hyperfine baseline
+
+> **Comparison-effort scope correction, 2026-11-06:** There is no intent to
+> perform deduplication in the comparison work; `FIDEDUPERANGE` was introduced
+> there by misunderstanding. This independently commissioned historical benchmark
+> and its measurements remain as evidence, not a plan for comparison features.
 
 Measures the userspace cost of `FIDEDUPERANGE` — the file-extent-same ioctl
 (`FILE_EXTENT_SAME` historically on btrfs, modern generic uapi). Housed in

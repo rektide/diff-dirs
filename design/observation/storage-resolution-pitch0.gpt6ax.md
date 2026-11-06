@@ -6,6 +6,8 @@ resource: /design/observation/storage-resolution-pitch0.gpt6ax.md
 status: superseded-after-human-correction
 generated: { by: "model:openai/gpt-6-astra#xhigh", at: "2026-11-06" }
 sources:
+  - resource: "opencode://ses_e503d5d5affenySuP15xdDM1ky"
+    title: Human reiterates that FIDEDUPERANGE and deduplication were a misunderstanding, not a future option
   - resource: "opencode://ses_e61a523a6ffef0z5ECCK5z73dC"
     title: Initial pitch and subsequent human rejection of its mutation-oriented goal; replaced by composable equality checks with transient layout hashes
   - resource: /design/observation/equality-checks-pitch0.gpt6ax.md
@@ -38,6 +40,10 @@ verification:
 ---
 
 # The pitch
+
+> **Scope correction, 2026-11-06:** There is no intent to perform deduplication;
+> `FIDEDUPERANGE` was a misunderstanding, not a deferred authorization decision.
+> All verify-and-merge recommendations below are historical and rejected.
 
 **Superseded after human correction.** The scope below was wrong for this request:
 the human wanted composable equality checks, integrated FIEMAP facts and short-lived

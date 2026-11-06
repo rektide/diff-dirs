@@ -57,9 +57,10 @@ record counts or a naive prefix hash. Unsupported, incomplete or unstable
 observations are unknown, not matches or sound mismatches. Compressed and inline
 data need the restrictions in the [FIEMAP proposal](reflink0.gpt6a.md#conservative-initial-btrfs-profile).
 
-The existing [FIEMAP/dedupe synthesis](dedupe-fiemap0-syn0.glm53max.md)
-already proposes bounded maps and a gated implementation; sampling is a possible
-refinement to investigate there, not an implemented proof or permission to dedupe.
+The historical [FIEMAP/dedupe synthesis](dedupe-fiemap0-syn0.glm53max.md)
+proposes bounded maps, but its deduplication direction was a misunderstanding;
+there is no intent to perform deduplication. Sampling is a possible refinement
+to comparison, not an implemented proof.
 The [checksum inquiry](../performance/opportunity-also.md#btrfs-checksums-and-change-tokens)
 is a separate possible data-evidence source, with important compressed and
 inline coverage gaps. Checksum disagreement is not automatically a byte-content

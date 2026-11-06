@@ -6,6 +6,8 @@ resource: /design/observation/equality-checks-pitch0.gpt6ax.md
 status: proposed-under-corrected-scope
 generated: { by: "model:openai/gpt-6-astra#xhigh", at: "2026-11-06" }
 sources:
+  - resource: "opencode://ses_e503d5d5affenySuP15xdDM1ky"
+    title: Human reiterates that FIDEDUPERANGE was a misunderstanding and there is no intent to deduplicate
   - resource: "opencode://ses_e61a523a6ffef0z5ECCK5z73dC"
     title: Human rejects the mutation-oriented pitch and clarifies composable equality checks, preliminary filtering, integrated FIEMAP facts and transient source-to-counterpart hashes
   - resource: /design/observation/storage-resolution-pitch0.gpt6ax.md
@@ -32,6 +34,10 @@ verification:
 ---
 
 # The pitch: let applications choose how to test equality
+
+> **Clarification, 2026-11-06:** This is comparison-only work. There is no
+> intent to perform deduplication; `FIDEDUPERANGE` entered earlier designs by
+> misunderstanding, not as a deferred effect or future option.
 
 **Give applications composable checks over one integrated fact model. Start with
 cheap available information, acquire expensive information only for candidates

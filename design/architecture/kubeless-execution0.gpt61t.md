@@ -6,6 +6,8 @@ resource: /design/architecture/kubeless-execution0.gpt61t.md
 status: design-inquiry
 generated: { by: "model:openai/gpt-6.1-terra#xhigh", at: 2026-11-02 }
 sources:
+  - resource: "opencode://ses_e503d5d5affenySuP15xdDM1ky"
+    title: Human clarifies FIDEDUPERANGE was a misunderstanding; the intended work is comparison only
   - resource: "opencode://ses_e61d98bcaffeiaFqKs1lWbNlhq"
     title: Human commissions persistent Kubeless correspondence research and execution-choice participation in reconciliation
   - resource: /doc/architecture/README.md
@@ -58,6 +60,11 @@ verification:
   method: Targeted reading of named maintained guides and implementation; document checks
   scope: Architectural correspondence and proposed seams only; no integration, filesystem experiment, benchmark or dependency evaluation executed
 ---
+
+> **Scope correction, 2026-11-06:** There is no intent to perform deduplication;
+> the `FIDEDUPERANGE` operation and related dedupe alternatives proposed below were
+> a misunderstanding, not a current plan. The relevant direction is
+> [comparison only](../observation/equality-checks-pitch0.gpt6ax.md).
 
 # Reconciliation and replaceable execution across diff-dirs and Kubeless
 

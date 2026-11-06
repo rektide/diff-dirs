@@ -6,6 +6,8 @@ resource: /design/comparison/dedupe-fiemap0-syn0.glm53max.md
 status: proposed-synthesis
 generated: { by: "model:zai-coding-plan/glm-5.3#max", at: 2026-11-02 }
 sources:
+  - resource: "opencode://ses_e503d5d5affenySuP15xdDM1ky"
+    title: Human clarifies deduplication and FIDEDUPERANGE were a misunderstanding; the intent is comparisons only
   - resource: "opencode://ses_e61db1e41ffe6iC2LUKA5tNSqr"
     title: Parent compares the two dedupe/FIEMAP waves, selects technical resolutions and isolates the human decision menu
   - resource: /design/comparison/dedupe-fiemap0.gpt61tm.md
@@ -22,6 +24,11 @@ verification:
   method: Comparison of the two committed wave documents against the standing corpus; no kernel re-verification, implementation or measurements
   scope: Synthesis and parent selection only; no backend implementation is commissioned here
 ---
+
+> **Scope correction, 2026-11-06:** There is no intent to perform deduplication;
+> `FIDEDUPERANGE` was a misunderstanding. Dedupe options, effect authorization,
+> implementation checkpoints and decision questions below are historical, not
+> current plans. The goal is comparison only; see the [corrected direction](../observation/equality-checks-pitch0.gpt6ax.md).
 
 # Agreement (both waves, independently)
 

@@ -6,6 +6,8 @@ resource: /design/observation/interface-map0.glm53max.md
 status: proposed
 generated: { by: "model:zai-coding-plan/glm-5.3#max", at: 2026-11-03 }
 sources:
+  - resource: "opencode://ses_e503d5d5affenySuP15xdDM1ky"
+    title: Human clarifies deduplication was a misunderstanding and comparison alone is intended
   - resource: "opencode://ses_e5f897612ffelH6qULbZqQcpG1"
     title: G authors this interface map tracing the five agreed cases and the settled design questions
   - resource: "opencode://ses_e61a523a6ffef0z5ECCK5z73dC"
@@ -56,6 +58,11 @@ verification:
   method: The five agreed cases traced against the named current diff-dirs sources at parent af19281c plus the delivered early-facts slice 9441a89e; all stage orders, error paths and restriction claims verified by reading the listed files; explicit Markdown and OKF provenance check
   scope: Interface mapping only; no production edits, no kernel-source re-verification (kernel semantics are inherited from the standing corpus rather than re-derived here), no fixture runs, no measurements
 ---
+
+> **Scope correction, 2026-11-06:** There is no intent to perform deduplication;
+> `FIDEDUPERANGE` was a misunderstanding. Mentions below of future dedupe stages
+> or decisions are historical, not current plans. See the
+> [comparison-only direction](equality-checks-pitch0.gpt6ax.md).
 
 # Purpose and verdict
 

@@ -6,6 +6,8 @@ resource: /design/comparison/reflink0.gpt6a.md
 status: proposed-design-only
 generated: { by: "model:openai/gpt-6-astra#medium", at: "2026-10-30" }
 sources:
+  - resource: "opencode://ses_e503d5d5affenySuP15xdDM1ky"
+    title: Human clarifies that deduplication was a misunderstanding; the goal is comparison only
   - resource: "opencode://ses_e74ed67f6ffeB43O854roApY4C"
     title: Astra medium researches FIEMAP and current provider/native boundaries and designs optional proof-qualified retention without implementation or benchmarking
   - resource: "opencode://ses_e74f4db73ffebUUrvE3MbpCHWY"
@@ -58,6 +60,11 @@ verification:
   method: Targeted code and kernel-source reading, read-only host mount/kernel identification, and explicit Markdown/OKF checking
   scope: Design only; no implemented probe, runtime FIEMAP fixture results, production changes or new timing evidence
 ---
+
+> **Scope correction, 2026-11-06:** There is no intent to perform deduplication;
+> treating `FIDEDUPERANGE` as a possible operation was a misunderstanding. This
+> document remains historical sharing-observation research, not a commission for
+> effects. See the [comparison-only direction](../observation/equality-checks-pitch0.gpt6ax.md).
 
 # Recommendation
 

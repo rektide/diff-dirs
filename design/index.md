@@ -115,11 +115,11 @@ The [root specification](../README.md) owns the current public contract.
   comparator cannot bypass RenewOwned or complete-installation adoption coverage.
   Design only; defaults and production code are unchanged.
 - [Selectable backend waves and synthesis](comparison/dedupe-fiemap0-syn0.glm53max.md):
-  the independent Terra and Astra designs
+  historical independent Terra and Astra designs
   ([one](comparison/dedupe-fiemap0.gpt61tm.md), [two](comparison/dedupe-fiemap0.gpt6a.md))
-  on testing dedupe/FIEMAP implementations against each other, with the parent's
-  technical selections, the merged relation-receipt/reset contract, and the
-  four-decision human menu gating further implementation.
+  with useful FIEMAP comparison and fixture research. Their dedupe direction and
+  associated decision menu were a misunderstanding: there is no intent to perform
+  deduplication. Follow the corrected equality-checks pitch instead.
 
 ## Start here: the rebuild and its design sequence
 

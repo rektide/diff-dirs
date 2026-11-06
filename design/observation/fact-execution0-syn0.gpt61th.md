@@ -6,6 +6,8 @@ resource: /design/observation/fact-execution0-syn0.gpt61th.md
 status: proposed-synthesis
 generated: { by: "model:openai/gpt-6.1-terra#high", at: "2026-11-03" }
 sources:
+  - resource: "opencode://ses_e503d5d5affenySuP15xdDM1ky"
+    title: Human clarifies deduplication was a misunderstanding and comparison alone is intended
   - resource: "opencode://ses_e60a79350ffezqPiG8ixrplNin"
     title: Independent synthesis, source checks and recommendations for fact execution and backing observation
   - resource: /design/observation/fact-execution0.gpt6am.md
@@ -58,6 +60,11 @@ verification:
   method: Read both commissioned accounts fully, inspect named current code and prior research, and trace dedupe in local Linux 7.3 source; Markdown and provenance check
   scope: Proposed design only; local source is not proof of the running benchmark kernel; no implementation, new tests, benchmarks or privileged operations
 ---
+
+> **Scope correction, 2026-11-06:** There is no intent to perform deduplication;
+> `FIDEDUPERANGE` and verify-and-merge were a misunderstanding. Effect ideas below
+> are historical, not a proposed future stage or decision. See the
+> [comparison-only direction](equality-checks-pitch0.gpt6ax.md).
 
 # Decision in brief
 
