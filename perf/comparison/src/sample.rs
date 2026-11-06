@@ -44,6 +44,8 @@ pub struct Observation {
     pub outcome_charged_bytes: usize,
     pub declaration_setup_ns: u128,
     pub declaration_payload_bytes: usize,
+    pub desired_manifest_sha256: String,
+    pub owned_manifest_sha256: String,
     pub source_diagnostics: Vec<Value>,
     pub groups: u64,
     pub route_metadata_checks: u64,
@@ -113,6 +115,7 @@ pub fn observe(root: &Path, spec: &RunSpec, regime: Regime, evidence: Option<&Pa
     }
     let outcomes_sha256 = sha256(&canonical(&measured.outcomes)?);
     let verification_ns = start.elapsed().as_nanos();
+    let (desired_manifest_sha256,owned_manifest_sha256)=prepared.declaration_identities();
     Ok(Observation {
         schema: OBSERVATION_SCHEMA.into(),
         measurement: measurement(),
@@ -136,6 +139,8 @@ pub fn observe(root: &Path, spec: &RunSpec, regime: Regime, evidence: Option<&Pa
         outcome_charged_bytes: measured.outcome_charged_bytes,
         declaration_setup_ns: measured.declaration_setup_ns,
         declaration_payload_bytes: prepared.declaration_payload_bytes,
+        desired_manifest_sha256,
+        owned_manifest_sha256,
         source_diagnostics: measured.source_diagnostics,
         groups: measured.groups,
         route_metadata_checks: measured.route_metadata_checks,
@@ -179,6 +184,7 @@ pub fn validate(row: &Observation, expected: ExpectedSample<'_>) -> Result<()> {
         || row.fixture_identity != ready.identity()?
         || row.plan_sha256 != ready.plan_sha256
         || row.selection_sha256 != p.selection_sha256
+        || (row.desired_manifest_sha256.clone(), row.owned_manifest_sha256.clone()) != p.declaration_identities()
         || row.timer_scope != TIMER_SCOPE
         || row.regime != regime
         || row.api_ns == 0

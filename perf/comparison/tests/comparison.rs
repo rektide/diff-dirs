@@ -80,6 +80,9 @@ fn actual_adapters_match_exact_independent_predicates_and_reuse() {
             ] {
                 let spec = spec(name, inspection, source_mode);
                 let prepared = Prepared::new(&ready.root, &ready, &spec, Some(&maps)).unwrap();
+                let (desired, owned) = prepared.declaration_identities();
+                assert_ne!(desired, "0".repeat(64));
+                assert_ne!(owned, desired);
                 let (mut row, work) = counters(&prepared);
                 let valid = oracle::validate(&prepared, Some(&maps), &row.outcomes).unwrap();
                 assert!(valid.valid, "{name} {inspection:?} {source_mode:?}: {:?}", valid.mismatches);

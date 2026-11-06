@@ -97,3 +97,18 @@ See the [maintained guide](/perf/comparison/README.md) for exact runnable comman
 shipped N=1/2/8 homogeneous matrices and distinct heterogeneous low/high fixture
 demonstration. The parent commissions a fresh independent benchmark review after
 delivery; self-verification here is not that review.
+
+## Declaration-binding refinement
+
+The initial archived campaigns at `8c09e6aa` passed all 136 scheduled attempts
+(116 timing and 20 diagnostic), but a final instrument inspection found that
+declared mode used legal yet placeholder manifest/reference IDs solely to satisfy
+the core legality table. No effects were executed and comparison outcomes were
+independently correct; nevertheless those IDs did not adequately name the actual
+declaration. A separate checkpoint now hashes the canonical coordinates/kinds,
+stable reference IDs, run and source-plan/owned Ready bindings, retains both
+manifest identities in every observation, and uses exact source-kind expectations.
+Declared replacement interiors also derive their true role from core's public
+legality table. All seven comparison tests pass in default and all-feature modes,
+with strict all-target Clippy. Final immutable builds/campaigns below will use this
+refined source; earlier artifacts remain untouched rather than silently replaced.

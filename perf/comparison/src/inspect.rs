@@ -77,6 +77,9 @@ pub struct Prepared {
     pub selection_sha256: String,
     pub reference: BTreeMap<(String, String), ReferenceRow>,
     declared: BTreeMap<String, Vec<Vec<OwnedName>>>,
+    desired_manifest: ManifestId,
+    owned_manifest: ManifestId,
+    reference_ids: BTreeMap<String, u64>,
     pub declaration_setup_ns: u128,
     pub declaration_payload_bytes: usize,
     outcome_capacity: usize,
@@ -145,6 +148,14 @@ impl Prepared {
         };
         let selection_sha256 = sha256(&canonical(&selected)?);
         let declaration_start = Instant::now();
+        let reference_ids = reference
+            .keys()
+            .map(|(_, path)| path.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .enumerate()
+            .map(|(i, path)| (path, i as u64))
+            .collect::<BTreeMap<_, _>>();
         let mut declared = BTreeMap::<String, Vec<Vec<OwnedName>>>::new();
         // Per-lane exact canonical union, pruned beneath opaque structural roots.
         // Building this plan does no timed enumeration and never requests absent sources.
@@ -166,10 +177,19 @@ impl Prepared {
                     .entry(parent.to_string())
                     .or_insert_with(|| vec![Vec::new(); spec.destination_ids.len()]);
                 let desired = match row.source_kind.as_deref() {
-                    Some("directory") => Some(DesiredInput::Directory { node: NodeId(0) }),
+                    Some("directory") => Some(DesiredInput::Directory {
+                        node: NodeId(reference_ids[&row.path]),
+                    }),
                     Some("file" | "link") => Some(DesiredInput::Leaf {
-                        leaf: LeafId(0),
-                        expected: LeafExpectation::SupportedLeaf,
+                        leaf: LeafId(reference_ids[&row.path]),
+                        expected: LeafExpectation::Exact {
+                            kind: if row.source_kind.as_deref() == Some("file") {
+                                LeafKind::RegularFile
+                            } else {
+                                LeafKind::Symlink
+                            },
+                            executable: None,
+                        },
                     }),
                     None => None,
                     _ => return Err("unsupported fixture kind".into()),
@@ -185,6 +205,27 @@ impl Prepared {
                 names.sort_by(|a, b| a.name.cmp(&b.name));
             }
         }
+        // These are actual declarations, not placeholder owner/desired IDs.
+        // The run binds scope/recipe/resources; canonical reference coordinates
+        // bind stable IDs and kinds; Ready additionally binds owned real inodes.
+        let declaration = reference
+            .iter()
+            .map(|((id, path), row)| (id, path, &row.source_kind, &row.target_kind, reference_ids[path]))
+            .collect::<Vec<_>>();
+        let manifest = |role: &str, binding: &str| -> Result<ManifestId> {
+            let hash = sha256(&canonical(&("diff-dirs.perf.declarations/v1", role, binding, spec.identity()?, &declaration))?);
+            let mut digest = [0; 32];
+            for (i, byte) in digest.iter_mut().enumerate() {
+                *byte = u8::from_str_radix(&hash[i * 2..i * 2 + 2], 16)?;
+            }
+            Ok(ManifestId {
+                version: 1,
+                platform: NativePlatform::Unix,
+                digest,
+            })
+        };
+        let desired_manifest = manifest("desired", &ready.plan_sha256)?;
+        let owned_manifest = manifest("owned", &ready.identity()?)?;
         let declaration_setup_ns = declaration_start.elapsed().as_nanos();
         let declaration_payload_bytes = declared
             .iter()
@@ -215,6 +256,9 @@ impl Prepared {
             selection_sha256,
             reference,
             declared,
+            desired_manifest,
+            owned_manifest,
+            reference_ids,
             declaration_setup_ns,
             declaration_payload_bytes,
             outcome_capacity,
@@ -222,6 +266,10 @@ impl Prepared {
     }
     pub fn selected(&self, path: &str) -> bool {
         self.selected.as_ref().is_none_or(|s| s.contains(path))
+    }
+    pub fn declaration_identities(&self) -> (String, String) {
+        let hex = |id: ManifestId| id.digest.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        (hex(self.desired_manifest), hex(self.owned_manifest))
     }
     pub fn declared_contains(&self, id: &str, path: &str) -> bool {
         let Some(lane) = self.spec.destination_ids.iter().position(|d| d == id) else {
@@ -394,11 +442,7 @@ impl Prepared {
                     let selection = DeclaredPolicy {
                         comparator,
                         identity: SemanticId::new("diff-dirs.perf.declared-union-opaque-roots", 1, Vec::new()),
-                    };
-                    let manifest = ManifestId {
-                        version: 1,
-                        platform: NativePlatform::Unix,
-                        digest: [0; 32],
+                        reference_ids: &self.reference_ids,
                     };
                     for (relative, names) in &inputs.declared {
                         let target_paths = lanes.iter().map(|&i| self.targets[i].join(relative)).collect::<Vec<_>>();
@@ -412,8 +456,8 @@ impl Prepared {
                                 target: slot,
                                 logical_root: &self.targets[i],
                                 physical_directory: Some(path),
-                                desired: manifest,
-                                owned: manifest,
+                                desired: self.desired_manifest,
+                                owned: self.owned_manifest,
                                 context: &(),
                                 names: DeclaredNames::Exact(names),
                                 selection: &selection,
@@ -558,6 +602,7 @@ impl Policy for ReadOnlyPolicy<'_> {
 struct DeclaredPolicy<'a> {
     comparator: &'a RecipeComparator,
     identity: SemanticId,
+    reference_ids: &'a BTreeMap<String, u64>,
 }
 impl DeclaredSelection for DeclaredPolicy<'_> {
     type Context = ();
@@ -580,6 +625,11 @@ impl DeclaredSelection for DeclaredPolicy<'_> {
         let SelectionDomain::Listed { desired, owned } = at.domain else {
             unreachable!()
         };
+        let coordinate = at.coordinate.to_path_buf();
+        let reference_id = *self
+            .reference_ids
+            .get(coordinate.to_str().ok_or("non-UTF8 declaration coordinate")?)
+            .ok_or("unknown declaration coordinate")?;
         let mut choice = DeclaredChoice {
             action: Action::PreserveTree,
             install: None,
@@ -599,11 +649,7 @@ impl DeclaredSelection for DeclaredPolicy<'_> {
                     },
                     _ => Action::ReplaceWithDirectory { descend: true },
                 };
-                let role = if at.shape.target == Some(Kind::Directory) {
-                    InteriorRole::Paired
-                } else {
-                    InteriorRole::SourceOnly
-                };
+                let role = diff_dirs_tree_inspect::selection::interior_role(at.shape, choice.action).ok_or("missing declared directory interior")?;
                 choice.interior = Some(Interior {
                     role,
                     context: (),
@@ -614,7 +660,10 @@ impl DeclaredSelection for DeclaredPolicy<'_> {
                         intent: InstallIntent::Renew,
                         destination: DestinationGrant::ReplaceLeaf,
                     });
-                    choice.removal = Some(RemovalAuthority::OwnedLeaf { owned, leaf: LeafId(0) });
+                    choice.removal = Some(RemovalAuthority::OwnedLeaf {
+                        owned,
+                        leaf: LeafId(reference_id),
+                    });
                 }
             }
             Some(DesiredInput::Leaf { .. }) if at.comparison == Comparison::Equal => choice.action = Action::KeepLeaf,
@@ -634,16 +683,25 @@ impl DeclaredSelection for DeclaredPolicy<'_> {
                 });
                 if at.shape.target.is_some() {
                     choice.removal = Some(if at.shape.target == Some(Kind::Directory) {
-                        RemovalAuthority::CoupledOwned { owned, subtree: NodeId(0) }
+                        RemovalAuthority::CoupledOwned {
+                            owned,
+                            subtree: NodeId(reference_id),
+                        }
                     } else {
-                        RemovalAuthority::OwnedLeaf { owned, leaf: LeafId(0) }
+                        RemovalAuthority::OwnedLeaf {
+                            owned,
+                            leaf: LeafId(reference_id),
+                        }
                     });
                 }
                 if at.shape.target == Some(Kind::Directory) {
                     choice.interior = Some(Interior {
                         role: InteriorRole::RemoveForReplacement,
                         context: (),
-                        input: InteriorInput::Listed { desired, subtree: NodeId(0) },
+                        input: InteriorInput::Listed {
+                            desired,
+                            subtree: NodeId(reference_id),
+                        },
                     });
                 }
             }

@@ -106,6 +106,9 @@ Declared directory/structural coordinates are genuinely **NotAssessed**. A
 target-only coordinate has source **NotRequested**, not fabricated absence.
 Only desired compatible leaves are compared. Selected installation/ownership data
 merely satisfy core's declaration legality table; no executor receives it.
+Desired/owned manifest identities are SHA-256 bindings of the actual canonical
+coordinates/kinds, stable reference IDs, run configuration and source-plan/Ready
+bindings, not placeholder digests. Both identities are retained in observations.
 Consequently different inspection scopes are never paired.
 
 Coverage choices are `{"kind":"union"}`, sorted explicit sparse
