@@ -5,8 +5,10 @@ description: Reading paths through consumer fit, I/O research, implementation de
 resource: /design/index.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:openai/gpt-6-astra#xhigh", at: "2026-11-06" }
+updated: { by: "model:openai/gpt-6.1-sol#high", at: "2026-11-06" }
 sources:
+  - resource: "opencode://ses_e50cf380bffeQQUqdjfZlo4TDH"
+    title: Maps actual result and evidence ownership before further equality-check API design
   - resource: "opencode://ses_e5f897612ffelH6qULbZqQcpG1"
     title: Adds the L1 interface map with its five case traces beside the backing assessment
   - resource: "opencode://ses_e607ce2cfffeiMnliEJWFRltXa"
@@ -73,6 +75,11 @@ The [root specification](../README.md) owns the current public contract.
 
 ## Optional comparison research
 
+- [Actual returns and evidence ownership](observation/returns0.sol61h.md): current
+  source-grounded map of observation, both inspection schedules, generic payloads,
+  prepared facts, selection, continuation and execution. Corrects the conflation
+  of paired clean-plan dropping with coordinated group lifetime; identifies the
+  return/exposure decisions required before a filename-to-many check design.
 - [Equality-checks pitch](observation/equality-checks-pitch0.gpt6ax.md): current
   human-corrected direction: apps compose preliminary checks over existing facts,
   request integrated FIEMAP data only when needed, and compare short-lived layout
