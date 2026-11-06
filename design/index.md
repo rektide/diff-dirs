@@ -8,7 +8,7 @@ generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
 updated: { by: "model:openai/gpt-6-astra#xhigh", at: "2026-11-06" }
 sources:
   - resource: "opencode://ses_e5021d885ffeDzmu0E0iJllvDi"
-    title: Commissions and reviews early-selected short/full comparison implementation and Criterion/native seeded reflink benchmark design
+    title: Commissions and reviews comparison and benchmark designs, connects delivered seeded fixture checkpoint and coordinates independent review
   - resource: "opencode://ses_e503d5d5affenySuP15xdDM1ky"
     title: Adds fail-fast extent and file-prefix sampling ideas to optional comparison research
   - resource: "opencode://ses_e5090f909ffeUTatZnRBEq6byh"
@@ -430,6 +430,12 @@ implementation completion.
   trees, required-reflink destinations with exact heterogeneous mutation quotas,
   independent oracles and stable physical starts. Hyperfine is optional. Related
   [comparison commission](comparison/implementation-brief0.gpt6ax.md) owns the core build.
+- [Seeded fixture implementation](performance/fixture0.sol61xh.md): Sol-xhigh
+  checkpoint `771d23c7` delivers canonical plans, deep/wide presets, independent
+  mutation profiles, required reflinks and exact logical/stat/link oracles.
+  Real Btrfs evidence covers four destinations and 93 mutations; large presets
+  were planned, not materialized. [Fixture guide](/perf/fixture/README.md).
+  Workspace integration, comparison adapters and layout evidence follow core delivery.
 - [Rust-only tooling completion](performance/tooling-completion0.sol61m.md):
   implemented artifact/control/scenario engine, real tracked-tree/nested-root JW
   import, native process-count parity, verified smokes and active Python retirement.
