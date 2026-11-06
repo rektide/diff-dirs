@@ -119,6 +119,10 @@ fn real(c: &mut Criterion) {
     };
     let root = Path::new(&root);
     let ready = verify(root).expect("immutable Ready fixture");
+    eprintln!(
+        "CRITERION_FIXTURE {}",
+        serde_json::json!({"ready_identity":ready.identity().unwrap(),"plan_sha256":ready.plan_sha256,"root":ready.root})
+    );
     let plan = Plan::read(&ready.root.join("plan.json")).unwrap();
     let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
     let mut cases = Vec::new();
@@ -212,6 +216,33 @@ fn benches(c: &mut Criterion) {
         "Criterion timing must use a feature-off artifact; native diagnostics are separate"
     );
     let _lock = diff_dirs_perf_runner::host_lock().expect("cooperative benchmark host lock; do not overlap builds/tests/campaigns");
+    let recipes = [
+        "stat",
+        "stat-size",
+        "stat-mode",
+        "content-full",
+        "content-sampled-16k",
+        "content-sampled-32k",
+        "content-exact",
+        "layout-full",
+        "layout-sampled-16k",
+        "layout-sampled-32k",
+        "layout-direct",
+    ]
+    .into_iter()
+    .map(|name| {
+        let r = Recipe::alias(name).unwrap();
+        (
+            name.to_string(),
+            serde_json::json!({"descriptor":r,"identity":r.identity().unwrap(),"id":r.id().unwrap()}),
+        )
+    })
+    .collect::<serde_json::Map<_, _>>();
+    eprintln!(
+        "CRITERION_BUILD {}",
+        serde_json::json!({"compiled_inputs":serde_json::from_str::<serde_json::Value>(diff_dirs_perf_comparison::BUILD_IDENTITY).unwrap(),
+        "binary_sha256":diff_dirs_perf_runner::artifacts::sha256(&std::env::current_exe().unwrap()).unwrap(),"criterion":"0.8.2","recipes":recipes})
+    );
     kernels(c);
     real(c);
 }

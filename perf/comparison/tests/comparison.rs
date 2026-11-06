@@ -237,6 +237,17 @@ fn shipped_matrices_and_budgeted_specs_are_runnable() {
     }
 }
 
+#[test]
+fn compiled_benchmark_identity_binds_lock_sources_and_feature_mode() {
+    let id: Value = serde_json::from_str(diff_dirs_perf_comparison::BUILD_IDENTITY).unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assert_eq!(id["sources"]["Cargo.lock"], artifacts::sha256(&root.join("Cargo.lock")).unwrap());
+    assert!(id["sources"]["tree/inspect/src/recipe_acquire.rs"].is_string());
+    assert!(id["sources"]["perf/comparison/benches/comparison.rs"].is_string());
+    assert_eq!(id["phase_diagnostics"], cfg!(feature = "phase-diagnostics"));
+    assert!(id["compiler"].as_str().unwrap().contains("rustc"));
+}
+
 fn fake(root: &Path, script: &str) -> Control {
     let binary = root.join("instrument");
     fs::write(&binary, format!("#!/bin/sh\n{script}\n")).unwrap();

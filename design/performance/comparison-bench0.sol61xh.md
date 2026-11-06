@@ -112,3 +112,9 @@ Declared replacement interiors also derive their true role from core's public
 legality table. All seven comparison tests pass in default and all-feature modes,
 with strict all-target Clippy. Final immutable builds/campaigns below will use this
 refined source; earlier artifacts remain untouched rather than silently replaced.
+
+Criterion's companion provenance was additionally made explicit before the final
+run: a compile-time record hashes actual core/tool sources and lock, compiler,
+features/profile and relevant flags. The harness emits it with its executable
+hash, canonical recipes and Ready fixture identity outside timing. This avoids
+attaching a later mutable checkout identity to an earlier Criterion executable.

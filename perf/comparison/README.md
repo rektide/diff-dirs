@@ -254,6 +254,12 @@ are labeled coverage costs, **not sampled complete-layout equality**. Production
 direct map comparison has no pure public kernel seam and is exercised by native
 layout/direct controls rather than duplicated here.
 
+Retain stdout/stderr with Criterion's ordinary estimates: `CRITERION_BUILD` binds
+the actual executable hash, compile-time core/tool source hashes, lock, compiler,
+features/profile and relevant flags, plus canonical recipe descriptors/identities;
+`CRITERION_FIXTURE` binds the actual Ready/plan/root. These are setup records, not
+timed operations or a claim that a later checkout still matches the executable.
+
 No public pure content reader exists. Real-file groups therefore explicitly say
 `warm-file-exact-name-inspector`: empty/short/threshold/equal-long/early/middle/late,
 full/sample16/sample32/exact through actual inspection. Tiny fresh immediate
