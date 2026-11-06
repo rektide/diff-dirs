@@ -3,7 +3,7 @@ type: ImplementationReceipt
 title: Criterion and native production comparison benchmarks
 description: Completed production comparison adapters, strict native matrices and archived locked builds, Criterion kernels/inspectors and independently verified bounded reflink acceptance.
 resource: /design/performance/comparison-bench0.sol61xh.md
-status: implementation-checkpoint-acceptance-pending
+status: implemented-and-self-verified-pending-independent-review
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: "2026-11-06" }
 sources:
   - resource: "opencode://ses_e4fb24f5fffesL3DEo58vuBJx4"
@@ -20,12 +20,28 @@ sources:
     title: Maintained complete CLI, timing, coverage and artifact contract
   - resource: /perf/runner/src/execution.rs
     title: Reused chronological Workload engine with small single-control and domain-pairing extension
+  - resource: /.test-agent/comparison-bench/acceptance-summary-final.json
+    title: Final immutable-build campaign observations, exact counters, descriptive timings, fixture realization and binary provenance
+  - resource: /.test-agent/comparison-bench/criterion-final-smoke.log
+    title: All 73 actual Criterion cases plus compiled-source, recipe, executable and Ready-fixture identity records
+  - resource: /.test-agent/comparison-bench/criterion-final-calibrated-late.log
+    title: Executed calibrated warm-file late-mutation inspector, not a pure content kernel
 verification:
   method: Source-grounded implementation, focused production-adapter/counter/failure tests, strict package checks and separately retained Criterion/native acceptance
-  scope: This checkpoint precedes archived release builds and final bounded acceptance; later sections will record those actual results
+  scope: Final archived source 3357d761; 136 bounded native attempts and 73 Criterion smoke cases; no cold-cache, full-workspace-green, cross-revision or independent-review claim
 ---
 
-# Implementation checkpoint
+# Outcome and checkpoints
+
+Implementation and bounded self-verification are complete. Parent acceptance
+and the commissioned **fresh independent benchmark review** remain separate.
+
+- `8c09e6aa`: complete initial production adapters, root-workspace integration,
+  Criterion/native tool, matrices/specs, failure handling, guides and tests.
+- `eb0b12ce`: real declaration/reference bindings instead of instrument placeholders.
+- `3357d761`: compile-time Criterion source/toolchain/feature/lock provenance.
+- This receipt update preserves final executed evidence without changing those
+  measured sources or rewriting earlier checkpoints.
 
 The accepted core (`c2af1055`) and independent layout/fixture prerequisites are
 used directly. This session changes no production core behavior, delegates no
@@ -118,3 +134,161 @@ run: a compile-time record hashes actual core/tool sources and lock, compiler,
 features/profile and relevant flags. The harness emits it with its executable
 hash, canonical recipes and Ready fixture identity outside timing. This avoids
 attaching a later mutable checkout identity to an earlier Criterion executable.
+
+## Final archived builds and verification
+
+Final measured source: **`3357d76105797be6702fa8e7b339bd9d4ce19e84`**. Both normal
+archived workspace release builds passed `--locked`, unchanged-input/lock checks
+and executable/provenance validation. No synthetic/nested workspace was created.
+
+| Identity | SHA-256 |
+| --- | --- |
+| Actual archived lock | `d7f8443e6845991df6892c2e8f0eb42ac69306cfd4beebe08afb00304ce00ac7` |
+| Timing executable | `946f3a622f440a7ed3162284ec1555dcae261c39a8828e3aa6d23c2a461cdceb` |
+| Diagnostic executable | `397da9149d77c3d45bd8863a1a29a6d33b8180fe314f24ab7d5f6aa4c7cac6c2` |
+
+Compiler: Rust **1.101.0-nightly**, commit `822182db4c4a1827256881d8c7aa685f0bcf2b11`,
+LLVM 23.1.3, x86_64 Linux. Full flags/profile/compiler/dependency graph/archive and
+per-source inputs live in `build-{timing,diagnostic}-final/provenance.json` beneath
+`.test-agent/comparison-bench/`. Earlier initial and declaration-only builds remain
+retained, not overwritten or silently relabeled as final measurements.
+
+Actual checks:
+
+- Integrated fixture/reference **19 tests** and comparison's initial **7 tests**
+  passed together (**26**). Final comparison, including compiled-provenance
+  binding, passed **8 all-feature and 8 default** tests. The full real adapter
+  test exercises all aliases × three scopes × joined/separate, plus compounds,
+  arbitrary layout sample size, sparse/supported cohorts and a two-worker path.
+- Real exact-name diagnostics assert **zero source and target listings**. Joined
+  work is checked against separate sessions, and every outcome coordinate/kind/
+  verdict is checked. A synthetic unsupported-suffix case verifies full versus
+  sampled partial semantics. Missing/duplicate outcomes and semantic/resource/
+  measurement mispairing are rejected.
+- Malformed/nonzero children retain stdout/stderr/process rows. A deliberately
+  changed fixture launches only the first of three scheduled children; later
+  chronology remains as poisoned errors with no launches and no repair.
+- Shared runner/operation regression: **24 passed**, excluding only the known
+  unrelated `retirement` binary. Its scheduler still refuses single-control
+  mirrored schedules; the new shared single-control loop has its own regression.
+- Strict all-feature/all-target Clippy for comparison/fixture/runner, strict
+  comparison/fixture Rustdoc, explicit formatting and owned knowledge checks pass.
+  The runner guide's historical missing scratch citation remains the separately
+  reported document-check limitation above. No complete core rerun was needed.
+
+## Fixtures and final bounded campaigns
+
+Both richer fixtures use the shipped specs and seed **1701**: **256 source files,
+64 directories plus root, 8 literal links, depth 16**, 20,737,618 logical source
+bytes under the declared 32 MiB ceiling. The homogeneous fixture has eight
+required-reflink destinations with **12 mutations each** (4 early, 4 between
+16/32 KiB, 4 late); all remaining file coordinates are equal. This gives 2,304
+regular objects across source/destinations, not an empty metadata-only fixture.
+The separate heterogeneous fixture applies **0 / 2 / 25 / 102** mutation roots to
+clean / 100 / 1,000 / 4,000 bp destinations, including metadata, structural,
+independent-equal and partial-CoW cases. Source bytes and destination inode privacy
+are independently verified; these are new roots, not mutations of earlier evidence.
+
+All final campaigns used the **same physical fixture across candidates/repeats**,
+serial execution, `preverified`, two seeded mirrored blocks (single stat controls
+use two observations), and the cooperative host lock after builds/tests stopped.
+The richer homogeneous/mixed roots and the preserved tiny acceptance fixture all
+remain exactly verified. Full independent pre/post maps are retained separately
+for every layout attempt, with global stable-start checks and no detected changes.
+
+| Final campaign directory under `.test-agent/comparison-bench/` | Attempts | Result |
+| --- | ---: | --- |
+| `campaign-content-final` | 38 timing | all passed, N=1/2/8 and declared N=8 |
+| `campaign-layout-final` | 34 timing | all passed, unsupported-inclusive and supported N=1/2/8 |
+| `campaign-work-final` | 20 diagnostic | all passed; no timing ratios |
+| `campaign-mixed-final` | 22 timing | all passed; heterogeneous plus isolated stat baselines |
+| `campaign-tiny-final` | 22 timing | all passed on preserved required-reflink tiny fixture |
+
+Total: **136/136 final attempts**, **116 timing + 20 diagnostic**, zero oracle
+mismatches, no failed/poisoned final fixture. Native `report` re-read every completed
+chronology successfully. `warm-repeat-final.json` separately exercises that named
+regime with fresh measured sessions; it is not pooled into preverified campaigns.
+Earlier 136-attempt initial evidence is preserved but is **not added** to these
+final sample counts.
+
+Independent full layout inventory: **1,620 / 2,304 supported**, **684 unsupported
+encoded/flag representations**, **0 unresolved, I/O failures or unacquired**.
+The common supported cohort contains **180 regular source coordinates**, 1,440
+file/lane comparisons at N=8. Unsupported-inclusive homogeneous, mixed and tiny
+layout cells each suppress all six would-be matched ratios. All sixteen diagnostic
+would-be pairs are excluded as non-timing. No excluded coverage is a faster Equal.
+
+## Actual work saved and negative cases
+
+These are actual diagnostic counters, invariant across the two repeats, not
+derived physical-I/O estimates. Counts are whole joined-run totals, source once.
+
+| Homogeneous content N=8 | Returned bytes | Read attempts | Sample rejects | Source full hits |
+| --- | ---: | ---: | ---: | ---: |
+| Full, joined | 186,638,562 | 7,921 | 0 | 1,792 |
+| Full, separate sessions | 331,801,888 | 10,896 | 0 | 0 |
+| Sample16, joined | 184,483,247 | 9,672 | 32 | 1,760 |
+| Sample32, joined | 183,669,781 | 9,163 | 64 | 1,728 |
+| Exact paired bytes | 328,662,274 | 10,586 | 0 | 0 |
+
+Joined full saves **145,163,326 returned bytes (43.75%)** versus separate full,
+with 1,792 actual source full-digest hits. Exact reports **2,048 source passes**,
+not digest-style reuse. Samples reject the expected early/middle populations but
+save only roughly **1.15% / 1.59%** of joined full bytes here, while increasing read
+attempts. Prefix rejection correctly avoids lane-local full continuation; shared
+source continuation for another matching lane is not mistaken for a failure.
+
+Supported layout N=8 full/direct each issue **1,616 FIEMAP pages/SYNC attempts**;
+separate full issues **2,869**, with joined full **1,260 source full hits** and
+direct **1,260 map hits**. Sample16/32 reject **17 / 40** lanes yet issue
+**2,443 / 2,402** pages: **more**, not fewer, than full. Prefix queries and later
+continuation add work on this mostly-equal, low-fragmentation cohort. Direct idle
+scratch peak is **3,937 charged bytes / 8 idle descriptors**, within core bounds;
+these are expressly not total live scratch/FD or whole-process RSS peaks.
+
+Descriptive median API milliseconds (two observations/control; no significance):
+
+| Cell | Full joined | Sample16 | Sample32 | Exact/direct | Full separate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Content enumerated N=1 | 19.644 | 22.994 | 22.833 | 17.815 | — |
+| Content enumerated N=2 | 32.550 | 45.293 | 35.427 | 32.199 | 54.217 |
+| Content enumerated N=8 | 107.272 | 114.575 | 120.291 | 112.806 | 168.668 |
+| Content declared N=8 | 99.764 | 113.171 | 110.065 | 99.270 | 142.805 |
+| Supported layout declared N=8 | 62.730 | 68.650 | 68.460 | 65.626 | 87.083 |
+
+This is useful reuse evidence **and a negative sampling result**, not a general
+algorithm ranking. Sampled content/layout frequently costs more despite short
+circuits. Exact versus probabilistic controls also trade costs differently; the
+two-block N=2 spread is notably noisy. Heterogeneous N=4 full content is 57.207 ms;
+stat predicates are roughly 23.9–24.7 ms but intentionally get no content ratio.
+
+Whole-child scope is much wider: content enumerated N=8 full median process wall
+is **905.523 ms**, user **0.500987 s**, system **0.383113 s**, peak RSS median
+**27,912 KiB**, versus 107.272 ms API. Setup/independent exact checks dominate that
+process figure. Neither API, process CPU/RSS, class service spans nor Criterion is
+substituted for another, and no physical disk-throughput or cache-residency claim
+is made.
+
+## Criterion execution
+
+Final feature-off Criterion smoke actually executed **73/73 cases**: six acquired
+stat, fifteen synthetic production layout cursor/encoder/hash-ingestion, forty-four
+warm-file threshold/short/equal/early/middle/late, and eight fresh immediate N=1/N=4
+inspector cases. Real fixture and compiled source/recipe/binary identities are in
+the retained smoke log, not merely inferred from compilation.
+
+A separate bounded calibrated `content-full/late` warm-file inspector used 50 ms
+warmup, 100 ms requested measurement, 10 samples / 715 iterations. Criterion
+reported **[146.70, 147.89, 150.58] µs**, with one high-mild outlier. This includes
+real exact-name routing/observation, not a pure hash kernel or tree campaign.
+Criterion's normal retained estimates accompany the log; this small run establishes
+the runnable calibrated path, not a broad performance conclusion.
+
+## Remaining review boundary
+
+No known blocking discrepancy remains in the implemented capability. The parent
+still owns independent review, acceptance, design-index/ticket integration and
+receiving pins. Unavailable diagnostic quantities remain explicit nulls, automatic
+cross-revision pairing remains absent, very large presets were not materialized,
+and unrelated retirement/historical-citation limitations remain reported. No push,
+squash, `jj edit`, automatic cleanup, user-file deletion or delegated agent was used.
