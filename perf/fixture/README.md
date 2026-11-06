@@ -1,13 +1,22 @@
 ---
 type: ToolGuide
 title: Deterministic required-reflink comparison fixtures
-description: Versioned pure plans, substantial generated trees, independent destination mutation journals, required reflink realization, and exact read-only logical/stat/link verification.
+description: Versioned seeded reflink fixtures, exact logical/stat/link verification, and separately bound independent raw Btrfs FIEMAP reference evidence.
 resource: /perf/fixture/README.md
-status: implemented-fixture-stage
+status: implemented-fixture-and-layout-reference
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: "2026-11-06" }
+updated: { by: "model:openai/gpt-6.1-sol#xhigh", at: "2026-11-06" }
 sources:
   - resource: "opencode://ses_e500f49c7ffewcK3s5SSQuLIUm"
-    title: Implemented and tested reusable fixture library and CLI independently of concurrent core comparison work
+    title: Implemented seeded fixtures, corrected replay timestamp validation, and added independent raw FIEMAP/domain evidence with real cross-subvolume and partial-CoW tests
+  - resource: /perf/fixture/src/layout/linux.rs
+    title: Independent native UAPI acquisition with checked live domain and object bindings
+  - resource: /perf/fixture/src/layout/reference.rs
+    title: Exact reference interval sweep, clipped prefix semantics and explicit unsupported coverage
+  - resource: /perf/fixture/src/layout/inventory.rs
+    title: Separate immutable Ready-bound capture artifacts and supported-map stable-start checks
+  - resource: /design/performance/layout-oracle0.sol61xh.md
+    title: Kernel-source/UAPI verification, positive ioctl success finding and actual bounded layout evidence
   - resource: /design/performance/comparison-bench0.gpt6ah.md
     title: Approved fixture, Criterion and native campaign design; this package delivers its first implementation checkpoint
   - resource: /perf/runner/src/fixture.rs
@@ -24,7 +33,7 @@ sources:
     title: Golden replay, substantial pure plans, real reflinks and negative capability tests
 verification:
   method: Isolated Cargo harness, nextest, strict Clippy, explicit rustfmt and Markdown/OKF checks
-  scope: Fixture generation and logical/stat/link oracle only; no timed comparisons or FIEMAP layout conclusions
+  scope: Fixture and independent raw-layout reference evidence; no production comparison adapters or timed campaigns
 ---
 
 # Deterministic comparison fixtures
@@ -36,10 +45,11 @@ new root on an existing caller-selected filesystem. Failures retain their roots;
 there is no cleanup/prune command and no copy fallback.
 
 This is the first checkpoint of the [approved benchmark design](/design/performance/comparison-bench0.gpt6ah.md#deterministic-fixture-contract).
-The exact logical/stat/link oracle is implemented. **Raw FIEMAP/address-domain
-reference observations and comparison/Criterion campaigns are the next stage**;
-`oracle/layout-coverage.json` explicitly says `not-assessed`. Successful CoW or
-hole operations never establish physical-layout equality/difference by themselves.
+The logical/stat/link oracle and a separate independent raw FIEMAP reference are
+implemented. **Production comparison adapters and Criterion/native campaigns are
+still the next stage.** Existing fixtures' `oracle/layout-coverage.json` stays
+`not-assessed`; new layout captures are separate evidence, never an in-place
+upgrade. Successful CoW or hole operations alone still establish no layout result.
 
 ## Build and use
 
@@ -226,6 +236,86 @@ change atime without invalidating it. This is tamper detection under owned-input
 quiescence, not a security sandbox or atomic snapshot. A changed fixture is an
 error, never automatically repaired.
 
+## Independent layout evidence
+
+```sh
+target/debug/diff-dirs-perf-fixture layout-capture /chosen/reflink/fixture-EXISTING --output /chosen/reflink/layout-NEW
+# A deliberately narrower observation, never complete-file equality by itself:
+target/debug/diff-dirs-perf-fixture layout-capture /chosen/reflink/fixture-EXISTING --output /chosen/reflink/layout-prefix-NEW --prefix-end 16384
+```
+
+The output must be new and **outside the fixture**. It contains read-only `0444`
+`layout.json` and `capture.json`. The latter binds the exact inventory bytes and
+`Ready::identity()`. Capture takes the cooperative host lock and exactly verifies
+the logical fixture before/after; it does not write source/destination contents,
+plan, journals or ready manifests. A failed capture retains `failure.json`, and
+raw `layout.json` remains if failure occurred after acquisition. `captured` means
+the observation protocol completed, **not** that every file has supported maps.
+
+Native backend: 64-bit Linux Btrfs, profile
+`diff-dirs.reference-layout/btrfs-linear-sync/v1`. It checks descriptor `fstatfs`,
+`STATX_MNT_ID_UNIQUE`, `BTRFS_IOC_FS_INFO` UUID/sector size, and the descriptor's
+containing `BTRFS_IOC_GET_SUBVOL_INFO` root/UUID. Boot ID makes serialized unique
+mount numbers incomparable across boots. Address domains exclude `st_dev` and
+subvolume ID; object bindings include subvolume/inode and observed `st_dev`.
+This permits cross-subvolume reflinks under one live mount, not arbitrary bind or
+separate mounts with coincident addresses. No bare-device-address fallback exists.
+
+**Kernel/UAPI detail:** GET_SUBVOL_INFO can return positive **1** on success. Only
+a negative libc ioctl result is an error; `!= 0` would misreport stale errno.
+The native C ABI test checks structure sizes, offsets and ioctl numbers against
+host headers. Source/actual-kernel verification is recorded in the
+[layout receipt](/design/performance/layout-oracle0.sol61xh.md#kernel-and-uapi-verification).
+
+FIEMAP requests explicitly use SYNC, with at most 256 returned extents per page,
+4,096 pages and a configurable raw-extent bound per file. Defaults are 65,536 raw
+extents per file, 100,000 inventory entries, 10,000 regular files and 262,144 raw
+extents across the capture. CLI `--page-extents`, `--max-pages`, `--max-extents`,
+`--max-entries`, `--max-files`, `--max-total-extents` retain the selected bounds.
+Exhausted aggregate extent budget records `not-acquired` coordinates, never empty
+successful maps. Entry/file budget excess fails before FIEMAP acquisition.
+Full logical verification is additional untimed, entry-sized work, not covered by
+the narrower retained raw-map budgets.
+
+Only LAST/SHARED are incidental supported flags. UNKNOWN/DELALLOC are unresolved;
+encoded/compressed, inline, encrypted, unwritten, unaligned, merged or unknown
+representations are unsupported. Raw returned flags/pages and capability/I/O
+reasons remain in the inventory. Real I/O failures preserve operation, path,
+errno/message and partial evidence; permission/I/O errors are not capability skips.
+Only supported linear mappings compare address functions. Btrfs `fe_physical`
+comes from its filesystem disk-bytenr domain, **not a device LBA or byte-equality
+witness**. No block-device I/O or deduplication is performed.
+
+The reference sweeps aligned logical interval boundaries, represents holes through
+exact EOF, and tolerates equivalent extent/page segmentation. It clips straddling
+raw extents to the requested coverage. Matching a proper prefix returns
+`PrefixMatch { full_follow_up_required: true }`, never full equality. A supported
+early difference may establish inequality before an unsupported suffix; unsupported
+evidence inside the requested prefix cannot become equal. SYNC may flush/wait for
+the whole file even for a prefix query: requested logical coverage is not physical
+I/O volume, and none of these setup times are comparative performance results.
+
+Public APIs:
+
+- `layout::acquire`, `Limits`, `Scope`, `Observation`, `AcquireError`: bounded raw
+  acquisition; before/after descriptor stamps and final no-follow name/mount checks.
+- `layout::relation`: independent full or arbitrary clipped-prefix reference result.
+- `layout::inventory::{inventory,coverage,capture,read_capture}`: runtime baselines,
+  exact union coordinates, explicit denominators and separate immutable artifacts.
+  The lower-level `inventory` requires a caller-verified Ready and caller-owned
+  quiescence/locking; standalone `capture` performs that preparation itself.
+- `layout::inventory::stable`: compares pre/post object/domain stamps and supported
+  full maps, not merely logical byte fingerprints. It returns separate changed,
+  stable-supported and uncertified coordinates; `complete_and_stable()` is false
+  if any selected file is unsupported, unacquired or prefix-only. An actual detected
+  change must not be discarded merely to manufacture a stable cohort.
+
+Native campaign adapters must still bind their exact recipe parameters, retain
+global fixture-change checks and compare matched supported/coverage cohorts.
+Stored 16/32 KiB reference rows are conveniences; `Scope::Prefix` accepts the
+actual selected recipe bound. Mutation class labels remain **requested** annotations;
+use the existing applied/skipped journal/histogram for realized class coverage.
+
 ## Library and checks
 
 Public entrypoints: `FixtureSpec::preset`, `generate`, `Plan::{validate,read,bytes,identity}`,
@@ -240,6 +330,8 @@ After workspace integration:
 cargo nextest run -p diff-dirs-perf-fixture --success-output immediate
 cargo clippy -p diff-dirs-perf-fixture --all-targets -- -D warnings
 cargo fmt -p diff-dirs-perf-fixture -- --check
+# Keep real fixture tests serial because they share the cooperative host lock:
+cargo nextest run -p diff-dirs-perf-fixture -E 'test(layout)' --test-threads 1 --success-output immediate
 ```
 
 The real test accepts `DIFF_DIRS_FIXTURE_TEST_ROOT` on a caller-selected existing
@@ -248,6 +340,9 @@ Roots are retained, including deliberately tampered and failed cases. Capability
 skips print `CAPABILITY SKIP`; they are not claimed as executed reflink coverage.
 The implementation receipt records the actual isolated checks and live evidence:
 [fixture stage](/design/performance/fixture0.sol61xh.md).
+The independent raw-layout slice has its own
+[receipt](/design/performance/layout-oracle0.sol61xh.md); encoded/hole-punch exclusions
+there are coverage results, not fabricated complete layout comparisons.
 
 The older [walk harness](/perf/README.md#directory-walk-harness) measures mostly
 empty metadata-shape fixtures; these substantial payload recipes are an extension,
