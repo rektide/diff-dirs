@@ -7,6 +7,8 @@ status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
 updated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-22 }
 sources:
+  - resource: opencode://ses_e4fb24f5fffesL3DEo58vuBJx4
+    title: Connected the independent production-recipe Criterion/native harness without changing historical metadata-walk evidence
   - resource: opencode://ses_e9d314c29ffeboK450qrHM3qhF
     title: Relocated the perf example into the facade package and updated active build selectors and synchronization coordinates, preserving historical results
   - resource: opencode://ses_eb2165cc8ffe4vOmOvDBe7aXQu
@@ -28,6 +30,12 @@ sources:
 ---
 
 # Directory-walk harness
+
+For selected stat/content/layout approaches, substantial seeded required-reflink
+source-to-many fixtures, Criterion and strict native campaigns, use the separate
+[production comparison benchmark guide](comparison/README.md). That tool consumes
+the actual opt-in core recipes and independent predicate/layout oracles; it does
+not replace or reinterpret this metadata-shape walk harness's historical results.
 
 Current orchestration is **Rust-only**: [native control guide](/perf/runner/README.md)
 and [migration/evidence account](/design/performance/tooling-completion0.sol61m.md).

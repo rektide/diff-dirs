@@ -1,0 +1,282 @@
+---
+type: ToolGuide
+title: Production comparison benchmarks
+description: Criterion production kernels and warm-file observations, strict native read-only comparison matrices, archived locked builds, independent predicate verification and coverage-gated reporting.
+resource: /perf/comparison/README.md
+status: implemented
+generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: "2026-11-06" }
+sources:
+  - resource: "opencode://ses_e4fb24f5fffesL3DEo58vuBJx4"
+    title: Fresh Sol xhigh implements Criterion, native production adapters, strict matrices, archived builds and bounded acceptance
+  - resource: /design/performance/comparison-bench0.gpt6ah.md
+    title: Parent-approved implementation design
+  - resource: /tree/inspect/comparison.md
+    title: Accepted production recipe, backend, reuse and counter contracts
+  - resource: /perf/fixture/README.md
+    title: Reused deterministic generator and independent logical/layout references
+  - resource: /perf/runner/src/execution.rs
+    title: Shared Workload, mirrored chronology, single-control observations and retained process artifacts
+verification:
+  method: Focused real-file oracle/reuse/failure regressions, workspace package checks, Criterion smoke and bounded native campaigns
+  scope: See the implementation receipt for actual executed checks, measurements and exclusions; no cold-cache or arbitrary performance guarantee
+---
+
+# Production comparison benchmarks
+
+Development-only `diff-dirs-perf-comparison` is a normal root-workspace package.
+It measures the **real core**, never a benchmark-owned fast comparator. It does
+not synchronize, deduplicate, mutate, repair or prune fixtures. The
+[fixture tool](../fixture/README.md) remains the only generator.
+
+## Build and quick sample
+
+```sh
+cargo build --locked --release -p diff-dirs-perf-fixture -p diff-dirs-perf-comparison
+target/release/diff-dirs-perf-comparison sample /chosen/reflink/fixture-EXISTING --recipe content-sampled-16k --inspection enumerated --destinations d0,d1
+target/release/diff-dirs-perf-comparison sample /chosen/reflink/fixture-EXISTING --recipe layout-full --inspection declared --destinations d0,d1 --supported-layout
+```
+
+Every standalone sample verifies the immutable Ready fixture exactly before and
+after. Layout samples also acquire independent full raw maps before/after; all
+reference work is outside `api_ns`. A failed predicate validation emits its
+observation before returning nonzero. Earlier I/O/binding failures retain their
+original process error rather than manufacturing an Equal row.
+
+Recipe aliases:
+
+| Family | Aliases |
+| --- | --- |
+| Metadata heuristic | `stat` / `stat-size-mtime`, `stat-size`, `stat-mode` (size+mtime+mode) |
+| Logical bytes | `content-full`, `content-sampled-16k`, `content-sampled-32k`, `content-exact` |
+| Normalized layout | `layout-full`, `layout-sampled-16k`, `layout-sampled-32k`, `layout-direct` |
+
+Rows carry the full production semantic identity and its SHA-256, selected
+descriptor, guarantee, run/fixture/plan/selection identities and actual outcomes.
+Hash methods are XXH64 seed-zero prefix → complete XXH3-128 seed-zero; a matching
+sample always follows through to complete evidence. Layout is the checked live
+Btrfs linear/SYNC profile, not a byte-equality proxy. Exact/direct controls retain
+their different collision guarantees. Stat is a weaker predicate, not fast
+content equality.
+
+`sample --run FILE` accepts a strict descriptor, exclusive with shortcut flags:
+
+```json
+{
+  "recipe": {"stat":"size-mtime-mode","layout":{"method":"sampled","bytes":8192},"content":{"method":"full"}},
+  "inspection":"declared", "directory":"", "destination_ids":["d0","d1"],
+  "source_mode":"joined", "coverage":{"kind":"union"}, "threads":0,
+  "max_outcomes":100000, "max_outcome_bytes":33554432
+}
+```
+
+`stat`, `layout` and `content` may be `null`, but not all three. `method` is
+`full`, `sampled` with nonzero arbitrary `bytes`, or `exact` (direct for layout).
+Compounds select the explicit conjunction in fixed stat → layout → content order.
+Unknown fields/aliases, bad bounds and unsafe/duplicate coordinates are errors.
+
+## Actual measured scopes
+
+- `immediate`: `inspect_group` on `--directory` (root by default), without
+  recursion. The directory must be a real paired route for selected destinations.
+- `enumerated`: `Coordinated` with a contextual staged policy and
+  `RecipeComparator`, through exhaustion and final postorder reductions. It is
+  **not** the StatKey-only `TargetPolicy::full` compatibility adapter.
+- `declared`: prebuilt per-lane exact canonical-union names through
+  `inspect_declared_group`, including added/removed/renamed coordinates. Core
+  route validation/lookups remain timed; plan/reference/declaration construction
+  does not. No source or target directory listing supplies hints.
+
+All scopes create fresh source sessions. `--separate-sessions` or a matrix
+control's `source_mode: "separate-sessions"` performs N independent runs rather
+than a joined source-to-many run. This isolates source reuse from algorithm
+changes; it is not target concurrency. `threads: 0` is serial; positive values
+select existing within-group execution in a caller-created Rayon pool. Pool
+creation is untimed. Inter-group traversal remains serial.
+
+The API timer covers fresh session/runtime binding, actual production acquisition
+(including requested FIEMAP SYNC), exhaustion/reductions and bounded compact
+outcome allocation/consumption. Parsing, pool, fixture/oracle preparation, warming,
+validation, JSON/hash serialization and fixture verification are excluded.
+`declaration_setup_ns` and declaration payload capacity are reported separately.
+Compact outcomes retain true shape, actual NotAssessed/unsupported/unresolved
+codes, selected status and opaque structural-root coverage. Opaque subtrees are
+not expanded into invented leaf results.
+
+Declared directory/structural coordinates are genuinely **NotAssessed**. A
+target-only coordinate has source **NotRequested**, not fabricated absence.
+Only desired compatible leaves are compared. Selected installation/ownership data
+merely satisfy core's declaration legality table; no executor receives it.
+Consequently different inspection scopes are never paired.
+
+Coverage choices are `{"kind":"union"}`, sorted explicit sparse
+`{"kind":"paths","paths":["actual/generated/path"]}`, and
+`{"kind":"supported-layout"}`. The last selects the fixed intersection of
+independently fully supported regular-file paths across all selected lanes.
+Enumeration still visits ordinary paired directories and records omitted entries;
+exact declarations contain only selected coordinates and required ancestors.
+Narrower coverage has a different identity and cannot silently represent a full walk.
+
+## Seeded substantial fixtures and matrices
+
+The shipped [scaling spec](specs/scaling-1701.json) has 256 source files, 64
+directories, 8 literal links, exact depth 16, 32 MiB source ceilings and eight
+homogeneous destinations: four early, four middle and four late edits each,
+with most coordinates equal. Independent destination selection remains seeded.
+The [mixed spec](specs/mixed-1701.json) uses the same source recipe and separate
+clean / 100 / 1,000 / 4,000 basis-point profiles. Low rates may round to zero in
+general; there is no hidden minimum. These are bounded examples, not substitutes
+for the generator's 20,000/100,000-file presets.
+
+```sh
+target/release/diff-dirs-perf-fixture plan --spec perf/comparison/specs/scaling-1701.json --output /chosen/reflink/scaling-plan-NEW.json
+target/release/diff-dirs-perf-fixture materialize --plan /chosen/reflink/scaling-plan-NEW.json --root /chosen/reflink/scaling-NEW
+target/release/diff-dirs-perf-fixture plan --spec perf/comparison/specs/mixed-1701.json --output /chosen/reflink/mixed-plan-NEW.json
+target/release/diff-dirs-perf-fixture materialize --plan /chosen/reflink/mixed-plan-NEW.json --root /chosen/reflink/mixed-NEW
+```
+
+Reflinks are required; no ordinary-copy fallback. All output roots/plans must be
+new with an existing parent. Realization records supply applied/skipped mutations,
+bytes, modes/mtimes, inode privacy and independent exact content/link references.
+No source mutation or per-candidate fixture recreation occurs.
+
+| Matrix | Fixture / purpose |
+| --- | --- |
+| [content](matrices/content.json) | Homogeneous N=1/2/8, full/sample16/sample32/exact, joined versus separate, enumeration and exact names |
+| [layout](matrices/layout.json) | Same homogeneous fixture; unsupported-inclusive cost plus fully supported N=1/2/8 cohorts, direct/full/sampled |
+| [work](matrices/work.json) | Diagnostic build, actual content/layout work and source reuse; never timing ratios |
+| [mixed](matrices/mixed.json) | Heterogeneous four-destination demonstration plus isolated stat baselines; not an N-scaling claim |
+
+Finite strict matrix cells select explicit IDs, scope, coverage, threads, bounds,
+baseline and typed controls. Aliases resolve before canonical matrix/run identity.
+Homogeneous cells reject different requested mutation profiles/quotas. This fixes
+strata, not identical changed paths; per-destination streams deliberately differ.
+Unsupported layout support may vary with N, so selected cohort identities and
+denominators accompany every cell.
+
+## Immutable builds and native campaigns
+
+First commit the complete tool/core stage. `REV` is a full immutable git commit
+ID containing this package, **not** a jj change ID or moving bookmark:
+
+```sh
+target/release/diff-dirs-perf-comparison build . "$REV" .test-agent/comparison-build-TIMING --measurement timing
+target/release/diff-dirs-perf-comparison build . "$REV" .test-agent/comparison-build-DIAGNOSTIC --measurement diagnostic
+target/release/diff-dirs-perf-comparison campaign /chosen/reflink/scaling-EXISTING .test-agent/comparison-content-NEW --build .test-agent/comparison-build-TIMING --matrix perf/comparison/matrices/content.json --blocks 8 --seed 1701
+target/release/diff-dirs-perf-comparison campaign /chosen/reflink/scaling-EXISTING .test-agent/comparison-layout-NEW --build .test-agent/comparison-build-TIMING --matrix perf/comparison/matrices/layout.json --blocks 8 --seed 1701
+target/release/diff-dirs-perf-comparison campaign /chosen/reflink/scaling-EXISTING .test-agent/comparison-work-NEW --build .test-agent/comparison-build-DIAGNOSTIC --matrix perf/comparison/matrices/work.json --blocks 2 --seed 1701
+target/release/diff-dirs-perf-comparison report .test-agent/comparison-content-NEW
+```
+
+`build` archives the entire committed repository, hashes all archive-relative
+inputs (including instrument/fixture/runner), runs the normal workspace build
+with **`--locked`**, and verifies unchanged source/lock afterward. It retains
+archive, actual lock/dependency graph, compiler/Cargo identities, selected
+features/profile, relevant flags, commands, binary hash and build stdout/stderr.
+It never synthesizes another workspace. Pre-instrument revisions are unsupported.
+The current CLI compares algorithms within one exact artifact; automatic
+cross-revision pairing is deliberately not supplied.
+
+Each multi-control cell reuses the runner's unchanged seeded mirrored scheduler
+(positive even blocks, at least two controls), Workload, artifact preservation,
+process-group timeout, chronological flushed attempt records and `wait4`
+wall/CPU/peak-RSS evidence. One-control stat cells use the shared `single`
+entrypoint, positive repeats and **no artificial twin or ratios**. Native child
+processes inherit the parent's cooperative-lock protocol; standalone samples,
+fixture materialization, builds and Criterion take that same host lock.
+The lock excludes only cooperating tools, not unrelated host load.
+
+Stop builds/tests before timed campaigns. Do not drop global caches, remount or
+evict pages. `preverified` means exact preparation reads before every attempt:
+it warms inputs without certifying residency. `--regime warm-repeat` adds one
+identical untimed operation, still using a fresh measured core session.
+Neither regime is cold cache or guaranteed hot cache.
+
+Output contains immutable matrix/build/fixture/host bindings in `manifest.json`,
+one subdirectory per cell with runner `campaign.json`, every scheduled attempt in
+`samples.jsonl`, raw child stdout/stderr/process JSON, separate parent/child raw
+pre/post layout inventories, and a completed summary. Malformed/nonzero children
+remain failed rows; a process failure still receives the independent postcheck.
+Detected byte/inode/metadata/layout changes poison the fixture: later slots
+record errors **without launching children**. No repair/reflink reset is attempted.
+Missing completion or incomplete chronology is an error, not a successful prefix.
+
+## Oracles, ratios and honest quantities
+
+All selected coordinates are checked, not just aggregate changed counts. The
+fixture's independent exact byte/stat/link oracle is selected per recipe. Layout
+uses its independent raw FIEMAP interval reference, with self-support checks in
+production's source-first stage order. A sampled supported early difference may
+terminate before an unsupported suffix; full-map/hash acquisition may instead be
+unsupported. Those are distinct coverage outcomes, never fabricated equality.
+
+Only identical predicate/coverage/scope/regime/N/resources/fixture timing cells
+produce paired ratios. Exact versus probabilistic guarantees remain visible.
+All selected layout objects must have supported full **stable** independent maps;
+uncertified/unsupported-inclusive cells retain costs and denominators but no
+equivalent-work ranking. Diagnostic rows never enter timing ratios. Report checks
+raw chronology and observation/run/pairing identities before recomputing pairs.
+These are descriptive matched-block spreads, not significance or a speedup promise.
+
+Diagnostic builds expose the production `diff-dirs.phases-v2` classes and actual
+work counters: acquired content bytes/read attempts, FIEMAP pages/SYNC attempts,
+source sample/full/map reuse, prefix rereads, exact source passes, sample rejects,
+full-stage reaches and charged **idle** scratch/descriptor peaks. Source work is
+one run total, not multiplied per lane. The stable source diagnostics additionally
+count actual listings/metadata/link acquisitions/cache hits by work class.
+
+Unavailable source/target byte splits, hash-fed bytes, raw/normalized extent counts,
+close counts and total live FD/scratch high-water are explicit `null`, **not zero**.
+No quantity is inferred from file sizes or demand requests. Idle peaks are not
+RSS/total FD peaks. Core bounds and instrument outcome/declaration payload capacity
+are separate from child whole-process `maxrss_kib`. Primitive durations are summed
+elapsed service spans, not CPU/exclusive wall partitions or all hash-update CPU;
+no diagnostic overhead is subtracted. Process startup/setup/verification wall/CPU/
+RSS remains separate from child API and Criterion measurements.
+
+## Criterion
+
+```sh
+cargo bench --locked -p diff-dirs-perf-comparison --bench comparison -- kernels
+DIFF_DIRS_BENCH_FIXTURE=/chosen/reflink/fixture-EXISTING cargo bench --locked -p diff-dirs-perf-comparison --bench comparison -- warm-file
+DIFF_DIRS_BENCH_FIXTURE=/chosen/reflink/fixture-EXISTING cargo bench --locked -p diff-dirs-perf-comparison --bench comparison -- inspector
+# Bounded executable smoke, not calibrated estimates:
+DIFF_DIRS_BENCH_FIXTURE=/chosen/reflink/fixture-EXISTING cargo bench --locked -p diff-dirs-perf-comparison --bench comparison -- --test
+```
+
+`harness=false`, Criterion 0.8.2. Kernel groups call production acquired-stat
+evaluation and production public `LayoutCursor`/`LayoutEncoder` plus XXH3 ingestion
+over immutable synthetic pages: equal, split/coalesced/SHARED, early/late difference
+and holes, with 16/32 KiB and full logical coverage. Prefix-only encoder kernels
+are labeled coverage costs, **not sampled complete-layout equality**. Production
+direct map comparison has no pure public kernel seam and is exercised by native
+layout/direct controls rather than duplicated here.
+
+No public pure content reader exists. Real-file groups therefore explicitly say
+`warm-file-exact-name-inspector`: empty/short/threshold/equal-long/early/middle/late,
+full/sample16/sample32/exact through actual inspection. Tiny fresh immediate
+inspectors cover N=1 and multiple destinations. Fixture/declarations/pool/oracle
+setup is outside iterations; fresh sessions/hash/map state are inside. Inputs and
+consumed outputs use `black_box`. Criterion's outer iteration includes result
+teardown and small API-clock/recorder construction overhead; the nested API timer
+has the native scope above. Calibration warms caches and does not measure physical
+I/O throughput. Missing explicit real fixture prints a capability skip; it never
+substitutes a duplicate in-memory content implementation. Diagnostic-feature
+Criterion artifacts are refused, keeping timing and counter evidence separate.
+
+## Verification and retained evidence
+
+```sh
+cargo nextest run --locked -p diff-dirs-perf-comparison -p diff-dirs-perf-fixture --all-features --test-threads 1 --success-output immediate
+cargo clippy --locked -p diff-dirs-perf-comparison -p diff-dirs-perf-fixture --all-features --all-targets -- -D warnings
+cargo fmt -p diff-dirs-perf-comparison -p diff-dirs-perf-fixture -- --check
+```
+
+Tests retain generated roots and invalid children under
+`.test-agent/comparison-tests/`. Shared runner regression tests remain necessary
+after its small single-control/pairing hook refactor. The pre-existing runner
+retirement test rejects tracked `perf/extent-same-bench/summarize.py`; this tool
+does not delete or reclassify that unrelated file.
+
+Actual acceptance commands, counts, work saved, overhead/negative cases and
+excluded layout coverage are recorded in the
+[implementation receipt](/design/performance/comparison-bench0.sol61xh.md).

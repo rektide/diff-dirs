@@ -44,11 +44,44 @@ pub trait Workload {
     fn initialize(&mut self) -> Result<Value>;
     fn sample(&mut self, control: &Control, stem: &Path, sample: &mut Sample) -> Result<()>;
     fn finish(&mut self) -> Result<Value>;
+    /// Domain-specific semantic pairing. The historical workload keeps its
+    /// original timer-scope pairing; other predicates may impose stricter gates.
+    fn pairs(&self, samples: &[Sample], controls: &[Control]) -> Vec<Value> {
+        report::pairs(samples, controls)
+    }
 }
 
 pub fn balanced(output: &Path, controls: &[Control], blocks: usize, seed: u64, workload: &mut impl Workload) -> Result<bool> {
     let _lock = host_lock()?;
     let order = schedule(controls.len(), blocks, seed)?;
+    execute_order(
+        output,
+        controls,
+        order,
+        seed,
+        "seeded mirrored blocks; setup/reset/verification excluded; no cache dropping or load correction",
+        workload,
+    )
+}
+
+/// Isolated observations have no invented twin and no comparative ratios.
+/// This deliberately does not relax schedule()'s mirrored multi-control contract.
+pub fn single(output: &Path, control: &Control, repeats: usize, seed: u64, workload: &mut impl Workload) -> Result<bool> {
+    let _lock = host_lock()?;
+    if repeats == 0 {
+        return Err("single-control repeats must be positive".into());
+    }
+    execute_order(
+        output,
+        std::slice::from_ref(control),
+        vec![vec![0]; repeats],
+        seed,
+        "single-control repeated observations; no ratios; setup/verification excluded; no cache dropping or load correction",
+        workload,
+    )
+}
+
+fn execute_order(output: &Path, controls: &[Control], order: Vec<Vec<usize>>, seed: u64, sampling: &str, workload: &mut impl Workload) -> Result<bool> {
     fs::create_dir(output)?;
     let output = fs::canonicalize(output)?;
     let start = Instant::now();
@@ -61,7 +94,7 @@ pub fn balanced(output: &Path, controls: &[Control], blocks: usize, seed: u64, w
         &json!({"schema":2,"controls":controls,"seed":seed,"blocks":order,
         "artifact_preservation_ns":preservation,"runner":source_identity(),"runner_sha256":artifacts::sha256(&std::env::current_exe()?)?,
         "initial_verification_ns":initial.elapsed().as_nanos(),"initial_error":initialized.as_ref().err(),"workload":initialized.as_ref().ok(),
-        "sampling":"seeded mirrored blocks; setup/reset/verification excluded; no cache dropping or load correction"}),
+        "sampling":sampling}),
     )?;
     initialized.map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
     let mut raw = OpenOptions::new().write(true).create_new(true).open(output.join("samples.jsonl"))?;
@@ -109,7 +142,11 @@ pub fn balanced(output: &Path, controls: &[Control], blocks: usize, seed: u64, w
     let start = Instant::now();
     let final_check = workload.finish().map_err(|e| e.to_string());
     let passed = final_check.is_ok() && samples.iter().all(|s| s.error.is_none());
-    let pairs = report::pairs(&samples, &controls);
+    let pairs = if controls.len() == 1 {
+        Vec::new()
+    } else {
+        workload.pairs(&samples, &controls)
+    };
     write_json(
         &output.join("summary.json"),
         &json!({"passed":passed,"final_verification_ns":start.elapsed().as_nanos(),
@@ -625,4 +662,53 @@ fn artifact_corruption_is_retained_and_not_paired() {
     let summary: Value = serde_json::from_slice(&fs::read(output.join("summary.json")).unwrap()).unwrap();
     assert_eq!(summary["failed_samples"], 4);
     assert_eq!(summary["pairs"], json!([]));
+}
+
+#[test]
+fn single_control_shares_chronology_without_relaxing_mirrored_scheduling_or_pairing() {
+    struct Probe(usize);
+    impl Workload for Probe {
+        fn initialize(&mut self) -> Result<Value> {
+            Ok(json!({"probe":true}))
+        }
+        fn sample(&mut self, _: &Control, _: &Path, s: &mut Sample) -> Result<()> {
+            self.0 += 1;
+            s.api_ns = Some(1);
+            Ok(())
+        }
+        fn finish(&mut self) -> Result<Value> {
+            Ok(json!({"attempts":self.0}))
+        }
+        fn pairs(&self, _: &[Sample], _: &[Control]) -> Vec<Value> {
+            panic!("single controls cannot request comparative pairs")
+        }
+    }
+    assert!(schedule(1, 2, 1701).is_err());
+    let root = crate::scratch();
+    let binary = root.path().join("control");
+    fs::write(&binary, "unchanged").unwrap();
+    let control = Control {
+        label: "only".into(),
+        binary: binary.clone(),
+        sha256: artifacts::sha256(&binary).unwrap(),
+        mode: "native".into(),
+        provenance_path: binary,
+        provenance: json!({"test":true}),
+        provenance_sha256: String::new(),
+    };
+    let output = root.path().join("single");
+    assert!(wait_host_lock(|| single(&output, &control, 3, 1701, &mut Probe(0))).unwrap());
+    let samples = fs::read_to_string(output.join("samples.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str::<Sample>(s).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(samples.len(), 3);
+    for (i, s) in samples.iter().enumerate() {
+        assert_eq!((s.sequence, s.block, s.position), (i, i, 0));
+        assert_eq!(s.label, "only");
+    }
+    let summary: Value = serde_json::from_slice(&fs::read(output.join("summary.json")).unwrap()).unwrap();
+    assert_eq!(summary["pairs"], json!([]));
+    assert_eq!(summary["final_checks"]["attempts"], 3);
 }

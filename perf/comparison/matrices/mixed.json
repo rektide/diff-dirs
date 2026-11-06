@@ -1,0 +1,33 @@
+{
+  "schema": "diff-dirs.comparison-matrix/v1",
+  "cells": [
+    {
+      "id": "mixed-content-n4", "inspection": "enumerated", "directory": "", "destination_ids": ["d0", "d1", "d2", "d3"],
+      "coverage": {"kind": "union"}, "threads": 0, "max_outcomes": 100000, "max_outcome_bytes": 33554432,
+      "homogeneous": false, "baseline": "full",
+      "controls": [
+        {"id": "full", "recipe": "content-full", "source_mode": "joined"},
+        {"id": "sample16", "recipe": "content-sampled-16k", "source_mode": "joined"},
+        {"id": "sample32", "recipe": "content-sampled-32k", "source_mode": "joined"},
+        {"id": "exact", "recipe": "content-exact", "source_mode": "joined"}
+      ]
+    },
+    {
+      "id": "mixed-layout-n4", "inspection": "enumerated", "directory": "", "destination_ids": ["d0", "d1", "d2", "d3"],
+      "coverage": {"kind": "union"}, "threads": 0, "max_outcomes": 100000, "max_outcome_bytes": 33554432,
+      "homogeneous": false, "baseline": "full",
+      "controls": [
+        {"id": "full", "recipe": "layout-full", "source_mode": "joined"},
+        {"id": "sample16", "recipe": "layout-sampled-16k", "source_mode": "joined"},
+        {"id": "sample32", "recipe": "layout-sampled-32k", "source_mode": "joined"},
+        {"id": "direct", "recipe": "layout-direct", "source_mode": "joined"}
+      ]
+    },
+    {"id": "stat-size-mtime", "inspection": "enumerated", "directory": "", "destination_ids": ["d0", "d1", "d2", "d3"], "coverage": {"kind": "union"},
+      "threads": 0, "max_outcomes": 100000, "max_outcome_bytes": 33554432, "homogeneous": false, "baseline": "stat", "controls": [{"id": "stat", "recipe": "stat", "source_mode": "joined"}]},
+    {"id": "stat-size", "inspection": "enumerated", "directory": "", "destination_ids": ["d0", "d1", "d2", "d3"], "coverage": {"kind": "union"},
+      "threads": 0, "max_outcomes": 100000, "max_outcome_bytes": 33554432, "homogeneous": false, "baseline": "stat", "controls": [{"id": "stat", "recipe": "stat-size", "source_mode": "joined"}]},
+    {"id": "stat-mode", "inspection": "enumerated", "directory": "", "destination_ids": ["d0", "d1", "d2", "d3"], "coverage": {"kind": "union"},
+      "threads": 0, "max_outcomes": 100000, "max_outcome_bytes": 33554432, "homogeneous": false, "baseline": "stat", "controls": [{"id": "stat", "recipe": "stat-mode", "source_mode": "joined"}]}
+  ]
+}

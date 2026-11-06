@@ -1,0 +1,22 @@
+{
+  "schema": "diff-dirs.fixture-spec/v1", "seed": 1701,
+  "shape": {"files": 256, "directories": 64, "links": 8, "depth": 16, "directory_fanout": 8, "leaf_fanout": 128,
+    "depth_weights": [16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1], "hot_subtree_multiplier": 16, "name_min": 12, "name_max": 28},
+  "sizes": [{"min":32769,"max":131072,"weight":1}],
+  "content_weights": {"random":30,"repeated":20,"common-header":20,"sparse":15,"all-hole":5,"zero-allocated":10},
+  "common_header_bytes":32768,
+  "budgets": {"max_entries":512,"max_path_bytes":4095,"max_depth":16,"max_file_bytes":8388608,
+    "source_logical_bytes":33554432,"source_written_bytes":33554432,"mutation_write_bytes":16777216},
+  "metadata": {"epoch_seconds":1700000000,"resolution_ns":1000000000,"mtime_delta_seconds":2,"file_mode":420,"directory_mode":493},
+  "optional_policy":"allow-unsupported",
+  "destinations": [
+    {"id":"d0","profile":"homogeneous-early-middle-late","seed":null,"quotas":{"kind":"exact","counts":{"bytes-early":4,"bytes-between-prefixes":4,"bytes-late":4}},"structural_subtrees":false},
+    {"id":"d1","profile":"homogeneous-early-middle-late","seed":null,"quotas":{"kind":"exact","counts":{"bytes-early":4,"bytes-between-prefixes":4,"bytes-late":4}},"structural_subtrees":false},
+    {"id":"d2","profile":"homogeneous-early-middle-late","seed":null,"quotas":{"kind":"exact","counts":{"bytes-early":4,"bytes-between-prefixes":4,"bytes-late":4}},"structural_subtrees":false},
+    {"id":"d3","profile":"homogeneous-early-middle-late","seed":null,"quotas":{"kind":"exact","counts":{"bytes-early":4,"bytes-between-prefixes":4,"bytes-late":4}},"structural_subtrees":false},
+    {"id":"d4","profile":"homogeneous-early-middle-late","seed":null,"quotas":{"kind":"exact","counts":{"bytes-early":4,"bytes-between-prefixes":4,"bytes-late":4}},"structural_subtrees":false},
+    {"id":"d5","profile":"homogeneous-early-middle-late","seed":null,"quotas":{"kind":"exact","counts":{"bytes-early":4,"bytes-between-prefixes":4,"bytes-late":4}},"structural_subtrees":false},
+    {"id":"d6","profile":"homogeneous-early-middle-late","seed":null,"quotas":{"kind":"exact","counts":{"bytes-early":4,"bytes-between-prefixes":4,"bytes-late":4}},"structural_subtrees":false},
+    {"id":"d7","profile":"homogeneous-early-middle-late","seed":null,"quotas":{"kind":"exact","counts":{"bytes-early":4,"bytes-between-prefixes":4,"bytes-late":4}},"structural_subtrees":false}
+  ]
+}

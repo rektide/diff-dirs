@@ -1,0 +1,29 @@
+{
+  "schema": "diff-dirs.comparison-matrix/v1",
+  "cells": [
+    {
+      "id": "work-content-n8", "inspection": "enumerated", "directory": "", "destination_ids": ["d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"],
+      "coverage": {"kind": "union"}, "threads": 0, "max_outcomes": 100000, "max_outcome_bytes": 33554432,
+      "homogeneous": true, "baseline": "full",
+      "controls": [
+        {"id": "full", "recipe": "content-full", "source_mode": "joined"},
+        {"id": "sample16", "recipe": "content-sampled-16k", "source_mode": "joined"},
+        {"id": "sample32", "recipe": "content-sampled-32k", "source_mode": "joined"},
+        {"id": "exact", "recipe": "content-exact", "source_mode": "joined"},
+        {"id": "separate-full", "recipe": "content-full", "source_mode": "separate-sessions"}
+      ]
+    },
+    {
+      "id": "work-layout-n8", "inspection": "declared", "directory": "", "destination_ids": ["d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"],
+      "coverage": {"kind": "supported-layout"}, "threads": 0, "max_outcomes": 100000, "max_outcome_bytes": 33554432,
+      "homogeneous": true, "baseline": "full",
+      "controls": [
+        {"id": "full", "recipe": "layout-full", "source_mode": "joined"},
+        {"id": "sample16", "recipe": "layout-sampled-16k", "source_mode": "joined"},
+        {"id": "sample32", "recipe": "layout-sampled-32k", "source_mode": "joined"},
+        {"id": "direct", "recipe": "layout-direct", "source_mode": "joined"},
+        {"id": "separate-full", "recipe": "layout-full", "source_mode": "separate-sessions"}
+      ]
+    }
+  ]
+}

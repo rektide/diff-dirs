@@ -6,6 +6,8 @@ resource: /perf/runner/README.md
 status: implemented-native-scenarios
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-22 }
 sources:
+  - resource: "opencode://ses_e4fb24f5fffesL3DEo58vuBJx4"
+    title: Extended the shared Workload loop with single-control observations and default-preserving domain-specific semantic pairing for the comparison instrument
   - resource: "opencode://ses_e9d30bb47ffecNZt7FyxnSrONN"
     title: Add explicit archived legacy/domain package mappings, expanded production-input fingerprints and small compatibility tests; Cargo verification deferred during concurrent relocation
   - resource: "opencode://ses_eb2165cc8ffe4vOmOvDBe7aXQu"
@@ -19,6 +21,15 @@ sources:
 ---
 
 # Rust clean-control runner
+
+The separate [production comparison tool](../comparison/README.md) reuses this
+library's `Workload`, immutable artifacts, process accounting, cooperative host
+lock and balanced loop. Its comparison recipe/matrix parser and oracle belong
+there, not in the historical operation protocol. `execution::single` uses the
+same loop with repeated `[0]` schedules for isolated controls and no ratios;
+`scheduling::schedule` still requires at least two controls and positive even
+mirrored blocks. A default `Workload::pairs` hook preserves historical pairing;
+comparison overrides it with predicate/coverage/measurement gates.
 
 Development-only Cargo member; **no production-library dependency changes**.
 Linux/Unix, GNU `cp` and required-reflink filesystem. No Python dependency.

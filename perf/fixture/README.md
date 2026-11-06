@@ -7,6 +7,8 @@ status: implemented-fixture-and-layout-reference
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: "2026-11-06" }
 updated: { by: "model:openai/gpt-6.1-sol#xhigh", at: "2026-11-06" }
 sources:
+  - resource: "opencode://ses_e4fb24f5fffesL3DEo58vuBJx4"
+    title: Integrated fixture and comparison packages into the root workspace and connected the implemented Criterion/native tool
   - resource: "opencode://ses_e500f49c7ffewcK3s5SSQuLIUm"
     title: Implemented seeded fixtures, corrected replay timestamp validation, and added independent raw FIEMAP/domain evidence with real cross-subvolume and partial-CoW tests
   - resource: /perf/fixture/src/layout/linux.rs
@@ -32,8 +34,8 @@ sources:
   - resource: /perf/fixture/tests/fixture.rs
     title: Golden replay, substantial pure plans, real reflinks and negative capability tests
 verification:
-  method: Isolated Cargo harness, nextest, strict Clippy, explicit rustfmt and Markdown/OKF checks
-  scope: Fixture and independent raw-layout reference evidence; no production comparison adapters or timed campaigns
+  method: Initial isolated Cargo harness plus integrated workspace nextest, strict Clippy, explicit rustfmt and Markdown/OKF checks
+  scope: Fixture and independent raw-layout reference evidence; comparison observations and campaigns have their own guide and receipt
 ---
 
 # Deterministic comparison fixtures
@@ -46,16 +48,15 @@ there is no cleanup/prune command and no copy fallback.
 
 This is the first checkpoint of the [approved benchmark design](/design/performance/comparison-bench0.gpt6ah.md#deterministic-fixture-contract).
 The logical/stat/link oracle and a separate independent raw FIEMAP reference are
-implemented. **Production comparison adapters and Criterion/native campaigns are
-still the next stage.** Existing fixtures' `oracle/layout-coverage.json` stays
+implemented and consumed by the [production comparison tool](../comparison/README.md).
+Existing fixtures' `oracle/layout-coverage.json` stays
 `not-assessed`; new layout captures are separate evidence, never an in-place
 upgrade. Successful CoW or hole operations alone still establish no layout result.
 
 ## Build and use
 
-Root workspace membership/lock integration is parent-owned during concurrent core
-work: add `perf/fixture` to root `workspace.members`, then resolve the root lock.
-No nested workspace shim is shipped. After that integration:
+The fixture and comparison packages are ordinary root-workspace members with
+the root lock integrated. No nested workspace shim is shipped:
 
 ```sh
 cargo build --locked -p diff-dirs-perf-fixture
@@ -320,11 +321,11 @@ use the existing applied/skipped journal/histogram for realized class coverage.
 
 Public entrypoints: `FixtureSpec::preset`, `generate`, `Plan::{validate,read,bytes,identity}`,
 `materialize`, `verify`, `Ready::identity`, `oracle::{source_entries,expected_entries,verify_tree,reference_rows,exact_files}`.
-The future comparison package can consume the explicit plans and independent
+The comparison package consumes the explicit plans and independent
 per-coordinate rows without depending on a production comparator for its oracle.
 No core crate depends on these development tools.
 
-After workspace integration:
+From the root workspace:
 
 ```sh
 cargo nextest run -p diff-dirs-perf-fixture --success-output immediate
