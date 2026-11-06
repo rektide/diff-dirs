@@ -36,9 +36,11 @@ sources:
     title: Runnable Criterion and native sample/build/campaign/report commands
   - resource: /perf/fixture/README.md
     title: Runnable generator, deterministic mutation and required-reflink contracts
+  - resource: "file:///home/rektide/src/jj-waltz/design/coordinated-refill/comparison-provider0.sol61h.md"
+    title: Verified receiving pins, SyncParts v5, test adaptation and accepted-provider checks
 verification:
   method: Parent code and receipt inspection, independent Sol-high reviews, delegated implementation/regression evidence and explicit documentation checks
-  scope: Accepted provider and benchmark scope through 82ceef8d; reported checks are attributed to their receipts, not rerun by the parent; receiving jj-waltz integration is separate
+  scope: Accepted provider and benchmark scope through 82ceef8d and verified jj-waltz receiving integration through e0ede549; reported checks are attributed to their receipts, not rerun by the parent
 ---
 
 # Accepted delivery
@@ -135,4 +137,11 @@ The pre-existing retirement test still rejects tracked
 `perf/extent-same-bench/summarize.py`, and a historical runner-guide scratch citation
 is absent. These are recorded exclusions, not a full-workspace-green claim.
 Unrelated user work was preserved. jj-waltz's receiving pins and direct SyncParts
-constructor are a separate integration checkpoint, with stat defaults retained.
+constructor are verified at `16f88b3b` plus test correction `e0ede549`: exact
+provider 0.12 dependencies and SyncParts v5, with stat-only consumer behavior.
+Affected all-target/all-feature typecheck, strict Clippy, formatting and **21 focused
+native/streaming tests** passed without capability skips. The
+[receiving receipt](file:///home/rektide/src/jj-waltz/design/coordinated-refill/comparison-provider0.sol61h.md)
+records accepted provider `c2af1055`, prior real native refresh checks and the final
+resolved test-initializer blocker. The [library-side consumer account](/doc/consumer/jj-waltz.md)
+connects this uptake to its maintained integration history.

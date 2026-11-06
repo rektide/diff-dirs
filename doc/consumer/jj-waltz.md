@@ -7,6 +7,12 @@ status: maintained-assessment
 generated: { by: "model:openai/gpt-6-astra#xhigh", at: 2026-10-28 }
 updated: { by: "model:openai/gpt-6-astra#xhigh", at: "2026-11-06" }
 sources:
+  - resource: "opencode://ses_e5021d885ffeDzmu0E0iJllvDi"
+    title: Accepts reviewed provider0.12 comparison and benchmark delivery and verified stat-only JW receiving integration
+  - resource: "file:///home/rektide/src/jj-waltz/design/coordinated-refill/comparison-provider0.sol61h.md"
+    title: Exact provider0.12 uptake, SyncParts v5 and affected all-target/native verification
+  - resource: /design/comparison/delivery0.gpt6ax.md
+    title: Accepted optional comparison core and independently reviewed benchmark evidence
   - resource: "opencode://ses_e5090f909ffeUTatZnRBEq6byh"
     title: Connects fclones-inspired generic scheduling evidence to ordinary cohort and tracked listed measurement needs
   - resource: "opencode://ses_e74387c29ffep4tyaHAb72eQ86"
@@ -90,8 +96,19 @@ commissioned broader scope and actual implementation receipts.
 
 ## Current contextual adoption
 
-**Current implementation: JW0.12 / provider0.9 default seeded refresh**, not the
-stricter storage-proof proposal below. `RefreshOwned(StatChecks)` reports retained
+**Current implementation: JW0.12 / provider0.12 default seeded stat refresh.**
+Receiving commits `16f88b3b` and `e0ede549` update exact provider dependencies,
+SyncParts v5 and the synthetic native guard candidate against accepted core
+`c2af1055`. Affected all-target/all-feature typecheck, strict Clippy and 21 focused
+native/streaming tests pass without capability skips. The
+[receiving receipt](file:///home/rektide/src/jj-waltz/design/coordinated-refill/comparison-provider0.sol61h.md)
+records complete scope and earlier default native-retention checks. JW continues
+to select stat comparison; the provider's [optional sampled comparisons](/tree/inspect/comparison.md)
+and [benchmark results](/design/comparison/delivery0.gpt6ax.md) are library capabilities
+and evidence, rather than measurements of this receiving workflow.
+
+The refresh behavior introduced with provider0.9 remains current:
+`RefreshOwned(StatChecks)` reports retained
 desired coverage separately; optional general installer postcheck defaults to none.
 The user accepts size + exact mtime as a heuristic, optional full Unix mode and
 literal-equal symlink retention without a private-inode gate. Native tracked targets
