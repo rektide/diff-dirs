@@ -438,12 +438,19 @@ implementation completion.
   trees, required-reflink destinations with exact heterogeneous mutation quotas,
   independent oracles and stable physical starts. Hyperfine is optional. Related
   [comparison commission](comparison/implementation-brief0.gpt6ax.md) owns the core build.
+- [Criterion and native benchmark implementation](performance/comparison-bench0.sol61xh.md):
+  delivered production-path controls, immediate/enumerated/declared scopes,
+  joined/separate source runs, immutable builds, strict campaigns/reports and
+  actual bounded evidence at `3357d761`. All 136 native attempts and 73 Criterion
+  smoke cases passed; source reuse saved work while sampling often added overhead.
+  Independent review is in progress. [Runnable guide](/perf/comparison/README.md).
 - [Seeded fixture implementation](performance/fixture0.sol61xh.md): Sol-xhigh
   checkpoint `771d23c7` delivers canonical plans, deep/wide presets, independent
   mutation profiles, required reflinks and exact logical/stat/link oracles.
   Real Btrfs evidence covers four destinations and 93 mutations; large presets
   were planned, not materialized. [Fixture guide](/perf/fixture/README.md).
-  Workspace integration, comparison adapters and layout evidence follow core delivery.
+  Workspace integration and adapters are delivered by the benchmark checkpoint;
+  the independent layout reference is linked below.
   [Independent fixture review](performance/fixture-review0.sol61h.md) found one
   canonical-replay timestamp overflow, corrected separately at `0d3c6521` with
   an actual replay regression; the implementation receipt preserves the checks.
