@@ -45,16 +45,18 @@ pub(crate) fn assess(
         return Ok(cheap);
     }
     #[cfg(feature = "file-comparison")]
-    {
-        enabled::heavy(recipe, runtime, source, target, scratch, acquire)
-    }
+    let result = enabled::heavy(recipe, runtime, source, target, scratch, acquire);
     #[cfg(not(feature = "file-comparison"))]
-    {
+    let result = {
         let _ = (source, target, scratch, acquire);
         Ok(Comparison::Unsupported {
             code: diff_dirs_tree_observe::file::BACKEND_UNAVAILABLE,
         })
+    };
+    if let Ok(compared) = &result {
+        runtime.terminal_comparison = crate::RecipeTerminal::new(recipe, *compared).map(Arc::new);
     }
+    result
 }
 
 #[cfg(feature = "file-comparison")]

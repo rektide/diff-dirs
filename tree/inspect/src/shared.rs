@@ -607,6 +607,7 @@ fn assess_admitted<P: Policy, M: Comparator, E: ExecutionDemand>(
             };
             let t = pair.target.as_ref().map(|t| t.full(read_target, false, acquire)).transpose()?;
             let facts = EntryRuntime {
+                terminal_comparison: None,
                 paired_comparison: None,
                 source: s,
                 target: t,
@@ -913,6 +914,7 @@ fn acquire_pair(pair: &PairSlot, demand: SideDemands, acquire: &impl Acquire) ->
     let source = pair.source.as_ref().map(|s| s.acquire(demand.source, acquire)).transpose()?;
     let target = pair.target.as_ref().map(|t| t.acquire(demand.target, acquire)).transpose()?;
     Ok(EntryRuntime {
+        terminal_comparison: None,
         source,
         target,
         demand,

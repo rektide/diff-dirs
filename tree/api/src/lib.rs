@@ -62,8 +62,8 @@ pub use diff_dirs_tree_inspect::{
     EntrySelection, EntrySelectionRef, ExecutionDemand, FileComparisonFacts, FullDigest, FullVisitor, InspectionEpoch, InstallAuthority, InstallIntent,
     Interior, InteriorInput, InteriorRole, Kind, LayoutBinding, LayoutCheck, LayoutDomain, LeafExpectation, LeafId, LeafKind, ManifestId, Mirror,
     NativePlatform, NoExecutionDemand, NodeId, ObjectStamp, ObservationBackend, ObservationConfig, ObservationProfile, ObservationResources, Observed,
-    PairComparisonFacts, Policy, PreparedDirectory, PreparedEntries, PreparedIter, PreparedOperation, PreparedOperations, RecipeComparator, RemovalAuthority,
-    ResourceError, SampleBytes, SampleDigest, SelectionChoice, SelectionDomain, SelectionError, SelectionParts, SemanticId, Shape, ShapeChoice, ShapeChoices,
-    SideDemands, SideFacts, SizeAndLink, SlotId, SourceCacheLimits, SourceObservation, SourceSession, StatChecks, StatComparator, StatKey, TargetInspection,
-    inspect_group,
+    PairComparisonFacts, Policy, PreparedDirectory, PreparedEntries, PreparedIter, PreparedOperation, PreparedOperations, RecipeComparator, RecipeTerminal,
+    RemovalAuthority, ResourceError, SampleBytes, SampleDigest, SelectionChoice, SelectionDomain, SelectionError, SelectionParts, SemanticId, Shape,
+    ShapeChoice, ShapeChoices, SideDemands, SideFacts, SizeAndLink, SlotId, SourceCacheLimits, SourceObservation, SourceSession, StatChecks, StatComparator,
+    StatKey, TargetInspection, inspect_group,
 };

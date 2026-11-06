@@ -39,6 +39,7 @@ impl Policy for PolicyFor {
     fn select(&self, _: &(), choices: &mut Choices<'_, ()>) -> Result<(), CheckError> {
         for mut e in choices.entries_mut() {
             assert!(e.facts().source.is_none_or(|s| matches!(s.comparison, Available::NotRequested)));
+            assert!(matches!(e.facts().terminal_comparison, Available::NotRequested));
             if matches!(e.comparison(), Comparison::Unsupported { .. } | Comparison::Unresolved { .. }) {
                 e.preserve_tree();
             }
@@ -53,6 +54,32 @@ fn policy() -> PolicyFor {
         legacy: false,
     }
 }
+pub(crate) fn assert_recipe_parity(p: &PreparedDirectory<()>) {
+    for (i, e) in p.selection().entries().enumerate() {
+        if let Some(recipe) = e.comparison_recipe.filter(|_| e.comparison != Comparison::NotAssessed) {
+            let pure = RecipeComparator::new(recipe)
+                .compare(ComparisonInput {
+                    shape: e.shape(),
+                    facts: p.facts(SlotId(i)),
+                    source_path: &p.source_root().join(e.name()),
+                    target_path: &p.target_root().join(e.name()),
+                })
+                .unwrap();
+            assert_eq!(pure, e.comparison, "{recipe:?} {:?}", e.name());
+        }
+    }
+}
+pub(crate) fn heavy_recipes() -> [ComparisonRecipe; 7] {
+    [
+        ComparisonRecipe::content_hash(),
+        ComparisonRecipe::content_hash().with_content(ContentCheck::FullHash),
+        ComparisonRecipe::exact_bytes(),
+        ComparisonRecipe::layout_hash(),
+        ComparisonRecipe::layout_hash().with_layout(LayoutCheck::FullHash),
+        ComparisonRecipe::direct_layout(),
+        ComparisonRecipe::layout_hash().with_content(ContentCheck::FullHash),
+    ]
+}
 #[cfg_attr(not(feature = "file-comparison"), allow(dead_code))]
 pub(crate) struct Count<'a> {
     physical: Physical<'a>,
@@ -65,6 +92,22 @@ pub(crate) struct Count<'a> {
     short_reads: bool,
     extra_eof: Option<(PathBuf, usize)>,
     fail_eof: Option<PathBuf>,
+    #[cfg(feature = "file-comparison")]
+    fault: Option<(PathBuf, TerminalFault)>,
+    #[cfg(feature = "file-comparison")]
+    bindings: Mutex<Vec<PathBuf>>,
+}
+#[cfg(feature = "file-comparison")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum TerminalFault {
+    OpenUnsupported,
+    OpenChanged,
+    BindingUnsupported,
+    BindingUnresolved,
+    Domain,
+    BindingChangedOnReuse,
+    VerifyChanged,
+    FinalNameAbsent,
 }
 impl<'a> Count<'a> {
     pub(crate) fn new(resources: &'a ObservationResources) -> Self {
@@ -79,6 +122,10 @@ impl<'a> Count<'a> {
             short_reads: false,
             extra_eof: None,
             fail_eof: None,
+            #[cfg(feature = "file-comparison")]
+            fault: None,
+            #[cfg(feature = "file-comparison")]
+            bindings: Mutex::new(Vec::new()),
         }
     }
     #[cfg(feature = "file-comparison")]
@@ -88,6 +135,15 @@ impl<'a> Count<'a> {
     #[cfg(feature = "file-comparison")]
     pub(crate) fn extra_eof(&mut self, path: PathBuf, after: usize) {
         self.extra_eof = Some((path, after));
+    }
+    #[cfg(feature = "file-comparison")]
+    pub(crate) fn fault(&mut self, path: PathBuf, fault: TerminalFault) {
+        self.fault = Some((path, fault));
+        self.mock_layout = true;
+    }
+    #[cfg(feature = "file-comparison")]
+    fn fault_at(&self, path: &Path) -> Option<TerminalFault> {
+        self.fault.as_ref().filter(|(p, _)| p == path).map(|(_, f)| *f)
     }
 }
 impl Acquire for Count<'_> {
@@ -101,12 +157,28 @@ impl Acquire for Count<'_> {
     fn root_metadata(&self, p: &Path) -> Result<std::fs::Metadata, Error> {
         self.physical.root_metadata(p)
     }
+    fn path_metadata(&self, p: &Path) -> Result<std::fs::Metadata, Error> {
+        #[cfg(feature = "file-comparison")]
+        if matches!(self.fault_at(p), Some(TerminalFault::FinalNameAbsent)) && self.opens.load(Ordering::Relaxed) != 0 {
+            return Err(Error::io(
+                p.to_owned(),
+                "injected final name",
+                std::io::Error::from(std::io::ErrorKind::NotFound),
+            ));
+        }
+        self.physical.path_metadata(p)
+    }
     fn link(&self, p: &Path) -> Result<PathBuf, Error> {
         self.physical.link(p)
     }
     #[cfg(feature = "file-comparison")]
     fn open_regular(&self, p: &Path, m: &std::fs::Metadata) -> Result<Observed<diff_dirs_tree_observe::file::RegularFile>, Error> {
         self.opens.fetch_add(1, Ordering::Relaxed);
+        match self.fault_at(p) {
+            Some(TerminalFault::OpenUnsupported) => return Ok(Observed::Unsupported(901)),
+            Some(TerminalFault::OpenChanged) => return Ok(Observed::Unresolved(902)),
+            _ => (),
+        }
         if self.fail_open.as_deref() == Some(p) {
             return Err(Error::io(
                 p.to_owned(),
@@ -115,6 +187,13 @@ impl Acquire for Count<'_> {
             ));
         }
         self.physical.open_regular(p, m)
+    }
+    #[cfg(feature = "file-comparison")]
+    fn verify_regular(&self, f: &diff_dirs_tree_observe::file::RegularFile) -> Result<Observed<()>, Error> {
+        if matches!(self.fault_at(f.path()), Some(TerminalFault::VerifyChanged)) {
+            return Ok(Observed::Unresolved(905));
+        }
+        self.physical.verify_regular(f)
     }
     #[cfg(feature = "file-comparison")]
     fn read_at(&self, f: &diff_dirs_tree_observe::file::RegularFile, b: &mut [u8], at: u64) -> Result<usize, Error> {
@@ -143,19 +222,36 @@ impl Acquire for Count<'_> {
     }
     #[cfg(feature = "file-comparison")]
     fn layout_binding(&self, f: &diff_dirs_tree_observe::file::RegularFile) -> Result<Observed<diff_dirs_tree_observe::layout::LayoutBinding>, Error> {
+        let mut bindings = self.bindings.lock().unwrap();
+        let reuse = bindings.iter().any(|p| p == f.path());
+        bindings.push(f.path().to_owned());
+        drop(bindings);
+        match self.fault_at(f.path()) {
+            Some(TerminalFault::BindingUnsupported) => return Ok(Observed::Unsupported(903)),
+            Some(TerminalFault::BindingUnresolved) => return Ok(Observed::Unresolved(904)),
+            _ => (),
+        }
         if !self.mock_layout {
             return self.physical.layout_binding(f);
         }
         Ok(Observed::Ready(diff_dirs_tree_observe::layout::LayoutBinding {
             domain: LayoutDomain {
-                unique_mount: if f.path().file_name().unwrap() == "foreign" && f.path().to_string_lossy().contains("target") {
+                unique_mount: if matches!(self.fault_at(f.path()), Some(TerminalFault::Domain))
+                    || (f.path().file_name().unwrap() == "foreign" && f.path().to_string_lossy().contains("target"))
+                {
                     43
                 } else {
                     42
                 },
                 filesystem: [7; 16],
             },
-            subvolume: if f.path().to_string_lossy().contains("target") { 2 } else { 1 },
+            subvolume: if matches!(self.fault_at(f.path()), Some(TerminalFault::BindingChangedOnReuse)) && reuse {
+                3
+            } else if f.path().to_string_lossy().contains("target") {
+                2
+            } else {
+                1
+            },
             inode: f.stamp().inode,
         }))
     }
@@ -243,7 +339,7 @@ fn inspect<M: Comparator>(
     c: &M,
     count: &impl Acquire,
 ) -> Vec<TargetComparison<PreparedDirectory<()>>> {
-    crate::visitor::shared::inspect_group_using(
+    let out = crate::visitor::shared::inspect_group_using(
         source,
         DirectoryRequest {
             relative: Path::new(""),
@@ -264,7 +360,11 @@ fn inspect<M: Comparator>(
         count,
         None,
     )
-    .unwrap()
+    .unwrap();
+    for p in out.iter().filter_map(|o| o.outcome.as_ref().ok()) {
+        assert_recipe_parity(p);
+    }
+    out
 }
 #[test]
 fn recipe_identity_is_strict_and_configurable() {
@@ -285,6 +385,236 @@ fn recipe_identity_is_strict_and_configurable() {
             .with_content(ContentCheck::SampledHash(SampleBytes::KIB32))
             .identity()
     );
+}
+
+#[test]
+fn terminal_evidence_is_recipe_bound_and_incomplete_evidence_is_not_equality() {
+    let f = Fixture::new();
+    f.both_file("entry", b"same");
+    let source = SourceSession::new(&f.original);
+    let count = Count::new(source.resources());
+    let stat = ComparisonRecipe::stat(StatChecks::SIZE);
+    let out = inspect(&source, &f.target, &f.target, &policy(), &RecipeComparator::new(stat), &count);
+    let p = out[0].outcome.as_ref().unwrap();
+    let e = p.selection().entry(SlotId(0));
+    let recipe = ComparisonRecipe::content_hash();
+    let make = |facts| ComparisonInput {
+        shape: e.shape(),
+        facts,
+        source_path: source.root(),
+        target_path: &f.target,
+    };
+    // No terminal or file evidence: the pure evaluator must not infer equality.
+    assert!(RecipeComparator::new(recipe).compare(make(p.facts(SlotId(0)))).is_err());
+    let terminal = RecipeTerminal::new(recipe, Comparison::Unsupported { code: 901 }).unwrap();
+    let mut facts = p.facts(SlotId(0));
+    facts.terminal_comparison = Available::Known(&terminal);
+    assert_eq!(
+        RecipeComparator::new(recipe).compare(make(facts)).unwrap(),
+        Comparison::Unsupported { code: 901 }
+    );
+    assert!(
+        RecipeComparator::new(recipe.with_content(ContentCheck::SampledHash(SampleBytes::KIB32)))
+            .compare(make(facts))
+            .is_err()
+    );
+    assert!(RecipeComparator::new(stat).compare(make(facts)).is_err());
+    let stat_terminal = RecipeTerminal::new(stat, Comparison::Unsupported { code: 901 }).unwrap();
+    let mut stat_facts = facts;
+    stat_facts.terminal_comparison = Available::Known(&stat_terminal);
+    assert!(RecipeComparator::new(stat).compare(make(stat_facts)).is_err());
+    assert!(RecipeTerminal::new(recipe, Comparison::Equal).is_none());
+    assert!(RecipeTerminal::new(recipe, Comparison::Different).is_none());
+    assert!(RecipeTerminal::new(recipe, Comparison::NotAssessed).is_none());
+    let different = f.root.join("different");
+    file(&different, b"different length");
+    let metadata = std::fs::symlink_metadata(different).unwrap();
+    facts.target.as_mut().unwrap().attributes = Available::Known(&metadata);
+    assert!(RecipeComparator::new(recipe).compare(make(facts)).is_err());
+}
+
+#[cfg(not(feature = "file-comparison"))]
+#[test]
+fn disabled_backend_terminal_evidence_replays_all_recipes() {
+    let f = Fixture::new();
+    f.both_file("entry", b"same");
+    for recipe in heavy_recipes() {
+        let source = SourceSession::new(&f.original);
+        let count = Count::new(source.resources());
+        let out = inspect(&source, &f.target, &f.target, &policy(), &RecipeComparator::new(recipe), &count);
+        let p = out[0].outcome.as_ref().unwrap();
+        assert_recipe_parity(p);
+        assert_eq!(
+            p.facts(SlotId(0)).terminal_comparison.known().unwrap().comparison(),
+            Comparison::Unsupported {
+                code: diff_dirs_tree_observe::file::BACKEND_UNAVAILABLE
+            }
+        );
+        assert!(matches!(p.facts(SlotId(0)).source.unwrap().comparison, Available::NotRequested));
+        assert_eq!(count.opens.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[cfg(feature = "file-comparison")]
+#[test]
+fn terminal_capability_binding_and_change_outcomes_replay_without_skipped_io_or_peer_leakage() {
+    for recipe in heavy_recipes() {
+        for fault in [
+            TerminalFault::OpenUnsupported,
+            TerminalFault::OpenChanged,
+            TerminalFault::BindingUnsupported,
+            TerminalFault::BindingUnresolved,
+            TerminalFault::Domain,
+            TerminalFault::VerifyChanged,
+            TerminalFault::FinalNameAbsent,
+        ] {
+            for target_side in [false, true] {
+                let f = Fixture::new();
+                f.both_file("entry", &vec![7; 100000]);
+                let source = SourceSession::new(&f.original);
+                let mut count = Count::new(source.resources());
+                count.fault(if target_side { f.target.join("entry") } else { f.original.join("entry") }, fault);
+                let comparators = [RecipeComparator::new(recipe), RecipeComparator::new(ComparisonRecipe::stat(StatChecks::SIZE))];
+                let p = policy();
+                let lanes: Vec<_> = comparators
+                    .iter()
+                    .enumerate()
+                    .map(|(target, comparator)| TargetInspection {
+                        target,
+                        logical_root: &f.target,
+                        physical_directory: Some(&f.target),
+                        context: &(),
+                        policy: &p,
+                        comparator,
+                    })
+                    .collect();
+                let out = crate::visitor::shared::inspect_group_using(
+                    &source,
+                    DirectoryRequest {
+                        relative: Path::new(""),
+                        source_directory: Some(&f.original),
+                        purpose: Purpose::Compare,
+                        admission: DirectoryAdmission::AlreadyAdmitted,
+                    },
+                    &lanes,
+                    &ComparisonEnrichment,
+                    Execution::Sequential,
+                    &count,
+                    None,
+                )
+                .unwrap();
+                let p = out[0].outcome.as_ref().unwrap();
+                assert_recipe_parity(p);
+                let expected = fault.expected(recipe);
+                assert_eq!(p.selection().entry(SlotId(0)).comparison, expected, "{recipe:?} {fault:?} {target_side}");
+                assert_eq!(p.facts(SlotId(0)).terminal_comparison.known().is_some(), expected != Comparison::Equal);
+                let peer = out[1].outcome.as_ref().unwrap();
+                assert_recipe_parity(peer);
+                assert_eq!(peer.selection().entry(SlotId(0)).comparison, Comparison::Equal);
+                assert!(matches!(peer.facts(SlotId(0)).terminal_comparison, Available::NotRequested));
+                assert!(matches!(peer.facts(SlotId(0)).source.unwrap().comparison, Available::NotRequested));
+                match fault {
+                    TerminalFault::OpenUnsupported | TerminalFault::OpenChanged => {
+                        assert_eq!(count.opens.load(Ordering::Relaxed), if target_side { 2 } else { 1 });
+                        assert!(count.reads.lock().unwrap().is_empty());
+                        assert_eq!(count.pages.load(Ordering::Relaxed), 0);
+                    }
+                    TerminalFault::BindingUnsupported | TerminalFault::BindingUnresolved | TerminalFault::Domain if recipe.layout().is_some() => {
+                        assert_eq!(count.pages.load(Ordering::Relaxed), 0);
+                        assert!(count.reads.lock().unwrap().is_empty());
+                        assert_eq!(
+                            count.bindings.lock().unwrap().len(),
+                            if target_side || matches!(fault, TerminalFault::Domain) { 2 } else { 1 }
+                        );
+                    }
+                    _ => (),
+                }
+            }
+        }
+    }
+}
+
+pub(crate) struct ComparisonEnrichment;
+impl ExecutionDemand for ComparisonEnrichment {
+    fn for_entry<C>(&self, _: EntrySelectionRef<'_, C>) -> SideDemands {
+        SideDemands {
+            source: Demand::FULL,
+            target: Demand::FULL,
+        }
+    }
+}
+
+#[cfg(feature = "file-comparison")]
+impl TerminalFault {
+    pub(crate) fn expected(self, recipe: ComparisonRecipe) -> Comparison {
+        match self {
+            Self::OpenUnsupported => Comparison::Unsupported { code: 901 },
+            Self::OpenChanged => Comparison::Unresolved { code: 902 },
+            Self::BindingUnsupported if recipe.layout().is_some() => Comparison::Unsupported { code: 903 },
+            Self::BindingUnresolved if recipe.layout().is_some() => Comparison::Unresolved { code: 904 },
+            Self::Domain if recipe.layout().is_some() => Comparison::Unsupported {
+                code: diff_dirs_tree_observe::file::ADDRESS_DOMAIN,
+            },
+            Self::VerifyChanged => Comparison::Unresolved { code: 905 },
+            Self::FinalNameAbsent | Self::BindingChangedOnReuse => Comparison::Unresolved {
+                code: diff_dirs_tree_observe::file::OBSERVED_CHANGE,
+            },
+            _ => Comparison::Equal,
+        }
+    }
+}
+
+#[cfg(feature = "file-comparison")]
+#[test]
+fn changed_source_layout_binding_refuses_cached_evidence_and_replays_the_reason() {
+    let f = Fixture::new();
+    f.both_file("entry", &vec![7; 100000]);
+    for recipe in [
+        ComparisonRecipe::layout_hash(),
+        ComparisonRecipe::layout_hash().with_layout(LayoutCheck::FullHash),
+        ComparisonRecipe::direct_layout(),
+    ] {
+        let source = SourceSession::new(&f.original);
+        let mut count = Count::new(source.resources());
+        count.fault(f.original.join("entry"), TerminalFault::BindingChangedOnReuse);
+        let c = RecipeComparator::new(recipe);
+        let p = policy();
+        let lanes: Vec<_> = (0..2)
+            .map(|target| TargetInspection {
+                target,
+                logical_root: &f.target,
+                physical_directory: Some(&f.target),
+                context: &(),
+                policy: &p,
+                comparator: &c,
+            })
+            .collect();
+        let out = crate::visitor::shared::inspect_group_using(
+            &source,
+            DirectoryRequest {
+                relative: Path::new(""),
+                source_directory: Some(&f.original),
+                purpose: Purpose::Compare,
+                admission: DirectoryAdmission::AlreadyAdmitted,
+            },
+            &lanes,
+            &ComparisonEnrichment,
+            Execution::Sequential,
+            &count,
+            None,
+        )
+        .unwrap();
+        for o in &out {
+            assert_recipe_parity(o.outcome.as_ref().unwrap());
+        }
+        assert_eq!(out[0].outcome.as_ref().unwrap().selection().entry(SlotId(0)).comparison, Comparison::Equal);
+        assert_eq!(
+            out[1].outcome.as_ref().unwrap().selection().entry(SlotId(0)).comparison,
+            TerminalFault::BindingChangedOnReuse.expected(recipe)
+        );
+        assert_eq!(count.pages.load(Ordering::Relaxed), 2);
+        assert_eq!(count.bindings.lock().unwrap().len(), 3);
+    }
 }
 
 #[test]

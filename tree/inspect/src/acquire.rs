@@ -70,6 +70,9 @@ pub struct SideFacts<'a> {
 }
 #[derive(Clone, Copy, Debug)]
 pub struct EntryFacts<'a> {
+    /// Own reached recipe failure, including cases without opened-object facts.
+    /// Policy-only masks hide it; comparison views retain the exact recipe/reason.
+    pub terminal_comparison: Available<&'a crate::RecipeTerminal>,
     pub paired_comparison: Available<&'a crate::PairComparisonFacts>,
     pub source: Option<SideFacts<'a>>,
     pub target: Option<SideFacts<'a>>,
@@ -110,6 +113,7 @@ impl LiveFacts {
 }
 #[derive(Clone, Debug)]
 pub(crate) struct EntryRuntime {
+    pub terminal_comparison: Option<Arc<crate::RecipeTerminal>>,
     pub paired_comparison: Option<Arc<crate::PairComparisonFacts>>,
     pub source: Option<LiveFacts>,
     pub target: Option<LiveFacts>,
@@ -128,6 +132,7 @@ impl EntryRuntime {
             v.comparison = f.comparison.as_deref().map_or(Available::NotRequested, Available::Known);
         }
         view.paired_comparison = self.paired_comparison.as_deref().map_or(Available::NotRequested, Available::Known);
+        view.terminal_comparison = self.terminal_comparison.as_deref().map_or(Available::NotRequested, Available::Known);
         view
     }
     pub fn retain_comparison(&mut self, old: &Self) {
@@ -138,9 +143,11 @@ impl EntryRuntime {
             new.comparison = old.comparison.clone();
         }
         self.paired_comparison = old.paired_comparison.clone();
+        self.terminal_comparison = old.terminal_comparison.clone();
     }
     pub fn masked(&self, demand: SideDemands) -> EntryFacts<'_> {
         EntryFacts {
+            terminal_comparison: Available::NotRequested,
             paired_comparison: Available::NotRequested,
             source: self.source.as_ref().map(|f| f.view(demand.source)),
             target: self.target.as_ref().map(|f| f.view(demand.target)),

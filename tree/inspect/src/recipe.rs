@@ -177,6 +177,17 @@ impl ComparisonRecipe {
     }
     pub(crate) fn evaluate(self, input: ComparisonInput<'_>) -> Result<Comparison, CheckError> {
         let cheap = self.cheap(input)?;
+        if let Some(terminal) = input.facts.terminal_comparison.known() {
+            if terminal.recipe() != self
+                || cheap != Comparison::Equal
+                || input.shape.source.kind() != Some(Kind::File)
+                || input.shape.target != Some(Kind::File)
+                || (self.layout.is_none() && self.content.is_none())
+            {
+                return Err("terminal observation does not match the reached recipe".into());
+            }
+            return Ok(terminal.comparison());
+        }
         if cheap != Comparison::Equal || input.shape.source.kind() == Some(Kind::Symlink) {
             return Ok(cheap);
         }
@@ -188,7 +199,11 @@ impl ComparisonRecipe {
                 LayoutCheck::Direct => observed_pair(pair.and_then(|p| p.layout_direct.as_ref()))?,
                 _ => {
                     let (s, t) = (s.ok_or("source layout not requested")?, t.ok_or("target layout not requested")?);
-                    if s.layout_domain != t.layout_domain || s.layout_domain.is_none() {
+                    let (sd, td) = (
+                        s.layout_domain.ok_or("source layout domain not observed")?,
+                        t.layout_domain.ok_or("target layout domain not observed")?,
+                    );
+                    if sd != td {
                         return Ok(Comparison::Unsupported {
                             code: diff_dirs_tree_observe::file::ADDRESS_DOMAIN,
                         });
@@ -293,6 +308,38 @@ impl FileComparisonFacts {
 pub struct PairComparisonFacts {
     pub layout_direct: Option<Observed<bool>>,
     pub content_exact: Option<Observed<bool>>,
+}
+/// Lane-local terminal observation from a reached recipe. This records only
+/// unsupported/unresolved outcomes, never invented object or digest witnesses.
+/// Construction belongs to inspection; replay is bound to the selected recipe.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecipeTerminal {
+    recipe: ComparisonRecipe,
+    reason: TerminalReason,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TerminalReason {
+    Unsupported(u32),
+    Unresolved(u32),
+}
+impl RecipeTerminal {
+    pub fn recipe(&self) -> ComparisonRecipe {
+        self.recipe
+    }
+    pub fn comparison(&self) -> Comparison {
+        match self.reason {
+            TerminalReason::Unsupported(code) => Comparison::Unsupported { code },
+            TerminalReason::Unresolved(code) => Comparison::Unresolved { code },
+        }
+    }
+    pub(crate) fn new(recipe: ComparisonRecipe, comparison: Comparison) -> Option<Self> {
+        let reason = match comparison {
+            Comparison::Unsupported { code } => TerminalReason::Unsupported(code),
+            Comparison::Unresolved { code } => TerminalReason::Unresolved(code),
+            _ => return None,
+        };
+        Some(Self { recipe, reason })
+    }
 }
 #[derive(Clone, Debug)]
 pub struct RecipeComparator {

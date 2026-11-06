@@ -153,6 +153,16 @@ including after execution enrichment. Readers, maps and hashers never enter a
 prepared result. `DirectorySelection` and saved continuation keep the selected
 recipe and final `Comparison`, **not digest witnesses or observed addresses**.
 
+`EntryFacts::terminal_comparison` exposes an opaque `RecipeTerminal` for a
+reached unsupported/unresolved recipe outcome, including unavailable backend,
+failed object/domain binding and detected instability. It records the exact
+selected recipe and reason without inventing stamps, digests or target
+observations for skipped work. It is lane-local, hidden by policy-only masks and
+retained through execution enrichment. The pure `RecipeComparator::compare`
+replays it after cheap checks; mismatched recipes or contradictory cheap facts
+are errors, not equality. Missing required evidence is likewise an error. This
+runtime evidence is not part of saved selections or the v5 transport.
+
 Recipe identity binds the fixed algorithms/seeds, layout profile, domain/SYNC
 contract, stat predicates and prefix sizes. The per-entry recipe participates in
 selection equality during refresh. SyncParts and the reconcile example codec are

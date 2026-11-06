@@ -3,7 +3,7 @@ type: ImplementationReceipt
 title: Comparison review corrections — EOF and terminal evidence
 description: Corrections commissioned after the independent review, preserving its initial findings and recording focused regression evidence.
 resource: /design/comparison/review-fixes0.sol61h.md
-status: r1-implemented-r2-in-progress
+status: corrected-and-verified-pending-parent-acceptance
 generated: { by: "model:openai/gpt-6.1-sol#high", at: 2026-11-06 }
 sources:
   - resource: "opencode://ses_e4fd67586ffefIQWzjxsGHil6v"
@@ -12,6 +12,10 @@ sources:
     title: Preserved independent review at cddd517c and its two prioritized findings
   - resource: /tree/inspect/src/recipe_acquire.rs
     title: Complete-content EOF observation and call-local complete-source reuse
+  - resource: /tree/inspect/src/recipe.rs
+    title: Opaque recipe-bound terminal observation and pure replay validation
+  - resource: /tree/inspect/src/acquire.rs
+    title: Lane-local terminal evidence, policy masking and enrichment retention
   - resource: /tree/inspect/src/recipe_tests.rs
     title: Ordinary acquisition doubles, real procfs, reuse and actual diagnostic accounting
   - resource: /tree/inspect/src/declared.rs
@@ -19,8 +23,8 @@ sources:
   - resource: /tree/inspect/comparison.md
     title: Maintained complete-content and evidence contracts
 verification:
-  method: Focused all-feature nextest and strict Clippy, plus Markdown/OKF checks
-  scope: R1 correction checkpoint; R2 and final affected-provider qualification follow separately
+  method: Focused and affected-provider default/all-feature/disabled nextest, strict Clippy and Rustdoc, doctests, original independent probes, explicit owned-source formatting and Markdown/OKF checks
+  scope: Both corrections and affected provider/standalone reconcile regression checks; no performance campaign, full-workspace green claim or new live Btrfs mount qualification
 ---
 
 # Correction checkpoints
@@ -62,3 +66,78 @@ At this checkpoint, **21 focused all-feature inspection tests passed** and
 passed. The live Btrfs opt-in test reports its existing skip without supplied
 roots; this is not new live capability qualification. Broader final checks and
 R2 correction are not claimed by this checkpoint.
+
+## R2 — explicit recipe-bound terminal evidence
+
+The separate R2 correction adds opaque `RecipeTerminal` evidence to
+`EntryFacts::terminal_comparison`. Inspection constructs it only for reached
+unsupported/unresolved outcomes and binds it to the actual selected recipe.
+This includes feature-disabled backend availability, source/target opening and
+layout-binding failures, domain mismatch, source-binding changes during reuse,
+observation failures and final-name instability. No substitute ObjectStamp,
+digest or direct-map result is manufactured for an unreached stage.
+
+The pure evaluator replays this typed terminal observation after cheap checks;
+it rejects a different recipe, a contradictory cheap rejection, stat-only
+terminal evidence and incomplete required witnesses. Terminal construction
+cannot encode Equal, Different or NotAssessed. The evidence is per-entry, not
+in the shared source memo; policy-only masks hide it, comparison views expose
+it, and execution enrichment preserves it. Saved selections/transport are
+unchanged. The facade re-exports the same type. This is part of the still-pending
+provider 0.12 API commission; pins remain stable and no receiving churn was made.
+
+Regression evidence:
+
+- Seven heavy recipes (sampled/full/exact content, sampled/full/direct layout,
+  and a selected conjunction), both object sides and seven terminal fault
+  classes run through **ordinary and declared** production schedules. Returned
+  facts reproduce the exact scheduled result/code. Distinct injected reasons
+  are retained, including unsupported binding distinct from address-domain
+  rejection. A stat-only peer remains equal with no terminal or file evidence.
+- The matrix forces execution enrichment, checks policy/guard masking and
+  asserts that opening/binding/domain failures still suppress reads/FIEMAP and
+  unnecessary target binding. Declared exact names still issue zero listings.
+- Sample/full/direct layout source-binding changes on the next joined lane
+  stop before cached layout reuse and before target binding; pure replay gives
+  the actual observed-change reason. Page counts remain those of the first pair.
+- Disabled ordinary/declared recipes replay Unsupported100 without object or
+  digest witnesses. Existing sampled/full/direct/exact cases also check parity
+  on prepared facts, including mapping unsupported and R1 EOF failures.
+- Explicit inconsistent/incomplete-evidence tests reject missing witnesses,
+  a changed sample recipe, a stat-only recipe and contradictory cheap metadata.
+
+## Final qualification and reviewer assessment
+
+R1 is preserved separately at **`a2415371`**. Final successful checks on the
+corrected provider:
+
+| Scope | Result |
+| --- | --- |
+| Six provider crates, all features | **364 tests passed** |
+| Same six, default features | **283 tests passed** |
+| Same six, no default features | **283 tests passed** |
+| Inspection, backend enabled without phase diagnostics | **82 tests passed** |
+| Standalone reconcile, all features | **21 tests passed** |
+| Six provider crates, all-feature doctests | **16 passed** |
+| Strict Clippy, six providers, all features and no defaults, all targets | passed |
+| Strict Rustdoc, six providers, all features | passed |
+| Explicit owned-source Rustfmt and knowledge-document/OKF checks | passed |
+
+The six crates are tree observe/inspect/compare/api, transfer sync and measure
+phases. No full-workspace suite was needed for these corrections: the unrelated
+runner retirement/Python issue and feature-disabled instrument limitation were
+not altered or reclassified. No benchmark, fixture or receiving-repository work
+was included. No new live cross-subvolume/separate-mount run was performed.
+
+The original independent scratch probes were rerun against the corrected core:
+the two zero-size procfs files are now unresolved in every content mode;
+backend-disabled results and enabled tmpfs direct-domain rejection now match
+their pure results exactly. The independent dense-model normalization probe
+still passes all 400 seeds. Ordinary content equality remains equal.
+
+**Final reviewer assessment:** both initial blocking findings are corrected and
+their reproductions no longer fail. No remaining blocking finding is known
+within the reviewed core and correction scope. Parent acceptance and wider
+benchmark/receiving integration remain separate decisions. Because this reviewer
+was subsequently commissioned to implement the corrections, final qualification
+is corrective self-verification, not a second fresh independent review.

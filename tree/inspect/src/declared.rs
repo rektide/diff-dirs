@@ -135,6 +135,7 @@ impl Slot {
             return Err(Arc::new(refusal(Path::new(&self.name), "source demand for NotRequested declared input".into())));
         }
         Ok(EntryRuntime {
+            terminal_comparison: None,
             paired_comparison: None,
             source: self.source.as_ref().map(|s| s.acquire(demand.source, acquire)).transpose()?,
             target: self.target.as_ref().map(|s| s.acquire(demand.target, acquire)).transpose()?,
@@ -541,6 +542,7 @@ fn guard_routes<L: DeclaredSelection>(
                 lane.context,
                 candidate,
                 EntryFacts {
+                    terminal_comparison: Available::NotRequested,
                     paired_comparison: Available::NotRequested,
                     source: (side == Side::Original).then_some(facts),
                     target: (side == Side::Target).then_some(facts),
@@ -700,7 +702,8 @@ mod tests {
         fn demand(&self, _: &(), _: DeclaredCandidate<'_>) -> SideDemands {
             SideDemands::default()
         }
-        fn check(&self, _: &(), _: DeclaredCandidate<'_>, _: EntryFacts<'_>) -> Result<(), CheckError> {
+        fn check(&self, _: &(), _: DeclaredCandidate<'_>, facts: EntryFacts<'_>) -> Result<(), CheckError> {
+            assert!(matches!(facts.terminal_comparison, Available::NotRequested));
             Ok(())
         }
         fn select(&self, _: &(), at: DeclaredEntryCandidate<'_>) -> Result<DeclaredChoice<()>, CheckError> {
@@ -717,37 +720,44 @@ mod tests {
         }
     }
     fn recipe_probe(source: &SourceSession, target: &Path, recipe: ComparisonRecipe, acquire: &impl Acquire) -> PreparedDirectory<()> {
+        recipe_probes(source, target, &[recipe], acquire).pop().unwrap()
+    }
+    fn recipe_probes(source: &SourceSession, target: &Path, recipes: &[ComparisonRecipe], acquire: &impl Acquire) -> Vec<PreparedDirectory<()>> {
         let names = [DeclaredName {
             name: OsStr::new("entry"),
             desired: desired(LeafExpectation::SupportedLeaf),
         }];
-        let selector = RetainRecipe(recipe);
-        inspect_using(
-            source,
-            DeclaredRequest {
-                relative: Path::new(""),
-                purpose: Purpose::Compare,
-            },
-            &[DeclaredInspection {
-                target: 0,
+        let selectors: Vec<_> = recipes.iter().copied().map(RetainRecipe).collect();
+        let lanes: Vec<_> = selectors
+            .iter()
+            .enumerate()
+            .map(|(index, selector)| DeclaredInspection {
+                target: index,
                 logical_root: target,
                 physical_directory: Some(target),
                 desired: id(1),
                 owned: id(2),
                 context: &(),
                 names: DeclaredNames::Exact(&names),
-                selection: &selector,
-            }],
-            &NoExecutionDemand,
+                selection: selector,
+            })
+            .collect();
+        inspect_using(
+            source,
+            DeclaredRequest {
+                relative: Path::new(""),
+                purpose: Purpose::Compare,
+            },
+            &lanes,
+            &crate::recipe_tests::ComparisonEnrichment,
             &InspectionEpoch::new(),
             Execution::Sequential,
             acquire,
         )
         .unwrap()
-        .pop()
-        .unwrap()
-        .outcome
-        .unwrap()
+        .into_iter()
+        .map(|o| o.outcome.unwrap())
+        .collect()
     }
     #[cfg(feature = "file-comparison")]
     #[test]
@@ -763,6 +773,7 @@ mod tests {
                         count.extra_eof(root.join("entry"), 0);
                     }
                     let p = recipe_probe(&source, &f.target, ComparisonRecipe::content_hash().with_content(check), &count);
+                    crate::recipe_tests::assert_recipe_parity(&p);
                     assert_eq!(
                         p.selection().entry(SlotId(0)).comparison,
                         if faulty_side.is_some() {
@@ -777,6 +788,101 @@ mod tests {
                     assert_eq!(count.lists.load(std::sync::atomic::Ordering::Relaxed), 0);
                 }
             }
+        }
+    }
+    #[cfg(not(feature = "file-comparison"))]
+    #[test]
+    fn disabled_declared_terminal_evidence_replays_without_witnesses() {
+        let f = Fixture::new();
+        f.both_file("entry", b"same");
+        for recipe in crate::recipe_tests::heavy_recipes() {
+            let source = SourceSession::new(&f.original);
+            let count = crate::recipe_tests::Count::new(source.resources());
+            let p = recipe_probe(&source, &f.target, recipe, &count);
+            crate::recipe_tests::assert_recipe_parity(&p);
+            assert_eq!(
+                p.selection().entry(SlotId(0)).comparison,
+                Comparison::Unsupported {
+                    code: diff_dirs_tree_observe::file::BACKEND_UNAVAILABLE
+                }
+            );
+            assert!(matches!(p.facts(SlotId(0)).source.unwrap().comparison, Available::NotRequested));
+            assert_eq!(count.lists.load(std::sync::atomic::Ordering::Relaxed), 0);
+        }
+    }
+    #[cfg(feature = "file-comparison")]
+    #[test]
+    fn declared_terminal_capability_binding_and_instability_replay_and_remain_lane_local() {
+        use crate::recipe_tests::{Count, TerminalFault as F, assert_recipe_parity, heavy_recipes};
+        use std::sync::atomic::Ordering;
+        for recipe in heavy_recipes() {
+            for fault in [
+                F::OpenUnsupported,
+                F::OpenChanged,
+                F::BindingUnsupported,
+                F::BindingUnresolved,
+                F::Domain,
+                F::VerifyChanged,
+                F::FinalNameAbsent,
+            ] {
+                for target_side in [false, true] {
+                    let f = Fixture::new();
+                    f.both_file("entry", &vec![7; 100000]);
+                    let source = SourceSession::new(&f.original);
+                    let mut count = Count::new(source.resources());
+                    count.fault(if target_side { f.target.join("entry") } else { f.original.join("entry") }, fault);
+                    let p = recipe_probes(&source, &f.target, &[recipe, ComparisonRecipe::stat(StatChecks::SIZE)], &count);
+                    for p in &p {
+                        assert_recipe_parity(p);
+                    }
+                    assert_eq!(
+                        p[0].selection().entry(SlotId(0)).comparison,
+                        fault.expected(recipe),
+                        "{recipe:?} {fault:?} {target_side}"
+                    );
+                    assert_eq!(p[1].selection().entry(SlotId(0)).comparison, Comparison::Equal);
+                    assert!(matches!(p[1].facts(SlotId(0)).terminal_comparison, Available::NotRequested));
+                    assert!(matches!(p[1].facts(SlotId(0)).source.unwrap().comparison, Available::NotRequested));
+                    assert_eq!(count.lists.load(Ordering::Relaxed), 0);
+                    match fault {
+                        F::OpenUnsupported | F::OpenChanged => {
+                            assert_eq!(count.opens.load(Ordering::Relaxed), if target_side { 2 } else { 1 });
+                            assert_eq!(count.pages.load(Ordering::Relaxed), 0);
+                            assert_eq!(count.bytes(&f.original.join("entry")) + count.bytes(&f.target.join("entry")), 0);
+                        }
+                        F::BindingUnsupported | F::BindingUnresolved | F::Domain if recipe.layout().is_some() => {
+                            assert_eq!(count.pages.load(Ordering::Relaxed), 0);
+                            assert_eq!(count.bytes(&f.original.join("entry")) + count.bytes(&f.target.join("entry")), 0);
+                        }
+                        _ => (),
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(feature = "file-comparison")]
+    #[test]
+    fn declared_source_binding_change_does_not_reuse_layout_or_invent_target_evidence() {
+        use crate::recipe_tests::{Count, TerminalFault as F, assert_recipe_parity};
+        let f = Fixture::new();
+        f.both_file("entry", &vec![7; 100000]);
+        for recipe in [
+            ComparisonRecipe::layout_hash(),
+            ComparisonRecipe::layout_hash().with_layout(LayoutCheck::FullHash),
+            ComparisonRecipe::direct_layout(),
+        ] {
+            let source = SourceSession::new(&f.original);
+            let mut count = Count::new(source.resources());
+            count.fault(f.original.join("entry"), F::BindingChangedOnReuse);
+            let p = recipe_probes(&source, &f.target, &[recipe, recipe], &count);
+            for p in &p {
+                assert_recipe_parity(p);
+            }
+            assert_eq!(p[0].selection().entry(SlotId(0)).comparison, Comparison::Equal);
+            assert_eq!(p[1].selection().entry(SlotId(0)).comparison, F::BindingChangedOnReuse.expected(recipe));
+            assert!(p[1].facts(SlotId(0)).target.unwrap().comparison.known().unwrap().layout_binding.is_none());
+            assert_eq!(count.pages.load(std::sync::atomic::Ordering::Relaxed), 2);
+            assert_eq!(count.lists.load(std::sync::atomic::Ordering::Relaxed), 0);
         }
     }
     #[test]

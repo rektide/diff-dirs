@@ -19,7 +19,7 @@ mod recipe_acquire;
 mod roots;
 pub use recipe::{
     ComparisonRecipe, ContentCheck, FileComparisonFacts, FullDigest, LayoutBinding, LayoutCheck, LayoutDomain, ObjectStamp, Observed, PairComparisonFacts,
-    RecipeComparator, SampleBytes, SampleDigest,
+    RecipeComparator, RecipeTerminal, SampleBytes, SampleDigest,
 };
 mod scope;
 #[cfg(feature = "phase-diagnostics")]
