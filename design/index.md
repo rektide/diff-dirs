@@ -7,6 +7,8 @@ status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
 updated: { by: "model:openai/gpt-6-astra#xhigh", at: "2026-11-06" }
 sources:
+  - resource: "opencode://ses_e5021d885ffeDzmu0E0iJllvDi"
+    title: Commissions and reviews early-selected short/full comparison implementation and Criterion/native seeded reflink benchmark design
   - resource: "opencode://ses_e503d5d5affenySuP15xdDM1ky"
     title: Adds fail-fast extent and file-prefix sampling ideas to optional comparison research
   - resource: "opencode://ses_e5090f909ffeUTatZnRBEq6byh"
@@ -79,6 +81,13 @@ The [root specification](../README.md) owns the current public contract.
 
 ## Optional comparison research
 
+- [Active implementation brief](comparison/implementation-brief0.gpt6ax.md):
+  commissioned early recipe selection and static stages, XXH64 samples followed
+  by full XXH3-128 layout/content checks, code-grounded integration and verification.
+  The reviewed [Sol core checkpoint](comparison/implementation0.sol61h.md) specifies
+  ordinary/declared integration, transient source reuse and saved recipe meaning.
+  The [benchmark design](performance/comparison-bench0.gpt6ah.md) equips comparative
+  verification with seeded multi-destination reflink fixtures; implementation is active.
 - [Fail-fast comparison samples](comparison/fail-fast0.gpt61t.md): proposed
   partial extent/layout and file-content prefix filters, with full follow-up for
   candidates that pass and predicate-specific correctness limits.
@@ -415,6 +424,12 @@ implementation completion.
 
 ## Benchmark tooling
 
+- [Comparison benchmark and fixture design](performance/comparison-bench0.gpt6ah.md):
+  parent-reviewed Astra-high design commissioned for Sol-xhigh implementation;
+  Criterion plus native predicate-aware campaigns, deep/skewed seeded source
+  trees, required-reflink destinations with exact heterogeneous mutation quotas,
+  independent oracles and stable physical starts. Hyperfine is optional. Related
+  [comparison commission](comparison/implementation-brief0.gpt6ax.md) owns the core build.
 - [Rust-only tooling completion](performance/tooling-completion0.sol61m.md):
   implemented artifact/control/scenario engine, real tracked-tree/nested-root JW
   import, native process-count parity, verified smokes and active Python retirement.

@@ -36,6 +36,10 @@ sources:
     title: FIEMAP flag, pagination, compression, scope and synchronization research
   - resource: /design/performance/fclones0.gpt6ax.md
     title: Candidate filtering lessons and the actual local scheduling boundaries
+  - resource: /design/comparison/implementation0.sol61h.md
+    title: Parent-reviewed concrete core API, stages, transient evidence and continuation checkpoint
+  - resource: /design/performance/comparison-bench0.gpt6ah.md
+    title: Parent-reviewed Criterion, native campaign and deterministic multi-destination fixture design
 ---
 
 # Commission and problem
@@ -55,6 +59,31 @@ The desired capability is explicit optional comparison recipes, selected before
 expensive work, evaluated over acquired facts with short circuits and shared source
 work. It must work through both existing inspection schedules and remain useful
 to applications, rather than only to an internal test provider.
+
+## Reviewed implementation checkpoints
+
+Parent review selects Sol high's [concrete core checkpoint](implementation0.sol61h.md)
+at `4b92ad1a`: early per-entry recipes, finite static stages, shared ordinary/declared
+assessment, compact reached evidence, bounded call-local source scratch, and explicit
+recipe meaning in saved selections. Prefer validated configurable prefix byte counts
+with convenient presets over closed size enums. Verify the proposed descriptor-bound
+Btrfs subvolume/mount capability on actual UAPI and fixtures before advertising it.
+The implementation must update real selection transports alongside `SyncParts` v5.
+
+The human additionally commissioned Criterion and complex seeded multi-destination
+fixtures. Parent review selects Astra high's [benchmark design](../performance/comparison-bench0.gpt6ah.md)
+at `ba3f71f3`: Criterion plus native read-only campaigns, with hyperfine optional.
+Sol xhigh owns the fixture and benchmark implementation. The reusable generator
+creates deep, skewed source trees, required-reflinks destinations and applies
+disjoint seeded mutation classes/rates. Read-only candidates reuse one realization
+so physical layouts remain comparable. Predicate-specific oracles and coverage
+qualify timing comparisons; unsupported layout results are not successful equality.
+
+Core and benchmark agents own separate paths. Core owns observation/inspection,
+diagnostics and provider versioning; benchmark work starts with the independent
+fixture package, then adopts the reviewed core interfaces. Parent joins those
+checkpoints, integrates receiving pins and commissions the independent Sol-high
+review. These are implementation decisions, not completed verification claims.
 
 ## Existing hashing: what applies
 
