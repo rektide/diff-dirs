@@ -54,7 +54,9 @@ pub struct ComparisonInput<'a> {
 pub trait Comparator: Sync {
     /// Delegate complete compatible-leaf meaning to a finite built-in recipe.
     /// None retains the custom demand/compare protocol. This method is pure.
-    fn recipe(&self, _: Shape) -> Option<crate::ComparisonRecipe> { None }
+    fn recipe(&self, _: Shape) -> Option<crate::ComparisonRecipe> {
+        None
+    }
     fn identity(&self) -> &SemanticId;
     fn demand(&self, shape: Shape) -> SideDemands;
     fn compare(&self, input: ComparisonInput<'_>) -> Result<Comparison, CheckError>;
@@ -65,11 +67,7 @@ pub trait Comparator: Sync {
     /// [`ComparisonInput`] nor the comparator's semantic identity, and the
     /// ordinary method keeps working without any recorder attached.
     #[cfg(feature = "phase-diagnostics")]
-    fn compare_with_phases(
-        &self,
-        input: ComparisonInput<'_>,
-        phases: &diff_dirs_measure_phases::PhaseContext,
-    ) -> Result<Comparison, CheckError> {
+    fn compare_with_phases(&self, input: ComparisonInput<'_>, phases: &diff_dirs_measure_phases::PhaseContext) -> Result<Comparison, CheckError> {
         use diff_dirs_measure_phases::Outcome;
         phases.comparison(
             diff_dirs_measure_phases::Class::COMPARE_CUSTOM,
@@ -86,7 +84,9 @@ pub trait Comparator: Sync {
 }
 
 impl<M: Comparator + ?Sized> Comparator for &M {
-    fn recipe(&self, shape: Shape) -> Option<crate::ComparisonRecipe> { (**self).recipe(shape) }
+    fn recipe(&self, shape: Shape) -> Option<crate::ComparisonRecipe> {
+        (**self).recipe(shape)
+    }
     fn identity(&self) -> &SemanticId {
         (**self).identity()
     }
@@ -99,11 +99,7 @@ impl<M: Comparator + ?Sized> Comparator for &M {
     // Borrowed comparators must keep their detailed events; forwarding only
     // `compare` would collapse every borrowed dispatch into `compare.custom`.
     #[cfg(feature = "phase-diagnostics")]
-    fn compare_with_phases(
-        &self,
-        input: ComparisonInput<'_>,
-        phases: &diff_dirs_measure_phases::PhaseContext,
-    ) -> Result<Comparison, CheckError> {
+    fn compare_with_phases(&self, input: ComparisonInput<'_>, phases: &diff_dirs_measure_phases::PhaseContext) -> Result<Comparison, CheckError> {
         (**self).compare_with_phases(input, phases)
     }
 }
@@ -116,8 +112,16 @@ pub struct SizeAndLink;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StatChecks(u8);
 impl StatChecks {
-    pub(crate) fn bits(self) -> u8 { self.0 }
-    pub(crate) fn from_bits(bits: u8) -> Result<Option<Self>, &'static str> { if bits & !7 != 0 { Err("invalid stat checks") } else { Ok((bits != 0).then_some(Self(bits))) } }
+    pub(crate) fn bits(self) -> u8 {
+        self.0
+    }
+    pub(crate) fn from_bits(bits: u8) -> Result<Option<Self>, &'static str> {
+        if bits & !7 != 0 {
+            Err("invalid stat checks")
+        } else {
+            Ok((bits != 0).then_some(Self(bits)))
+        }
+    }
     pub const MTIME: Self = Self(1);
     pub const SIZE: Self = Self(2);
     pub const MODE: Self = Self(4);
@@ -214,11 +218,7 @@ impl Comparator for StatKey {
         compare_leaves(input, StatChecks::default())
     }
     #[cfg(feature = "phase-diagnostics")]
-    fn compare_with_phases(
-        &self,
-        input: ComparisonInput<'_>,
-        phases: &diff_dirs_measure_phases::PhaseContext,
-    ) -> Result<Comparison, CheckError> {
+    fn compare_with_phases(&self, input: ComparisonInput<'_>, phases: &diff_dirs_measure_phases::PhaseContext) -> Result<Comparison, CheckError> {
         compare_leaves_phased(input, StatChecks::default(), phases)
     }
 }
@@ -233,11 +233,7 @@ impl Comparator for SizeAndLink {
         compare_leaves(input, StatChecks::SIZE)
     }
     #[cfg(feature = "phase-diagnostics")]
-    fn compare_with_phases(
-        &self,
-        input: ComparisonInput<'_>,
-        phases: &diff_dirs_measure_phases::PhaseContext,
-    ) -> Result<Comparison, CheckError> {
+    fn compare_with_phases(&self, input: ComparisonInput<'_>, phases: &diff_dirs_measure_phases::PhaseContext) -> Result<Comparison, CheckError> {
         compare_leaves_phased(input, StatChecks::SIZE, phases)
     }
 }
@@ -252,11 +248,7 @@ impl Comparator for StatComparator {
         compare_leaves(input, self.checks)
     }
     #[cfg(feature = "phase-diagnostics")]
-    fn compare_with_phases(
-        &self,
-        input: ComparisonInput<'_>,
-        phases: &diff_dirs_measure_phases::PhaseContext,
-    ) -> Result<Comparison, CheckError> {
+    fn compare_with_phases(&self, input: ComparisonInput<'_>, phases: &diff_dirs_measure_phases::PhaseContext) -> Result<Comparison, CheckError> {
         compare_leaves_phased(input, self.checks, phases)
     }
 }
@@ -290,7 +282,7 @@ pub(crate) fn compare_leaves(input: ComparisonInput<'_>, checks: StatChecks) -> 
 /// still precedes target extraction, and a source timestamp error still
 /// skips the target read and the mode check.
 #[cfg(feature = "phase-diagnostics")]
-fn compare_leaves_phased(
+pub(crate) fn compare_leaves_phased(
     input: ComparisonInput<'_>,
     checks: StatChecks,
     phases: &diff_dirs_measure_phases::PhaseContext,
@@ -304,10 +296,12 @@ fn compare_leaves_phased(
         (!checks.contains(StatChecks::SIZE) || phases.predicate(Class::COMPARE_SIZE, || Ok::<_, crate::CheckError>(s.len() == t.len()))?)
             && (!checks.contains(StatChecks::MTIME)
                 || phases.predicate(Class::COMPARE_MTIME, || {
-                    Ok::<_, crate::CheckError>(s.modified()
-                        .map_err(|e| crate::Error::io(input.source_path.to_owned(), "read modification time", e))?
-                        == t.modified()
-                            .map_err(|e| crate::Error::io(input.target_path.to_owned(), "read modification time", e))?)
+                    Ok::<_, crate::CheckError>(
+                        s.modified()
+                            .map_err(|e| crate::Error::io(input.source_path.to_owned(), "read modification time", e))?
+                            == t.modified()
+                                .map_err(|e| crate::Error::io(input.target_path.to_owned(), "read modification time", e))?,
+                    )
                 })?)
             && (!checks.contains(StatChecks::MODE) || phases.predicate(Class::COMPARE_MODE, || Ok::<_, crate::CheckError>(same_mode(s, t)))?)
     } else {

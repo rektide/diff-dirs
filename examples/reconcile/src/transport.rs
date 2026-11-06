@@ -198,6 +198,7 @@ pub struct Decision<C = ()> {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry<C = ()> {
+    pub comparison_recipe: Option<Meaning>,
     pub name: NativeString,
     pub source: String,
     pub target: Option<String>,
@@ -451,6 +452,7 @@ impl<C: Clone> From<&DirectoryDecision<C>> for Decision<C> {
                         diff_dirs_tree_compare::Comparison::Unresolved { code } => ("unresolved", Some(code)),
                     };
                     Entry {
+                        comparison_recipe: e.comparison_recipe.map(|r| (&r.identity()).into()),
                         name: NativeString::new(e.name()),
                         source: match e.source {
                             SourceObservation::Present(k) => kind(k),
@@ -528,6 +530,7 @@ impl<C: Clone + Eq> Decision<C> {
                     Ok(EntryParts {
                         name: e.name.into_os()?,
                         entry: EntrySelection {
+                            comparison_recipe: e.comparison_recipe.map(|meaning| diff_dirs_tree_compare::ComparisonRecipe::from_identity(&meaning.into())).transpose()?,
                             source,
                             target: e.target.as_deref().map(parse_kind).transpose()?,
                             comparison,
@@ -715,7 +718,7 @@ impl<C: Clone + Eq> Snapshot<C> {
         let p = &parts.comparison;
         Ok(Self {
             schema: "diff-dirs.reconcile-example".into(),
-            version: 4,
+            version: 5,
             policies,
             state: State {
                 version: parts.version,
@@ -752,7 +755,7 @@ impl<C: Clone + Eq> Snapshot<C> {
         })
     }
     pub fn decode(self) -> Result<(SyncParts<C>, Vec<PolicyConfig>)> {
-        if self.schema != "diff-dirs.reconcile-example" || self.version != 4 {
+        if self.schema != "diff-dirs.reconcile-example" || self.version != 5 {
             return Err("unsupported reconcile transport schema/version".into());
         }
         let s = self.state;

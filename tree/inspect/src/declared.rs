@@ -180,6 +180,7 @@ fn inspect_using<L: DeclaredSelection, E: ExecutionDemand>(
         .any(|l| matches!(l.names, DeclaredNames::Exact(n) if n.iter().any(|n| n.desired.is_some())));
     let lease = needs_source.then(|| source.checkout(at.relative, SourceWork::Declared));
     let mut shared: HashMap<OsString, Lookup> = HashMap::new();
+    let scratch = crate::recipe_acquire::Scratch::default();
     let mut staged = Vec::with_capacity(lanes.len());
     for lane in lanes {
         let info = BatchInfo {
@@ -301,21 +302,32 @@ fn inspect_using<L: DeclaredSelection, E: ExecutionDemand>(
         };
         let error = |cause| Arc::new(refusal(&lane.logical_root.join(at.relative), cause));
         let result = slots.and_then(|slots| {
+            let recipes: Vec<_> = slots
+                .iter()
+                .map(|s| {
+                    if comparable(s) {
+                        lane.selection.comparison_recipe(lane.context, s.candidate(info, domain))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
             let masks: Vec<_> = slots
                 .iter()
                 .map(|s| lane.selection.demand(lane.context, DeclaredCandidate::Entry(s.candidate(info, domain))))
                 .collect();
-            let facts = crate::visitor::shared::indexed_map(&slots.iter().zip(&masks).collect::<Vec<_>>(), execution, |(s, mask)| {
-                s.acquire(
-                    mask.union(expectation_demand(s.desired))
-                        .union(comparison_demand(lane.selection.comparator(), s)),
-                    acquire,
-                )
-            })
-            .into_iter()
-            .collect::<Result<Vec<_>, _>>()?;
+            let mut facts =
+                crate::visitor::shared::indexed_map(&slots.iter().zip(&masks).zip(&recipes).collect::<Vec<_>>(), execution, |((s, mask), recipe)| {
+                    s.acquire(
+                        mask.union(expectation_demand(s.desired))
+                            .union(recipe.map_or_else(|| comparison_demand(lane.selection.comparator(), s), |r| r.demand(s.shape))),
+                        acquire,
+                    )
+                })
+                .into_iter()
+                .collect::<Result<Vec<_>, _>>()?;
             let mut entries = Vec::with_capacity(slots.len());
-            for ((slot, mask), facts) in slots.iter().zip(&masks).zip(&facts) {
+            for (((slot, mask), facts), recipe) in slots.iter().zip(&masks).zip(&mut facts).zip(&recipes) {
                 let mut candidate = slot.candidate(info, domain);
                 let entry_error = |cause: CheckError| match cause.downcast::<Error>() {
                     Ok(error) => Arc::new(*error),
@@ -325,7 +337,19 @@ fn inspect_using<L: DeclaredSelection, E: ExecutionDemand>(
                 lane.selection
                     .check(lane.context, DeclaredCandidate::Entry(candidate), facts.masked(*mask))
                     .map_err(entry_error)?;
-                if let Some(comparator) = lane.selection.comparator()
+                if let Some(recipe) = recipe {
+                    candidate.comparison = crate::recipe_acquire::assess(
+                        *recipe,
+                        slot.shape,
+                        facts,
+                        slot.source.as_ref().unwrap(),
+                        slot.target.as_ref().unwrap(),
+                        &scratch,
+                        &source.root().join(at.relative).join(&slot.name),
+                        &lane.logical_root.join(at.relative).join(&slot.name),
+                        acquire,
+                    )?;
+                } else if let Some(comparator) = lane.selection.comparator()
                     && comparable(slot)
                 {
                     let input = ComparisonInput {
@@ -344,6 +368,9 @@ fn inspect_using<L: DeclaredSelection, E: ExecutionDemand>(
                     #[cfg(not(feature = "phase-diagnostics"))]
                     let compared = comparator.compare(input);
                     candidate.comparison = compared.map_err(entry_error)?;
+                    if candidate.comparison == Comparison::NotAssessed {
+                        return Err(entry_error("comparator returned NotAssessed for requested comparison".into()));
+                    }
                 } else {
                     #[cfg(feature = "phase-diagnostics")]
                     if let Some(phases) = source.phases() {
@@ -366,7 +393,7 @@ fn inspect_using<L: DeclaredSelection, E: ExecutionDemand>(
                 entries.push(EntryParts {
                     name: slot.name.clone(),
                     entry: EntrySelection {
-                        comparison_recipe: None,
+                        comparison_recipe: *recipe,
                         source: slot.shape.source,
                         target: slot.shape.target,
                         comparison: candidate.comparison,
@@ -406,7 +433,9 @@ fn inspect_using<L: DeclaredSelection, E: ExecutionDemand>(
             outcome: result.and_then(|(slots, mut facts, selected)| {
                 for (i, slot) in slots.iter().enumerate() {
                     let extra = demand.for_entry(selected.entry(SlotId(i)));
-                    facts[i] = slot.acquire(facts[i].demand.union(extra), acquire)?;
+                    let mut enriched = slot.acquire(facts[i].demand.union(extra), acquire)?;
+                    enriched.retain_comparison(&facts[i]);
+                    facts[i] = enriched;
                     // Current lookup/listing observations may seed target routes. A
                     // retained source fact cannot certify a later call's route.
                     if let (Some(parent), Some(target)) = (lane.physical_directory, &facts[i].target)
@@ -1012,5 +1041,119 @@ mod tests {
         assert!(execution[0].outcome.is_err());
         assert_eq!(fault.links.load(Ordering::Relaxed), 2);
         assert_eq!(std::fs::read_dir(&f.target).unwrap().count(), 0);
+    }
+
+    #[cfg(feature = "file-comparison")]
+    #[test]
+    fn recipe_guards_precede_heavy_work_exact_names_share_and_enrichment_keeps_compact_facts() {
+        use std::sync::atomic::Ordering;
+        struct Recipes {
+            reject: bool,
+            recipe: ComparisonRecipe,
+        }
+        impl DeclaredSelection for Recipes {
+            type Context = ();
+            fn identity(&self) -> &SemanticId {
+                &OMITTED
+            }
+            fn comparison_recipe(&self, _: &(), _: DeclaredEntryCandidate<'_>) -> Option<ComparisonRecipe> {
+                Some(self.recipe)
+            }
+            fn validate_context(&self, _: ContextSite<'_>, _: &()) -> Result<(), CheckError> {
+                Ok(())
+            }
+            fn demand(&self, _: &(), _: DeclaredCandidate<'_>) -> SideDemands {
+                SideDemands::default()
+            }
+            fn check(&self, _: &(), at: DeclaredCandidate<'_>, facts: EntryFacts<'_>) -> Result<(), CheckError> {
+                if matches!(at, DeclaredCandidate::Entry(_)) {
+                    assert!(matches!(facts.source.unwrap().attributes, Available::NotRequested));
+                    assert!(matches!(facts.source.unwrap().comparison, Available::NotRequested));
+                    if self.reject {
+                        return Err("guard denied".into());
+                    }
+                }
+                Ok(())
+            }
+            fn select(&self, _: &(), at: DeclaredEntryCandidate<'_>) -> Result<DeclaredChoice<()>, CheckError> {
+                Ok(DeclaredChoice {
+                    action: if at.comparison == Comparison::Equal {
+                        Action::KeepLeaf
+                    } else {
+                        Action::InstallLeaf
+                    },
+                    install: (at.comparison != Comparison::Equal).then_some(InstallAuthority {
+                        intent: InstallIntent::ReconcileDifference,
+                        destination: DestinationGrant::ReplaceLeaf,
+                    }),
+                    removal: None,
+                    interior: None,
+                })
+            }
+        }
+        let f = Fixture::new();
+        f.both_file("entry", &vec![5; 100000]);
+        let source = SourceSession::new(&f.original);
+        let names = [DeclaredName {
+            name: OsStr::new("entry"),
+            desired: desired(LeafExpectation::SupportedLeaf),
+        }];
+        let make = |target, selection| DeclaredInspection {
+            target,
+            logical_root: f.target.as_path(),
+            physical_directory: Some(f.target.as_path()),
+            desired: id(1),
+            owned: id(2),
+            context: &(),
+            names: DeclaredNames::Exact(&names),
+            selection,
+        };
+        let reject = Recipes {
+            reject: true,
+            recipe: ComparisonRecipe::content_hash(),
+        };
+        let a = Recipes {
+            reject: false,
+            recipe: ComparisonRecipe::content_hash(),
+        };
+        let b = Recipes {
+            reject: false,
+            recipe: ComparisonRecipe::content_hash().with_content(ContentCheck::FullHash),
+        };
+        let count = crate::recipe_tests::Count::new(source.resources());
+        let at = DeclaredRequest {
+            relative: Path::new(""),
+            purpose: Purpose::Compare,
+        };
+        let out = inspect_using(
+            &source,
+            at,
+            &[make(0, &reject)],
+            &NoExecutionDemand,
+            &InspectionEpoch::new(),
+            Execution::Sequential,
+            &count,
+        )
+        .unwrap();
+        assert!(out[0].outcome.is_err());
+        assert_eq!(count.opens.load(Ordering::Relaxed), 0);
+        let out = inspect_using(
+            &source,
+            at,
+            &[make(0, &a), make(1, &b)],
+            &NoExecutionDemand,
+            &InspectionEpoch::new(),
+            Execution::Sequential,
+            &count,
+        )
+        .unwrap();
+        for (i, o) in out.iter().enumerate() {
+            let p = o.outcome.as_ref().unwrap();
+            assert_eq!(p.selection().entry(SlotId(0)).comparison, Comparison::Equal);
+            assert_eq!(p.selection().entry(SlotId(0)).comparison_recipe, Some(if i == 0 { a.recipe } else { b.recipe }));
+            assert!(p.facts(SlotId(0)).source.unwrap().comparison.known().unwrap().content_full.is_some());
+        }
+        assert_eq!(count.bytes(&f.original.join("entry")), 100000);
+        assert_eq!(count.lists.load(Ordering::Relaxed), 0);
     }
 }

@@ -26,18 +26,16 @@
 
 #[cfg(feature = "parallel-diagnostics")]
 pub use diff_dirs_tree_compare::ParallelDiagnostics;
-#[cfg(feature = "phase-diagnostics")]
-pub use diff_dirs_tree_inspect::PhaseContext;
-#[cfg(feature = "phase-diagnostics")]
-pub use diff_dirs_tree_inspect::{
-    ComparisonRecipe, ContentCheck, LayoutCheck, SampleBytes, RecipeComparator, FileComparisonFacts, PairComparisonFacts, SampleDigest, FullDigest, ObjectStamp, Observed, LayoutDomain,
-    PhaseClass, PhaseDenominators, PhaseDomain, PhaseMergeError, PhaseOutcome, PhaseRecorderConfig, PhaseRunRecorder, PhaseSnapshot, PhaseStatus,
-    PhaseValidity,
-};
 #[cfg(feature = "parallel")]
 pub use diff_dirs_tree_compare::{
     ParallelLimits, ParallelPlanWalk, ParallelPolicyWalk, ParallelWalk, walk_in_pool, walk_in_pool_checked, walk_in_pool_policy, walk_in_pool_scoped,
     walk_in_pool_visitor,
+};
+#[cfg(feature = "phase-diagnostics")]
+pub use diff_dirs_tree_inspect::PhaseContext;
+#[cfg(feature = "phase-diagnostics")]
+pub use diff_dirs_tree_inspect::{
+    PhaseClass, PhaseDenominators, PhaseDomain, PhaseMergeError, PhaseOutcome, PhaseRecorderConfig, PhaseRunRecorder, PhaseSnapshot, PhaseStatus, PhaseValidity,
 };
 
 pub use diff_dirs_tree_compare::coordinated;
@@ -55,11 +53,12 @@ pub use diff_dirs_tree_inspect::{
     ScopeRef, Side, Visit, Visitor, VisitorRef, inspect_directory, inspect_root, inspect_single_root, scope_includes,
 };
 pub use diff_dirs_tree_inspect::{
-    ApplicationNeed, Assessment, Available, BatchInfo, Choices, Comparator, Comparison, ComparisonInput, ContextSite, Coordinate, Demand, DesiredInput,
-    DestinationGrant, DirectoryAdmission, DirectoryCoverage, DirectoryRequest, DirectorySelection, EntryFacts, EntryParts, EntrySelection, EntrySelectionRef,
-    ExecutionDemand, FullVisitor, InspectionEpoch, InstallAuthority, InstallIntent, Interior, InteriorInput, InteriorRole, Kind, LeafExpectation, LeafId,
-    LeafKind, ManifestId, Mirror, NativePlatform, NoExecutionDemand, NodeId, ObservationBackend, ObservationConfig, ObservationProfile, ObservationResources,
-    Policy, PreparedDirectory, PreparedEntries, PreparedIter, PreparedOperation, PreparedOperations, RemovalAuthority, ResourceError, SelectionChoice,
-    SelectionDomain, SelectionError, SelectionParts, SemanticId, Shape, ShapeChoice, ShapeChoices, SideDemands, SideFacts, SizeAndLink, SlotId,
-    SourceCacheLimits, SourceObservation, SourceSession, StatChecks, StatComparator, StatKey, TargetInspection, inspect_group,
+    ApplicationNeed, Assessment, Available, BatchInfo, Choices, Comparator, Comparison, ComparisonInput, ComparisonRecipe, ContentCheck, ContextSite,
+    Coordinate, Demand, DesiredInput, DestinationGrant, DirectoryAdmission, DirectoryCoverage, DirectoryRequest, DirectorySelection, EntryFacts, EntryParts,
+    EntrySelection, EntrySelectionRef, ExecutionDemand, FileComparisonFacts, FullDigest, FullVisitor, InspectionEpoch, InstallAuthority, InstallIntent,
+    Interior, InteriorInput, InteriorRole, Kind, LayoutCheck, LayoutDomain, LeafExpectation, LeafId, LeafKind, ManifestId, Mirror, NativePlatform,
+    NoExecutionDemand, NodeId, ObjectStamp, ObservationBackend, ObservationConfig, ObservationProfile, ObservationResources, Observed, PairComparisonFacts,
+    Policy, PreparedDirectory, PreparedEntries, PreparedIter, PreparedOperation, PreparedOperations, RecipeComparator, RemovalAuthority, ResourceError,
+    SampleBytes, SampleDigest, SelectionChoice, SelectionDomain, SelectionError, SelectionParts, SemanticId, Shape, ShapeChoice, ShapeChoices, SideDemands,
+    SideFacts, SizeAndLink, SlotId, SourceCacheLimits, SourceObservation, SourceSession, StatChecks, StatComparator, StatKey, TargetInspection, inspect_group,
 };

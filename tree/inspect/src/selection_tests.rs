@@ -7,6 +7,7 @@ fn physical(source: Option<Kind>, target: Option<Kind>, compared: Comparison, ac
         target,
     };
     EntrySelection {
+        comparison_recipe: None,
         source: shape.source,
         target,
         comparison: compared,
@@ -200,6 +201,7 @@ fn manifest(byte: u8) -> ManifestId {
 #[test]
 fn absent_owned_structural_proof_is_not_a_preservation_boundary() {
     let mut p = parts(EntrySelection {
+        comparison_recipe: None,
         source: SourceObservation::NotRequested,
         target: None,
         comparison: Comparison::NotAssessed,
@@ -226,6 +228,7 @@ fn listed_obligations_never_fabricate_absence_or_escape_their_input() {
     let owned = manifest(2);
     let domain = SelectionDomain::Listed { desired, owned };
     let mut entry = EntrySelection::<u8> {
+        comparison_recipe: None,
         source: SourceObservation::NotRequested,
         target: None,
         comparison: Comparison::NotAssessed,

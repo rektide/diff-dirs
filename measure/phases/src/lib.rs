@@ -24,13 +24,58 @@ use std::time::Instant;
 
 /// Stable wire identity of this class table, versioned independently of
 /// operation observation schemas.
-pub const CLASS_TABLE: &str = "diff-dirs.phases-v1";
+pub const CLASS_TABLE: &str = "diff-dirs.phases-v2";
 
 /// Histogram bucket layout identity emitted when histograms are enabled.
 pub const HISTOGRAM_LAYOUT: &str = "zero-log2-ns-v1";
 /// Bucket 0 is exactly 0 ns; bucket `k + 1` (k = 0..=63) covers `[2^k, 2^(k+1))`
 /// ns, so the last upper edge is the mathematical `2^64`. 65 buckets total.
 pub const HISTOGRAM_BUCKETS: usize = 65;
+
+/// Count-only selected-comparison work, in stable [`WORK_COUNTERS`] order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub enum WorkCounter {
+    ContentBytes,
+    ContentReads,
+    FiemapPages,
+    FiemapSyncs,
+    ContentSampleHits,
+    ContentFullHits,
+    LayoutSampleHits,
+    LayoutFullHits,
+    ContentPrefixRereads,
+    LayoutPrefixRereads,
+    ContentSampleRejects,
+    LayoutSampleRejects,
+    ContentFullReached,
+    LayoutFullReached,
+    IdleScratchBytesPeak,
+    IdleDescriptorsPeak,
+}
+impl WorkCounter {
+    pub const fn is_peak(self) -> bool {
+        self as usize >= Self::IdleScratchBytesPeak as usize
+    }
+}
+pub const WORK_COUNTERS: &[&str] = &[
+    "content.bytes",
+    "content.reads",
+    "layout.pages",
+    "layout.syncs",
+    "source.content_sample_hits",
+    "source.content_full_hits",
+    "source.layout_sample_hits",
+    "source.layout_full_hits",
+    "source.content_prefix_rereads",
+    "source.layout_prefix_rereads",
+    "content.sample_rejects",
+    "layout.sample_rejects",
+    "content.full_reached",
+    "layout.full_reached",
+    "scratch.idle_bytes_peak",
+    "scratch.idle_descriptors_peak",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Domain {
@@ -107,10 +152,19 @@ classes! {
     ("effect.set_mtime", Operation, Active),
     ("effect.set_permissions", Operation, Active),
     ("effect.clone_or_copy_backend", Operation, PlatformOpaque),
-    ("observe.fiemap", Operation, Reserved),
-    ("compare.extent_map", Predicate, Reserved),
+    ("observe.fiemap", Operation, Active),
+    ("compare.extent_map", Comparison, Active),
     ("compare.inode_privacy", Predicate, Reserved),
     ("effect.dedupe", Operation, Reserved),
+    ("observe.comparison_open", Operation, Active),
+    ("observe.comparison_verify", Operation, Active),
+    ("observe.comparison_read", Operation, Active),
+    ("observe.layout_binding", Operation, Active),
+    ("compare.content_sample", Comparison, Active),
+    ("compare.content_full", Comparison, Active),
+    ("compare.content_exact", Comparison, Active),
+    ("compare.layout_sample", Comparison, Active),
+    ("compare.layout_full", Comparison, Active),
 }
 
 const fn str_eq(a: &str, b: &str) -> bool {
@@ -172,6 +226,15 @@ impl Class {
     pub const COMPARE_EXTENT_MAP: Self = Self(class_index("compare.extent_map"));
     pub const COMPARE_INODE_PRIVACY: Self = Self(class_index("compare.inode_privacy"));
     pub const EFFECT_DEDUPE: Self = Self(class_index("effect.dedupe"));
+    pub const OBSERVE_COMPARISON_OPEN: Self = Self(class_index("observe.comparison_open"));
+    pub const OBSERVE_COMPARISON_VERIFY: Self = Self(class_index("observe.comparison_verify"));
+    pub const OBSERVE_COMPARISON_READ: Self = Self(class_index("observe.comparison_read"));
+    pub const OBSERVE_LAYOUT_BINDING: Self = Self(class_index("observe.layout_binding"));
+    pub const COMPARE_CONTENT_SAMPLE: Self = Self(class_index("compare.content_sample"));
+    pub const COMPARE_CONTENT_FULL: Self = Self(class_index("compare.content_full"));
+    pub const COMPARE_CONTENT_EXACT: Self = Self(class_index("compare.content_exact"));
+    pub const COMPARE_LAYOUT_SAMPLE: Self = Self(class_index("compare.layout_sample"));
+    pub const COMPARE_LAYOUT_FULL: Self = Self(class_index("compare.layout_full"));
 
     pub fn by_name(name: &str) -> Option<Self> {
         CLASSES.iter().enumerate().find(|(_, c)| c.name == name).map(|(i, _)| Self(i))
@@ -319,11 +382,7 @@ pub fn monotonic_clock() -> Clock {
     let start = Instant::now();
     Arc::new(move || {
         let nanos = start.elapsed().as_nanos();
-        if nanos >= u64::MAX as u128 {
-            u64::MAX
-        } else {
-            nanos as u64
-        }
+        if nanos >= u64::MAX as u128 { u64::MAX } else { nanos as u64 }
     })
 }
 
@@ -379,6 +438,7 @@ struct Shard {
 }
 
 struct Collector {
+    work: [AtomicU64; WORK_COUNTERS.len()],
     config: RecorderConfig,
     shards: Box<[Padded<Shard>]>,
     events: AtomicU64,
@@ -473,7 +533,8 @@ pub const fn bucket_of(duration_ns: u64) -> usize {
 /// [`PhaseContext`] handles from it; snapshot only after all work joined.
 pub struct RunRecorder {
     collector: Arc<Collector>,
-}impl RunRecorder {
+}
+impl RunRecorder {
     pub fn new(config: RecorderConfig) -> Result<Self, RecorderError> {
         Self::with_clock(config, monotonic_clock())
     }
@@ -493,7 +554,11 @@ pub struct RunRecorder {
         #[cfg(not(feature = "phase-histograms"))]
         let histograms_enabled = false;
         let per_shard = NUM_CLASSES * (2 + OUTCOME_SLOTS) * std::mem::size_of::<u64>()
-            + if histograms_enabled { NUM_CLASSES * HISTOGRAM_BUCKETS * std::mem::size_of::<u64>() } else { 0 };
+            + if histograms_enabled {
+                NUM_CLASSES * HISTOGRAM_BUCKETS * std::mem::size_of::<u64>()
+            } else {
+                0
+            };
         let allocated_bytes = shards
             .checked_mul(per_shard + std::mem::size_of::<Padded<()>>())
             .ok_or(RecorderError::MemoryBound {
@@ -513,8 +578,7 @@ pub struct RunRecorder {
                     durations: (0..NUM_CLASSES).map(|_| AtomicU64::new(0)).collect(),
                     outcomes: (0..NUM_CLASSES * OUTCOME_SLOTS).map(|_| AtomicU64::new(0)).collect(),
                     #[cfg(feature = "phase-histograms")]
-                    histograms: histograms_enabled
-                        .then(|| (0..NUM_CLASSES * HISTOGRAM_BUCKETS).map(|_| AtomicU64::new(0)).collect()),
+                    histograms: histograms_enabled.then(|| (0..NUM_CLASSES * HISTOGRAM_BUCKETS).map(|_| AtomicU64::new(0)).collect()),
                 })
             })
             .collect();
@@ -531,6 +595,7 @@ pub struct RunRecorder {
                 clock_anomaly: AtomicBool::new(false),
                 domain_mismatch: AtomicBool::new(false),
                 denominators: DenominatorCells::default(),
+                work: std::array::from_fn(|_| AtomicU64::new(0)),
                 clock,
                 allocated_bytes,
             }),
@@ -560,6 +625,16 @@ pub struct PhaseContext {
     hint: Option<usize>,
 }
 impl PhaseContext {
+    /// Count actual reached work without a clock read. Peak counters combine by
+    /// maximum; others by checked addition. Neither is a duration or an RSS claim.
+    pub fn work(&self, counter: WorkCounter, amount: u64) {
+        let cell = &self.collector.work[counter as usize];
+        if counter.is_peak() {
+            cell.fetch_max(amount, Ordering::Relaxed);
+        } else {
+            Collector::checked_add(cell, amount, &self.collector.overflow);
+        }
+    }
     /// Context for worker hint `i`, selecting shard `1 + i % P` when the
     /// recorder was configured with `P` worker shards.
     pub fn for_worker(&self, hint: usize) -> Self {
@@ -721,6 +796,7 @@ impl ClassSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhaseSnapshot {
+    pub work: [u64; WORK_COUNTERS.len()],
     pub class_table: &'static str,
     pub coverage: &'static str,
     pub histogram_enabled: bool,
@@ -739,6 +815,9 @@ pub struct PhaseSnapshot {
 pub const DURATION_SCOPE: &str = "summed-elapsed-library-primitive-ns";
 
 impl PhaseSnapshot {
+    pub fn work_count(&self, counter: WorkCounter) -> u64 {
+        self.work[counter as usize]
+    }
     fn from_collector(c: &Collector) -> Self {
         let mut validity = Validity {
             aborted_events: c.aborted.load(Ordering::Relaxed),
@@ -785,12 +864,10 @@ impl PhaseSnapshot {
                 histogram,
             });
         }
-        validity.valid = !(validity.aborted_events > 0
-            || validity.active_guards > 0
-            || validity.overflow
-            || validity.clock_anomaly
-            || validity.domain_mismatch);
+        validity.valid =
+            !(validity.aborted_events > 0 || validity.active_guards > 0 || validity.overflow || validity.clock_anomaly || validity.domain_mismatch);
         Self {
+            work: std::array::from_fn(|i| c.work[i].load(Ordering::Relaxed)),
             class_table: CLASS_TABLE,
             coverage: c.config.coverage,
             histogram_enabled: c.config.histograms && cfg!(feature = "phase-histograms"),
@@ -848,9 +925,7 @@ impl PhaseSnapshot {
         if self.class_table != other.class_table || self.coverage != other.coverage || self.duration_scope != other.duration_scope {
             return Err(MergeError::Incompatible);
         }
-        if self.histogram_enabled != other.histogram_enabled
-            || self.histogram_layout != other.histogram_layout
-        {
+        if self.histogram_enabled != other.histogram_enabled || self.histogram_layout != other.histogram_layout {
             return Err(MergeError::HistogramLayout);
         }
         let checked = |a: u64, b: u64| a.checked_add(b).ok_or(MergeError::Overflow);
@@ -892,6 +967,17 @@ impl PhaseSnapshot {
             domain_mismatch: self.validity.domain_mismatch || other.validity.domain_mismatch,
         };
         Ok(Self {
+            work: {
+                let mut values = [0; WORK_COUNTERS.len()];
+                for (i, value) in values.iter_mut().enumerate() {
+                    *value = if i >= WorkCounter::IdleScratchBytesPeak as usize {
+                        self.work[i].max(other.work[i])
+                    } else {
+                        checked(self.work[i], other.work[i])?
+                    };
+                }
+                values
+            },
             class_table: self.class_table,
             coverage: self.coverage,
             histogram_enabled: self.histogram_enabled,

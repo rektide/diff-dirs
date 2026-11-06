@@ -25,11 +25,7 @@ fn diagnosed_session(f: &Fixture) -> (SourceSession, PhaseRunRecorder) {
 }
 
 /// One target lane over one paired root, StatKey (mtime+size) semantics.
-fn inspect_once(
-    source: &SourceSession,
-    f: &Fixture,
-    epoch: &InspectionEpoch,
-) -> Result<crate::PreparedDirectory<()>, crate::Error> {
+fn inspect_once(source: &SourceSession, f: &Fixture, epoch: &InspectionEpoch) -> Result<crate::PreparedDirectory<()>, crate::Error> {
     let outcomes = inspect_group(
         source,
         DirectoryRequest {
@@ -385,8 +381,7 @@ fn omitted_comparisons_are_counted_without_predicate_events() {
     impl crate::Policy for Omit {
         type Context = ();
         fn identity(&self) -> &crate::SemanticId {
-            static ID: std::sync::LazyLock<crate::SemanticId> =
-                std::sync::LazyLock::new(|| crate::SemanticId::new("test.omit-policy", 1, vec![]));
+            static ID: std::sync::LazyLock<crate::SemanticId> = std::sync::LazyLock::new(|| crate::SemanticId::new("test.omit-policy", 1, vec![]));
             &ID
         }
         fn initial_context(&self) {}
@@ -440,7 +435,10 @@ fn omitted_comparisons_are_counted_without_predicate_events() {
     // Both the structural root pair and the child pair were omitted by policy.
     assert_eq!(snapshot.denominators.omitted_comparisons, 2);
     assert_eq!(snapshot.denominators.regular_dispatches, 0);
-    assert_eq!(snapshot.denominators.structural_conclusions, 0, "omitted roots never reach structural conclusion");
+    assert_eq!(
+        snapshot.denominators.structural_conclusions, 0,
+        "omitted roots never reach structural conclusion"
+    );
     assert_eq!(snapshot.class("compare.size").unwrap().count, 0);
 }
 

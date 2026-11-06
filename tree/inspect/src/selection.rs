@@ -568,6 +568,7 @@ pub(crate) fn validate_entry_at<C>(domain: SelectionDomain, e: &EntrySelection<C
     let td = t == Some(Kind::Directory);
     let sl = s.is_some_and(Kind::is_leaf);
     let tl = t.is_some_and(Kind::is_leaf);
+    require(e.comparison_recipe.is_none() || (sl && s == t), "comparison recipe requires compatible leaves")?;
     if matches!(domain, SelectionDomain::PhysicalUnion) {
         require(
             e.source != SourceObservation::NotRequested && shape.presence().is_some(),

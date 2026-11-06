@@ -236,7 +236,7 @@ fn generic_unstarted_barrier_transport_preserves_the_exact_selected_contexts() -
         })
         .collect();
     let parts = SyncParts {
-        version: 4,
+        version: 5,
         comparison: run.into_parts(),
         copy_policies: vec![diff_dirs_transfer_sync::CopyPolicy::Copy; 2],
         postchecks: vec![diff_dirs_transfer_sync::Postcheck::None; 2],

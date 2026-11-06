@@ -18,11 +18,7 @@ fn row_for(case_root: &Path, mode: &str, threads: usize) -> serde_json::Value {
         .arg(threads.to_string())
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "threads {threads}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert!(output.status.success(), "threads {threads}: {}", String::from_utf8_lossy(&output.stderr));
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
@@ -47,7 +43,7 @@ fn diagnosed_instrument_emits_valid_schema_two_rows() {
             assert!(row["api_ns"].as_u64().unwrap() > 0);
             let counters = &row["phase_counters"];
             assert_eq!(counters["schema"], 1);
-            assert_eq!(counters["class_table"], "diff-dirs.phases-v1");
+            assert_eq!(counters["class_table"], "diff-dirs.phases-v2");
             assert_eq!(counters["coverage"], "mirror-primitives-v1");
             assert_eq!(counters["duration_scope"], "summed-elapsed-library-primitive-ns");
             let destinations = counters["destinations"].as_array().unwrap();
@@ -56,7 +52,10 @@ fn diagnosed_instrument_emits_valid_schema_two_rows() {
                 assert_eq!(destination["valid"], true, "{scenario:?}/{threads}");
             }
             let overhead = &counters["overhead"];
-            assert!(overhead["calibration"]["clock_pair_loop"].as_u64().unwrap() > 0, "calibration self-report present");
+            assert!(
+                overhead["calibration"]["clock_pair_loop"].as_u64().unwrap() > 0,
+                "calibration self-report present"
+            );
             assert!(overhead["calibration_ns"].as_u64().unwrap() > 0);
             assert!(overhead["events_recorded"].as_u64().unwrap() > 0);
             if scenario == Scenario::Clean {
@@ -75,10 +74,7 @@ fn diagnosed_instrument_emits_valid_schema_two_rows() {
             // Total is the checked per-destination sum, never a second
             // independent measurement.
             for (name, total) in counters["total"]["classes"].as_object().unwrap() {
-                let sum: u64 = destinations
-                    .iter()
-                    .filter_map(|d| d["classes"][name]["count"].as_u64())
-                    .sum();
+                let sum: u64 = destinations.iter().filter_map(|d| d["classes"][name]["count"].as_u64()).sum();
                 assert_eq!(total["count"].as_u64(), Some(sum), "class {name} total");
             }
             case.verify().unwrap();

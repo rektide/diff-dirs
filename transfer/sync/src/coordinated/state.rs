@@ -95,7 +95,7 @@ pub struct SyncParts<C = ()> {
 
 impl<C: Clone + Eq> SyncParts<C> {
     pub fn validate(&self) -> Result<(), Error> {
-        require(self.version == 4, "unsupported sync parts version")?;
+        require(self.version == 5, "unsupported sync parts version")?;
         self.comparison.validate().map_err(Error::Comparison)?;
         let n = self.comparison.bindings.targets.len();
         require(

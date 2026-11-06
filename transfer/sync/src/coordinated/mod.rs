@@ -238,7 +238,7 @@ impl<C: Clone + Eq + fmt::Debug + Send + Sync> SyncCursor<C> {
         let bindings = runtime.bindings()?;
         let n = bindings.targets.len();
         let parts = SyncParts {
-            version: 4,
+            version: 5,
             comparison: compare::Parts::fresh(bindings).map_err(Error::Comparison)?,
             copy_policies: runtime.targets.iter().map(|t| t.applier.policy).collect(),
             postchecks: runtime.targets.iter().map(|t| t.applier.postcheck).collect(),
@@ -268,7 +268,7 @@ impl<C: Clone + Eq + fmt::Debug + Send + Sync> SyncCursor<C> {
 
     pub fn parts(&self) -> SyncParts<C> {
         SyncParts {
-            version: 4,
+            version: 5,
             comparison: self.comparison.parts().clone(),
             copy_policies: self.copy_policies.clone(),
             postchecks: self.postchecks.clone(),
@@ -278,7 +278,7 @@ impl<C: Clone + Eq + fmt::Debug + Send + Sync> SyncCursor<C> {
     }
     pub fn into_parts(self) -> SyncParts<C> {
         SyncParts {
-            version: 4,
+            version: 5,
             comparison: self.comparison.into_parts(),
             copy_policies: self.copy_policies,
             postchecks: self.postchecks,

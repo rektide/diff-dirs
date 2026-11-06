@@ -418,7 +418,7 @@ fn ordinary_refresh_uses_the_same_mask_and_postcheck_is_a_saved_binding() {
     let cursor = SyncCursor::new(&runtime(Postcheck::Mtime), Default::default()).unwrap();
     let parts = cursor.into_parts();
     assert_eq!(parts.postchecks, [Postcheck::Mtime]);
-    assert_eq!(parts.version, 4);
+    assert_eq!(parts.version, 5);
     let mut resumed = SyncCursor::from_parts(parts, Default::default()).unwrap();
     assert!(resumed.bind(&runtime(Postcheck::None)).is_err());
     resumed.bind(&runtime(Postcheck::Mtime)).unwrap();

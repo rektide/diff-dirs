@@ -275,6 +275,7 @@ fn inspect_group_work_using<P: Policy, M: Comparator, E: ExecutionDemand>(
 ) -> Result<Vec<TargetComparison<PreparedDirectory<P::Context>>>, SharedInputError> {
     validate_request(at, lanes)?;
     let mut outcomes: Vec<PreparedOutcome<P::Context>> = lanes.iter().map(|_| None).collect();
+    let scratch = crate::recipe_acquire::Scratch::default();
     let mut ready = Vec::new();
     for (position, lane) in lanes.iter().enumerate() {
         let site = ContextSite {
@@ -347,6 +348,7 @@ fn inspect_group_work_using<P: Policy, M: Comparator, E: ExecutionDemand>(
                             demand,
                             execution,
                             acquire,
+                            &scratch,
                         )
                     });
                     match result {
@@ -417,6 +419,7 @@ fn inspect_group_work_using<P: Policy, M: Comparator, E: ExecutionDemand>(
                         demand,
                         execution,
                         acquire,
+                        &scratch,
                     ));
                 }
             }
@@ -540,6 +543,7 @@ fn assess<P: Policy, M: Comparator, E: ExecutionDemand>(
     demand: &E,
     execution: Execution,
     acquire: &impl Acquire,
+    scratch: &crate::recipe_acquire::Scratch,
 ) -> Result<PreparedDirectory<P::Context>, Arc<Error>> {
     if root && lane.policy.observation_profile() == ObservationProfile::LegacyFull {
         for pair in &pairs {
@@ -551,7 +555,7 @@ fn assess<P: Policy, M: Comparator, E: ExecutionDemand>(
         }
     }
     let admitted = admit(at.relative, root, pairs, lane, context)?;
-    assess_admitted(source, at, lane, context, admitted, root, demand, execution, acquire)
+    assess_admitted(source, at, lane, context, admitted, root, demand, execution, acquire, scratch)
 }
 #[allow(clippy::too_many_arguments)]
 fn assess_admitted<P: Policy, M: Comparator, E: ExecutionDemand>(
@@ -564,6 +568,7 @@ fn assess_admitted<P: Policy, M: Comparator, E: ExecutionDemand>(
     demand: &E,
     execution: Execution,
     acquire: &impl Acquire,
+    scratch: &crate::recipe_acquire::Scratch,
 ) -> Result<PreparedDirectory<P::Context>, Arc<Error>> {
     let info = BatchInfo {
         source_root: source.root(),
@@ -632,6 +637,9 @@ fn assess_admitted<P: Policy, M: Comparator, E: ExecutionDemand>(
                 },
             )
             .map_err(error)?;
+        if choices.iter().any(|c| c.recipe.is_some()) {
+            return Err(error("LegacyFull does not permit comparison recipe overrides".into()));
+        }
     } else {
         let shapes = indexed_map(&admitted.pairs, execution, |p| {
             let s = p.source.as_ref().map(|s| s.kind(acquire).map(|(k, _)| k)).transpose()?;
@@ -643,7 +651,18 @@ fn assess_admitted<P: Policy, M: Comparator, E: ExecutionDemand>(
         })
         .into_iter()
         .collect::<Result<Vec<_>, Arc<Error>>>()?;
-        choices = admitted.pairs.iter().zip(shapes).map(|(p, s)| choice(p, s, Comparison::NotAssessed)).collect();
+        choices = admitted
+            .pairs
+            .iter()
+            .zip(shapes)
+            .map(|(p, s)| {
+                let mut c = choice(p, s, Comparison::NotAssessed);
+                if structural(s).is_none() {
+                    c.recipe = lane.comparator.recipe(s);
+                }
+                c
+            })
+            .collect();
         lane.policy
             .shape(
                 context,
@@ -654,9 +673,14 @@ fn assess_admitted<P: Policy, M: Comparator, E: ExecutionDemand>(
                 },
             )
             .map_err(error)?;
+        for c in &mut choices {
+            if structural(c.shape).is_some() {
+                c.recipe = None;
+            }
+        }
         runtime = indexed_map(&admitted.pairs.iter().zip(&choices).collect::<Vec<_>>(), execution, |(p, c)| {
             let comparator_demand = if c.assessment == Assessment::Compare && structural(c.shape).is_none() {
-                lane.comparator.demand(c.shape)
+                c.recipe.map_or_else(|| lane.comparator.demand(c.shape), |r| r.demand(c.shape))
             } else {
                 SideDemands::default()
             };
@@ -668,20 +692,36 @@ fn assess_admitted<P: Policy, M: Comparator, E: ExecutionDemand>(
             &admitted.pairs.iter().zip(&choices).zip(&runtime).collect::<Vec<_>>(),
             execution,
             |((p, c), facts)| {
+                let mut facts = (*facts).clone();
                 if c.assessment == Assessment::Omit {
                     #[cfg(feature = "phase-diagnostics")]
                     if let Some(phases) = source.phases() {
                         phases.denominator_omitted_comparison();
                     }
-                    Ok(Comparison::NotAssessed)
+                    Ok((Comparison::NotAssessed, facts))
+                } else if let Some(recipe) = c.recipe.filter(|_| structural(c.shape).is_none()) {
+                    let relative = if root { at.relative.to_owned() } else { at.relative.join(&p.name) };
+                    let compared = crate::recipe_acquire::assess(
+                        recipe,
+                        c.shape,
+                        &mut facts,
+                        p.source.as_ref().unwrap(),
+                        p.target.as_ref().unwrap(),
+                        scratch,
+                        &source.root().join(&relative),
+                        &lane.logical_root.join(&relative),
+                        acquire,
+                    )?;
+                    Ok((compared, facts))
                 } else {
-                    compare(p, c.shape, facts.masked(lane.comparator.demand(c.shape)), source, at, lane, acquire)
+                    compare(p, c.shape, facts.masked(lane.comparator.demand(c.shape)), source, at, lane, acquire).map(|c| (c, facts))
                 }
             },
         )
         .into_iter()
         .collect::<Result<Vec<_>, Arc<Error>>>()?;
-        for (choice, compared) in choices.iter_mut().zip(comparisons) {
+        for ((choice, facts), (compared, observed)) in choices.iter_mut().zip(&mut runtime).zip(comparisons) {
+            *facts = observed;
             choice.comparison = compared;
             choice.baseline = baseline(choice.shape, compared);
         }
@@ -822,6 +862,7 @@ fn assess_admitted<P: Policy, M: Comparator, E: ExecutionDemand>(
     .collect::<Result<Vec<_>, Arc<Error>>>()?;
     for (facts, extra) in runtime.iter_mut().zip(execution_inputs) {
         if let Some(mut extra) = extra {
+            extra.retain_comparison(facts);
             // Full legacy projections remain available after execution enrichment.
             if let (Some(old), Some(new)) = (&facts.source, &mut extra.source) {
                 new.legacy = old.legacy.clone();
@@ -866,7 +907,12 @@ fn choice<C>(pair: &PairSlot, shape: Shape, compared: Comparison) -> Choice<C> {
 fn acquire_pair(pair: &PairSlot, demand: SideDemands, acquire: &impl Acquire) -> Result<EntryRuntime, Arc<Error>> {
     let source = pair.source.as_ref().map(|s| s.acquire(demand.source, acquire)).transpose()?;
     let target = pair.target.as_ref().map(|t| t.acquire(demand.target, acquire)).transpose()?;
-    Ok(EntryRuntime { source, target, demand, paired_comparison: None })
+    Ok(EntryRuntime {
+        source,
+        target,
+        demand,
+        paired_comparison: None,
+    })
 }
 #[allow(clippy::too_many_arguments)]
 fn compare<P: Policy, M: Comparator>(
@@ -907,10 +953,7 @@ fn compare<P: Policy, M: Comparator>(
         .unwrap_or_else(|| lane.comparator.compare(input))
         .map_err(|cause| comparison_cause(lane, &relative, cause))?;
     #[cfg(not(feature = "phase-diagnostics"))]
-    let compared = lane
-        .comparator
-        .compare(input)
-        .map_err(|cause| comparison_cause(lane, &relative, cause))?;
+    let compared = lane.comparator.compare(input).map_err(|cause| comparison_cause(lane, &relative, cause))?;
     if compared == Comparison::NotAssessed {
         return Err(Arc::new(refusal(
             &lane.logical_root.join(&relative),
@@ -1025,13 +1068,7 @@ impl SharedRoots {
         execution: Execution,
         lower: impl FnMut(usize, DirectoryPlan) -> T,
     ) -> Result<Vec<TargetComparison<T>>, SharedInputError> {
-        self.inspect_lowered_using(
-            InspectionAt::AlreadyAdmitted(dir),
-            targets,
-            execution,
-            &self.source.physical(),
-            lower,
-        )
+        self.inspect_lowered_using(InspectionAt::AlreadyAdmitted(dir), targets, execution, &self.source.physical(), lower)
     }
     fn inspect_using<V: Visitor>(
         &self,
@@ -1202,6 +1239,7 @@ fn inspect_legacy_root_cells<V: Visitor>(
         &NoExecutionDemand,
         Execution::Sequential,
         &session.physical(),
+        &crate::recipe_acquire::Scratch::default(),
     )
     .map(|prepared| DirectoryPlan { prepared })
     .map_err(owned_error)

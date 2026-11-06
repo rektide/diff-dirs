@@ -70,7 +70,11 @@ fn first_fill_delta_and_clean_effect_events() {
     // File preservation writes plus directory relax/finalize writes share the
     // set_permissions class by design; at least the two file writes exist.
     assert!(count(&run, Class::EFFECT_SET_PERMISSIONS) >= 2, "file permission preservation");
-    assert_eq!(count(&run, Class::EFFECT_PUBLISH), 2, "leaf publications; directories are creates, not publications");
+    assert_eq!(
+        count(&run, Class::EFFECT_PUBLISH),
+        2,
+        "leaf publications; directories are creates, not publications"
+    );
     assert!(count(&run, Class::EFFECT_CREATE_DIRECTORY) >= 1);
     if clone_capable {
         assert_eq!(count(&run, Class::EFFECT_CLONE), 2);
@@ -170,6 +174,8 @@ fn clone_success_then_publish_failure_keeps_both_attempts_measured() {
     let leaf = crate::kernel::prepare_leaf(
         &source,
         diff_dirs_tree_inspect::SideFacts {
+            comparison: diff_dirs_tree_inspect::Available::NotRequested,
+            early: diff_dirs_tree_inspect::EarlyFacts::from_acquired_metadata(&metadata),
             kind: diff_dirs_tree_inspect::Kind::File,
             origin: diff_dirs_tree_inspect::FactOrigin::AcquiredMetadata,
             attributes: diff_dirs_tree_inspect::Available::Known(&metadata),
@@ -201,8 +207,8 @@ fn clone_success_then_publish_failure_keeps_both_attempts_measured() {
 #[cfg(unix)]
 #[test]
 fn private_cleanup_failures_stay_measured_and_progress_unchanged() {
-    use crate::kernel::{DirectoryEnd, DirectoryScope};
     use crate::kernel::Phases;
+    use crate::kernel::{DirectoryEnd, DirectoryScope};
     use diff_dirs_tree_inspect::InspectionEpoch;
     use std::os::unix::fs::PermissionsExt;
 
@@ -219,6 +225,8 @@ fn private_cleanup_failures_stay_measured_and_progress_unchanged() {
         crate::kernel::prepare_leaf(
             &target.join("installed"),
             diff_dirs_tree_inspect::SideFacts {
+                comparison: diff_dirs_tree_inspect::Available::NotRequested,
+                early: diff_dirs_tree_inspect::EarlyFacts::from_acquired_metadata(&metadata),
                 kind: diff_dirs_tree_inspect::Kind::File,
                 origin: diff_dirs_tree_inspect::FactOrigin::AcquiredMetadata,
                 attributes: diff_dirs_tree_inspect::Available::Known(&metadata),
@@ -235,11 +243,19 @@ fn private_cleanup_failures_stay_measured_and_progress_unchanged() {
     // Take the incomplete path so cleanup runs remove_private: the arena and
     // the staged leaf must both be measured as private removal work.
     fs::set_permissions(&target, fs::Permissions::from_mode(0o500)).unwrap();
-    let result = scope.finish(Err(Failure::invalid("inspect source leaf", &target, "injected")), DirectoryEnd::Retained, false, &epoch);
+    let result = scope.finish(
+        Err(Failure::invalid("inspect source leaf", &target, "injected")),
+        DirectoryEnd::Retained,
+        false,
+        &epoch,
+    );
     fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
     assert!(result.is_err());
     let _ = installed;
-    assert!(count(&run, Class::EFFECT_REMOVE_DIRECTORY) + count(&run, Class::EFFECT_REMOVE_LEAF) >= 1, "private cleanup removals recorded");
+    assert!(
+        count(&run, Class::EFFECT_REMOVE_DIRECTORY) + count(&run, Class::EFFECT_REMOVE_LEAF) >= 1,
+        "private cleanup removals recorded"
+    );
     assert!(count(&run, Class::EFFECT_SET_PERMISSIONS) >= 1, "cleanup permission writes recorded");
     assert!(run.snapshot().validity.valid);
     fs::remove_dir_all(&target).ok();
@@ -257,6 +273,8 @@ fn postcheck_metadata_is_separate_from_metadata_writes() {
     fs::write(&source, b"postchecked").unwrap();
     let metadata = fs::symlink_metadata(&source).unwrap();
     let facts = diff_dirs_tree_inspect::SideFacts {
+        comparison: diff_dirs_tree_inspect::Available::NotRequested,
+        early: diff_dirs_tree_inspect::EarlyFacts::from_acquired_metadata(&metadata),
         kind: diff_dirs_tree_inspect::Kind::File,
         origin: diff_dirs_tree_inspect::FactOrigin::AcquiredMetadata,
         attributes: diff_dirs_tree_inspect::Available::Known(&metadata),
@@ -268,7 +286,16 @@ fn postcheck_metadata_is_separate_from_metadata_writes() {
         let epoch = InspectionEpoch::with_phases(Some(&run.context()));
         let scope = DirectoryScope::new(&target, std::iter::empty());
         let staged = scope.stage_slot(SlotId(0), &target.join("leaf"), &epoch).unwrap();
-        crate::kernel::prepare_leaf(&source, facts, &staged, &target.join("leaf"), CopyPolicy::Copy, postcheck, Phases::from_epoch(&epoch)).unwrap();
+        crate::kernel::prepare_leaf(
+            &source,
+            facts,
+            &staged,
+            &target.join("leaf"),
+            CopyPolicy::Copy,
+            postcheck,
+            Phases::from_epoch(&epoch),
+        )
+        .unwrap();
         // The mtime write is always one event; only the postcheck mode adds a
         // distinct descriptor metadata observation on top of route admissions.
         assert_eq!(count(&run, Class::EFFECT_SET_MTIME), 1);
@@ -314,18 +341,9 @@ fn early_refusal_records_only_executed_work() {
     fs::write(original.join("refuse"), b"refused").unwrap();
     fs::write(target.join("refuse"), b"stale").unwrap();
     let run = recorder();
-    let applier = Applier::new_checked(
-        &original,
-        &target,
-        CopyPolicy::Copy,
-        |entry: Entry<'_>| -> Result<(), CheckError> {
-            if entry.name == "refuse" {
-                Err("administrative name".into())
-            } else {
-                Ok(())
-            }
-        },
-    )
+    let applier = Applier::new_checked(&original, &target, CopyPolicy::Copy, |entry: Entry<'_>| -> Result<(), CheckError> {
+        if entry.name == "refuse" { Err("administrative name".into()) } else { Ok(()) }
+    })
     .unwrap();
     let failed = applier.mirror_diagnosed(&run).unwrap_err();
     assert!(!failed.primary.operation.is_empty());
@@ -365,7 +383,11 @@ fn pool_runs_record_across_shards_with_exact_totals() {
     let snapshot = run.snapshot();
     // Identical work on identical trees: per-class counts must match the
     // serial reference regardless of shard assignment.
-    for (name, expected) in [("effect.copy", serial_snapshot.class("effect.copy").unwrap().count), ("effect.publish", serial_snapshot.class("effect.publish").unwrap().count), ("compare.size", serial_snapshot.class("compare.size").unwrap().count)] {
+    for (name, expected) in [
+        ("effect.copy", serial_snapshot.class("effect.copy").unwrap().count),
+        ("effect.publish", serial_snapshot.class("effect.publish").unwrap().count),
+        ("compare.size", serial_snapshot.class("compare.size").unwrap().count),
+    ] {
         assert_eq!(snapshot.class(name).unwrap().count, expected, "{name}");
     }
     assert!(snapshot.validity.valid);

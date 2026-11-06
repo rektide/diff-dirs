@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 
 mod error;
 mod facts;
+pub mod file;
+pub mod layout;
 mod listing;
 mod names;
 mod resources;
-pub mod file;
-pub mod layout;
 
 pub use error::Error;
 pub use facts::{EarlyFacts, FactOrigin, FileKind};

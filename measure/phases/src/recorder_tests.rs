@@ -62,10 +62,7 @@ fn every_power_of_two_boundary_lands_in_its_own_bucket() {
         let start = 0u64;
         let duration = 1u64 << shift;
         let (recorder, _clock) = histograms_config([start, start.wrapping_add(duration)]);
-        assert!(recorder
-            .context()
-            .predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(true))
-            .unwrap());
+        assert!(recorder.context().predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(true)).unwrap());
         let snapshot = recorder.snapshot();
         let class = snapshot.class("compare.size").unwrap();
         assert_eq!(class.duration_ns, duration, "shift {shift}");
@@ -98,10 +95,7 @@ fn outcome_accounting_covers_success_error_and_unwind() {
     assert!(ctx.predicate(Class::COMPARE_SIZE, || Err::<bool, _>("boom")).is_err());
     assert!(ctx.operation(Class::OBSERVE_METADATA, || Ok::<u8, &str>(1)).unwrap() == 1);
     assert!(ctx.operation(Class::OBSERVE_METADATA, || Err::<u8, &str>("boom")).is_err());
-    assert!(ctx
-        .comparison(Class::COMPARE_CUSTOM, || Ok::<u8, &str>(1), |_| Outcome::Unsupported)
-        .unwrap()
-        == 1);
+    assert!(ctx.comparison(Class::COMPARE_CUSTOM, || Ok::<u8, &str>(1), |_| Outcome::Unsupported).unwrap() == 1);
     // Unwinding records aborted and invalidates the run.
     let earlier = recorder.snapshot();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -173,9 +167,7 @@ fn merge_is_exact_and_independent_of_shard_update_order() {
             let _ = worker.predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(i % 2 == 0)).unwrap();
         }
         for i in 0..3u64 {
-            assert!(ctx
-                .operation(Class::OBSERVE_METADATA, || Ok::<u64, ()>(i))
-                .is_ok());
+            assert!(ctx.operation(Class::OBSERVE_METADATA, || Ok::<u64, ()>(i)).is_ok());
         }
         ctx.denominator_regular_dispatch();
         ctx.denominator_regular_dispatch();
@@ -270,10 +262,12 @@ fn histogram_sum_equals_count_including_failed_events() {
 fn domain_mismatch_records_count_but_flags_invalidity() {
     let (recorder, clock) = recorder([0, 0]);
     // Equal is not a legal predicate outcome.
-    assert!(recorder
-        .context()
-        .comparison(Class::COMPARE_SIZE, || Ok::<u8, ()>(1), |_| Outcome::Equal)
-        .is_ok());
+    assert!(
+        recorder
+            .context()
+            .comparison(Class::COMPARE_SIZE, || Ok::<u8, ()>(1), |_| Outcome::Equal)
+            .is_ok()
+    );
     let snapshot = recorder.snapshot();
     assert!(snapshot.validity.domain_mismatch);
     assert!(!snapshot.validity.valid);
@@ -310,12 +304,12 @@ fn configuration_bounds_are_checked() {
 fn class_table_constants_agree_with_the_declared_wire_names() {
     assert_eq!(Class::COMPARE_SIZE.name(), "compare.size");
     assert_eq!(Class::EFFECT_CLONE_OR_COPY_BACKEND.status(), Status::PlatformOpaque);
-    assert_eq!(Class::OBSERVE_FIEMAP.status(), Status::Reserved);
+    assert_eq!(Class::OBSERVE_FIEMAP.status(), Status::Active);
     assert_eq!(Class::COMPARE_CUSTOM.domain(), Domain::Comparison);
     for def in Class::all() {
         assert!(Class::by_name(def.name).is_some(), "round-trip for {}", def.name);
     }
-    assert_eq!(CLASSES.len(), 26);
+    assert_eq!(CLASSES.len(), 35);
 }
 
 #[test]

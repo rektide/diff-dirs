@@ -123,7 +123,11 @@ pub struct ShapeChoice<'a, C> {
     root: bool,
 }
 impl<C> ShapeChoice<'_, C> {
-    pub fn set_comparison(&mut self, recipe: crate::ComparisonRecipe) { if !self.entry.terminal { self.entry.recipe = Some(recipe); } }
+    pub fn set_comparison(&mut self, recipe: crate::ComparisonRecipe) {
+        if !self.entry.terminal {
+            self.entry.recipe = Some(recipe);
+        }
+    }
     pub fn name(&self) -> &std::ffi::OsStr {
         &self.entry.name
     }
@@ -197,7 +201,9 @@ pub struct SelectionChoice<'a, C> {
 }
 impl<C> SelectionChoice<'_, C> {
     /// Own reached recipe evidence; peer cache contents are never exposed.
-    pub fn comparison_facts(&self) -> EntryFacts<'_> { self.facts.comparison_view(self.entry.demand) }
+    pub fn comparison_facts(&self) -> EntryFacts<'_> {
+        self.facts.comparison_view(self.entry.demand)
+    }
     pub fn name(&self) -> &std::ffi::OsStr {
         &self.entry.name
     }

@@ -14,9 +14,13 @@ mod model;
 pub(crate) mod phase;
 mod policy;
 mod prepared;
-mod roots;
 mod recipe;
-pub use recipe::{ComparisonRecipe, ContentCheck, LayoutCheck, SampleBytes, RecipeComparator, FileComparisonFacts, PairComparisonFacts, SampleDigest, FullDigest, ObjectStamp, Observed, LayoutDomain};
+mod recipe_acquire;
+mod roots;
+pub use recipe::{
+    ComparisonRecipe, ContentCheck, FileComparisonFacts, FullDigest, LayoutCheck, LayoutDomain, ObjectStamp, Observed, PairComparisonFacts, RecipeComparator,
+    SampleBytes, SampleDigest,
+};
 mod scope;
 pub mod selection;
 mod source;
@@ -25,14 +29,14 @@ mod visitor;
 pub use acquire::{Available, Demand, EntryFacts, SideDemands, SideFacts};
 pub use check::{Check, CheckError, CheckRef, Entry, NoCheck, Purpose, Side};
 pub use comparison::{Comparator, Comparison, ComparisonInput, SemanticId, SizeAndLink, StatChecks, StatComparator, StatKey};
-#[cfg(feature = "phase-diagnostics")]
-pub use diff_dirs_measure_phases::{
-    Class as PhaseClass, Denominators as PhaseDenominators, Domain as PhaseDomain, MergeError as PhaseMergeError, Outcome as PhaseOutcome,
-    PhaseContext, PhaseSnapshot, RecorderConfig as PhaseRecorderConfig, RunRecorder as PhaseRunRecorder, Status as PhaseStatus, Validity as PhaseValidity,
-};
 pub use declared::{
     DeclaredCandidate, DeclaredChoice, DeclaredEntryCandidate, DeclaredInspection, DeclaredName, DeclaredNames, DeclaredRequest, DeclaredRouteCandidate,
     DeclaredSelection, inspect_declared_group,
+};
+#[cfg(feature = "phase-diagnostics")]
+pub use diff_dirs_measure_phases::{
+    Class as PhaseClass, Denominators as PhaseDenominators, Domain as PhaseDomain, MergeError as PhaseMergeError, Outcome as PhaseOutcome, PhaseContext,
+    PhaseSnapshot, RecorderConfig as PhaseRecorderConfig, RunRecorder as PhaseRunRecorder, Status as PhaseStatus, Validity as PhaseValidity,
 };
 pub use diff_dirs_tree_observe::{EarlyFacts, FactOrigin, FileKind};
 pub use diff_dirs_tree_observe::{ObservationBackend, ObservationConfig, ObservationResources, ResourceError};
@@ -64,6 +68,8 @@ pub use visitor::{
 #[path = "../../../tests/support/fixture.rs"]
 mod test_support;
 
+#[cfg(test)]
+mod recipe_tests;
 #[cfg(test)]
 mod selection_tests;
 

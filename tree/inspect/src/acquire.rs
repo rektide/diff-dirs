@@ -121,14 +121,22 @@ impl EntryRuntime {
     }
     pub fn comparison_view(&self, demand: SideDemands) -> EntryFacts<'_> {
         let mut view = self.masked(demand);
-        if let (Some(v), Some(f)) = (&mut view.source, &self.source) { v.comparison = f.comparison.as_deref().map_or(Available::NotRequested, Available::Known); }
-        if let (Some(v), Some(f)) = (&mut view.target, &self.target) { v.comparison = f.comparison.as_deref().map_or(Available::NotRequested, Available::Known); }
+        if let (Some(v), Some(f)) = (&mut view.source, &self.source) {
+            v.comparison = f.comparison.as_deref().map_or(Available::NotRequested, Available::Known);
+        }
+        if let (Some(v), Some(f)) = (&mut view.target, &self.target) {
+            v.comparison = f.comparison.as_deref().map_or(Available::NotRequested, Available::Known);
+        }
         view.paired_comparison = self.paired_comparison.as_deref().map_or(Available::NotRequested, Available::Known);
         view
     }
     pub fn retain_comparison(&mut self, old: &Self) {
-        if let (Some(new), Some(old)) = (&mut self.source, &old.source) { new.comparison = old.comparison.clone(); }
-        if let (Some(new), Some(old)) = (&mut self.target, &old.target) { new.comparison = old.comparison.clone(); }
+        if let (Some(new), Some(old)) = (&mut self.source, &old.source) {
+            new.comparison = old.comparison.clone();
+        }
+        if let (Some(new), Some(old)) = (&mut self.target, &old.target) {
+            new.comparison = old.comparison.clone();
+        }
         self.paired_comparison = old.paired_comparison.clone();
     }
     pub fn masked(&self, demand: SideDemands) -> EntryFacts<'_> {
@@ -142,6 +150,30 @@ impl EntryRuntime {
 
 // Test-only substitution remains private: no public invented-facts constructor.
 pub(crate) trait Acquire: Sync {
+    #[cfg(feature = "file-comparison")]
+    fn open_regular(&self, path: &Path, expected: &Metadata) -> Result<observe::file::Observed<observe::file::RegularFile>, Error> {
+        observe::file::RegularFile::open(path, expected).map_err(Error::from)
+    }
+    #[cfg(feature = "file-comparison")]
+    fn verify_regular(&self, file: &observe::file::RegularFile) -> Result<observe::file::Observed<()>, Error> {
+        file.verify().map_err(Error::from)
+    }
+    #[cfg(feature = "file-comparison")]
+    fn read_at(&self, file: &observe::file::RegularFile, buffer: &mut [u8], offset: u64) -> Result<usize, Error> {
+        file.read_at(buffer, offset).map_err(Error::from)
+    }
+    #[cfg(feature = "file-comparison")]
+    fn layout_binding(&self, file: &observe::file::RegularFile) -> Result<observe::file::Observed<observe::layout::LayoutBinding>, Error> {
+        file.layout_binding().map_err(Error::from)
+    }
+    #[cfg(feature = "file-comparison")]
+    fn fiemap_page(&self, file: &observe::file::RegularFile, start: u64, end: u64) -> Result<observe::file::Observed<observe::layout::LayoutPage>, Error> {
+        file.fiemap_page(start, end).map_err(Error::from)
+    }
+    #[cfg(feature = "phase-diagnostics")]
+    fn phases(&self) -> Option<&diff_dirs_measure_phases::PhaseContext> {
+        None
+    }
     fn list(&self, path: &Path) -> Result<Vec<observe::Entry>, Error>;
     fn metadata(&self, entry: observe::Entry) -> Result<Metadata, Error>;
     fn root_metadata(&self, path: &Path) -> Result<Metadata, Error>;
@@ -174,10 +206,7 @@ impl<'a> Physical<'a> {
         }
     }
     #[cfg(feature = "phase-diagnostics")]
-    pub(crate) fn with_phases(
-        resources: &'a observe::ObservationResources,
-        phases: Option<&diff_dirs_measure_phases::PhaseContext>,
-    ) -> Self {
+    pub(crate) fn with_phases(resources: &'a observe::ObservationResources, phases: Option<&diff_dirs_measure_phases::PhaseContext>) -> Self {
         Self {
             resources,
             phases: phases.cloned(),
@@ -185,6 +214,64 @@ impl<'a> Physical<'a> {
     }
 }
 impl Acquire for Physical<'_> {
+    #[cfg(feature = "phase-diagnostics")]
+    fn phases(&self) -> Option<&diff_dirs_measure_phases::PhaseContext> {
+        self.phases.as_ref()
+    }
+    #[cfg(feature = "file-comparison")]
+    fn open_regular(&self, path: &Path, expected: &Metadata) -> Result<observe::file::Observed<observe::file::RegularFile>, Error> {
+        let read = || observe::file::RegularFile::open(path, expected).map_err(Error::from);
+        #[cfg(feature = "phase-diagnostics")]
+        if let Some(p) = &self.phases {
+            return p.operation(diff_dirs_measure_phases::Class::OBSERVE_COMPARISON_OPEN, read);
+        }
+        read()
+    }
+    #[cfg(feature = "file-comparison")]
+    fn verify_regular(&self, file: &observe::file::RegularFile) -> Result<observe::file::Observed<()>, Error> {
+        let read = || file.verify().map_err(Error::from);
+        #[cfg(feature = "phase-diagnostics")]
+        if let Some(p) = &self.phases {
+            return p.operation(diff_dirs_measure_phases::Class::OBSERVE_COMPARISON_VERIFY, read);
+        }
+        read()
+    }
+    #[cfg(feature = "file-comparison")]
+    fn read_at(&self, file: &observe::file::RegularFile, buffer: &mut [u8], offset: u64) -> Result<usize, Error> {
+        let mut read = || file.read_at(buffer, offset).map_err(Error::from);
+        #[cfg(feature = "phase-diagnostics")]
+        if let Some(p) = &self.phases {
+            p.work(diff_dirs_measure_phases::WorkCounter::ContentReads, 1);
+            let result = p.operation(diff_dirs_measure_phases::Class::OBSERVE_COMPARISON_READ, read);
+            if let Ok(n) = result {
+                p.work(diff_dirs_measure_phases::WorkCounter::ContentBytes, n as u64);
+            }
+            return result;
+        }
+        read()
+    }
+    #[cfg(feature = "file-comparison")]
+    fn layout_binding(&self, file: &observe::file::RegularFile) -> Result<observe::file::Observed<observe::layout::LayoutBinding>, Error> {
+        let read = || file.layout_binding().map_err(Error::from);
+        #[cfg(feature = "phase-diagnostics")]
+        if let Some(p) = &self.phases {
+            return p.operation(diff_dirs_measure_phases::Class::OBSERVE_LAYOUT_BINDING, read);
+        }
+        read()
+    }
+    #[cfg(feature = "file-comparison")]
+    fn fiemap_page(&self, file: &observe::file::RegularFile, start: u64, end: u64) -> Result<observe::file::Observed<observe::layout::LayoutPage>, Error> {
+        let read = || file.fiemap_page(start, end).map_err(Error::from);
+        #[cfg(feature = "phase-diagnostics")]
+        if let Some(p) = &self.phases {
+            if start < end {
+                p.work(diff_dirs_measure_phases::WorkCounter::FiemapPages, 1);
+                p.work(diff_dirs_measure_phases::WorkCounter::FiemapSyncs, 1);
+            }
+            return p.operation(diff_dirs_measure_phases::Class::OBSERVE_FIEMAP, read);
+        }
+        read()
+    }
     fn list(&self, path: &Path) -> Result<Vec<observe::Entry>, Error> {
         let read = || observe::read_directory_with(path, self.resources).map_err(Error::from);
         #[cfg(feature = "phase-diagnostics")]
@@ -292,6 +379,8 @@ impl SuccessfulCell {
 }
 /// One present entry's retained outcomes. A failed optional fact does not poison kind.
 pub(crate) struct AcquisitionCell {
+    #[cfg(feature = "file-comparison")]
+    pub(crate) comparison: Mutex<crate::recipe_acquire::Memo>,
     path: PathBuf,
     hints: EarlyFacts,
     state: Mutex<CellState>,
@@ -300,6 +389,8 @@ pub(crate) struct AcquisitionCell {
 impl AcquisitionCell {
     pub(crate) fn lookup(path: PathBuf, metadata: Arc<Metadata>) -> Self {
         Self {
+            #[cfg(feature = "file-comparison")]
+            comparison: Mutex::default(),
             hints: EarlyFacts::from_acquired_metadata(&metadata),
             path,
             state: Mutex::new(CellState {
@@ -314,6 +405,8 @@ impl AcquisitionCell {
     }
     pub fn listed(entry: observe::Entry) -> Self {
         Self {
+            #[cfg(feature = "file-comparison")]
+            comparison: Mutex::default(),
             path: entry.path(),
             hints: entry.hints(),
             state: Mutex::new(CellState {
@@ -328,6 +421,8 @@ impl AcquisitionCell {
     }
     pub fn bound(path: PathBuf, metadata: Metadata) -> Self {
         Self {
+            #[cfg(feature = "file-comparison")]
+            comparison: Mutex::default(),
             hints: EarlyFacts::from_root_metadata(&metadata),
             path,
             state: Mutex::new(CellState {
@@ -342,6 +437,8 @@ impl AcquisitionCell {
     }
     pub(crate) fn source(cell: Arc<SuccessfulCell>, hints: EarlyFacts, counter: crate::source::SourceCounter) -> Self {
         Self {
+            #[cfg(feature = "file-comparison")]
+            comparison: Mutex::default(),
             path: cell.path.clone(),
             hints,
             state: Mutex::new(CellState {

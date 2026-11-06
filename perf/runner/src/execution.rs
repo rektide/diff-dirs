@@ -324,13 +324,15 @@ pub fn validate_operation_row(row: &Value, control: &Control, threads: usize, de
 fn validate_phase_counters(counters: &Value, destinations: usize) -> Result<()> {
     let bad = |message: &str| -> Result<()> { Err(format!("invalid phase counters: {message}").into()) };
     if counters["schema"] != 1
-        || counters["class_table"] != "diff-dirs.phases-v1"
+        || counters["class_table"] != "diff-dirs.phases-v2"
         || counters["duration_scope"] != "summed-elapsed-library-primitive-ns"
         || counters["coverage"].as_str().is_none_or(str::is_empty)
     {
         return bad("identity");
     }
-    let rows = counters["destinations"].as_array().ok_or("invalid phase counters: destinations must be an array")?;
+    let rows = counters["destinations"]
+        .as_array()
+        .ok_or("invalid phase counters: destinations must be an array")?;
     if rows.len() != destinations {
         return bad("destination count");
     }
@@ -363,8 +365,16 @@ fn validate_phase_counters(counters: &Value, destinations: usize) -> Result<()> 
             }
             *total_counts.entry(name.clone()).or_default() += count;
         }
-        let denominators = destination["denominators"].as_object().ok_or("invalid phase counters: denominators must be an object")?;
-        for field in ["regular_dispatches", "symlink_dispatches", "other_dispatches", "structural_conclusions", "omitted_comparisons"] {
+        let denominators = destination["denominators"]
+            .as_object()
+            .ok_or("invalid phase counters: denominators must be an object")?;
+        for field in [
+            "regular_dispatches",
+            "symlink_dispatches",
+            "other_dispatches",
+            "structural_conclusions",
+            "omitted_comparisons",
+        ] {
             if denominators.get(field).and_then(Value::as_u64).is_none() {
                 return bad("denominator fields");
             }
@@ -418,7 +428,7 @@ mod operation_row_tests {
 
     fn counters() -> Value {
         json!({
-            "schema":1,"class_table":"diff-dirs.phases-v1","coverage":"mirror-primitives-v1",
+            "schema":1,"class_table":"diff-dirs.phases-v2","coverage":"mirror-primitives-v1",
             "duration_scope":"summed-elapsed-library-primitive-ns","histogram_layout":null,
             "destinations":[{
                 "index":0,"valid":true,
@@ -544,7 +554,20 @@ fn identity_mismatch_retains_the_invalid_child_row_before_failing() {
     let mut twin = control.clone();
     twin.label = "artifact-twin".into();
     let campaign = std::panic::catch_unwind(|| {
-        wait_host_lock(|| run_task(&root, &output, &[control.clone(), twin.clone()], 2, 0, 0, Task::Operation { scenario: Scenario::Clean, destinations: 1 }))
+        wait_host_lock(|| {
+            run_task(
+                &root,
+                &output,
+                &[control.clone(), twin.clone()],
+                2,
+                0,
+                0,
+                Task::Operation {
+                    scenario: Scenario::Clean,
+                    destinations: 1,
+                },
+            )
+        })
     });
     assert!(!campaign.unwrap().unwrap());
     let raw = fs::read_to_string(output.join("samples.jsonl")).unwrap();
