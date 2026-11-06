@@ -88,7 +88,11 @@ The [root specification](../README.md) owns the current public contract.
   ordinary/declared integration, transient source reuse and saved recipe meaning.
   [Core implementation and verification](comparison/implementation1.sol61h.md)
   records provider 0.12 at `4199008f`, actual Btrfs cross-subvolume evidence and
-  check exclusions; independent review is in progress. The maintained
+  check exclusions. [Independent core review](comparison/review0.sol61h.md)
+  identified actual-EOF and terminal-evidence defects; the separate
+  [verified corrections](comparison/review-fixes0.sol61h.md) at `a2415371` and
+  `c2af1055` resolve both, and parent accepts that core checkpoint for integration.
+  The maintained
   [selected-comparison guide](/tree/inspect/comparison.md) owns delivered APIs.
   The [benchmark design](performance/comparison-bench0.gpt6ah.md) equips comparative
   verification with seeded multi-destination reflink fixtures; implementation is active.
