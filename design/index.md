@@ -7,6 +7,8 @@ status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
 updated: { by: "model:openai/gpt-6-astra#xhigh", at: "2026-11-06" }
 sources:
+  - resource: "opencode://ses_deb6e9b95ffeIQya1uzjWxyW7Y"
+    title: Connect the current Kubeless comparison, with source and acceptance boundaries and a native receiving proof
   - resource: "opencode://ses_e5021d885ffeDzmu0E0iJllvDi"
     title: Commissions and reviews comparison and benchmark designs, connects delivered seeded fixture checkpoint and coordinates independent review
   - resource: "opencode://ses_e503d5d5affenySuP15xdDM1ky"
@@ -143,9 +145,11 @@ The [root specification](../README.md) owns the current public contract.
 
 ## Start here: the rebuild and its design sequence
 
-- [Kubeless and execution composition](architecture/kubeless-execution0.gpt61t.md):
-  source-grounded correspondence, missing policy/routing and native execution
-  seams, and a proposed bounded cross-project inquiry. Research, not an integration.
+- [Current Kubeless fit](architecture/kubeless-execution1.gpt62s.md):
+  implemented comparison recipes, checked requests and Process-backed reference Walk,
+  and a proposed read-only receiving proof. No dependency or adapter added.
+  The [earlier execution-composition study](architecture/kubeless-execution0.gpt61t.md)
+  preserves the routing inquiry and coarse versus prepared-unit alternatives.
 
 Work anchor: `diffdir-tree-coordinated`; its readable child IDs track delivered
 capabilities and the remaining measurement follow-up. The current account below
