@@ -7,6 +7,8 @@ status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
 updated: { by: "model:openai/gpt-6-astra#xhigh", at: "2026-11-06" }
 sources:
+  - resource: "opencode://ses_e503d5d5affenySuP15xdDM1ky"
+    title: Adds fail-fast extent and file-prefix sampling ideas to optional comparison research
   - resource: "opencode://ses_e5090f909ffeUTatZnRBEq6byh"
     title: Compares fclones with current diff-dirs and connects 128 measured clean topology samples to scheduling and representation recommendations
   - resource: "opencode://ses_e50cf380bffeQQUqdjfZlo4TDH"
@@ -77,6 +79,9 @@ The [root specification](../README.md) owns the current public contract.
 
 ## Optional comparison research
 
+- [Fail-fast comparison samples](comparison/fail-fast0.gpt61t.md): proposed
+  partial extent/layout and file-content prefix filters, with full follow-up for
+  candidates that pass and predicate-specific correctness limits.
 - [Actual returns and evidence ownership](observation/returns0.sol61h.md): current
   source-grounded map of observation, both inspection schedules, generic payloads,
   prepared facts, selection, continuation and execution. Corrects the conflation
