@@ -205,6 +205,49 @@ fn explicit_profiles_seed_overrides_flooring_and_subtrees() {
 }
 
 #[test]
+fn canonical_replay_rejects_mtime_overflow_without_panicking() {
+    let mut spec = FixtureSpec::preset(Preset::Tiny, 1701, 1);
+    spec.destinations[0].quotas = Quotas::Exact {
+        counts: [(MutationClass::MtimeOnly, 1)].into(),
+    };
+    let plan = generate(spec).unwrap();
+    let mutated_path = plan.destinations[0].mutations[0].path.clone();
+    let delta = plan.spec.metadata.mtime_delta_seconds;
+    let scratch = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let replay_path = scratch.path().join("plan.json");
+    fs::write(&replay_path, plan.bytes().unwrap()).unwrap();
+    assert_eq!(diff_dirs_perf_fixture::Plan::read(&replay_path).unwrap(), plan);
+
+    for source_seconds in [i64::MAX, i64::MAX - 1] {
+        let mut replay = plan.clone();
+        replay.entries.iter_mut().find(|e| e.path == mutated_path).unwrap().mtime_seconds = source_seconds;
+        // The malformed input explicitly requests the wrapped result. Replay must
+        // reject the arithmetic, not panic in debug or accept wrapping in release.
+        replay.destinations[0].mutations[0].op = Operation::Mtime {
+            seconds: source_seconds.wrapping_add(delta),
+        };
+        fs::write(&replay_path, replay.bytes().unwrap()).unwrap();
+        let error = std::panic::catch_unwind(|| diff_dirs_perf_fixture::Plan::read(&replay_path))
+            .expect("canonical replay must return a validation error, not unwind")
+            .unwrap_err();
+        assert!(error.to_string().contains("invalid mtime-only timestamp"), "{error}");
+        // The public destination planner has the neighboring addition too; unlike
+        // generate(), callers can supply entries not derived from the bounded epoch.
+        let error = diff_dirs_perf_fixture::mutation::plan_destination(&replay.spec, &replay.entries, &replay.spec.destinations[0]).unwrap_err();
+        assert!(error.to_string().contains("invalid mtime-only timestamp"), "{error}");
+    }
+
+    // Keep the existing replay schema: a representable result need not use the
+    // generator's bounded epoch. This is a pure read/validation test, not an OS
+    // timestamp representability claim or a physical fixture materialization.
+    let mut boundary = plan;
+    boundary.entries.iter_mut().find(|e| e.path == mutated_path).unwrap().mtime_seconds = i64::MAX - delta;
+    boundary.destinations[0].mutations[0].op = Operation::Mtime { seconds: i64::MAX };
+    fs::write(&replay_path, boundary.bytes().unwrap()).unwrap();
+    assert_eq!(diff_dirs_perf_fixture::Plan::read(&replay_path).unwrap(), boundary);
+}
+
+#[test]
 fn cli_spec_plan_canonical_replay_and_plan_only_are_not_ready() {
     let scratch = tempfile::tempdir_in("/tmp/opencode").unwrap();
     let run = |args: &[&std::ffi::OsStr]| {

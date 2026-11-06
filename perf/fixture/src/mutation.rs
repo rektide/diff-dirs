@@ -134,6 +134,13 @@ fn fresh_name(index: u64, spec: &FixtureSpec) -> String {
     name
 }
 
+fn mutation_mtime(entry: &Entry, spec: &FixtureSpec) -> Result<i64> {
+    entry
+        .mtime_seconds
+        .checked_add(spec.metadata.mtime_delta_seconds)
+        .ok_or_else(|| format!("invalid mtime-only timestamp at {}: source mtime plus delta overflows i64", entry.path).into())
+}
+
 pub fn plan_destination(spec: &FixtureSpec, entries: &[Entry], d: &DestinationSpec) -> Result<DestinationPlan> {
     let seed = d.seed.unwrap_or_else(|| derive(spec.seed, &["destination", &d.id]));
     let quotas = resolve(spec, d)?;
@@ -241,7 +248,7 @@ pub fn plan_destination(spec: &FixtureSpec, entries: &[Entry], d: &DestinationSp
                     append_byte: 0x5a,
                 },
                 MutationClass::MtimeOnly => Operation::Mtime {
-                    seconds: entry.mtime_seconds + spec.metadata.mtime_delta_seconds,
+                    seconds: mutation_mtime(entry, spec)?,
                 },
                 MutationClass::ModeOnly => Operation::Mode { mode: entry.mode ^ 0o100 },
                 MutationClass::Remove => Operation::Remove,
@@ -387,7 +394,7 @@ impl DestinationPlan {
                             .is_some_and(|p| p.kind != ContentKind::CommonHeader || *offset >= p.common_header_bytes)
                 }
                 (MutationClass::BytesResize, Operation::Resize { new_size, .. }) => *new_size != size && *new_size <= spec.budgets.max_file_bytes,
-                (MutationClass::MtimeOnly, Operation::Mtime { seconds }) => *seconds == entry.unwrap().mtime_seconds + spec.metadata.mtime_delta_seconds,
+                (MutationClass::MtimeOnly, Operation::Mtime { seconds }) => *seconds == mutation_mtime(entry.unwrap(), spec)?,
                 (MutationClass::ModeOnly, Operation::Mode { mode }) => *mode == entry.unwrap().mode ^ 0o100,
                 (MutationClass::Remove, Operation::Remove) => true,
                 (MutationClass::Rename, Operation::Rename { to }) => {

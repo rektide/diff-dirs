@@ -5,9 +5,12 @@ description: Delivered canonical seeded plans, substantial tree presets, indepen
 resource: /design/performance/fixture0.sol61xh.md
 status: implemented-fixture-stage-awaiting-workspace-integration
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: "2026-11-06" }
+updated: { by: "model:openai/gpt-6.1-sol#xhigh", at: "2026-11-06" }
 sources:
   - resource: "opencode://ses_e500f49c7ffewcK3s5SSQuLIUm"
-    title: Commissioned Sol xhigh implemented, isolated-built and tested the fixture stage, including real Btrfs clones and retained tmpfs refusal
+    title: Implemented and tested the fixture stage, then reproduced and corrected the independently reviewed canonical-replay timestamp overflow with checked arithmetic and a focused regression
+  - resource: /design/performance/fixture-review0.sol61h.md
+    title: Independent Sol high review at 008d62c6 identified the malformed canonical-replay timestamp addition overflow
   - resource: /design/performance/comparison-bench0.gpt6ah.md
     title: Parent-approved first-stage fixture requirements and subsequent comparison/Criterion campaign boundaries
   - resource: /design/comparison/implementation0.sol61h.md
@@ -176,3 +179,44 @@ is reused for real primitives, not copied into a generic command framework; its
 synchronization verifier is intentionally not this fixture's equality oracle.
 These connections preserve the approved ownership boundaries rather than replacing
 historical measurement claims.
+
+## Review correction — canonical replay timestamp overflow
+
+The [independent review](/design/performance/fixture-review0.sol61h.md#p2--malformed-canonical-replay-can-panic-during-timestamp-validation)
+of predecessor `771d23c7`, committed at `008d62c6`, identified one P2: source entry
+mtimes may reach `i64::MAX` under the existing replay schema, but `mtime-only`
+validation added the positive delta without checking overflow. The new actual
+`Plan::read` regression reproduced the debug panic at the reported addition before
+the correction; canonical input formatting was not the problem.
+
+Both timestamp additions in `mutation.rs` now share `mutation_mtime`, which uses
+`checked_add` and returns `invalid mtime-only timestamp at <path>: source mtime plus
+delta overflows i64`. This covers the replay validator and the neighboring public
+`plan_destination` entrypoint. Ordinary `generate` inputs have a bounded epoch and
+delta, but direct planner callers can supply entries outside that generated range.
+Other neighboring timestamp handling assigns or compares values rather than
+adding them; no unrelated timestamp/schema policy was changed.
+
+The regression writes canonical plan bytes, calls actual `Plan::read`, and checks
+`i64::MAX` and `i64::MAX - 1` source mtimes with explicitly wrapped requested
+results: both return the timestamp validation error without unwinding. It also
+checks direct destination planning rejects these additions. A normal plan still
+replays, and the exact non-overflowing boundary `i64::MAX - delta → i64::MAX`
+remains accepted by pure validation. This preserves the existing replay timestamp
+range; it does not claim OS/filesystem representability of that extreme value.
+
+Focused post-correction checks passed:
+
+```sh
+cargo nextest run --manifest-path .test-agent/comparison-fixture/harness/Cargo.toml -E 'test(canonical_replay_rejects_mtime_overflow_without_panicking) | test(canonical_seed_replay_stream_independence_and_exact_depth)' --success-output immediate
+cargo clippy --manifest-path .test-agent/comparison-fixture/harness/Cargo.toml --all-targets -- -D warnings
+rustfmt --check --edition 2024 perf/fixture/src/mutation.rs perf/fixture/tests/fixture.rs
+cargo run --quiet --manifest-path /home/rektide/src/rekon/tool/rust/Cargo.toml -- check --okf design/performance/fixture0.sol61xh.md
+```
+
+Two focused tests passed, with the other seven deliberately filtered out; the
+golden plan identity is unchanged. The complete original fixture suite, real
+fixture materialization and release-mode overflow behavior were not rerun for
+this bounded correction. Original stage evidence above remains historical, not
+relabelled as new execution. Root Cargo ownership, `.beads` and the design index
+remain untouched, and no timed campaign ran.
