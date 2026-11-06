@@ -1,13 +1,13 @@
 ---
 type: PerformanceAssessment
 title: Learning from fclones — useful work, scheduling and evidence cost
-description: Source-grounded comparison of fclones and current diff-dirs, with ranked performance experiments and explicit consumer and equality boundaries.
+description: Source-grounded comparison of fclones and current diff-dirs, with a measured scheduling crossover, ranked performance experiments and explicit consumer and equality boundaries.
 resource: /design/performance/fclones0.gpt6ax.md
-status: source-reviewed-assessment
+status: assessed-with-bounded-scheduling-evidence
 generated: { by: "model:openai/gpt-6-astra#xhigh", at: "2026-11-06" }
 sources:
   - resource: "opencode://ses_e5090f909ffeUTatZnRBEq6byh"
-    title: Compares fclones with current observation, inspection and scheduling code to identify transferable performance lessons
+    title: Compares fclones with current source and measures 128 clean paired/coordinated samples to rank scheduling and representation improvements
   - resource: https://github.com/pkolaczk/fclones/tree/a74f90d293e05856d19a4c0ac2b29b46ef16cf23
     title: Exact upstream checkout inspected, including README and walk/group/device/path/file/hasher/cache/rlimit sources
   - resource: /tree/inspect/src/shared.rs
@@ -40,6 +40,8 @@ sources:
     title: Proposed occupancy measurements and precise limits of their interpretation
   - resource: /perf/README.md
     title: Existing read-only topology controls and measurement boundaries
+  - resource: /perf/results/fclones/README.md
+    title: Exact Rust probe, all 128 samples, result parity, environment and reproducibility limits
   - resource: /doc/consumer/jj-waltz.md
     title: Current consumer adoption, inherited region meaning and historical performance claims
   - resource: file:///home/rektide/src/jj-waltz/transfer/workspace/src/streaming.rs
@@ -47,8 +49,8 @@ sources:
   - resource: file:///home/rektide/src/jj-waltz/refill/engine/src/engine/command/native/listed.rs
     title: Example consumer's per-receiver native listed call with shared SourceSession
 verification:
-  method: Read upstream and local source plus the named prior investigations
-  scope: Source assessment; recommendations are not implemented performance improvements
+  method: Read upstream and local source plus prior investigations; run same-artifact clean paired/coordinated topology probe; check owned Markdown and provenance
+  scope: Source assessment and warm synthetic wall-time evidence; no fclones timing, production optimization or current JW benchmark
 ---
 
 # Finding
@@ -63,6 +65,13 @@ multiple targets, having a canonical source. We can share source acquisition and
 discard completed immediate evidence instead of retaining a whole-tree candidate
 catalog. Preserve that advantage while borrowing their file-level scheduling,
 work ordering and resource accounting.
+
+The bounded probe below confirms a relevant crossover: for four targets,
+coordinated P4 wins the flat-directory case (**44.6 ms** median versus **102.7 ms**
+for independent frontier walks), while the frontier wins the many-small-directories
+case (**61.4 ms** versus **106.2 ms**). This motivates combining source sharing
+with directory and entry concurrency; it is not a measurement of that proposed
+combination or of fclones.
 
 Inspected baselines: diff-dirs **0.11.0**, commit
 `d49e2c0b6012b45deed3df17aa29f8e909fbd07e`; jj-waltz
@@ -88,6 +97,12 @@ JW is an example consumer; the optimization owners are mostly diff-dirs.
 a path-corresponding directory diff. Default fclones also skips hidden/ignored
 files and file symlinks. An unqualified CLI stopwatch comparison would therefore
 mix coverage, evidence strength, scheduling and output obligations.
+
+For identical copied trees, genuine counterpart matches survive prefix/suffix
+filtering. Without a reusable hash or same-object identity, content confirmation
+still reads those matching files. Our clean stat-only path deliberately buys a
+weaker answer much more cheaply. fclones' staged hashes are especially useful when
+many *unequal* candidates can be rejected, not as free acceleration for clean copies.
 
 Their README benchmark tables describe fclones 0.9.1/0.12.1 and cold-cache
 duplicate-finding workloads. They establish neither current speed nor a speed
@@ -255,19 +270,57 @@ Our normal comparator does not read payload bytes. Aggressive cache eviction
 would undermine repeated warm workspace use; consider advice only when adding
 a real large-content-read path and measure subsequent consumer work too.
 
-## 3. Ranked next actions
+## 3. Bounded scheduling probe
+
+The [evidence bundle](/perf/results/fclones/README.md) preserves the Rust source,
+manifest, lock, all raw samples and conditions. One Standard-backend release
+binary compared current APIs on owned trees with 4,096 empty files each:
+one flat directory versus 256 child directories of 16 files. There were N1/N4
+distinct targets, eight interleaved rounds per control after warmups, one borrowed
+P4 pool and J4/K256 for the paired frontier. **128/128 samples passed** full clean
+summary parity and expected directory counts. Setup and summary assertions were
+outside timing; runtime construction/bind/exhaustion were inside.
+
+Median milliseconds (n=8; ranges and every observation in the bundle):
+
+| Shape / targets | Independent serial pairs | Independent frontier pairs, P4 | Coordinated serial | Coordinated P4 |
+| --- | ---: | ---: | ---: | ---: |
+| Flat / 1 | 25.6 | 25.1 | 23.4 | 18.1 |
+| Flat / 4 | 83.0 | 102.7 | 74.7 | 44.6 |
+| Sharded / 1 | 31.2 | 13.9 | 38.1 | 35.1 |
+| Sharded / 4 | 133.8 | 61.4 | 106.4 | 106.2 |
+
+Interpretation:
+
+- A directory-only frontier cannot subdivide the flat job. The coordinated inner
+  map can, and has source-sharing benefit at N4.
+- Small children expose the complementary problem: paired frontier jobs overlap,
+  while coordinated leaf batches stay under the 64-name cutoff. The sharded root
+  is wide and can still parallelize; there is no claim of zero parallel work.
+- Source sharing and parallelism are both valuable; neither current execution
+  shape dominates. The proposed hybrid should address both, not throw sharing
+  away because a small-directory case prefers independent walks.
+
+This is a warm metadata/API experiment on a nonisolated Ryzen 5800X Btrfs/NVMe
+host. Tail variance is material (for example, sharded N4 frontier spans
+48.6–179.4 ms). It uses full-visitor compatibility policy, not JW's contextual
+policy, and does not measure CPU, RSS, syscalls, occupancy or actual source counts.
+It isolates a useful *workload distinction*, not every cost within these APIs.
+No fclones executable was run and no production default was changed.
+
+## 4. Ranked next actions
 
 | Rank | Experiment | Expected information / decision |
 | --- | --- | --- |
-| 1 | Same-build paired and coordinated N1/N4 runs on flat versus many-small directories | Establish which execution path fails to expose ready work before tuning a global worker count |
+| 1 | Extend the completed paired/coordinated topology probe to actual contextual policy and a representative read-only payload | Verify that the observed crossover remains relevant before selecting consumer defaults |
 | 2 | Bounded source-name-major assessment within wide groups; independent admitted groups for narrow trees | Test whether shared source acquisition and good pool occupancy can coexist; retain ordered outputs, errors, callbacks and checkpoint semantics |
 | 3 | Measure allocator work at listing→union→selection boundaries; prototype lazy coordinate paths and fewer transient vectors | Determine whether richer representations dominate warm-cache work; preserve the shared persisted selection model |
 | 4 | Count declared exact-lookup work and native-dirent routing demand separately | Avoid optimizing a later parallel stage while serial stat/route work dominates; retain no-listing exact lookup |
 | 5 | For optional stronger checks, cheap rejection→lazy source evidence→bounded counterpart evidence | Measure survivor fraction, bytes/extents read and source reuse; stat-only execution must pay no new probing cost |
 | 6 | Device/locality/advice tuning on workloads that actually perform substantial reads | Adopt only where saved I/O exceeds probe/sort/advice overhead |
 
-For rank 1, use owned metadata fixtures for scheduling discrimination, then a
-read-only representative payload and actual consumer policy. Fixtures cannot
+The owned metadata fixture has supplied the first scheduling discriminator; next
+use a read-only representative payload and actual consumer policy. Fixtures cannot
 stand in for current JW timing. The [existing harness](/perf/README.md) already
 has topology controls and interleaved backend comparisons. Separate uninstrumented
 wall/CPU samples from phase counters, allocator measurement and syscall traces.
@@ -276,7 +329,7 @@ worker occupancy and memory with their actual scopes. The
 [occupancy proposal](/design/performance/pool-occupancy0-syn0.glm53max.md) is relevant
 design, not evidence that those expanded metrics are already available.
 
-## 4. How the example application affects the lesson
+## 5. How the example application affects the lesson
 
 JW's ordinary path carries inherited Search/SelectedMirror policy and uses the
 coordinated runtime. Its tracked path shares a `SourceSession`, but
@@ -292,7 +345,7 @@ hundreds of seconds spent on full fixture verification around subsecond API
 samples. Use small discriminating probes first, then one appropriately scoped
 representative test: improve the cost of learning along with the library.
 
-## 5. Assessment boundary
+## 6. Assessment boundary
 
 This selects a performance investigation order. It does not make fclones our
 comparison contract or authorize a dedupe effect. The most promising transfer

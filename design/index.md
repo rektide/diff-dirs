@@ -8,7 +8,7 @@ generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
 updated: { by: "model:openai/gpt-6-astra#xhigh", at: "2026-11-06" }
 sources:
   - resource: "opencode://ses_e5090f909ffeUTatZnRBEq6byh"
-    title: Compares fclones scheduling, staged filtering and representation costs with current diff-dirs
+    title: Compares fclones with current diff-dirs and connects 128 measured clean topology samples to scheduling and representation recommendations
   - resource: "opencode://ses_e50cf380bffeQQUqdjfZlo4TDH"
     title: Maps actual result and evidence ownership before further equality-check API design
   - resource: "opencode://ses_e5f897612ffelH6qULbZqQcpG1"
@@ -462,8 +462,9 @@ implementation completion.
 
 - [Learning from fclones](performance/fclones0.gpt6ax.md): source-grounded comparison
   of staged filtering, per-entry scheduling, device-local resource budgets, compact
-  paths and caching. Prioritizes coordinated/pair topology discrimination and
-  transient allocation work, retaining current comparison and continuation meaning.
+  paths and caching. A [128-sample probe](/perf/results/fclones/README.md) demonstrates
+  the paired/coordinated topology crossover; prioritizes combining source sharing
+  with useful parallel work and reducing transient allocations.
 - [Additional native-dirent and Btrfs opportunities](performance/opportunity-also.md):
   current buffer/path/metadata-demand tuning, existing parallel observation, and
   optional checksum/identity research. Records the major compressed-extent gap,

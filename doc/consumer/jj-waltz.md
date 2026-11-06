@@ -5,8 +5,10 @@ description: Current library adoption, demonstrated help, sharing limits and arc
 resource: /doc/consumer/jj-waltz.md
 status: maintained-assessment
 generated: { by: "model:openai/gpt-6-astra#xhigh", at: 2026-10-28 }
-updated: { by: "model:openai/gpt-6.1-sol#high", at: 2026-10-30 }
+updated: { by: "model:openai/gpt-6-astra#xhigh", at: "2026-11-06" }
 sources:
+  - resource: "opencode://ses_e5090f909ffeUTatZnRBEq6byh"
+    title: Connects fclones-inspired generic scheduling evidence to ordinary cohort and tracked listed measurement needs
   - resource: "opencode://ses_e74387c29ffep4tyaHAb72eQ86"
     title: Completes provider0.9 retained executable effects and JW0.12 default seeded refresh with schema2 and focused native verification
   - resource: "file:///home/rektide/src/jj-waltz/design/coordinated-refill/refresh0.sol61h.md"
@@ -275,3 +277,13 @@ references and alternative execution shapes; the
 [consumer assessment](file:///home/rektide/src/jj-waltz/design/coordinated-refill/reseed-checkin0.gpt61sxh.md)
 supplies native protocol and product alternatives. Their independent emphasis
 supports preserving the core while making the frequent path earn its complexity.
+
+The November 6 [fclones comparison](/design/performance/fclones0.gpt6ax.md) adds
+a bounded generic-library discriminator: coordinated P4 is favored by a wide
+directory, while independent paired-frontier walks are favored by many small
+directories. Its [128 clean samples](/perf/results/fclones/README.md) use synthetic
+empty-file trees and full compatibility policy, not JW. This motivates measuring
+the actual contextual ordinary cohort separately from tracked listed installation:
+the latter currently passes one receiver per `ListedPhase::install` call despite
+sharing a source session. Combining source reuse with adequate ready work is the
+library opportunity; full reseed gains still require consumer evidence.

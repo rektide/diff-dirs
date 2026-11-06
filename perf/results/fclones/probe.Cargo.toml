@@ -1,0 +1,10 @@
+[package]
+name = "fclones-schedule-probe"
+version = "0.0.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+diff-dirs-tree-api = { path = "../../../tree/api", features = ["parallel"] }
+rayon = "=1.12.0"
