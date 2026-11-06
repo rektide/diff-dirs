@@ -115,7 +115,7 @@ pub fn observe(root: &Path, spec: &RunSpec, regime: Regime, evidence: Option<&Pa
     }
     let outcomes_sha256 = sha256(&canonical(&measured.outcomes)?);
     let verification_ns = start.elapsed().as_nanos();
-    let (desired_manifest_sha256,owned_manifest_sha256)=prepared.declaration_identities();
+    let (desired_manifest_sha256, owned_manifest_sha256) = prepared.declaration_identities();
     Ok(Observation {
         schema: OBSERVATION_SCHEMA.into(),
         measurement: measurement(),
