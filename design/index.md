@@ -86,6 +86,10 @@ The [root specification](../README.md) owns the current public contract.
   by full XXH3-128 layout/content checks, code-grounded integration and verification.
   The reviewed [Sol core checkpoint](comparison/implementation0.sol61h.md) specifies
   ordinary/declared integration, transient source reuse and saved recipe meaning.
+  [Core implementation and verification](comparison/implementation1.sol61h.md)
+  records provider 0.12 at `4199008f`, actual Btrfs cross-subvolume evidence and
+  check exclusions; independent review is in progress. The maintained
+  [selected-comparison guide](/tree/inspect/comparison.md) owns delivered APIs.
   The [benchmark design](performance/comparison-bench0.gpt6ah.md) equips comparative
   verification with seeded multi-destination reflink fixtures; implementation is active.
 - [Fail-fast comparison samples](comparison/fail-fast0.gpt61t.md): proposed
@@ -436,6 +440,9 @@ implementation completion.
   Real Btrfs evidence covers four destinations and 93 mutations; large presets
   were planned, not materialized. [Fixture guide](/perf/fixture/README.md).
   Workspace integration, comparison adapters and layout evidence follow core delivery.
+  [Independent fixture review](performance/fixture-review0.sol61h.md) found one
+  canonical-replay timestamp overflow, corrected separately at `0d3c6521` with
+  an actual replay regression; the implementation receipt preserves the checks.
 - [Rust-only tooling completion](performance/tooling-completion0.sol61m.md):
   implemented artifact/control/scenario engine, real tracked-tree/nested-root JW
   import, native process-count parity, verified smokes and active Python retirement.
