@@ -81,6 +81,9 @@ The [root specification](../README.md) owns the current public contract.
 
 ## Optional comparison research
 
+- [Accepted comparison and benchmark delivery](comparison/delivery0.gpt6ax.md):
+  current parent acceptance, capability map, independent reviews and separate
+  corrections, measured sampling/reuse tradeoffs, verification and remaining bounds.
 - [Active implementation brief](comparison/implementation-brief0.gpt6ax.md):
   commissioned early recipe selection and static stages, XXH64 samples followed
   by full XXH3-128 layout/content checks, code-grounded integration and verification.
@@ -443,7 +446,10 @@ implementation completion.
   joined/separate source runs, immutable builds, strict campaigns/reports and
   actual bounded evidence at `3357d761`. All 136 native attempts and 73 Criterion
   smoke cases passed; source reuse saved work while sampling often added overhead.
-  Independent review is in progress. [Runnable guide](/perf/comparison/README.md).
+  [Independent review](performance/comparison-bench-review0.sol61h.md) identified
+  three integrity defects; [separate verified corrections](performance/comparison-bench-fixes0.sol61h.md)
+  through `82ceef8d` resolve them and regenerate all five original reports unchanged.
+  Parent accepts the corrected delivery. [Runnable guide](/perf/comparison/README.md).
 - [Seeded fixture implementation](performance/fixture0.sol61xh.md): Sol-xhigh
   checkpoint `771d23c7` delivers canonical plans, deep/wide presets, independent
   mutation profiles, required reflinks and exact logical/stat/link oracles.
