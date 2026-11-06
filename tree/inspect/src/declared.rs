@@ -685,6 +685,100 @@ mod tests {
     fn desired(expected: LeafExpectation) -> Option<DesiredInput> {
         Some(DesiredInput::Leaf { leaf: LeafId(0), expected })
     }
+    struct RetainRecipe(ComparisonRecipe);
+    impl DeclaredSelection for RetainRecipe {
+        type Context = ();
+        fn identity(&self) -> &SemanticId {
+            &OMITTED
+        }
+        fn comparison_recipe(&self, _: &(), _: DeclaredEntryCandidate<'_>) -> Option<ComparisonRecipe> {
+            Some(self.0)
+        }
+        fn validate_context(&self, _: ContextSite<'_>, _: &()) -> Result<(), CheckError> {
+            Ok(())
+        }
+        fn demand(&self, _: &(), _: DeclaredCandidate<'_>) -> SideDemands {
+            SideDemands::default()
+        }
+        fn check(&self, _: &(), _: DeclaredCandidate<'_>, _: EntryFacts<'_>) -> Result<(), CheckError> {
+            Ok(())
+        }
+        fn select(&self, _: &(), at: DeclaredEntryCandidate<'_>) -> Result<DeclaredChoice<()>, CheckError> {
+            let renew = at.comparison != Comparison::Equal;
+            Ok(DeclaredChoice {
+                action: if renew { Action::InstallLeaf } else { Action::KeepLeaf },
+                install: renew.then_some(InstallAuthority {
+                    intent: InstallIntent::Renew,
+                    destination: DestinationGrant::ReplaceLeaf,
+                }),
+                removal: renew.then_some(RemovalAuthority::OwnedLeaf { owned: id(2), leaf: LeafId(0) }),
+                interior: None,
+            })
+        }
+    }
+    fn recipe_probe(source: &SourceSession, target: &Path, recipe: ComparisonRecipe, acquire: &impl Acquire) -> PreparedDirectory<()> {
+        let names = [DeclaredName {
+            name: OsStr::new("entry"),
+            desired: desired(LeafExpectation::SupportedLeaf),
+        }];
+        let selector = RetainRecipe(recipe);
+        inspect_using(
+            source,
+            DeclaredRequest {
+                relative: Path::new(""),
+                purpose: Purpose::Compare,
+            },
+            &[DeclaredInspection {
+                target: 0,
+                logical_root: target,
+                physical_directory: Some(target),
+                desired: id(1),
+                owned: id(2),
+                context: &(),
+                names: DeclaredNames::Exact(&names),
+                selection: &selector,
+            }],
+            &NoExecutionDemand,
+            &InspectionEpoch::new(),
+            Execution::Sequential,
+            acquire,
+        )
+        .unwrap()
+        .pop()
+        .unwrap()
+        .outcome
+        .unwrap()
+    }
+    #[cfg(feature = "file-comparison")]
+    #[test]
+    fn declared_complete_contents_require_actual_eof_including_empty_files() {
+        let f = Fixture::new();
+        for len in [0, 7, 100000] {
+            f.both_file("entry", &vec![9; len]);
+            for check in [ContentCheck::SampledHash(SampleBytes::KIB16), ContentCheck::FullHash, ContentCheck::ExactBytes] {
+                for faulty_side in [None, Some(&f.original), Some(&f.target)] {
+                    let source = SourceSession::new(&f.original);
+                    let mut count = crate::recipe_tests::Count::new(source.resources());
+                    if let Some(root) = faulty_side {
+                        count.extra_eof(root.join("entry"), 0);
+                    }
+                    let p = recipe_probe(&source, &f.target, ComparisonRecipe::content_hash().with_content(check), &count);
+                    assert_eq!(
+                        p.selection().entry(SlotId(0)).comparison,
+                        if faulty_side.is_some() {
+                            Comparison::Unresolved {
+                                code: diff_dirs_tree_observe::file::OBSERVED_CHANGE,
+                            }
+                        } else {
+                            Comparison::Equal
+                        },
+                        "{len} {check:?} {faulty_side:?}"
+                    );
+                    assert_eq!(count.lists.load(std::sync::atomic::Ordering::Relaxed), 0);
+                }
+            }
+        }
+    }
     #[test]
     fn missing_both_wrong_kind_and_executable_are_real_obligation_failures() {
         let f = Fixture::new();

@@ -214,6 +214,15 @@ mod enabled {
         }
         verify(file, (), acquire)
     }
+    /// st_size is a bound to verify, not an EOF certificate (notably on procfs).
+    /// Never read an unbounded remainder to repair an inconsistent observation.
+    fn eof(file: &RegularFile, acquire: &impl Acquire) -> ResultOf<()> {
+        let mut byte = [0];
+        if acquire.read_at(file, &mut byte, file.stamp().len).map_err(Arc::new)? != 0 {
+            return Ok(Observed::Unresolved(OBSERVED_CHANGE));
+        }
+        verify(file, (), acquire)
+    }
     struct ContentState {
         file: RegularFile,
         full: Xxh3,
@@ -248,6 +257,7 @@ mod enabled {
         fn full(mut self, acquire: &impl Acquire) -> ResultOf<FullDigest> {
             let end = self.file.stamp().len;
             ready!(read(&self.file, &mut self.offset, end, |b| self.full.update(b), acquire)?);
+            ready!(eof(&self.file, acquire)?);
             Ok(Observed::Ready(FullDigest {
                 covered: end,
                 xxh3_128: self.full.digest128(),
@@ -339,8 +349,8 @@ mod enabled {
             }
             at += n as u64;
         }
-        ready!(verify(s, (), acquire)?);
-        verify(t, true, acquire)
+        ready!(eof(s, acquire)?);
+        Ok(eof(t, acquire)?.map(|()| true))
     }
     fn map(file: &RegularFile, acquire: &impl Acquire) -> ResultOf<Vec<LayoutRun>> {
         let mut runs: Vec<LayoutRun> = Vec::new();
@@ -633,7 +643,17 @@ mod enabled {
         work!(acquire, ContentFullReached, 1);
         let full = if let Some(full) = &memo.content_full {
             work!(acquire, ContentFullHits, 1);
-            full.clone()
+            match full.clone()? {
+                Observed::Ready(digest) => {
+                    let file = source_state
+                        .as_ref()
+                        .map(|state| &state.file)
+                        .or(sf.as_ref())
+                        .expect("fresh source or continuation");
+                    eof(file, acquire).map(|v| v.map(|()| digest))
+                }
+                other => Ok(other),
+            }
         } else {
             let full = source_state.expect("source continuation or reread").full(acquire);
             memo.content_full = Some(full.clone());

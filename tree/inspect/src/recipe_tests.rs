@@ -63,6 +63,8 @@ pub(crate) struct Count<'a> {
     mock_layout: bool,
     fail_open: Option<PathBuf>,
     short_reads: bool,
+    extra_eof: Option<(PathBuf, usize)>,
+    fail_eof: Option<PathBuf>,
 }
 impl<'a> Count<'a> {
     pub(crate) fn new(resources: &'a ObservationResources) -> Self {
@@ -75,11 +77,17 @@ impl<'a> Count<'a> {
             mock_layout: false,
             fail_open: None,
             short_reads: false,
+            extra_eof: None,
+            fail_eof: None,
         }
     }
     #[cfg(feature = "file-comparison")]
     pub(crate) fn bytes(&self, path: &Path) -> usize {
         self.reads.lock().unwrap().iter().filter(|(p, _, _)| p == path).map(|(_, _, n)| n).sum()
+    }
+    #[cfg(feature = "file-comparison")]
+    pub(crate) fn extra_eof(&mut self, path: PathBuf, after: usize) {
+        self.extra_eof = Some((path, after));
     }
 }
 impl Acquire for Count<'_> {
@@ -110,6 +118,24 @@ impl Acquire for Count<'_> {
     }
     #[cfg(feature = "file-comparison")]
     fn read_at(&self, f: &diff_dirs_tree_observe::file::RegularFile, b: &mut [u8], at: u64) -> Result<usize, Error> {
+        if at == f.stamp().len {
+            if self.fail_eof.as_deref() == Some(f.path()) {
+                return Err(Error::io(
+                    f.path().to_owned(),
+                    "injected EOF read",
+                    std::io::Error::new(std::io::ErrorKind::PermissionDenied, "original EOF cause"),
+                ));
+            }
+            let mut reads = self.reads.lock().unwrap();
+            if let Some((path, after)) = &self.extra_eof
+                && path == f.path()
+                && reads.iter().filter(|(p, offset, _)| p == path && *offset == at).count() >= *after
+            {
+                b[0] = 0x7f;
+                reads.push((f.path().to_owned(), at, 1));
+                return Ok(1);
+            }
+        }
         let n = if self.short_reads { b.len().min(613) } else { b.len() };
         let got = self.physical.read_at(f, &mut b[..n], at)?;
         self.reads.lock().unwrap().push((f.path().to_owned(), at, got));
@@ -484,6 +510,186 @@ fn contents_samples_full_and_exact_early_late_equal_short_empty_sparse() {
         }
     }
 }
+#[cfg(feature = "file-comparison")]
+#[test]
+fn actual_eof_is_required_for_empty_short_full_and_exact_contents() {
+    use diff_dirs_tree_observe::file::OBSERVED_CHANGE;
+    let f = Fixture::new();
+    for (name, len) in [("empty", 0), ("short", 7), ("long", 100000)] {
+        f.both_file(name, &vec![7; len]);
+    }
+    for check in [ContentCheck::SampledHash(SampleBytes::KIB16), ContentCheck::FullHash, ContentCheck::ExactBytes] {
+        for name in ["empty", "short", "long"] {
+            for root in [&f.original, &f.target] {
+                let source = SourceSession::new(&f.original);
+                let mut count = Count::new(source.resources());
+                count.extra_eof(root.join(name), 0);
+                let c = RecipeComparator::new(ComparisonRecipe::content_hash().with_content(check));
+                let out = inspect(&source, &f.target, &f.target, &policy(), &c, &count);
+                for e in out[0].outcome.as_ref().unwrap().selection().entries() {
+                    assert_eq!(
+                        e.comparison,
+                        if e.name() == name {
+                            Comparison::Unresolved { code: OBSERVED_CHANGE }
+                        } else {
+                            Comparison::Equal
+                        },
+                        "{check:?} {root:?} {name}"
+                    );
+                }
+            }
+        }
+    }
+    let source = SourceSession::new(&f.original);
+    let mut count = Count::new(source.resources());
+    count.fail_eof = Some(f.original.join("empty"));
+    let out = inspect(
+        &source,
+        &f.target,
+        &f.target,
+        &policy(),
+        &RecipeComparator::new(ComparisonRecipe::exact_bytes()),
+        &count,
+    );
+    assert!(
+        matches!(out[0].outcome.as_ref().unwrap_err().as_ref(), Error::Io { operation: "injected EOF read", source, .. } if source.kind() == std::io::ErrorKind::PermissionDenied && source.to_string() == "original EOF cause")
+    );
+}
+
+#[cfg(feature = "file-comparison")]
+#[test]
+fn reused_complete_source_proof_rechecks_eof_without_rereading_contents() {
+    let f = Fixture::new();
+    f.both_file("entry", &vec![7; 100000]);
+    let second = f.root.join("second");
+    std::fs::create_dir(&second).unwrap();
+    file(&second.join("entry"), &vec![7; 100000]);
+    for check in [ContentCheck::SampledHash(SampleBytes::KIB16), ContentCheck::FullHash] {
+        let source = SourceSession::new(&f.original);
+        let mut count = Count::new(source.resources());
+        count.extra_eof(f.original.join("entry"), 1);
+        let c = RecipeComparator::new(ComparisonRecipe::content_hash().with_content(check));
+        let p = policy();
+        let lanes: Vec<_> = [&f.target, &second]
+            .into_iter()
+            .enumerate()
+            .map(|(target, root)| TargetInspection {
+                target,
+                logical_root: root,
+                physical_directory: Some(root),
+                context: &(),
+                policy: &p,
+                comparator: &c,
+            })
+            .collect();
+        let out = crate::visitor::shared::inspect_group_using(
+            &source,
+            DirectoryRequest {
+                relative: Path::new(""),
+                source_directory: Some(&f.original),
+                purpose: Purpose::Compare,
+                admission: DirectoryAdmission::AlreadyAdmitted,
+            },
+            &lanes,
+            &NoExecutionDemand,
+            Execution::Sequential,
+            &count,
+            None,
+        )
+        .unwrap();
+        assert_eq!(out[0].outcome.as_ref().unwrap().selection().entry(SlotId(0)).comparison, Comparison::Equal);
+        assert_eq!(
+            out[1].outcome.as_ref().unwrap().selection().entry(SlotId(0)).comparison,
+            Comparison::Unresolved {
+                code: diff_dirs_tree_observe::file::OBSERVED_CHANGE
+            }
+        );
+        assert_eq!(count.bytes(&f.original.join("entry")), 100001);
+        assert_eq!(
+            count.bytes(&second.join("entry")),
+            if matches!(check, ContentCheck::SampledHash(_)) { 16384 } else { 0 }
+        );
+    }
+}
+
+#[cfg(feature = "file-comparison")]
+#[test]
+fn rejected_prefix_does_not_probe_eof_or_scan_the_suffix() {
+    let f = Fixture::new();
+    f.both_file("entry", &vec![7; 100000]);
+    file(&f.target.join("entry"), &vec![8; 100000]);
+    let source = SourceSession::new(&f.original);
+    let mut count = Count::new(source.resources());
+    count.fail_eof = Some(f.original.join("entry"));
+    let out = inspect(
+        &source,
+        &f.target,
+        &f.target,
+        &policy(),
+        &RecipeComparator::new(ComparisonRecipe::content_hash()),
+        &count,
+    );
+    assert_eq!(out[0].outcome.as_ref().unwrap().selection().entry(SlotId(0)).comparison, Comparison::Different);
+    assert_eq!(count.bytes(&f.original.join("entry")), 16384);
+    assert_eq!(count.bytes(&f.target.join("entry")), 16384);
+    assert!(!count.reads.lock().unwrap().iter().any(|(_, offset, _)| *offset >= 100000));
+}
+
+#[cfg(all(target_os = "linux", feature = "file-comparison"))]
+#[test]
+fn procfs_zero_stat_size_is_not_empty_content_equality() {
+    let s = Path::new("/proc/version");
+    let t = Path::new("/proc/sys/kernel/ostype");
+    if !s.exists() || !t.exists() {
+        eprintln!("SKIP procfs EOF regression: kernel identification files unavailable");
+        return;
+    }
+    assert!(!std::fs::read(s).unwrap().is_empty());
+    assert_ne!(std::fs::read(s).unwrap(), std::fs::read(t).unwrap());
+    for check in [ContentCheck::SampledHash(SampleBytes::KIB16), ContentCheck::FullHash, ContentCheck::ExactBytes] {
+        #[cfg(feature = "phase-diagnostics")]
+        let run = PhaseRunRecorder::new(PhaseRecorderConfig::default()).unwrap();
+        #[cfg(feature = "phase-diagnostics")]
+        let source = SourceSession::with_phases(s, run.context());
+        #[cfg(not(feature = "phase-diagnostics"))]
+        let source = SourceSession::new(s);
+        let c = RecipeComparator::new(ComparisonRecipe::content_hash().with_content(check));
+        let p = policy();
+        let out = inspect_group(
+            &source,
+            DirectoryRequest {
+                relative: Path::new(""),
+                source_directory: Some(s),
+                purpose: Purpose::Compare,
+                admission: DirectoryAdmission::RootGated,
+            },
+            &[TargetInspection {
+                target: 0,
+                logical_root: t,
+                physical_directory: Some(t),
+                context: &(),
+                policy: &p,
+                comparator: &c,
+            }],
+            &NoExecutionDemand,
+            &InspectionEpoch::new(),
+            Execution::Sequential,
+        )
+        .unwrap();
+        assert_eq!(
+            out[0].outcome.as_ref().unwrap().selection().entry(SlotId(0)).comparison,
+            Comparison::Unresolved {
+                code: diff_dirs_tree_observe::file::OBSERVED_CHANGE
+            }
+        );
+        #[cfg(feature = "phase-diagnostics")]
+        {
+            assert_eq!(run.snapshot().work_count(PhaseWorkCounter::ContentReads), 1);
+            assert_eq!(run.snapshot().work_count(PhaseWorkCounter::ContentBytes), 1);
+        }
+    }
+}
+
 #[cfg(feature = "file-comparison")]
 #[test]
 fn physical_staging_paths_and_compact_facts_survive_execution_enrichment() {
@@ -924,6 +1130,7 @@ fn reached_diagnostics_count_actual_bytes_source_reuse_and_idle_bounds() {
     assert!(out.iter().all(|o| o.outcome.is_ok()));
     let snapshot = run.snapshot();
     assert_eq!(snapshot.work_count(W::ContentBytes), 216384);
+    assert_eq!(snapshot.work_count(W::ContentReads), 9);
     assert_eq!(snapshot.work_count(W::ContentSampleHits), 1);
     assert_eq!(snapshot.work_count(W::ContentPrefixRereads), 0);
     assert_eq!(snapshot.work_count(W::ContentSampleRejects), 1);

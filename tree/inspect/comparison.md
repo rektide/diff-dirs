@@ -5,7 +5,10 @@ description: Opt-in finite comparison recipes, hash coverage, checked Btrfs layo
 resource: /tree/inspect/comparison.md
 status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#high", at: 2026-11-06 }
+updated: { by: "model:openai/gpt-6.1-sol#high", at: 2026-11-06 }
 sources:
+  - resource: "opencode://ses_e4fd67586ffefIQWzjxsGHil6v"
+    title: Independent review and correction of actual EOF coverage and terminal-evidence parity
   - resource: "opencode://ses_e5009bd83ffehhoGoyVjYkbBmu"
     title: Completes and verifies the inherited comparison scaffold, finite scheduling, bounded evidence, live Btrfs backend and v5 transport
   - resource: /tree/inspect/src/recipe.rs
@@ -84,6 +87,13 @@ rest of the file. Complete hashes include **prefix plus suffix**, with `digest12
 not a 64-bit projection. Empty/short inputs complete without a second prefix read;
 sparse contents are logical zeros. Exact comparison uses paired bounded buffers
 and rereads source bytes for each eligible counterpart; no file body is cached.
+Before publishing or reusing a complete content digest, or accepting exact byte
+equality, a one-byte positioned probe must confirm actual EOF at the admitted
+length. This includes empty and short files: regular-file metadata alone is not
+an EOF certificate (for example, procfs can report zero size for nonempty text).
+Unexpected bytes are unresolved, read errors retain their causes, and no
+unbounded read-to-end repair is attempted. Prefix rejection does not probe EOF or
+scan the suffix. Diagnostics count these real additional read attempts/bytes.
 
 Layout sampling covers a logical range, never an arbitrary raw-extent count.
 The canonical `layout-linear-v1` byte stream includes its version/profile, EOF,
