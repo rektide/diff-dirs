@@ -201,6 +201,7 @@ impl DirectoryCoverage {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EntrySelection<C = ()> {
+    pub comparison_recipe: Option<crate::ComparisonRecipe>,
     pub source: SourceObservation,
     pub target: Option<Kind>,
     pub comparison: Comparison,

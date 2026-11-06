@@ -602,6 +602,7 @@ fn assess_admitted<P: Policy, M: Comparator, E: ExecutionDemand>(
             };
             let t = pair.target.as_ref().map(|t| t.full(read_target, false, acquire)).transpose()?;
             let facts = EntryRuntime {
+                paired_comparison: None,
                 source: s,
                 target: t,
                 demand: SideDemands {
@@ -764,6 +765,7 @@ fn assess_admitted<P: Policy, M: Comparator, E: ExecutionDemand>(
         )
         .then_some(RemovalAuthority::SourceAbsent);
         let entry = EntrySelection {
+            comparison_recipe: c.recipe,
             source: c.shape.source,
             target: c.shape.target,
             comparison: c.comparison,
@@ -848,6 +850,7 @@ fn runtime_shape(facts: &EntryRuntime) -> Shape {
 }
 fn choice<C>(pair: &PairSlot, shape: Shape, compared: Comparison) -> Choice<C> {
     Choice {
+        recipe: None,
         name: pair.name.clone(),
         shape,
         demand: SideDemands::default(),
@@ -863,7 +866,7 @@ fn choice<C>(pair: &PairSlot, shape: Shape, compared: Comparison) -> Choice<C> {
 fn acquire_pair(pair: &PairSlot, demand: SideDemands, acquire: &impl Acquire) -> Result<EntryRuntime, Arc<Error>> {
     let source = pair.source.as_ref().map(|s| s.acquire(demand.source, acquire)).transpose()?;
     let target = pair.target.as_ref().map(|t| t.acquire(demand.target, acquire)).transpose()?;
-    Ok(EntryRuntime { source, target, demand })
+    Ok(EntryRuntime { source, target, demand, paired_comparison: None })
 }
 #[allow(clippy::too_many_arguments)]
 fn compare<P: Policy, M: Comparator>(

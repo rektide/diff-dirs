@@ -18,6 +18,7 @@ blake3 = "1.8.7"
 rustix = { version = "1.1.5", features = ["fs"] }
 
 [features]
+file-comparison = ["diff-dirs-tree-inspect/file-comparison", "diff-dirs-tree-compare/file-comparison"]
 native-dirent = ["diff-dirs-tree-inspect/native-dirent", "diff-dirs-tree-compare/native-dirent"]
 parallel = ["dep:rayon", "diff-dirs-tree-inspect/parallel", "diff-dirs-tree-compare/parallel"]
 phase-diagnostics = ["dep:diff-dirs-measure-phases", "diff-dirs-tree-inspect/phase-diagnostics", "diff-dirs-tree-compare/phase-diagnostics"]

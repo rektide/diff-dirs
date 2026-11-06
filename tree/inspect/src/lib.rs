@@ -15,6 +15,8 @@ pub(crate) mod phase;
 mod policy;
 mod prepared;
 mod roots;
+mod recipe;
+pub use recipe::{ComparisonRecipe, ContentCheck, LayoutCheck, SampleBytes, RecipeComparator, FileComparisonFacts, PairComparisonFacts, SampleDigest, FullDigest, ObjectStamp, Observed, LayoutDomain};
 mod scope;
 pub mod selection;
 mod source;

@@ -73,6 +73,9 @@ pub struct DeclaredChoice<C> {
     pub interior: Option<Interior<C>>,
 }
 pub trait DeclaredSelection: Sync {
+    fn comparison_recipe(&self, _: &Self::Context, at: DeclaredEntryCandidate<'_>) -> Option<crate::ComparisonRecipe> {
+        self.comparator().and_then(|c| c.recipe(at.shape))
+    }
     type Context: Clone + Eq + std::fmt::Debug + Send + Sync;
     fn identity(&self) -> &SemanticId;
     /// Optional compatible desired-leaf comparison; never confers ownership.
@@ -132,6 +135,7 @@ impl Slot {
             return Err(Arc::new(refusal(Path::new(&self.name), "source demand for NotRequested declared input".into())));
         }
         Ok(EntryRuntime {
+            paired_comparison: None,
             source: self.source.as_ref().map(|s| s.acquire(demand.source, acquire)).transpose()?,
             target: self.target.as_ref().map(|s| s.acquire(demand.target, acquire)).transpose()?,
             demand,
@@ -362,6 +366,7 @@ fn inspect_using<L: DeclaredSelection, E: ExecutionDemand>(
                 entries.push(EntryParts {
                     name: slot.name.clone(),
                     entry: EntrySelection {
+                        comparison_recipe: None,
                         source: slot.shape.source,
                         target: slot.shape.target,
                         comparison: candidate.comparison,
@@ -491,6 +496,7 @@ fn guard_routes<L: DeclaredSelection>(
             return Err(error("route demand must name only its directory side attributes".into()));
         }
         let facts = SideFacts {
+            comparison: Available::NotRequested,
             early: EarlyFacts::from_acquired_metadata(&metadata),
             kind: Kind::Directory,
             origin: FactOrigin::AcquiredMetadata,
@@ -506,6 +512,7 @@ fn guard_routes<L: DeclaredSelection>(
                 lane.context,
                 candidate,
                 EntryFacts {
+                    paired_comparison: Available::NotRequested,
                     source: (side == Side::Original).then_some(facts),
                     target: (side == Side::Target).then_some(facts),
                 },

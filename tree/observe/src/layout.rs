@@ -1,0 +1,164 @@
+//! Btrfs linear-layout observations and pure, bounded normalization vocabulary.
+use crate::{Error, file::{RegularFile, Observed, ADDRESS_DOMAIN, BACKEND_UNAVAILABLE, UNSUPPORTED_MAPPING, UNRESOLVED_MAPPING, OBSERVATION_LIMIT}};
+
+pub const PAGE_EXTENTS: usize = 256;
+pub const MAX_PAGES: usize = 4096;
+pub const MAX_DIRECT_RUNS: usize = 4096;
+
+/// One live mount's Btrfs address space. Subvolume and anonymous st_dev are NOT
+/// address-domain fields. Equal filesystem UUIDs alone are insufficient.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayoutDomain { pub unique_mount: u64, pub filesystem: [u8; 16] }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayoutBinding { pub domain: LayoutDomain, pub subvolume: u64, pub inode: u64 }
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
+pub struct RawExtent {
+    pub logical: u64, pub physical: u64, pub length: u64,
+    reserved64: [u64; 2], pub flags: u32, reserved: [u32; 3],
+}
+impl RawExtent {
+    pub fn new(logical: u64, physical: u64, length: u64, flags: u32) -> Self { Self { logical, physical, length, flags, ..Self::default() } }
+}
+#[derive(Debug)]
+pub struct LayoutPage { pub extents: Vec<RawExtent> }
+/// A clipped logical run; None is an explicit hole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayoutRun { pub logical: u64, pub length: u64, pub physical: Option<u64> }
+
+impl RegularFile {
+    pub fn layout_binding(&self) -> Result<Observed<LayoutBinding>, Error> {
+        #[cfg(all(target_os = "linux", feature = "file-comparison"))] { linux::binding(self) }
+        #[cfg(not(all(target_os = "linux", feature = "file-comparison")))] { Ok(Observed::Unsupported(BACKEND_UNAVAILABLE)) }
+    }
+    /// One bounded FIEMAP_FLAG_SYNC query. This can initiate writeback.
+    pub fn fiemap_page(&self, start: u64, end: u64) -> Result<Observed<LayoutPage>, Error> {
+        if start >= end { return Ok(Observed::Ready(LayoutPage { extents: Vec::new() })); }
+        #[cfg(all(target_os = "linux", feature = "file-comparison"))] { linux::page(self, start, end) }
+        #[cfg(not(all(target_os = "linux", feature = "file-comparison")))] { Ok(Observed::Unsupported(BACKEND_UNAVAILABLE)) }
+    }
+}
+
+/// Streaming clipping/hole normalizer. The caller supplies the actual page
+/// acquisition, enabling precise after-cache instrumentation without ambient I/O.
+#[derive(Debug, Default)]
+pub struct LayoutCursor { offset: u64, page: Vec<RawExtent>, index: usize, pages: usize, last_end: u64 }
+impl LayoutCursor {
+    pub fn offset(&self) -> u64 { self.offset }
+    pub fn next(&mut self, end: u64, mut read: impl FnMut(u64, u64) -> Result<Observed<LayoutPage>, Error>) -> Result<Observed<Option<LayoutRun>>, Error> {
+        if self.offset >= end { return Ok(Observed::Ready(None)); }
+        if self.index >= self.page.len() {
+            if self.pages == MAX_PAGES { return Ok(Observed::Unresolved(OBSERVATION_LIMIT)); }
+            self.page = match read(self.offset, end)? { Observed::Ready(p) => p.extents, Observed::Unsupported(c) => return Ok(Observed::Unsupported(c)), Observed::Unresolved(c) => return Ok(Observed::Unresolved(c)) };
+            self.pages += 1; self.index = 0;
+            if self.page.len() > PAGE_EXTENTS { return Ok(Observed::Unresolved(UNRESOLVED_MAPPING)); }
+            // Validate the page's raw ordering before accepting any result.
+            let mut previous = self.last_end;
+            for (i, e) in self.page.iter().enumerate() {
+                let Some(stop) = e.logical.checked_add(e.length) else { return Ok(Observed::Unresolved(UNRESOLVED_MAPPING)); };
+                if e.length == 0 || stop <= self.offset || (e.logical < previous && !(i == 0 && previous == 0)) || (e.flags & 1 != 0 && i + 1 != self.page.len()) { return Ok(Observed::Unresolved(UNRESOLVED_MAPPING)); }
+                previous = stop;
+            }
+            self.last_end = previous;
+        }
+        if self.page.is_empty() {
+            let run = LayoutRun { logical: self.offset, length: end - self.offset, physical: None }; self.offset = end;
+            return Ok(Observed::Ready(Some(run)));
+        }
+        let e = self.page[self.index];
+        if e.logical > self.offset {
+            let stop = e.logical.min(end);
+            let run = LayoutRun { logical: self.offset, length: stop - self.offset, physical: None }; self.offset = stop;
+            return Ok(Observed::Ready(Some(run)));
+        }
+        if e.flags & (2 | 4) != 0 { return Ok(Observed::Unresolved(UNRESOLVED_MAPPING)); }
+        if e.flags & !(1 | 0x2000) != 0 { return Ok(Observed::Unsupported(UNSUPPORTED_MAPPING)); }
+        let Some(raw_end) = e.logical.checked_add(e.length) else { return Ok(Observed::Unresolved(UNRESOLVED_MAPPING)); };
+        let Some(physical) = e.physical.checked_add(self.offset - e.logical) else { return Ok(Observed::Unresolved(UNRESOLVED_MAPPING)); };
+        let stop = raw_end.min(end);
+        if physical.checked_add(stop - self.offset).is_none() { return Ok(Observed::Unresolved(UNRESOLVED_MAPPING)); }
+        let run = LayoutRun { logical: self.offset, length: stop - self.offset, physical: Some(physical) }; self.offset = stop;
+        if stop == raw_end { self.index += 1; }
+        Ok(Observed::Ready(Some(run)))
+    }
+}
+
+/// Canonical layout-linear-v1 encoder. Keep its pending run across pages AND
+/// artificial sample boundaries; finish only at the encoder's actual EOF.
+#[derive(Clone, Debug)]
+pub struct LayoutEncoder { pending: Option<LayoutRun>, count: u64, offset: u64, eof: u64 }
+impl LayoutEncoder {
+    pub fn new(eof: u64, mut emit: impl FnMut(&[u8])) -> Self {
+        emit(b"diff-dirs.layout\0"); emit(&1_u16.to_le_bytes()); emit(&1_u16.to_le_bytes()); emit(&eof.to_le_bytes());
+        Self { pending: None, count: 0, offset: 0, eof }
+    }
+    pub fn push(&mut self, run: LayoutRun, mut emit: impl FnMut(&[u8])) -> bool {
+        if run.length == 0 || run.logical != self.offset || run.length > self.eof.saturating_sub(self.offset) || run.physical.is_some_and(|p| p.checked_add(run.length).is_none()) { return false; }
+        self.offset += run.length;
+        if let Some(p) = &mut self.pending {
+            let adjacent = match (p.physical, run.physical) { (None, None) => true, (Some(a), Some(b)) => a.checked_add(p.length) == Some(b), _ => false };
+            if adjacent { p.length += run.length; return true; }
+        }
+        self.flush(&mut emit); self.pending = Some(run); true
+    }
+    fn flush(&mut self, emit: &mut impl FnMut(&[u8])) {
+        if let Some(run) = self.pending.take() {
+            emit(&[if run.physical.is_some() { 1 } else { 2 }]); emit(&run.logical.to_le_bytes()); emit(&run.length.to_le_bytes());
+            if let Some(p) = run.physical { emit(&p.to_le_bytes()); } self.count += 1;
+        }
+    }
+    pub fn finish(mut self, mut emit: impl FnMut(&[u8])) -> bool {
+        if self.offset != self.eof { return false; }
+        self.flush(&mut emit); emit(&[0]); emit(&self.count.to_le_bytes()); true
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "file-comparison"))]
+mod linux {
+    use super::*;
+    use std::os::fd::AsRawFd;
+    #[repr(C)] struct FsInfo { max_id: u64, devices: u64, fsid: [u8;16], rest: [u8; 992] }
+    #[repr(C)] struct Timespec { sec: u64, nsec: u32 }
+    #[repr(C)] struct SubvolInfo { tree: u64, name: [u8;256], parent: u64, dir: u64, generation: u64, flags: u64, uuids: [u8;48], transids: [u64;4], times: [Timespec;4], reserved: [u64;8] }
+    #[repr(C)] struct Header { start: u64, length: u64, flags: u32, mapped: u32, count: u32, reserved: u32 }
+    #[repr(C)] struct Buffer { header: Header, extents: [RawExtent; PAGE_EXTENTS] }
+    // Absence is not permission failure. EINVAL is accepted only for the known
+    // statx unique-mask capability probe, never blanket-classified for ioctls.
+    fn absent(e: &std::io::Error) -> bool { matches!(e.raw_os_error(), Some(libc::ENOTTY | libc::EOPNOTSUPP | libc::ENOSYS)) }
+    fn ioctl<T>(file: &RegularFile, op: libc::c_ulong, arg: &mut T, name: &'static str) -> Result<Observed<()>, Error> {
+        // SAFETY: requests below encode the exact repr(C) argument size; all
+        // buffers are zero-initialized, writable, aligned and live for the call.
+        if unsafe { libc::ioctl(file.file.as_raw_fd(), op, arg as *mut T) } == -1 {
+            let e = std::io::Error::last_os_error();
+            if absent(&e) { return Ok(Observed::Unsupported(BACKEND_UNAVAILABLE)); }
+            return Err(Error::io(file.path().to_owned(), name, e));
+        }
+        Ok(Observed::Ready(()))
+    }
+    pub(super) fn binding(file: &RegularFile) -> Result<Observed<LayoutBinding>, Error> {
+        // SAFETY: fstatfs/statx write their complete initialized C output types.
+        let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstatfs(file.file.as_raw_fd(), &mut fs) } != 0 { return Err(Error::io(file.path().to_owned(), "inspect comparison filesystem", std::io::Error::last_os_error())); }
+        if fs.f_type as u64 != 0x9123_683e { return Ok(Observed::Unsupported(ADDRESS_DOMAIN)); }
+        let mut sx: libc::statx = unsafe { std::mem::zeroed() };
+        const UNIQUE: u32 = 0x4000;
+        if unsafe { libc::statx(file.file.as_raw_fd(), c"".as_ptr(), libc::AT_EMPTY_PATH | libc::AT_SYMLINK_NOFOLLOW, UNIQUE, &mut sx) } != 0 {
+            let e = std::io::Error::last_os_error();
+            if absent(&e) || e.raw_os_error() == Some(libc::EINVAL) { return Ok(Observed::Unsupported(ADDRESS_DOMAIN)); }
+            return Err(Error::io(file.path().to_owned(), "inspect comparison mount", e));
+        }
+        if sx.stx_mask & UNIQUE == 0 { return Ok(Observed::Unsupported(ADDRESS_DOMAIN)); }
+        let mut info: FsInfo = unsafe { std::mem::zeroed() };
+        match ioctl(file, rustix::ioctl::opcode::read::<FsInfo>(0x94, 31) as _, &mut info, "read Btrfs filesystem identity")? { Observed::Ready(()) => (), other => return Ok(other.map(|()| unreachable!())) }
+        let mut sub: SubvolInfo = unsafe { std::mem::zeroed() };
+        match ioctl(file, rustix::ioctl::opcode::read::<SubvolInfo>(0x94, 60) as _, &mut sub, "read Btrfs subvolume identity")? { Observed::Ready(()) => (), other => return Ok(other.map(|()| unreachable!())) }
+        Ok(Observed::Ready(LayoutBinding { domain: LayoutDomain { unique_mount: sx.stx_mnt_id, filesystem: info.fsid }, subvolume: sub.tree, inode: file.stamp().inode }))
+    }
+    pub(super) fn page(file: &RegularFile, start: u64, end: u64) -> Result<Observed<LayoutPage>, Error> {
+        let mut buffer = Buffer { header: Header { start, length: end - start, flags: 1, mapped: 0, count: PAGE_EXTENTS as u32, reserved: 0 }, extents: [RawExtent::default(); PAGE_EXTENTS] };
+        match ioctl(file, rustix::ioctl::opcode::read_write::<Header>(b'f', 11) as _, &mut buffer, "read FIEMAP (SYNC)")? { Observed::Ready(()) => (), other => return Ok(other.map(|()| unreachable!())) }
+        if buffer.header.mapped as usize > PAGE_EXTENTS { return Ok(Observed::Unresolved(UNRESOLVED_MAPPING)); }
+        Ok(Observed::Ready(LayoutPage { extents: buffer.extents[..buffer.header.mapped as usize].to_vec() }))
+    }
+    #[test] fn abi_sizes() { assert_eq!(std::mem::size_of::<FsInfo>(), 1024); assert_eq!(std::mem::size_of::<SubvolInfo>(), 504); assert_eq!(std::mem::size_of::<Header>(), 32); assert_eq!(std::mem::size_of::<RawExtent>(), 56); }
+}

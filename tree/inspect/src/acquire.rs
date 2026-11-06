@@ -59,6 +59,7 @@ impl SideDemands {
 /// Present side; absence surrounds this value. Cached stronger facts are masked.
 #[derive(Clone, Copy, Debug)]
 pub struct SideFacts<'a> {
+    pub comparison: Available<&'a crate::FileComparisonFacts>,
     /// Original no-follow observation, independent of resolved kind and demand.
     /// This may be a listing, root binding, or direct lookup; access does no I/O.
     pub early: EarlyFacts,
@@ -69,12 +70,14 @@ pub struct SideFacts<'a> {
 }
 #[derive(Clone, Copy, Debug)]
 pub struct EntryFacts<'a> {
+    pub paired_comparison: Available<&'a crate::PairComparisonFacts>,
     pub source: Option<SideFacts<'a>>,
     pub target: Option<SideFacts<'a>>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct LiveFacts {
+    pub comparison: Option<Arc<crate::FileComparisonFacts>>,
     pub early: EarlyFacts,
     pub kind: Kind,
     pub origin: FactOrigin,
@@ -85,6 +88,7 @@ pub(crate) struct LiveFacts {
 impl LiveFacts {
     pub fn view(&self, demand: Demand) -> SideFacts<'_> {
         SideFacts {
+            comparison: Available::NotRequested,
             early: self.early,
             kind: self.kind,
             origin: self.origin,
@@ -106,16 +110,30 @@ impl LiveFacts {
 }
 #[derive(Clone, Debug)]
 pub(crate) struct EntryRuntime {
+    pub paired_comparison: Option<Arc<crate::PairComparisonFacts>>,
     pub source: Option<LiveFacts>,
     pub target: Option<LiveFacts>,
     pub demand: SideDemands,
 }
 impl EntryRuntime {
     pub fn view(&self) -> EntryFacts<'_> {
-        self.masked(self.demand)
+        self.comparison_view(self.demand)
+    }
+    pub fn comparison_view(&self, demand: SideDemands) -> EntryFacts<'_> {
+        let mut view = self.masked(demand);
+        if let (Some(v), Some(f)) = (&mut view.source, &self.source) { v.comparison = f.comparison.as_deref().map_or(Available::NotRequested, Available::Known); }
+        if let (Some(v), Some(f)) = (&mut view.target, &self.target) { v.comparison = f.comparison.as_deref().map_or(Available::NotRequested, Available::Known); }
+        view.paired_comparison = self.paired_comparison.as_deref().map_or(Available::NotRequested, Available::Known);
+        view
+    }
+    pub fn retain_comparison(&mut self, old: &Self) {
+        if let (Some(new), Some(old)) = (&mut self.source, &old.source) { new.comparison = old.comparison.clone(); }
+        if let (Some(new), Some(old)) = (&mut self.target, &old.target) { new.comparison = old.comparison.clone(); }
+        self.paired_comparison = old.paired_comparison.clone();
     }
     pub fn masked(&self, demand: SideDemands) -> EntryFacts<'_> {
         EntryFacts {
+            paired_comparison: Available::NotRequested,
             source: self.source.as_ref().map(|f| f.view(demand.source)),
             target: self.target.as_ref().map(|f| f.view(demand.target)),
         }
@@ -406,6 +424,7 @@ impl AcquisitionCell {
             .then(|| self.link_locked(&mut state, acquire))
             .transpose()?;
         Ok(LiveFacts {
+            comparison: None,
             early: self.hints,
             kind,
             origin,
@@ -439,6 +458,7 @@ impl AcquisitionCell {
             })
             .clone();
         Ok(LiveFacts {
+            comparison: None,
             early: self.hints,
             kind,
             origin: if self.hints.origin() == FactOrigin::RootMetadata {

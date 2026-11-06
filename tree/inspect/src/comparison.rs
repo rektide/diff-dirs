@@ -52,6 +52,9 @@ pub struct ComparisonInput<'a> {
 }
 /// Only compatible leaves reach `compare`; structural conclusions belong to inspection.
 pub trait Comparator: Sync {
+    /// Delegate complete compatible-leaf meaning to a finite built-in recipe.
+    /// None retains the custom demand/compare protocol. This method is pure.
+    fn recipe(&self, _: Shape) -> Option<crate::ComparisonRecipe> { None }
     fn identity(&self) -> &SemanticId;
     fn demand(&self, shape: Shape) -> SideDemands;
     fn compare(&self, input: ComparisonInput<'_>) -> Result<Comparison, CheckError>;
@@ -83,6 +86,7 @@ pub trait Comparator: Sync {
 }
 
 impl<M: Comparator + ?Sized> Comparator for &M {
+    fn recipe(&self, shape: Shape) -> Option<crate::ComparisonRecipe> { (**self).recipe(shape) }
     fn identity(&self) -> &SemanticId {
         (**self).identity()
     }
@@ -112,6 +116,8 @@ pub struct SizeAndLink;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StatChecks(u8);
 impl StatChecks {
+    pub(crate) fn bits(self) -> u8 { self.0 }
+    pub(crate) fn from_bits(bits: u8) -> Result<Option<Self>, &'static str> { if bits & !7 != 0 { Err("invalid stat checks") } else { Ok((bits != 0).then_some(Self(bits))) } }
     pub const MTIME: Self = Self(1);
     pub const SIZE: Self = Self(2);
     pub const MODE: Self = Self(4);
@@ -254,7 +260,7 @@ impl Comparator for StatComparator {
         compare_leaves_phased(input, self.checks, phases)
     }
 }
-fn compare_leaves(input: ComparisonInput<'_>, checks: StatChecks) -> Result<Comparison, CheckError> {
+pub(crate) fn compare_leaves(input: ComparisonInput<'_>, checks: StatChecks) -> Result<Comparison, CheckError> {
     let source = input.facts.source.ok_or("missing compatible source facts")?;
     let target = input.facts.target.ok_or("missing compatible target facts")?;
     let equal = if source.kind == Kind::File {
