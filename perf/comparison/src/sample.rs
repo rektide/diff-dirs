@@ -164,13 +164,23 @@ pub struct ExpectedSample<'a> {
     pub kind: Measurement,
 }
 pub fn validate(row: &Observation, expected: ExpectedSample<'_>) -> Result<()> {
+    if !oracle::validate(expected.prepared, expected.baseline, &row.outcomes)?.valid {
+        return Err("comparison outcomes disagree with independent predicate oracle".into());
+    }
+    validate_identity(row, expected)
+}
+
+/// Shared live/retained identity, coordinate and resource contract. Exact logical
+/// predicate validation remains live's independent oracle responsibility; retained
+/// reports also bind the original raw child row rather than recreating old bytes.
+pub fn validate_identity(row: &Observation, expected: ExpectedSample<'_>) -> Result<()> {
     let ExpectedSample {
         spec,
         regime,
         ready,
         binary,
         prepared: p,
-        baseline,
+        baseline: _,
         kind,
     } = expected;
     if row.schema != OBSERVATION_SCHEMA
@@ -194,8 +204,13 @@ pub fn validate(row: &Observation, expected: ExpectedSample<'_>) -> Result<()> {
     {
         return Err("comparison observation identity/bounds mismatch".into());
     }
-    if !oracle::validate(p, baseline, &row.outcomes)?.valid || !row.validation.valid {
-        return Err("comparison outcomes disagree with independent predicate oracle".into());
+    oracle::validate_coordinates(p, &row.outcomes)?;
+    if !row.validation.valid
+        || !row.validation.mismatches.is_empty()
+        || row.validation.coordinates != row.outcomes.len()
+        || row.validation.selected != row.outcomes.iter().filter(|o| o.selected).count()
+    {
+        return Err("invalid comparison validation record".into());
     }
     match kind {
         Measurement::Timing if !row.phase_counters.is_null() => return Err("timing rows cannot contain diagnostic counters".into()),

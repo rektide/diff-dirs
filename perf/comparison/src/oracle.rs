@@ -4,7 +4,7 @@ use crate::{
     Result,
     config::Inspection,
     inspect::{Outcome, Prepared, Verdict, visible},
-    recipes::{HashMethod, StatPredicate},
+    recipes::{HashMethod, Recipe, StatPredicate},
 };
 use diff_dirs_perf_fixture::{
     layout::{
@@ -62,11 +62,7 @@ fn predicate(row: &ReferenceRow, p: &Prepared, maps: Option<&Inventory>) -> Resu
             Verdict::Different
         });
     }
-    let stat = r.stat;
-    if (stat.is_some() || r.content.is_some() || r.layout.is_some()) && row.size_equal != Some(true)
-        || matches!(stat, Some(StatPredicate::SizeMtime | StatPredicate::SizeMtimeMode)) && row.mtime_equal != Some(true)
-        || stat == Some(StatPredicate::SizeMtimeMode) && row.mode_equal != Some(true)
-    {
+    if stat_rejects(row, r) {
         return Ok(Verdict::Different);
     }
     if let Some(method) = r.layout {
@@ -80,8 +76,47 @@ fn predicate(row: &ReferenceRow, p: &Prepared, maps: Option<&Inventory>) -> Resu
     }
     Ok(Verdict::Equal)
 }
+fn stat_rejects(row: &ReferenceRow, r: &Recipe) -> bool {
+    (r.stat.is_some() || r.content.is_some() || r.layout.is_some()) && row.size_equal != Some(true)
+        || matches!(r.stat, Some(StatPredicate::SizeMtime | StatPredicate::SizeMtimeMode)) && row.mtime_equal != Some(true)
+        || r.stat == Some(StatPredicate::SizeMtimeMode) && row.mode_equal != Some(true)
+}
+
+/// Reassess only predicates actually supplied by historical independent evidence.
+/// Exact logical bytes and literal-link targets are not recreated from metadata.
+/// Their original validated verdicts remain bound to the retained child stdout.
+pub fn validate_retained_predicates(p: &Prepared, maps: Option<&Inventory>, actual: &[Outcome]) -> Result<()> {
+    for a in actual
+        .iter()
+        .filter(|a| a.selected && a.source == "file" && a.target.as_deref() == Some("file"))
+    {
+        let row = &p.reference[&(a.destination.clone(), a.path.clone())];
+        let wanted = if stat_rejects(row, &p.spec.recipe) {
+            Some(Verdict::Different)
+        } else if let Some(method) = p.spec.recipe.layout {
+            let v = layout_expected(row, method, maps.ok_or("missing retained independent layout predicate evidence")?)?;
+            (v != Verdict::Equal || p.spec.recipe.content.is_none()).then_some(v)
+        } else {
+            p.spec.recipe.content.is_none().then_some(Verdict::Equal)
+        };
+        if wanted.is_some_and(|v| v != a.verdict) {
+            return Err("retained outcome disagrees with independent metadata/layout predicate".into());
+        }
+    }
+    Ok(())
+}
 
 pub fn expected(p: &Prepared, maps: Option<&Inventory>) -> Result<Vec<Outcome>> {
+    let mut out = coordinates(p);
+    for o in &mut out {
+        let row = &p.reference[&(o.destination.clone(), o.path.clone())];
+        if o.selected && row.source_kind == row.target_kind && matches!(row.source_kind.as_deref(), Some("file" | "link")) {
+            o.verdict = predicate(row, p, maps)?;
+        }
+    }
+    Ok(out)
+}
+fn coordinates(p: &Prepared) -> Vec<Outcome> {
     let mut out = Vec::new();
     for ((id, path), row) in &p.reference {
         if path.is_empty() || !visible(&p.reference, id, path, &p.spec) || p.spec.inspection == Inspection::Declared && !p.declared_contains(id, path) {
@@ -98,7 +133,7 @@ pub fn expected(p: &Prepared, maps: Option<&Inventory>) -> Result<Vec<Outcome>> 
         } else if !compatible {
             Verdict::Different
         } else {
-            predicate(row, p, maps)?
+            Verdict::NotAssessed // Filled only by the independent predicate oracle.
         };
         out.push(Outcome {
             destination: id.clone(),
@@ -114,7 +149,33 @@ pub fn expected(p: &Prepared, maps: Option<&Inventory>) -> Result<Vec<Outcome>> 
             opaque: (row.source_kind.as_deref() == Some("directory") || row.target_kind.as_deref() == Some("directory")) && !paired_dir,
         });
     }
-    Ok(out)
+    out
+}
+
+pub fn validate_coordinates(p: &Prepared, actual: &[Outcome]) -> Result<()> {
+    let mut observed = BTreeMap::new();
+    for a in actual {
+        if observed.insert((a.destination.clone(), a.path.clone()), a).is_some() {
+            return Err("duplicate outcome coordinate".into());
+        }
+    }
+    for e in coordinates(p) {
+        let a = observed.remove(&(e.destination.clone(), e.path.clone())).ok_or("missing outcome coordinate")?;
+        let leaf = e.selected && e.source == e.target.as_deref().unwrap_or("") && matches!(e.source.as_str(), "file" | "link");
+        if e.source != a.source
+            || e.target != a.target
+            || e.selected != a.selected
+            || e.opaque != a.opaque
+            || (if leaf { a.verdict == Verdict::NotAssessed } else { a.verdict != e.verdict })
+            || matches!(a.verdict, Verdict::Unsupported | Verdict::Unresolved) != a.code.is_some()
+        {
+            return Err("outcome shape/coverage differs from retained realization".into());
+        }
+    }
+    if !observed.is_empty() {
+        return Err("extra outcome coordinate".into());
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

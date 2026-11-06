@@ -205,6 +205,22 @@ Detected byte/inode/metadata/layout changes poison the fixture: later slots
 record errors **without launching children**. No repair/reflink reset is attempted.
 Missing completion or incomplete chronology is an error, not a successful prefix.
 
+Report regeneration binds the typed root manifest/completion, canonical matrix and
+resolved cells to each cell's controls, measurement, regime, Ready/plan identities,
+resources, seed and exact regenerated single/mirrored schedule. Success is derived
+from actual attempt outcomes and final checks; contradictory saved success flags
+are errors. It checks preserved executable hashes, original one-row child stdout,
+process/run records and the shared live observation identity/coordinate contract.
+
+For layout, reports reconstruct selection/declaration identities from the bound
+realization, then independently reassess parent/child raw pre/post maps, initial
+starts and metadata/layout predicates. Duplicated certificate booleans alone cannot
+admit a ratio. Missing or inconsistent raw evidence is an error, not repaired data.
+Reports do **not** read the current fixture or pretend to reconstruct historical
+logical bytes/link targets from metadata: those verdicts remain bound to their
+original independently validated child records. Keep raw evidence and preserved
+artifacts when moving a campaign; a summary-only copy is not a certified report.
+
 ## Oracles, ratios and honest quantities
 
 All selected coordinates are checked, not just aggregate changed counts. The
@@ -299,3 +315,6 @@ does not delete or reclassify that unrelated file.
 Actual acceptance commands, counts, work saved, overhead/negative cases and
 excluded layout coverage are recorded in the
 [implementation receipt](/design/performance/comparison-bench0.sol61xh.md).
+The later [review correction receipt](/design/performance/comparison-bench-fixes0.sol61h.md)
+records semantic case selection, global layout binding failures and strict saved
+report validation, including unchanged read-only regeneration of the final reports.

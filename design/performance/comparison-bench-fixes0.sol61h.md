@@ -3,7 +3,7 @@ type: ImplementationReceipt
 title: Corrections to comparison benchmark truth and retained evidence
 description: Separately checkpointed corrections commissioned after the independent Criterion/native benchmark review, with bounded correctness verification and unchanged historical measurement artifacts.
 resource: /design/performance/comparison-bench-fixes0.sol61h.md
-status: corrections-in-progress
+status: implemented-and-verified-pending-parent-acceptance
 generated: { by: "model:openai/gpt-6.1-sol#high", at: "2026-11-06" }
 sources:
   - resource: "opencode://ses_e4f756365ffezqRQBSV8YBoKjQ"
@@ -18,8 +18,18 @@ sources:
     title: Exhaustive global binding versus ordered mapping failure classification using existing reason codes
   - resource: /perf/fixture/src/layout/reference.rs
     title: Global proof failures invalidate equality and support regardless acquired logical coverage
+  - resource: /perf/comparison/src/report.rs
+    title: Typed retained manifest binding, regenerated schedules, raw child identity and independent historical layout certification
+  - resource: /perf/comparison/src/sample.rs
+    title: Shared live and retained observation identity, shape, resource and diagnostic validation
+  - resource: /perf/comparison/src/inspect.rs
+    title: Untimed no-filesystem declaration/selection reconstruction from retained coordinates
+  - resource: /perf/comparison/tests/report.rs
+    title: Self-contained positive and contradictory saved-record parser fixtures with deliberately nonexistent historical fixture paths
+  - resource: /.test-agent/comparison-bench-review/revalidated-reports.json
+    title: Read-only regeneration of all five original final campaigns, with parsed reports identical to the original saved reports
 verification:
-  method: Focused regressions, bounded Criterion correctness smoke and affected strict checks; subsequent stages recorded below
+  method: Focused real and synthetic regressions, bounded Criterion correctness smoke, original-report read-only revalidation and affected strict checks
   scope: No algorithm changes or new performance campaigns; existing immutable measurement roots remain read-only
 ---
 
@@ -32,6 +42,8 @@ source remains `3357d76105797be6702fa8e7b339bd9d4ce19e84`; neither its
 [receipt](comparison-bench0.sol61xh.md) nor its saved artifacts are relabelled.
 
 ## Finding 1 — semantic Criterion selection
+
+Checkpoint: `615e7049`.
 
 The former source-size/first-destination heuristic could label a resized file
 `equal-long`, while correctly validating a Different verdict. New untimed case
@@ -62,7 +74,7 @@ invalidated by changing selection for custom fixtures.
 
 ## Finding 2 — global binding failures cannot certify a map
 
-Finding 1 checkpoint: `615e7049`.
+Checkpoint: `c189adba`.
 
 Audited every backend terminal assignment: platform/filesystem/admission identity,
 initial/final descriptor probes, observed changes and final pathname mount proofs
@@ -81,6 +93,78 @@ capture: 337/474 supported, 137 encoded/flag-unsupported; HolePunch has an expli
 unsupported-realization skip, not fabricated positive coverage. These are new
 correctness-test roots, not altered historical measurement fixtures.
 
-## Remaining correction
+## Finding 3 — bound retained records, not trusted certificate booleans
 
-Finding 3 (retained reports) remains commissioned, not claimed complete here.
+The report now uses the same typed root manifest/completion that native campaigns
+write, without changing the saved schema. It binds the canonical matrix, resolved
+cell/control definitions, measurement, regime, Ready/plan/realization, resources,
+source mode and seed. Expected positive single repetitions or seeded mirrored
+blocks are regenerated; empty/duplicate/missing chronology cannot redefine the
+commission. Cell and overall success are derived from attempts and final checks,
+and contradictory completion flags are rejected.
+
+Successful rows must match original one-line child stdout, process/run records,
+preserved executable hashes and shared live observation identity, coordinate,
+resource and diagnostic validation. Bound realization metadata reconstructs exact
+namespace/shape/declaration/selection identities without accessing current fixture
+paths. This preparation remains outside native API timing.
+
+Layout admissibility is recomputed from the actual retained independent parent and
+child before/after inventories, initial starts, object/domain bindings and selected
+coordinates. Enter/leave intervals are checked as well as each observation's own
+stability. Supported metadata/layout predicates are independently reassessed; an
+Equal row contradicted by an unsupported map is rejected. Forging both certificate
+booleans or even a child stability summary is insufficient. Missing evidence is
+rejected, never repaired or fabricated.
+
+Historical exact content and literal-link targets are not recoverable from metadata
+alone. Their verdicts stay bound to the original independently validated raw child
+records; the new reader does not claim to reacquire old bytes or authenticate an
+arbitrary wholesale forgery. No mutable fixture filesystem is used for reporting.
+
+The self-contained parser regression includes the four original variants (empty
+cell, failed row with stale success, wrong regime, false layout certificate), plus
+forged stability, missing independent evidence, wrong source mode/seed/completed
+cells, duplicate chronology and false Equal layout predicates. Positive controls
+cover certified/uncertified maps, single-control no-ratio reports and a consistent
+failed campaign returning `passed: false`. Test historical paths do not exist.
+
+### Original final evidence revalidated, not rerun
+
+Using the corrected feature-off reader against the original immutable roots:
+
+| Original final campaign | Attempts | Ratios | Excluded ratios | Result |
+| --- | ---: | ---: | ---: | --- |
+| Content | 38 | 30 | 0 | passed, report unchanged |
+| Layout | 34 | 20 | 6 | passed, report unchanged |
+| Diagnostic work | 20 | 0 | 16 | passed, report unchanged |
+| Mixed | 22 | 6 | 6 | passed, report unchanged |
+| Tiny | 22 | 6 | 6 | passed, report unchanged |
+
+All five regenerated parsed JSON reports are **identical** to their original saved
+reports. This revalidates the retained **136 attempts**, not 136 newly executed
+attempts. Original roots, reports and measured-source labels were not rewritten.
+New report outputs and the comparison table are private to
+`.test-agent/comparison-bench-review/`.
+
+### Checks and final assessment
+
+Final comparison default and all-feature suites pass (**10 tests each**), including
+the extended report regression and actual production adapter matrix. Strict
+all-feature/all-target Clippy and warnings-as-errors Rustdoc pass for comparison
+and fixture. Explicit formatting and owned Markdown/OKF checks are included in
+this delivery. Final complete comparison-mode check logs are retained privately.
+
+No production comparison algorithm, measured API scope, root dependency/lock,
+core/measure code, shared runner, receiving work, index or ticket record was
+changed. The only fixture change is reference failure classification plus equality
+derivation for recomputed stability records. No new performance campaign or costly
+calibration was commissioned or run. The known unrelated runner retirement test
+and historical runner-guide scratch citation limits remain unchanged; this work
+does not claim a full-workspace-green result.
+
+**Reviewer assessment:** the three reproduced failures now have targeted corrections
+and regressions, while original measured conclusions survive stricter read-only
+validation. No remaining discrepancy is known within this review's benchmark and
+reference-certification scope. Parent retains final acceptance; this implementation
+receipt does not claim a second fresh independent review of its own corrections.

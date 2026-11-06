@@ -124,7 +124,7 @@ pub struct Matrix {
     pub schema: String,
     pub cells: Vec<Cell>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ResolvedCell {
     pub id: String,

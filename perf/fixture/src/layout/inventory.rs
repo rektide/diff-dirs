@@ -361,7 +361,7 @@ pub fn read_capture(output: &Path) -> crate::Result<Inventory> {
     Ok(inventory)
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Stability {
     pub stable_supported: Vec<String>,
     pub changed: BTreeMap<String, String>,

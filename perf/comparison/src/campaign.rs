@@ -17,6 +17,7 @@ use diff_dirs_perf_runner::{
     fixture::fresh_path,
     process,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -24,6 +25,30 @@ use std::{
     process::Command,
     time::{Duration, Instant},
 };
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub schema: String,
+    pub cells: Vec<ResolvedCell>,
+    pub matrix_sha256: String,
+    pub fixture: Ready,
+    pub regime: Regime,
+    pub blocks: usize,
+    pub seed: u64,
+    pub measurement: Measurement,
+    pub build: Control,
+    pub host: Value,
+    pub source_realization: Realization,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Completion {
+    pub schema: String,
+    pub passed: bool,
+    pub poisoned_fixture: Option<String>,
+    pub cells: Vec<String>,
+}
 
 pub fn campaign(root: &Path, output: &Path, build_path: &Path, matrix: &Matrix, blocks: usize, seed: u64, regime: Regime) -> Result<bool> {
     let cells = matrix.resolve()?;
@@ -59,9 +84,19 @@ pub fn campaign(root: &Path, output: &Path, build_path: &Path, matrix: &Matrix, 
     write_record(&output.join("matrix.json"), matrix)?;
     write_record(
         &output.join("manifest.json"),
-        &json!({"schema":"diff-dirs.comparison-campaign/v1","cells":cells,
-        "matrix_sha256":sha256(&canonical(matrix)?),"fixture":ready,"regime":regime,"blocks":blocks,"seed":seed,"measurement":kind,
-        "build":build,"host":sample::environment(),"source_realization":serde_json::from_slice::<Realization>(&fs::read(root.join("realization.json"))?)?}),
+        &Manifest {
+            schema: "diff-dirs.comparison-campaign/v1".into(),
+            cells: cells.clone(),
+            matrix_sha256: sha256(&canonical(matrix)?),
+            fixture: ready.clone(),
+            regime,
+            blocks,
+            seed,
+            measurement: kind,
+            build: build.clone(),
+            host: sample::environment(),
+            source_realization: serde_json::from_slice(&fs::read(root.join("realization.json"))?)?,
+        },
     )?;
     let mut poison = None;
     let mut passed = true;
@@ -105,7 +140,12 @@ pub fn campaign(root: &Path, output: &Path, build_path: &Path, matrix: &Matrix, 
     }
     write_record(
         &output.join("complete.json"),
-        &json!({"schema":"diff-dirs.comparison-campaign-complete/v1","passed":passed,"poisoned_fixture":poison,"cells":cells.iter().map(|c|&c.id).collect::<Vec<_>>()}),
+        &Completion {
+            schema: "diff-dirs.comparison-campaign-complete/v1".into(),
+            passed,
+            poisoned_fixture: poison,
+            cells: cells.iter().map(|c| c.id.clone()).collect(),
+        },
     )?;
     Ok(passed)
 }

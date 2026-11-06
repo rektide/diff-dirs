@@ -115,6 +115,14 @@ impl Prepared {
                 }
             }
         }
+        Self::from_reference(ready, spec, reference, maps)
+    }
+    /// Reconstruct untimed declaration/coverage identities from retained logical
+    /// coordinates. This performs no filesystem access, allowing historical
+    /// reports to use their bound realization instead of the current fixture.
+    pub fn from_reference(ready: &Ready, spec: &RunSpec, reference: BTreeMap<(String, String), ReferenceRow>, maps: Option<&Inventory>) -> Result<Self> {
+        spec.validate()?;
+        let root = ready.root.clone();
         let selected = match &spec.coverage {
             Coverage::Union => None,
             Coverage::Paths { paths } => {
