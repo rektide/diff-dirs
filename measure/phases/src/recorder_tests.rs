@@ -323,6 +323,23 @@ fn zero_attempts_imply_zero_duration_and_an_empty_snapshot_is_valid() {
 }
 
 #[test]
+fn work_counts_have_no_clock_reads_and_merge_peaks_by_maximum() {
+    let (a, _) = recorder([]);
+    let (b, _) = recorder([]);
+    a.context().work(WorkCounter::ContentBytes, 7);
+    a.context().work(WorkCounter::IdleDescriptorsPeak, 3);
+    b.context().work(WorkCounter::ContentBytes, 11);
+    b.context().work(WorkCounter::IdleDescriptorsPeak, 2);
+    let merged = a.snapshot().merge(&b.snapshot()).unwrap();
+    assert_eq!(merged.work_count(WorkCounter::ContentBytes), 18);
+    assert_eq!(merged.work_count(WorkCounter::IdleDescriptorsPeak), 3);
+    assert_eq!(merged.clock_reads, 0);
+    assert!(merged.validity.valid);
+    a.context().work(WorkCounter::ContentBytes, u64::MAX);
+    assert!(!a.snapshot().validity.valid);
+}
+
+#[test]
 fn concurrent_independent_runs_on_shared_shards_keep_exact_counts() {
     // Two independent recorders on one "pool": each context charges only its
     // own collector, including when worker hints collide.

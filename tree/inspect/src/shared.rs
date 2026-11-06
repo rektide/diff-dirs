@@ -657,6 +657,11 @@ fn assess_admitted<P: Policy, M: Comparator, E: ExecutionDemand>(
             .zip(shapes)
             .map(|(p, s)| {
                 let mut c = choice(p, s, Comparison::NotAssessed);
+                if admitted.root_excluded {
+                    c.assessment = Assessment::Omit;
+                    c.action = Some(Action::PreserveTree);
+                    c.terminal = true;
+                }
                 if structural(s).is_none() {
                     c.recipe = lane.comparator.recipe(s);
                 }

@@ -1,12 +1,10 @@
 //! Btrfs linear-layout observations and pure, bounded normalization vocabulary.
-use crate::{
-    Error,
-    file::{OBSERVATION_LIMIT, Observed, RegularFile, UNRESOLVED_MAPPING, UNSUPPORTED_MAPPING},
-};
 #[cfg(all(target_os = "linux", feature = "file-comparison"))]
 use crate::file::ADDRESS_DOMAIN;
-#[cfg(not(all(target_os = "linux", feature = "file-comparison")))]
-use crate::file::BACKEND_UNAVAILABLE;
+use crate::{
+    Error,
+    file::{BACKEND_UNAVAILABLE, OBSERVATION_LIMIT, Observed, RegularFile, UNRESOLVED_MAPPING, UNSUPPORTED_MAPPING},
+};
 
 pub const PAGE_EXTENTS: usize = 256;
 pub const MAX_PAGES: usize = 4096;
@@ -96,6 +94,10 @@ pub struct LayoutCursor {
     last_end: u64,
 }
 impl LayoutCursor {
+    /// Current raw-page allocation, independent of logical query coverage.
+    pub fn owned_capacity(&self) -> usize {
+        self.page.capacity() * std::mem::size_of::<RawExtent>()
+    }
     pub fn offset(&self) -> u64 {
         self.offset
     }
@@ -107,16 +109,17 @@ impl LayoutCursor {
             if self.pages == MAX_PAGES {
                 return Ok(Observed::Unresolved(OBSERVATION_LIMIT));
             }
-            self.page = match read(self.offset, end)? {
+            let page = match read(self.offset, end)? {
                 Observed::Ready(p) => p.extents,
                 Observed::Unsupported(c) => return Ok(Observed::Unsupported(c)),
                 Observed::Unresolved(c) => return Ok(Observed::Unresolved(c)),
             };
-            self.pages += 1;
-            self.index = 0;
-            if self.page.len() > PAGE_EXTENTS {
+            if page.len() > PAGE_EXTENTS {
                 return Ok(Observed::Unresolved(UNRESOLVED_MAPPING));
             }
+            self.page = page.into_boxed_slice().into_vec();
+            self.pages += 1;
+            self.index = 0;
             // Validate the page's raw ordering before accepting any result.
             let mut previous = self.last_end;
             for (i, e) in self.page.iter().enumerate() {

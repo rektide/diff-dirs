@@ -8,7 +8,7 @@ use std::sync::Arc;
 pub(crate) use enabled::{Memo, Scratch};
 #[cfg(not(feature = "file-comparison"))]
 #[derive(Default)]
-pub(crate) struct Scratch;
+pub(crate) struct Scratch {}
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn assess(
@@ -125,10 +125,11 @@ mod enabled {
         content_full: Option<ResultOf<FullDigest>>,
         layout_samples: HashMap<u64, ResultOf<SampleDigest>>,
         layout_full: Option<ResultOf<FullDigest>>,
+        layout_direct: Option<ResultOf<()>>,
         binding: Option<ResultOf<LayoutBinding>>,
     }
     enum State {
-        Content(ContentState),
+        Content(Box<ContentState>),
         Layout(Box<LayoutState>),
         Map(RegularFile, Vec<LayoutRun>),
     }
@@ -136,21 +137,24 @@ mod enabled {
         fn charge(&self) -> usize {
             std::mem::size_of::<Self>()
                 + match self {
-                    Self::Content(s) => s.file.path().as_os_str().len(),
-                    Self::Layout(s) => {
-                        std::mem::size_of::<LayoutState>()
-                            + 256 * std::mem::size_of::<diff_dirs_tree_observe::layout::RawExtent>()
-                            + s.file.path().as_os_str().len()
-                    }
-                    Self::Map(f, v) => f.path().as_os_str().len() + v.capacity() * std::mem::size_of::<LayoutRun>(),
+                    Self::Content(s) => std::mem::size_of::<ContentState>() + s.file.owned_capacity(),
+                    Self::Layout(s) => std::mem::size_of::<LayoutState>() + s.cursor.owned_capacity() + s.file.owned_capacity(),
+                    Self::Map(f, v) => f.owned_capacity() + v.capacity() * std::mem::size_of::<LayoutRun>(),
                 }
         }
     }
+    type ScratchKey = (usize, u8, u64);
+    type IdleStates = VecDeque<(ScratchKey, State)>;
     #[derive(Default)]
     pub(crate) struct Scratch {
-        idle: Mutex<VecDeque<((usize, u8, u64), State)>>,
+        idle: Mutex<IdleStates>,
     }
     impl Scratch {
+        fn take_kind(&self, cell: usize, kind: u8) -> Option<State> {
+            let mut idle = self.idle.lock().expect("comparison scratch poisoned");
+            let i = idle.iter().position(|((c, k, _), _)| *c == cell && *k == kind)?;
+            idle.remove(i).map(|(_, s)| s)
+        }
         fn take(&self, key: (usize, u8, u64)) -> Option<State> {
             let mut idle = self.idle.lock().expect("comparison scratch poisoned");
             let i = idle.iter().position(|(k, _)| *k == key)?;
@@ -275,10 +279,10 @@ mod enabled {
                 if !self.encoder.push(run, |b| self.full.update(b)) {
                     return Ok(Observed::Unresolved(OBSERVED_CHANGE));
                 }
-                if let Some((encoder, hash)) = sample.as_mut() {
-                    if !encoder.push(run, |b| hash.update(b)) {
-                        return Ok(Observed::Unresolved(OBSERVED_CHANGE));
-                    }
+                if let Some((encoder, hash)) = sample.as_mut()
+                    && !encoder.push(run, |b| hash.update(b))
+                {
+                    return Ok(Observed::Unresolved(OBSERVED_CHANGE));
                 }
             }
             verify(&self.file, (), acquire)
@@ -411,7 +415,27 @@ mod enabled {
         let result = (|| {
             // Static conjunction: layout always precedes contents.
             if let Some(check) = recipe.layout() {
-                let sb = memo.binding.get_or_insert_with(|| acquire.layout_binding(&sf).map_err(Arc::new)).clone()?;
+                if let Some(Err(e)) = &memo.binding {
+                    return Err(e.clone());
+                }
+                let fresh_binding = match acquire.layout_binding(&sf).map_err(Arc::new) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        memo.binding = Some(Err(e.clone()));
+                        return Err(e);
+                    }
+                };
+                if let Some(old) = &memo.binding {
+                    if old.clone()? != fresh_binding {
+                        return Ok(Comparison::Unresolved { code: OBSERVED_CHANGE });
+                    }
+                } else {
+                    memo.binding = Some(Ok(fresh_binding.clone()));
+                }
+                let sb = fresh_binding;
+                if let Some(c) = comparison(&sb) {
+                    return Ok(c);
+                }
                 let tb = acquire.layout_binding(&tf).map_err(Arc::new)?;
                 if let Some(c) = comparison(&sb).or_else(|| comparison(&tb)) {
                     return Ok(c);
@@ -421,12 +445,10 @@ mod enabled {
                 };
                 scompact.layout_domain = Some(sb.domain);
                 tcompact.layout_domain = Some(tb.domain);
+                scompact.layout_binding = Some(sb);
+                tcompact.layout_binding = Some(tb);
                 if sb.domain != tb.domain {
                     return Ok(Comparison::Unsupported { code: ADDRESS_DOMAIN });
-                }
-                // Recheck cached binding against the freshly opened descriptor.
-                if acquire.layout_binding(&sf).map_err(Arc::new)? != Observed::Ready(sb) {
-                    return Ok(Comparison::Unresolved { code: OBSERVED_CHANGE });
                 }
                 let c = layout(check, sf, tf, key, &mut memo, scratch, &mut scompact, &mut tcompact, &mut pair, acquire)?;
                 if c != Comparison::Equal || recipe.content().is_none() {
@@ -502,6 +524,7 @@ mod enabled {
         acquire: &impl Acquire,
     ) -> Result<Comparison, Arc<Error>> {
         if check == ContentCheck::ExactBytes {
+            work!(acquire, ExactSourcePasses, 1);
             let v = exact(&sf, &tf, acquire)?;
             let c = stage(Stage::ContentExact, acquire, || {
                 comparison(&v).unwrap_or_else(|| {
@@ -536,13 +559,17 @@ mod enabled {
                 memo.content_samples.insert(n.get(), sample.clone());
                 sample
             }?;
-            if source_state.is_none() {
-                if let Some(State::Content(state)) = scratch.take(skey) {
-                    if let Some(c) = comparison(&verify(&state.file, (), acquire)?) {
-                        return Ok(c);
-                    }
-                    source_state = Some(state);
+            s.content_sample = Some(sample.clone());
+            if let Some(c) = comparison(&sample) {
+                return Ok(c);
+            }
+            if source_state.is_none()
+                && let Some(State::Content(state)) = scratch.take(skey)
+            {
+                if let Some(c) = comparison(&verify(&state.file, (), acquire)?) {
+                    return Ok(c);
                 }
+                source_state = Some(*state);
             }
             let target_sample = ContentState::sample(tf, end, acquire)?;
             let mut ts = None;
@@ -558,7 +585,7 @@ mod enabled {
                     work!(acquire, ContentSampleRejects, 1);
                 }
                 if let Some(state) = source_state {
-                    scratch.put(skey, State::Content(state), acquire);
+                    scratch.put(skey, State::Content(Box::new(state)), acquire);
                 }
                 return Ok(c);
             }
@@ -579,11 +606,29 @@ mod enabled {
                 full: Xxh3::with_seed(0),
                 offset: 0,
             };
-            source_state = Some(ContentState {
-                file: sf.take().unwrap(),
-                full: Xxh3::with_seed(0),
-                offset: 0,
-            });
+            source_state = if memo.content_full.is_none() {
+                match scratch.take_kind(key, 0) {
+                    Some(State::Content(state)) => {
+                        if let Some(c) = comparison(&verify(&state.file, (), acquire)?) {
+                            return Ok(c);
+                        }
+                        Some(*state)
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if source_state.is_none() && memo.content_full.is_none() && !memo.content_samples.is_empty() {
+                work!(acquire, ContentPrefixRereads, 1);
+            }
+            if source_state.is_none() {
+                source_state = Some(ContentState {
+                    file: sf.take().unwrap(),
+                    full: Xxh3::with_seed(0),
+                    offset: 0,
+                });
+            }
         }
         work!(acquire, ContentFullReached, 1);
         let full = if let Some(full) = &memo.content_full {
@@ -594,6 +639,10 @@ mod enabled {
             memo.content_full = Some(full.clone());
             full
         }?;
+        s.content_full = Some(full.clone());
+        if let Some(c) = comparison(&full) {
+            return Ok(c);
+        }
         let target_full = target_state.full(acquire)?;
         s.content_full = Some(full.clone());
         t.content_full = Some(target_full.clone());
@@ -614,18 +663,35 @@ mod enabled {
         acquire: &impl Acquire,
     ) -> Result<Comparison, Arc<Error>> {
         if check == LayoutCheck::Direct {
+            if let Some(outcome) = &memo.layout_direct {
+                let outcome = outcome.clone()?;
+                if let Some(c) = comparison(&outcome) {
+                    pair.layout_direct = Some(outcome.map(|()| unreachable!()));
+                    return Ok(c);
+                }
+            }
             let (sf, runs) = match scratch.take((key, 2, 0)) {
                 Some(State::Map(f, runs)) => {
+                    work!(acquire, LayoutMapHits, 1);
                     if let Some(c) = comparison(&verify(&f, (), acquire)?) {
                         return Ok(c);
                     }
                     (f, Observed::Ready(runs))
                 }
                 _ => {
-                    let runs = map(&sf, acquire)?;
+                    if matches!(memo.layout_direct, Some(Ok(Observed::Ready(())))) {
+                        work!(acquire, LayoutMapRereads, 1);
+                    }
+                    let result = map(&sf, acquire);
+                    memo.layout_direct = Some(result.as_ref().map(|v| v.as_ref().map(|_| ())).map_err(Arc::clone));
+                    let runs = result?;
                     (sf, runs)
                 }
             };
+            if let Some(c) = comparison(&runs) {
+                pair.layout_direct = Some(runs.map(|_| unreachable!()));
+                return Ok(c);
+            }
             let target = map(&tf, acquire)?;
             let c = stage(Stage::LayoutDirect, acquire, || compare(&runs, &target));
             pair.layout_direct = Some(match (&runs, &target) {
@@ -662,13 +728,17 @@ mod enabled {
                 memo.layout_samples.insert(n.get(), sample.clone());
                 sample
             }?;
-            if source_state.is_none() {
-                if let Some(State::Layout(state)) = scratch.take(skey) {
-                    if let Some(c) = comparison(&verify(&state.file, (), acquire)?) {
-                        return Ok(c);
-                    }
-                    source_state = Some(*state);
+            s.layout_sample = Some(sample.clone());
+            if let Some(c) = comparison(&sample) {
+                return Ok(c);
+            }
+            if source_state.is_none()
+                && let Some(State::Layout(state)) = scratch.take(skey)
+            {
+                if let Some(c) = comparison(&verify(&state.file, (), acquire)?) {
+                    return Ok(c);
                 }
+                source_state = Some(*state);
             }
             let mut ts = None;
             let target_sample = LayoutState::sample(tf, end, acquire)?.map(|(digest, state)| {
@@ -693,7 +763,25 @@ mod enabled {
                 source_state = Some(LayoutState::new(sf.take().unwrap()));
             }
         } else {
-            source_state = Some(LayoutState::new(sf.take().unwrap()));
+            source_state = if memo.layout_full.is_none() {
+                match scratch.take_kind(key, 1) {
+                    Some(State::Layout(state)) => {
+                        if let Some(c) = comparison(&verify(&state.file, (), acquire)?) {
+                            return Ok(c);
+                        }
+                        Some(*state)
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if source_state.is_none() && memo.layout_full.is_none() && !memo.layout_samples.is_empty() {
+                work!(acquire, LayoutPrefixRereads, 1);
+            }
+            if source_state.is_none() {
+                source_state = Some(LayoutState::new(sf.take().unwrap()));
+            }
             target_state = LayoutState::new(tf);
         }
         work!(acquire, LayoutFullReached, 1);
@@ -705,6 +793,10 @@ mod enabled {
             memo.layout_full = Some(full.clone());
             full
         }?;
+        s.layout_full = Some(full.clone());
+        if let Some(c) = comparison(&full) {
+            return Ok(c);
+        }
         let target_full = target_state.full(acquire)?;
         s.layout_full = Some(full.clone());
         t.layout_full = Some(target_full.clone());

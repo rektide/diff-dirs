@@ -1,3 +1,17 @@
+---
+type: CrateGuide
+title: Per-run phase diagnostics
+description: Explicit phase-class timing and count-only selected-comparison work, with checked bounded recorder ownership.
+resource: /measure/phases/README.md
+status: implemented
+generated: { by: "model:openai/gpt-6.1-sol#high", at: 2026-11-06 }
+sources:
+  - resource: "opencode://ses_e5009bd83ffehhoGoyVjYkbBmu"
+    title: Extends the existing recorder with v2 observed-comparison classes and count-only work/idle peaks, retaining prior timing semantics
+  - resource: /measure/phases/src/lib.rs
+    title: Actual class table, work counters, guarded timing, bounded allocation and merge rules
+---
+
 # diff-dirs-measure-phases
 
 Per-run phase-class counters for the diff-dirs measurement instruments. The
@@ -43,3 +57,20 @@ configured with `P` worker shards allocates `P + 1`; worker hint `i` selects
 shard `1 + i % P` and non-worker work uses shard 0. Allocation is bounded by
 class count, shard count and bucket count — never by entries or paths — and
 checked against a configured memory bound. The crate has no dependencies.
+
+## Selected comparisons
+
+The current class table is `diff-dirs.phases-v2`: FIEMAP and extent comparison are
+active, with named comparison opens/reads/verifications/bindings and content/layout
+sample/full/exact expressions. Reserved privacy/dedupe classes remain unimplemented.
+Physical classes measure actual after-cache operations; comparison expressions do
+not include all hash-update CPU work or pretend to partition API time.
+
+`PhaseContext::work(WorkCounter, amount)` has no clock read. Ordinary counters add
+with overflow detection; idle scratch/descriptor peaks update by maximum, and
+snapshot merges preserve that distinction. `WORK_COUNTERS` names the snapshot's
+fixed-array order: delivered content bytes/read attempts, FIEMAP pages/SYNC attempts,
+source sample/full hits, prefix rereads, exact source passes, map hits/rereads,
+sample rejections/full reaches and idle peaks. These are neither RSS nor a total
+process FD high-water mark. See [selected comparisons](../../tree/inspect/comparison.md)
+for the observation and resource contracts. No recorder is installed implicitly.

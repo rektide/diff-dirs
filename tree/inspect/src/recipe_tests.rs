@@ -2,8 +2,10 @@ use crate::acquire::{Acquire, Physical};
 use crate::test_support::{Fixture, file};
 use crate::*;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "file-comparison")]
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
 struct PolicyFor {
     recipe: Option<ComparisonRecipe>,
@@ -120,7 +122,11 @@ impl Acquire for Count<'_> {
         }
         Ok(Observed::Ready(diff_dirs_tree_observe::layout::LayoutBinding {
             domain: LayoutDomain {
-                unique_mount: 42,
+                unique_mount: if f.path().file_name().unwrap() == "foreign" && f.path().to_string_lossy().contains("target") {
+                    43
+                } else {
+                    42
+                },
                 filesystem: [7; 16],
             },
             subvolume: if f.path().to_string_lossy().contains("target") { 2 } else { 1 },
@@ -140,18 +146,68 @@ impl Acquire for Count<'_> {
         }
         use diff_dirs_tree_observe::layout::{LayoutPage, RawExtent};
         let len = f.stamp().len;
+        if f.path().file_name().unwrap() == "fragmented" {
+            return Ok(Observed::Ready(LayoutPage {
+                extents: (start..end.min(start + 256))
+                    .map(|logical| RawExtent::new(logical, 1000000 + logical * 2, 1, 0))
+                    .collect(),
+            }));
+        }
         let early = f.path().file_name().unwrap() == "early" && f.path().to_string_lossy().contains("target");
         let late = f.path().file_name().unwrap() == "late" && f.path().to_string_lossy().contains("target");
         let split = 65536.min(len);
         let records = if late {
             vec![RawExtent::new(0, 1000000, split, 0), RawExtent::new(split, 2000000, len - split, 1)]
         } else {
-            vec![RawExtent::new(0, if early { 3000000 } else { 1000000 }, len, 1 | 0x2000)]
+            vec![RawExtent::new(
+                0,
+                if early { 3000000 } else { 1000000 },
+                len,
+                if f.path().file_name().unwrap() == "encoded" { 8 } else { 1 | 0x2000 },
+            )]
         };
         Ok(Observed::Ready(LayoutPage {
             extents: records.into_iter().filter(|e| e.logical + e.length > start && e.logical < end).collect(),
         }))
     }
+}
+
+#[cfg(feature = "file-comparison")]
+#[test]
+fn foreign_domains_unsupported_extents_and_direct_map_limits_never_advance_to_contents() {
+    let f = Fixture::new();
+    for name in ["foreign", "encoded", "fragmented"] {
+        f.both_file(name, &vec![3; 5000]);
+    }
+    let source = SourceSession::new(&f.original);
+    let mut count = Count::new(source.resources());
+    count.mock_layout = true;
+    let out = inspect(
+        &source,
+        &f.target,
+        &f.target,
+        &policy(),
+        &RecipeComparator::new(ComparisonRecipe::direct_layout().with_content(ContentCheck::FullHash)),
+        &count,
+    );
+    let selection = out[0].outcome.as_ref().unwrap().selection();
+    for e in selection.entries() {
+        let code = match e.name().to_str().unwrap() {
+            "foreign" => diff_dirs_tree_observe::file::ADDRESS_DOMAIN,
+            "encoded" => diff_dirs_tree_observe::file::UNSUPPORTED_MAPPING,
+            "fragmented" => diff_dirs_tree_observe::file::OBSERVATION_LIMIT,
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            e.comparison,
+            if e.name() == "fragmented" {
+                Comparison::Unresolved { code }
+            } else {
+                Comparison::Unsupported { code }
+            }
+        );
+    }
+    assert!(count.reads.lock().unwrap().is_empty());
 }
 fn inspect<M: Comparator>(
     source: &SourceSession,
@@ -204,6 +260,69 @@ fn recipe_identity_is_strict_and_configurable() {
             .identity()
     );
 }
+
+#[test]
+fn names_preserved_leaf_root_never_runs_a_recipe_or_reopens_in_shape() {
+    struct Preserve;
+    impl Policy for Preserve {
+        type Context = ();
+        fn identity(&self) -> &SemanticId {
+            Mirror.identity()
+        }
+        fn initial_context(&self) {}
+        fn names(&self, _: &(), names: &mut Names) -> Result<(), CheckError> {
+            for name in names.entries_mut() {
+                name.preserve_tree();
+            }
+            Ok(())
+        }
+        fn shape(&self, _: &(), choices: &mut ShapeChoices<'_, ()>) -> Result<(), CheckError> {
+            for mut e in choices.entries_mut() {
+                e.set_comparison(ComparisonRecipe::content_hash());
+                e.request(SideDemands {
+                    source: Demand::FULL,
+                    target: Demand::FULL,
+                });
+                e.set_action(Action::InstallLeaf);
+            }
+            Ok(())
+        }
+    }
+    let f = Fixture::new();
+    f.both_file("leaf", b"same");
+    let source_path = f.original.join("leaf");
+    let target = f.target.join("leaf");
+    let source = SourceSession::new(&source_path);
+    let count = Count::new(source.resources());
+    let c = RecipeComparator::new(ComparisonRecipe::content_hash());
+    let out = crate::visitor::shared::inspect_group_using(
+        &source,
+        DirectoryRequest {
+            relative: Path::new(""),
+            source_directory: Some(&source_path),
+            purpose: Purpose::Compare,
+            admission: DirectoryAdmission::RootGated,
+        },
+        &[TargetInspection {
+            target: 0,
+            logical_root: &target,
+            physical_directory: Some(&target),
+            context: &(),
+            policy: &Preserve,
+            comparator: &c,
+        }],
+        &NoExecutionDemand,
+        Execution::Sequential,
+        &count,
+        None,
+    )
+    .unwrap();
+    let p = out[0].outcome.as_ref().unwrap();
+    assert_eq!(p.selection().entry(SlotId(0)).action, Action::PreserveTree);
+    assert_eq!(p.selection().entry(SlotId(0)).comparison, Comparison::NotAssessed);
+    assert_eq!(count.opens.load(Ordering::Relaxed), 0);
+    assert_eq!(count.pages.load(Ordering::Relaxed), 0);
+}
 #[test]
 fn stat_omitted_size_rejected_structural_and_legacy_override_open_nothing() {
     let f = Fixture::new();
@@ -225,6 +344,20 @@ fn stat_omitted_size_rejected_structural_and_legacy_override_open_nothing() {
         .is_ok()
     );
     file(&f.target.join("file"), b"larger");
+    let result = inspect(
+        &source,
+        &f.target,
+        &f.target,
+        &policy(),
+        &RecipeComparator::new(ComparisonRecipe::content_hash()),
+        &count,
+    );
+    assert_eq!(
+        result[0].outcome.as_ref().unwrap().selection().entry(SlotId(0)).comparison,
+        Comparison::Different
+    );
+    std::fs::remove_file(f.target.join("file")).unwrap();
+    std::fs::create_dir(f.target.join("file")).unwrap();
     let result = inspect(
         &source,
         &f.target,
@@ -268,6 +401,26 @@ fn disabled_backend_is_explicit_not_equal() {
             code: diff_dirs_tree_observe::file::BACKEND_UNAVAILABLE
         }
     );
+}
+#[cfg(unix)]
+#[test]
+fn heavy_recipes_keep_literal_symlinks_without_opening_referents() {
+    let f = Fixture::new();
+    std::os::unix::fs::symlink("missing-one", f.original.join("link")).unwrap();
+    std::os::unix::fs::symlink("missing-two", f.target.join("link")).unwrap();
+    let source = SourceSession::new(&f.original);
+    let count = Count::new(source.resources());
+    let out = inspect(
+        &source,
+        &f.target,
+        &f.target,
+        &policy(),
+        &RecipeComparator::new(ComparisonRecipe::layout_hash().with_content(ContentCheck::FullHash)),
+        &count,
+    );
+    assert_eq!(out[0].outcome.as_ref().unwrap().selection().entry(SlotId(0)).comparison, Comparison::Different);
+    assert_eq!(count.opens.load(Ordering::Relaxed), 0);
+    assert_eq!(count.pages.load(Ordering::Relaxed), 0);
 }
 #[cfg(feature = "file-comparison")]
 #[test]
@@ -589,4 +742,317 @@ fn opened_object_replacement_symlink_fifo_and_truncation_are_unresolved() {
     assert!(matches!(RegularFile::open(&path, &expected).unwrap(), Observed::Unresolved(OBSERVED_CHANGE)));
     std::fs::OpenOptions::new().write(true).open(&moved).unwrap().set_len(2).unwrap();
     assert_eq!(open.verify().unwrap(), Observed::Unresolved(OBSERVED_CHANGE));
+}
+
+/// Explicit existing Btrfs scratch root; no mounts, privilege escalation or
+/// fallback copies. Missing opt-in is a capability skip, not backend evidence.
+#[cfg(all(target_os = "linux", feature = "file-comparison"))]
+#[test]
+fn live_btrfs_cross_subvolume_reflinks_independent_maps_inline_and_compression() {
+    let Some(root) = std::env::var_os("DIFF_DIRS_BTRFS_TEST_ROOT") else {
+        eprintln!("SKIP live Btrfs: set DIFF_DIRS_BTRFS_TEST_ROOT to an owned existing Btrfs directory");
+        return;
+    };
+    // Never create subvolumes in a read-only-observation test: some mounts allow
+    // creation but forbid unprivileged deletion. Supply two existing roots in
+    // different subvolumes to exercise the cross-subvolume contract.
+    let target_root = std::env::var_os("DIFF_DIRS_BTRFS_TARGET_ROOT").unwrap_or_else(|| root.clone());
+    let source_fixture = Fixture::new_in(Path::new(&root));
+    let target_fixture = Fixture::new_in(Path::new(&target_root));
+    let (s, t) = (&source_fixture.original, &target_fixture.target);
+    let mut state = 123456789_u64;
+    let bytes: Vec<u8> = (0..262144)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect();
+    file(&s.join("reflink"), &bytes);
+    std::fs::File::open(s.join("reflink")).unwrap().sync_all().unwrap();
+    let out = std::process::Command::new("cp")
+        .arg("--reflink=always")
+        .arg(s.join("reflink"))
+        .arg(t.join("reflink"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "required reflink: {:?}", out);
+    for root in [s, t] {
+        file(&root.join("independent"), &bytes);
+        file(&root.join("inline"), b"tiny");
+        std::fs::File::create(root.join("holes")).unwrap().set_len(200000).unwrap();
+    }
+    let source = SourceSession::new(s);
+    let count = Count::new(source.resources());
+    let mut source_digests = Vec::new();
+    for check in [LayoutCheck::SampledHash(SampleBytes::KIB16), LayoutCheck::FullHash, LayoutCheck::Direct] {
+        let out = inspect(
+            &source,
+            t,
+            t,
+            &policy(),
+            &RecipeComparator::new(ComparisonRecipe::layout_hash().with_layout(check)),
+            &count,
+        );
+        let prepared = out[0].outcome.as_ref().unwrap();
+        for (i, e) in prepared.selection().entries().enumerate() {
+            match e.name().to_str().unwrap() {
+                "reflink" | "holes" => assert_eq!(e.comparison, Comparison::Equal, "{:?} {:?}", check, e.name()),
+                "independent" => assert_eq!(e.comparison, Comparison::Different, "{:?}", check),
+                "inline" => {
+                    if e.comparison == Comparison::Different {
+                        eprintln!("SKIP inline unsupported check: fixture was allocated as linear extents");
+                    } else {
+                        assert_eq!(
+                            e.comparison,
+                            Comparison::Unsupported {
+                                code: diff_dirs_tree_observe::file::UNSUPPORTED_MAPPING
+                            }
+                        );
+                    }
+                }
+                _ => unreachable!(),
+            }
+            if e.name() == "reflink" {
+                let facts = prepared.facts(SlotId(i));
+                let sf = facts.source.unwrap().comparison.known().unwrap();
+                let tf = facts.target.unwrap().comparison.known().unwrap();
+                assert_eq!(sf.layout_domain, tf.layout_domain);
+                if std::env::var_os("DIFF_DIRS_BTRFS_TARGET_ROOT").is_some() {
+                    assert_ne!(sf.layout_binding.unwrap().subvolume, tf.layout_binding.unwrap().subvolume);
+                }
+                if check != LayoutCheck::Direct {
+                    source_digests.push(sf.layout_full.clone());
+                }
+            }
+        }
+    }
+    assert_eq!(source_digests[0], source_digests[1]);
+    // Force a separate, compressible extent, independently of the host's mount
+    // default. A rejected property is an explicit fixture capability skip.
+    let out = std::process::Command::new("btrfs")
+        .args(["property", "set"])
+        .arg(s)
+        .args(["compression", "zstd"])
+        .output()
+        .unwrap();
+    if out.status.success() {
+        file(&s.join("compressed"), &vec![b'z'; 1024 * 1024]);
+        std::fs::File::open(s.join("compressed")).unwrap().sync_all().unwrap();
+        let out = std::process::Command::new("cp")
+            .arg("--reflink=always")
+            .arg(s.join("compressed"))
+            .arg(t.join("compressed"))
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        // The session's retained listing intentionally belongs to its generation;
+        // use a new session to admit the newly created compressed name.
+        let fresh = SourceSession::new(s);
+        let fresh_count = Count::new(fresh.resources());
+        let out = inspect(&fresh, t, t, &policy(), &RecipeComparator::new(ComparisonRecipe::layout_hash()), &fresh_count);
+        let e = out[0]
+            .outcome
+            .as_ref()
+            .unwrap()
+            .selection()
+            .entries()
+            .find(|e| e.name() == "compressed")
+            .unwrap();
+        assert_eq!(
+            e.comparison,
+            Comparison::Unsupported {
+                code: diff_dirs_tree_observe::file::UNSUPPORTED_MAPPING
+            }
+        );
+    } else {
+        eprintln!("SKIP compressed fixture: {:?}", out);
+    }
+}
+
+#[cfg(all(feature = "file-comparison", feature = "phase-diagnostics"))]
+#[test]
+fn reached_diagnostics_count_actual_bytes_source_reuse_and_idle_bounds() {
+    use diff_dirs_measure_phases::{RecorderConfig, RunRecorder, WorkCounter as W};
+    let f = Fixture::new();
+    f.both_file("entry", &vec![9; 100000]);
+    let second = f.root.join("second");
+    std::fs::create_dir(&second).unwrap();
+    file(&second.join("entry"), &vec![9; 100000]);
+    file(&f.target.join("entry"), &vec![8; 100000]);
+    let run = RunRecorder::new(RecorderConfig {
+        coverage: "selected-comparisons-v1",
+        ..RecorderConfig::default()
+    })
+    .unwrap();
+    let source = SourceSession::with_phases(&f.original, run.context());
+    let p = policy();
+    let c = RecipeComparator::new(ComparisonRecipe::content_hash());
+    let lanes = [
+        TargetInspection {
+            target: 0,
+            logical_root: &f.target,
+            physical_directory: Some(f.target.as_path()),
+            context: &(),
+            policy: &p,
+            comparator: &c,
+        },
+        TargetInspection {
+            target: 1,
+            logical_root: &second,
+            physical_directory: Some(second.as_path()),
+            context: &(),
+            policy: &p,
+            comparator: &c,
+        },
+    ];
+    let out = inspect_group(
+        &source,
+        DirectoryRequest {
+            relative: Path::new(""),
+            source_directory: Some(&f.original),
+            purpose: Purpose::Compare,
+            admission: DirectoryAdmission::AlreadyAdmitted,
+        },
+        &lanes,
+        &NoExecutionDemand,
+        &InspectionEpoch::new(),
+        Execution::Sequential,
+    )
+    .unwrap();
+    assert!(out.iter().all(|o| o.outcome.is_ok()));
+    let snapshot = run.snapshot();
+    assert_eq!(snapshot.work_count(W::ContentBytes), 216384);
+    assert_eq!(snapshot.work_count(W::ContentSampleHits), 1);
+    assert_eq!(snapshot.work_count(W::ContentPrefixRereads), 0);
+    assert_eq!(snapshot.work_count(W::ContentSampleRejects), 1);
+    assert_eq!(snapshot.work_count(W::ContentFullReached), 1);
+    assert_eq!(snapshot.work_count(W::IdleDescriptorsPeak), 1);
+    assert!(snapshot.work_count(W::IdleScratchBytesPeak) <= 1024 * 1024);
+    assert_eq!(snapshot.work_count(W::FiemapPages), 0);
+    assert!(snapshot.validity.valid);
+    assert!(snapshot.arithmetic_failures().is_empty());
+    assert_eq!(snapshot.class("compare.content_sample").unwrap().count, 2);
+    assert_eq!(snapshot.class("compare.content_full").unwrap().count, 1);
+}
+
+#[cfg(feature = "file-comparison")]
+#[test]
+fn full_only_peer_resumes_a_sampled_source_continuation() {
+    let f = Fixture::new();
+    f.both_file("entry", &vec![3; 100000]);
+    let second = f.root.join("second");
+    std::fs::create_dir(&second).unwrap();
+    file(&second.join("entry"), &vec![3; 100000]);
+    file(&f.target.join("entry"), &vec![4; 100000]);
+    let source = SourceSession::new(&f.original);
+    let count = Count::new(source.resources());
+    let p = policy();
+    let sampled = RecipeComparator::new(ComparisonRecipe::content_hash());
+    let full = RecipeComparator::new(ComparisonRecipe::content_hash().with_content(ContentCheck::FullHash));
+    let lanes = [
+        TargetInspection {
+            target: 0,
+            logical_root: &f.target,
+            physical_directory: Some(f.target.as_path()),
+            context: &(),
+            policy: &p,
+            comparator: &sampled,
+        },
+        TargetInspection {
+            target: 1,
+            logical_root: &second,
+            physical_directory: Some(second.as_path()),
+            context: &(),
+            policy: &p,
+            comparator: &full,
+        },
+    ];
+    let out = crate::visitor::shared::inspect_group_using(
+        &source,
+        DirectoryRequest {
+            relative: Path::new(""),
+            source_directory: Some(&f.original),
+            purpose: Purpose::Compare,
+            admission: DirectoryAdmission::AlreadyAdmitted,
+        },
+        &lanes,
+        &NoExecutionDemand,
+        Execution::Sequential,
+        &count,
+        None,
+    )
+    .unwrap();
+    assert_eq!(out[0].outcome.as_ref().unwrap().selection().coverage().different, 1);
+    assert_eq!(out[1].outcome.as_ref().unwrap().selection().coverage().equal, 1);
+    assert_eq!(count.bytes(&f.original.join("entry")), 100000);
+}
+
+#[cfg(all(feature = "file-comparison", feature = "parallel"))]
+#[test]
+fn wide_parallel_lanes_keep_contextual_recipes_and_compact_evidence_isolated() {
+    struct Contextual;
+    impl Policy for Contextual {
+        type Context = ();
+        fn identity(&self) -> &SemanticId {
+            Mirror.identity()
+        }
+        fn initial_context(&self) {}
+        fn shape(&self, _: &(), choices: &mut ShapeChoices<'_, ()>) -> Result<(), CheckError> {
+            for mut e in choices.entries_mut() {
+                if e.name().to_str().unwrap().trim_start_matches("file-").parse::<usize>().unwrap() % 2 == 0 {
+                    e.set_comparison(ComparisonRecipe::stat(StatChecks::SIZE));
+                }
+            }
+            Ok(())
+        }
+    }
+    let f = Fixture::new();
+    for i in 0..96 {
+        f.both_file(format!("file-{i:03}"), &vec![i as u8; 1024]);
+    }
+    let source = SourceSession::new(&f.original);
+    let count = Count::new(source.resources());
+    let c = RecipeComparator::new(ComparisonRecipe::content_hash());
+    let lanes: Vec<_> = (0..2)
+        .map(|target| TargetInspection {
+            target,
+            logical_root: &f.target,
+            physical_directory: Some(f.target.as_path()),
+            context: &(),
+            policy: &Contextual,
+            comparator: &c,
+        })
+        .collect();
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+    for execution in [Execution::Sequential, Execution::Parallel] {
+        let out = pool.install(|| {
+            crate::visitor::shared::inspect_group_using(
+                &source,
+                DirectoryRequest {
+                    relative: Path::new(""),
+                    source_directory: Some(&f.original),
+                    purpose: Purpose::Compare,
+                    admission: DirectoryAdmission::AlreadyAdmitted,
+                },
+                &lanes,
+                &NoExecutionDemand,
+                execution,
+                &count,
+                None,
+            )
+            .unwrap()
+        });
+        for o in out {
+            let p = o.outcome.unwrap();
+            assert_eq!(p.selection().coverage().equal, 96);
+            for i in 0..96 {
+                assert_eq!(p.facts(SlotId(i)).source.unwrap().comparison.known().is_some(), i % 2 != 0);
+            }
+        }
+    }
+    for i in 0..96 {
+        assert_eq!(count.bytes(&f.original.join(format!("file-{i:03}"))), if i % 2 == 0 { 0 } else { 2048 });
+    }
 }

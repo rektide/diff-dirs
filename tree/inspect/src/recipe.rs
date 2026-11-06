@@ -2,7 +2,7 @@
 use crate::{CheckError, Comparator, Comparison, ComparisonInput, Demand, Kind, SemanticId, Shape, SideDemands, StatChecks};
 pub use diff_dirs_tree_observe::{
     file::{ObjectStamp, Observed},
-    layout::LayoutDomain,
+    layout::{LayoutBinding, LayoutDomain},
 };
 
 /// Nonzero logical coverage, independent of the fixed read/page scratch sizes.
@@ -160,32 +160,20 @@ impl ComparisonRecipe {
         SideDemands { source: d, target: d }
     }
     pub(crate) fn cheap(self, input: ComparisonInput<'_>) -> Result<Comparison, CheckError> {
-        if input.shape.source.kind() == Some(Kind::Symlink) {
-            return crate::comparison::compare_leaves(input, StatChecks::SIZE);
-        }
-        if self.layout.is_some() || self.content.is_some() {
-            let s = input.facts.source.and_then(|s| s.attributes.known()).ok_or("source size not requested")?;
-            let t = input.facts.target.and_then(|t| t.attributes.known()).ok_or("target size not requested")?;
-            if s.len() != t.len() {
-                return Ok(Comparison::Different);
-            }
-        }
-        self.stat.map_or(Ok(Comparison::Equal), |s| crate::comparison::compare_leaves(input, s))
+        crate::comparison::compare_leaves(input, self.cheap_checks())
+    }
+    fn cheap_checks(self) -> StatChecks {
+        let bits = self.stat.map_or(0, StatChecks::bits)
+            | if self.layout.is_some() || self.content.is_some() {
+                StatChecks::SIZE.bits()
+            } else {
+                0
+            };
+        StatChecks::from_bits(bits).expect("finite stat mask").expect("nonempty recipe")
     }
     #[cfg(feature = "phase-diagnostics")]
     pub(crate) fn cheap_with_phases(self, input: ComparisonInput<'_>, phases: &diff_dirs_measure_phases::PhaseContext) -> Result<Comparison, CheckError> {
-        if input.shape.source.kind() == Some(Kind::Symlink) {
-            return crate::comparison::compare_leaves_phased(input, StatChecks::SIZE, phases);
-        }
-        if self.layout.is_some() || self.content.is_some() {
-            let s = input.facts.source.and_then(|s| s.attributes.known()).ok_or("source size not requested")?;
-            let t = input.facts.target.and_then(|t| t.attributes.known()).ok_or("target size not requested")?;
-            if !phases.predicate(diff_dirs_measure_phases::Class::COMPARE_SIZE, || Ok::<_, CheckError>(s.len() == t.len()))? {
-                return Ok(Comparison::Different);
-            }
-        }
-        self.stat
-            .map_or(Ok(Comparison::Equal), |s| crate::comparison::compare_leaves_phased(input, s, phases))
+        crate::comparison::compare_leaves_phased(input, self.cheap_checks(), phases)
     }
     pub(crate) fn evaluate(self, input: ComparisonInput<'_>) -> Result<Comparison, CheckError> {
         let cheap = self.cheap(input)?;
@@ -241,6 +229,11 @@ impl ComparisonRecipe {
 }
 pub(crate) fn compare_observed<T: PartialEq>(s: Option<&Observed<T>>, t: Option<&Observed<T>>) -> Result<Comparison, CheckError> {
     let s = s.ok_or("source comparison observation not requested")?;
+    match s {
+        Observed::Unsupported(code) => return Ok(Comparison::Unsupported { code: *code }),
+        Observed::Unresolved(code) => return Ok(Comparison::Unresolved { code: *code }),
+        Observed::Ready(_) => (),
+    }
     let t = t.ok_or("target comparison observation not requested")?;
     Ok(match (s, t) {
         (Observed::Unsupported(code), _) | (_, Observed::Unsupported(code)) => Comparison::Unsupported { code: *code },
@@ -274,6 +267,7 @@ pub struct FullDigest {
 }
 #[derive(Clone, Debug)]
 pub struct FileComparisonFacts {
+    pub layout_binding: Option<LayoutBinding>,
     pub binding: ObjectStamp,
     pub layout_domain: Option<LayoutDomain>,
     pub content_sample: Option<Observed<SampleDigest>>,
@@ -285,6 +279,7 @@ impl FileComparisonFacts {
     #[cfg(feature = "file-comparison")]
     pub(crate) fn new(binding: ObjectStamp) -> Self {
         Self {
+            layout_binding: None,
             binding,
             layout_domain: None,
             content_sample: None,

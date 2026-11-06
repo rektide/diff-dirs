@@ -5,11 +5,13 @@ description: Owned listing entries, cached physical hints and explicit no-follow
 resource: /tree/observe/README.md
 status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-22 }
-updated: { by: "model:openai/gpt-6-astra#xhigh", at: 2026-10-29 }
+updated: { by: "model:openai/gpt-6.1-sol#high", at: 2026-11-06 }
 verification:
   scope: Physical acquisition and inspection error boundary; no performance claims
   method: Stable default owner nextest and Linux nightly all-features workspace nextest, clippy, doctests and Rustdoc
 sources:
+  - resource: "opencode://ses_e5009bd83ffehhoGoyVjYkbBmu"
+    title: Implements no-follow regular readers, checked live Btrfs address binding, paginated FIEMAP and bounded canonical layout normalization
   - resource: "opencode://ses_e7a2771c3ffez3sv1oPgD5gPH4"
     title: Reviews the implemented observation resource/name foundation and promotes its verified ownership boundaries into the guide
   - resource: /design/architecture/execution0.sol61x.md
@@ -77,3 +79,16 @@ returns an owned copy. Packed Unix names outlive raw-buffer leases. Full listing
 and selected child names have separate lifetimes. Shared-source policy and fact
 demand remain owned by inspection. These ownership changes have focused test
 evidence, without a measured throughput claim.
+
+## Optional opened-file observation
+
+`file-comparison` enables Unix `file::RegularFile` no-follow/nonblocking opens,
+positioned reads and descriptor/name stability checks. The Linux layout backend
+requires a unique live mount ID and Btrfs filesystem/subvolume identity, supporting
+same-mount cross-subvolume linear mappings without UUID-only address matching.
+`layout::LayoutCursor` normalizes bounded SYNC FIEMAP pages; `LayoutEncoder` provides
+the pure segmentation-independent canonical stream and retains its pending run
+across a sample boundary. Neither chooses comparison policy or opens hidden readers.
+Unsupported mappings and observed changes are explicit outcomes; real I/O causes
+retain their physical coordinates. See the [selected comparison contract](../inspect/comparison.md)
+for flags, bounds, writeback/quiescence caveats and evidence lifetimes.

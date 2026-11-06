@@ -18,10 +18,12 @@ mod recipe;
 mod recipe_acquire;
 mod roots;
 pub use recipe::{
-    ComparisonRecipe, ContentCheck, FileComparisonFacts, FullDigest, LayoutCheck, LayoutDomain, ObjectStamp, Observed, PairComparisonFacts, RecipeComparator,
-    SampleBytes, SampleDigest,
+    ComparisonRecipe, ContentCheck, FileComparisonFacts, FullDigest, LayoutBinding, LayoutCheck, LayoutDomain, ObjectStamp, Observed, PairComparisonFacts,
+    RecipeComparator, SampleBytes, SampleDigest,
 };
 mod scope;
+#[cfg(feature = "phase-diagnostics")]
+pub use diff_dirs_measure_phases::{WORK_COUNTERS as PHASE_WORK_COUNTERS, WorkCounter as PhaseWorkCounter};
 pub mod selection;
 mod source;
 mod visitor;

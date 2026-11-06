@@ -198,6 +198,7 @@ pub struct Decision<C = ()> {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry<C = ()> {
+    #[serde(deserialize_with = "required_option")]
     pub comparison_recipe: Option<Meaning>,
     pub name: NativeString,
     pub source: String,
@@ -209,6 +210,9 @@ pub struct Entry<C = ()> {
     pub install: Option<Installation>,
     pub source_absent_removal: bool,
     pub interior: Option<Inside<C>>,
+}
+fn required_option<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> std::result::Result<Option<T>, D::Error> {
+    Option::<T>::deserialize(deserializer)
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -530,7 +534,10 @@ impl<C: Clone + Eq> Decision<C> {
                     Ok(EntryParts {
                         name: e.name.into_os()?,
                         entry: EntrySelection {
-                            comparison_recipe: e.comparison_recipe.map(|meaning| diff_dirs_tree_compare::ComparisonRecipe::from_identity(&meaning.into())).transpose()?,
+                            comparison_recipe: e
+                                .comparison_recipe
+                                .map(|meaning| diff_dirs_tree_compare::ComparisonRecipe::from_identity(&meaning.into()))
+                                .transpose()?,
                             source,
                             target: e.target.as_deref().map(parse_kind).transpose()?,
                             comparison,
@@ -869,5 +876,54 @@ mod action_tests {
         // Structural legality (including the invalid stop spelling) is enforced
         // by decoded current-group decision validation, not vocabulary parsing.
         assert!(parse_action("directory/create-if-needed/unknown").is_err());
+    }
+
+    #[test]
+    fn selected_recipe_round_trips_and_missing_or_invalid_profiles_refuse() {
+        use diff_dirs_tree_compare::{ComparisonRecipe, ContentCheck, Kind, Mirror, Policy, SampleBytes};
+        let recipe = ComparisonRecipe::content_hash();
+        let selection = DirectorySelection::from_parts(SelectionParts {
+            relative: PathBuf::new(),
+            purpose: diff_dirs_tree_compare::Purpose::Compare,
+            structural_root: false,
+            domain: SelectionDomain::PhysicalUnion,
+            input_context: (),
+            policy: Mirror.identity().clone(),
+            context_schema: Mirror.context_schema().clone(),
+            comparator: recipe.identity(),
+            scoped: false,
+            root_excluded: false,
+            excluded_names: Vec::new(),
+            entries: vec![EntryParts {
+                name: "file".into(),
+                entry: EntrySelection {
+                    comparison_recipe: Some(recipe),
+                    source: SourceObservation::Present(Kind::File),
+                    target: Some(Kind::File),
+                    comparison: diff_dirs_tree_compare::Comparison::Equal,
+                    baseline: Some(Action::KeepLeaf),
+                    action: Action::KeepLeaf,
+                    install: None,
+                    removal: None,
+                    desired: None,
+                    interior: None,
+                },
+            }],
+        })
+        .unwrap();
+        let decision = Arc::new(selection);
+        let raw = serde_json::to_value(Decision::from(&decision)).unwrap();
+        let restored: Decision = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(restored.decode().unwrap(), decision);
+        let mut bad = raw.clone();
+        bad["entries"][0]["comparison_recipe"]["parameters"][1] = 255.into();
+        assert!(serde_json::from_value::<Decision>(bad).unwrap().decode().is_err());
+        let mut bad = raw.clone();
+        bad["entries"][0].as_object_mut().unwrap().remove("comparison_recipe");
+        assert!(serde_json::from_value::<Decision>(bad).is_err());
+        let mut changed = raw;
+        changed["entries"][0]["comparison_recipe"] =
+            serde_json::to_value(Meaning::from(&recipe.with_content(ContentCheck::SampledHash(SampleBytes::KIB32)).identity())).unwrap();
+        assert_ne!(serde_json::from_value::<Decision>(changed).unwrap().decode().unwrap(), decision);
     }
 }

@@ -77,6 +77,93 @@ fn file(path: impl AsRef<Path>, bytes: &[u8]) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, bytes).unwrap();
 }
+
+#[cfg(feature = "file-comparison")]
+#[test]
+fn saved_per_entry_recipe_change_refuses_refresh_even_with_equal_legacy_diff_and_ids() {
+    use diff_dirs_tree_inspect::{
+        Action, Choices, ComparisonRecipe, ContentCheck, DestinationGrant, InstallAuthority, InstallIntent, RecipeComparator, SampleBytes, SemanticId,
+        ShapeChoices,
+    };
+    struct Selected {
+        prefix: Arc<AtomicUsize>,
+    }
+    impl Policy for Selected {
+        type Context = ();
+        fn identity(&self) -> &SemanticId {
+            diff_dirs_tree_inspect::Mirror.identity()
+        }
+        fn initial_context(&self) {}
+        fn shape(&self, _: &(), choices: &mut ShapeChoices<'_, ()>) -> Result<(), CheckError> {
+            for mut e in choices.entries_mut() {
+                if e.shape().source.kind() == Some(Kind::File) && e.shape().target == Some(Kind::File) {
+                    e.set_comparison(
+                        ComparisonRecipe::content_hash()
+                            .with_content(ContentCheck::SampledHash(SampleBytes::new(self.prefix.load(Ordering::Relaxed) as u64).unwrap())),
+                    );
+                }
+            }
+            Ok(())
+        }
+        fn select(&self, _: &(), choices: &mut Choices<'_, ()>) -> Result<(), CheckError> {
+            for mut e in choices.entries_mut() {
+                if e.shape().source.kind() == Some(Kind::File) {
+                    e.set_action(Action::InstallLeaf);
+                    e.set_install(InstallAuthority {
+                        intent: InstallIntent::Renew,
+                        destination: DestinationGrant::ReplaceLeaf,
+                    });
+                }
+            }
+            Ok(())
+        }
+    }
+    let f = Setup::new();
+    file(f.source.join("file"), &vec![7; 100000]);
+    file(f.targets[0].join("file"), &vec![7; 100000]);
+    let prefix = Arc::new(AtomicUsize::new(16384));
+    let runtime = SyncRuntime::new(vec![SyncTarget {
+        id: "A".into(),
+        descriptor: "recipe-test/v1".into(),
+        applier: Applier::new_policy(
+            &f.source,
+            &f.targets[0],
+            CopyPolicy::Copy,
+            Selected { prefix: prefix.clone() },
+            RecipeComparator::new(ComparisonRecipe::content_hash()),
+        )
+        .unwrap(),
+    }]);
+    let mut cursor = SyncCursor::new(&runtime, Execution::Sequential).unwrap();
+    cursor.next_group(&runtime).unwrap().unwrap();
+    let parts = cursor.into_parts();
+    assert_eq!(parts.version, 5);
+    assert_eq!(
+        parts.current.as_ref().unwrap().applications[0]
+            .decision
+            .entries()
+            .find(|e| e.name() == "file")
+            .unwrap()
+            .comparison_recipe,
+        Some(ComparisonRecipe::content_hash())
+    );
+    let mut obsolete = parts.clone();
+    obsolete.version = 4;
+    assert!(SyncCursor::from_parts(obsolete, Execution::Sequential).is_err());
+    prefix.store(32768, Ordering::Relaxed);
+    let mut restored = SyncCursor::from_parts(parts.clone(), Execution::Sequential).unwrap();
+    restored.bind(&runtime).unwrap();
+    let token = restored.current_token().unwrap();
+    assert!(restored.apply(&runtime, &token, &"A".into()).is_err());
+    assert_eq!(restored.reports()[0].totals.end, Some(End::DecisionChanged));
+    assert_eq!(restored.reports()[0].totals.completed.files_copied, 0);
+    prefix.store(16384, Ordering::Relaxed);
+    let mut restored = SyncCursor::from_parts(parts, Execution::Sequential).unwrap();
+    restored.bind(&runtime).unwrap();
+    let token = restored.current_token().unwrap();
+    restored.apply(&runtime, &token, &"A".into()).unwrap();
+    assert_eq!(restored.reports()[0].totals.completed.files_copied, 1);
+}
 fn finish<P: Policy<Context = ()>, M: Comparator>(cursor: &mut SyncCursor, runtime: &SyncRuntime<P, M>) -> Drive {
     cursor
         .drive(

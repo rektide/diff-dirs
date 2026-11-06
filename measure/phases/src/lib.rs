@@ -50,6 +50,9 @@ pub enum WorkCounter {
     LayoutSampleRejects,
     ContentFullReached,
     LayoutFullReached,
+    ExactSourcePasses,
+    LayoutMapHits,
+    LayoutMapRereads,
     IdleScratchBytesPeak,
     IdleDescriptorsPeak,
 }
@@ -73,6 +76,9 @@ pub const WORK_COUNTERS: &[&str] = &[
     "layout.sample_rejects",
     "content.full_reached",
     "layout.full_reached",
+    "source.exact_passes",
+    "source.layout_map_hits",
+    "source.layout_map_rereads",
     "scratch.idle_bytes_peak",
     "scratch.idle_descriptors_peak",
 ];
@@ -561,6 +567,7 @@ impl RunRecorder {
             };
         let allocated_bytes = shards
             .checked_mul(per_shard + std::mem::size_of::<Padded<()>>())
+            .and_then(|bytes| bytes.checked_add(WORK_COUNTERS.len() * std::mem::size_of::<AtomicU64>()))
             .ok_or(RecorderError::MemoryBound {
                 requested: usize::MAX,
                 bound: config.memory_bound,

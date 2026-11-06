@@ -76,14 +76,7 @@ fn run_diagnosed<P: diff_dirs::Policy, M: diff_dirs::Comparator>(
 }
 
 #[cfg(feature = "phase-diagnostics")]
-fn apply_diagnosed(
-    source: &Path,
-    target: &Path,
-    mode: &str,
-    threads: usize,
-    pool: &rayon::ThreadPool,
-    recorder: &PhaseRunRecorder,
-) -> Result<Report> {
+fn apply_diagnosed(source: &Path, target: &Path, mode: &str, threads: usize, pool: &rayon::ThreadPool, recorder: &PhaseRunRecorder) -> Result<Report> {
     let limits = diff_dirs::ParallelLimits::new(std::num::NonZeroUsize::new(threads.max(1)).unwrap(), 256);
     #[cfg(feature = "checks")]
     if mode != "none" {
@@ -96,9 +89,12 @@ fn apply_diagnosed(
         }
         return match mode {
             "noop" => {
-                let applier = diff_dirs_sync::Applier::new_checked(source, target, CopyPolicy::ReflinkRequired, |_: Entry<'_>| -> std::result::Result<(), CheckError> {
-                    Ok(())
-                })?;
+                let applier = diff_dirs_sync::Applier::new_checked(
+                    source,
+                    target,
+                    CopyPolicy::ReflinkRequired,
+                    |_: Entry<'_>| -> std::result::Result<(), CheckError> { Ok(()) },
+                )?;
                 run_diagnosed(&applier, recorder, threads, pool, limits)
             }
             "admin" => {
@@ -256,6 +252,7 @@ fn destination_row(index: usize, snapshot: &PhaseSnapshot) -> serde_json::Value 
         "shards_used": snapshot.used_shards,
         "allocated_bytes": snapshot.allocated_bytes,
         "classes": classes,
+        "work": diff_dirs::PHASE_WORK_COUNTERS.iter().zip(snapshot.work).map(|(name,value)| (name.to_string(),serde_json::json!(value))).collect::<serde_json::Map<String,_>>(),
         "inactive_classes": snapshot
             .classes
             .iter()
@@ -313,10 +310,7 @@ fn main() -> Result<()> {
     #[cfg(feature = "phase-diagnostics")]
     let snapshots: Vec<_> = recorders.iter().map(PhaseRunRecorder::snapshot).collect();
     #[cfg(feature = "phase-diagnostics")]
-    let mut total = snapshots
-        .first()
-        .cloned()
-        .ok_or("case has no destinations")?;
+    let mut total = snapshots.first().cloned().ok_or("case has no destinations")?;
     #[cfg(feature = "phase-diagnostics")]
     for snapshot in &snapshots[1..] {
         total = total.merge(snapshot).map_err(|e| format!("destination merge failed: {e}"))?;
@@ -360,8 +354,8 @@ fn main() -> Result<()> {
         })
         .collect();
     #[cfg(feature = "phase-diagnostics")]
-    let estimated_recording_cost_ns: Option<u128> = (calibration.serial_per_event_ns > 0)
-        .then(|| total.events_recorded as u128 * calibration.serial_per_event_ns as u128);
+    let estimated_recording_cost_ns: Option<u128> =
+        (calibration.serial_per_event_ns > 0).then(|| total.events_recorded as u128 * calibration.serial_per_event_ns as u128);
     #[cfg(feature = "phase-diagnostics")]
     let phase_counters = serde_json::json!({
         "schema": 1,
@@ -476,9 +470,7 @@ mod phases_tests {
     #[allow(unused_imports)]
     use super::Scenario;
     #[cfg(feature = "phase-diagnostics")]
-    use super::{
-        PhaseClass, PhaseRecorderConfig, PhaseRunRecorder, destination_row, diagnostic_failures,
-    };
+    use super::{PhaseClass, PhaseRecorderConfig, PhaseRunRecorder, destination_row, diagnostic_failures};
     #[cfg(feature = "phase-diagnostics")]
     #[test]
     fn clean_gate_rejects_injected_effect_work() {

@@ -6,6 +6,8 @@ resource: /examples/reconcile/README.md
 status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-28 }
 sources:
+  - resource: "opencode://ses_e5009bd83ffehhoGoyVjYkbBmu"
+    title: Adopts provider 0.12 and v5 transport with required nullable per-entry recipe identities and strict profile decoding
   - resource: "opencode://ses_e61a61730ffeutznwHTPSh88xz"
     title: Connects the verified saved-state inspection fixture to the production process example
   - resource: "opencode://ses_e74387c29ffep4tyaHAb72eQ86"
@@ -131,7 +133,7 @@ can complete even when another lane failed, so `Done` alone does not mean succes
 ## Transport and effect boundaries
 
 [`transport.rs`](src/transport.rs) defines explicit application DTOs under
-`schema = "diff-dirs.reconcile-example", version = 4`. Field names and closed enum
+`schema = "diff-dirs.reconcile-example", version = 5`. Field names and closed enum
 spellings belong to this example, not to runtime Rust layout. Unknown fields,
 vocabulary, versions, incompatible policy descriptors and invalid saved state are
 refused before execution. Actual error causes are returned live; saved terminal

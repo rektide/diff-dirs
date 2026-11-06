@@ -5,8 +5,10 @@ description: Deterministic paired and coordinated directory comparison, resumabl
 resource: /README.md
 status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:openai/gpt-6-astra#xhigh", at: 2026-10-29 }
+updated: { by: "model:openai/gpt-6.1-sol#high", at: 2026-11-06 }
 sources:
+  - resource: "opencode://ses_e5009bd83ffehhoGoyVjYkbBmu"
+    title: Implements opt-in selected content/layout recipes while preserving default stat semantics and documents their ownership and observation contracts
   - resource: opencode://ses_e7a2771c3ffez3sv1oPgD5gPH4
     title: Reviews and integrates shared selections, contextual execution, grouped source reuse and explicit API and checkpoint transitions
   - resource: /design/architecture/execution0.sol61x.md
@@ -138,7 +140,7 @@ motivation, not a claim of measured end-to-end sync speedup.
 - **Direction:** compare `original` against `target`. "Added" = original-only
   (copy to target); "removed" = target-only (delete from target). The library
   never mutates either tree.
-- **Comparison keys:** regular files: `(type, size, SystemTime mtime)` with
+- **Default comparison keys:** regular files: `(type, size, SystemTime mtime)` with
   exact available precision, including pre-epoch times; symlinks compare their
   literal native readlink target, not normalized path components. Regular-file
   ↔ symlink is `files.changed`. Directory ↔ leaf produces paired added/removed
@@ -152,7 +154,10 @@ motivation, not a claim of measured end-to-end sync speedup.
   children), not a content fingerprint — pruning on them would silently
   miss divergences below unchanged dir mtimes. Mode-only changes (including
   executable bits), ownership, ACLs, and other metadata are outside this
-  comparison contract. Hashing is not offered.
+   default comparison contract. Applications can explicitly select
+   [content/layout comparison recipes](tree/inspect/comparison.md), including
+   short XXH64 filters followed by complete XXH3-128 checks, exact bytes and
+   checked Btrfs layouts. These do not change the default walk/CLI predicate.
 - **Comparison roots:** both must exist as real directories; missing roots, files, and
   symlink roots are errors. A consumer handles absent or non-directory selected
   roots using whole-root policy before calling `walk`. Sync offers absent-root
@@ -900,7 +905,8 @@ benefit has not yet been measured.
 ## Non-goals
 
 - No mutation **in the diff core**, no rename detection (a rename is add+remove),
-  no built-in ignore language/repository policy, no content hashing. Callers can
+  no built-in ignore language/repository policy. Optional content/layout recipes
+  are application-selected; callers can
   compile their own early/late policy in a visitor.
 
 Settled during spec review (recorded so they don't resurface as questions):

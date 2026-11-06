@@ -1,9 +1,11 @@
-//! Deterministic, metadata-based comparison of two existing directory trees.
+//! Deterministic comparison of two existing directory trees, metadata-based by default.
 //!
 //! `original` is the source of truth: added entries need copying to `target`,
-//! removed entries exist only in `target`. No files are opened for their contents.
-//! Files compare by size and exact modification time; symlinks by native target
-//! spelling. File modes and same-size edits preserving mtime are not detected.
+//! removed entries exist only in `target`. Default walkers never open contents:
+//! files compare by size and exact modification time; symlinks by native target
+//! spelling. Applications can explicitly select [`ComparisonRecipe`] through the
+//! contextual APIs. Its optional `file-comparison` backend adds content/layout
+//! checks without changing default walkers or the CLI.
 //!
 //! ```no_run
 //! # fn main() -> Result<(), diff_dirs_tree_api::Error> {
@@ -34,6 +36,8 @@ pub use diff_dirs_tree_compare::{
 #[cfg(feature = "phase-diagnostics")]
 pub use diff_dirs_tree_inspect::PhaseContext;
 #[cfg(feature = "phase-diagnostics")]
+pub use diff_dirs_tree_inspect::{PHASE_WORK_COUNTERS, PhaseWorkCounter};
+#[cfg(feature = "phase-diagnostics")]
 pub use diff_dirs_tree_inspect::{
     PhaseClass, PhaseDenominators, PhaseDomain, PhaseMergeError, PhaseOutcome, PhaseRecorderConfig, PhaseRunRecorder, PhaseSnapshot, PhaseStatus, PhaseValidity,
 };
@@ -56,9 +60,10 @@ pub use diff_dirs_tree_inspect::{
     ApplicationNeed, Assessment, Available, BatchInfo, Choices, Comparator, Comparison, ComparisonInput, ComparisonRecipe, ContentCheck, ContextSite,
     Coordinate, Demand, DesiredInput, DestinationGrant, DirectoryAdmission, DirectoryCoverage, DirectoryRequest, DirectorySelection, EntryFacts, EntryParts,
     EntrySelection, EntrySelectionRef, ExecutionDemand, FileComparisonFacts, FullDigest, FullVisitor, InspectionEpoch, InstallAuthority, InstallIntent,
-    Interior, InteriorInput, InteriorRole, Kind, LayoutCheck, LayoutDomain, LeafExpectation, LeafId, LeafKind, ManifestId, Mirror, NativePlatform,
-    NoExecutionDemand, NodeId, ObjectStamp, ObservationBackend, ObservationConfig, ObservationProfile, ObservationResources, Observed, PairComparisonFacts,
-    Policy, PreparedDirectory, PreparedEntries, PreparedIter, PreparedOperation, PreparedOperations, RecipeComparator, RemovalAuthority, ResourceError,
-    SampleBytes, SampleDigest, SelectionChoice, SelectionDomain, SelectionError, SelectionParts, SemanticId, Shape, ShapeChoice, ShapeChoices, SideDemands,
-    SideFacts, SizeAndLink, SlotId, SourceCacheLimits, SourceObservation, SourceSession, StatChecks, StatComparator, StatKey, TargetInspection, inspect_group,
+    Interior, InteriorInput, InteriorRole, Kind, LayoutBinding, LayoutCheck, LayoutDomain, LeafExpectation, LeafId, LeafKind, ManifestId, Mirror,
+    NativePlatform, NoExecutionDemand, NodeId, ObjectStamp, ObservationBackend, ObservationConfig, ObservationProfile, ObservationResources, Observed,
+    PairComparisonFacts, Policy, PreparedDirectory, PreparedEntries, PreparedIter, PreparedOperation, PreparedOperations, RecipeComparator, RemovalAuthority,
+    ResourceError, SampleBytes, SampleDigest, SelectionChoice, SelectionDomain, SelectionError, SelectionParts, SemanticId, Shape, ShapeChoice, ShapeChoices,
+    SideDemands, SideFacts, SizeAndLink, SlotId, SourceCacheLimits, SourceObservation, SourceSession, StatChecks, StatComparator, StatKey, TargetInspection,
+    inspect_group,
 };

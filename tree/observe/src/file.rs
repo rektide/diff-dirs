@@ -19,6 +19,13 @@ pub enum Observed<T> {
     Unresolved(u32),
 }
 impl<T> Observed<T> {
+    pub fn as_ref(&self) -> Observed<&T> {
+        match self {
+            Self::Ready(v) => Observed::Ready(v),
+            Self::Unsupported(c) => Observed::Unsupported(*c),
+            Self::Unresolved(c) => Observed::Unresolved(*c),
+        }
+    }
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Observed<U> {
         match self {
             Self::Ready(v) => Observed::Ready(f(v)),
@@ -75,6 +82,10 @@ impl RegularFile {
     }
     pub fn path(&self) -> &Path {
         &self.path
+    }
+    /// Owned path buffer capacity; excludes the kernel descriptor and struct.
+    pub fn owned_capacity(&self) -> usize {
+        self.path.capacity()
     }
     pub fn open(path: &Path, expected: &Metadata) -> Result<Observed<Self>, Error> {
         #[cfg(all(unix, feature = "file-comparison"))]

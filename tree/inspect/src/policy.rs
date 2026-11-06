@@ -150,19 +150,27 @@ impl<C> ShapeChoice<'_, C> {
         self.pair.target.as_ref().map(|side| side.hints())
     }
     pub fn request(&mut self, demand: SideDemands) {
-        self.entry.demand = self.entry.demand.union(demand);
+        if !self.entry.terminal {
+            self.entry.demand = self.entry.demand.union(demand);
+        }
     }
     pub fn omit_comparison(&mut self) {
         self.entry.assessment = Assessment::Omit;
     }
     pub fn set_action(&mut self, action: Action) {
-        self.entry.action = Some(action);
+        if !self.entry.terminal {
+            self.entry.action = Some(action);
+        }
     }
     pub fn set_install(&mut self, authority: InstallAuthority) {
-        self.entry.install = Some(authority);
+        if !self.entry.terminal {
+            self.entry.install = Some(authority);
+        }
     }
     pub fn set_interior(&mut self, interior: Interior<C>) {
-        self.entry.interior = Some(interior);
+        if !self.entry.terminal {
+            self.entry.interior = Some(interior);
+        }
     }
     /// Terminal: final selection cannot reopen this entry or demand its attributes.
     pub fn preserve_tree(&mut self) {

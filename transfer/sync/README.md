@@ -5,8 +5,10 @@ description: Root-bound record application, explicit copy policies, staged repla
 resource: /transfer/sync/README.md
 status: implemented-awaiting-parent-review
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:openai/gpt-6.1-sol#high", at: 2026-10-30 }
+updated: { by: "model:openai/gpt-6.1-sol#high", at: 2026-11-06 }
 sources:
+  - resource: "opencode://ses_e5009bd83ffehhoGoyVjYkbBmu"
+    title: Adopts coordinated provider 0.12 and v5 saved per-entry comparison recipes, with refresh binding and actual example transport verification
   - resource: "opencode://ses_e61a61730ffeutznwHTPSh88xz"
     title: Connects production continuation inspection to accepted-state and coverage obligations
   - resource: "opencode://ses_e74387c29ffep4tyaHAb72eQ86"
@@ -378,8 +380,12 @@ comparison choices with explicit returned opaque/necessary additions, including 
 failure. They no longer infer ownership by subtraction. `ApplicationNeed::None`
 autoaccepts with zero application/effect totals while preserving the control window
 and paired edges; consumers use `pending()` to select applications. Sync parts and
-the example codec are version4: each lane also binds its selected installation
-postcheck. Old versions refuse rather than silently changing execution semantics.
+the example codec are version5: per-entry selected comparison recipes now survive
+the saved barrier, alongside each lane's selected installation postcheck. Refresh
+compares the complete selection, including prefix/profile meaning. Old versions
+refuse rather than silently changing execution semantics. The
+[selected comparison guide](../../tree/inspect/comparison.md) covers opt-in recipes;
+the listed reconciliation executor remains stat-specific in this release.
 
 ```rust,no_run
 # fn main() -> Result<(), Box<dyn std::error::Error>> {

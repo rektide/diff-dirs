@@ -1156,4 +1156,74 @@ mod tests {
         assert_eq!(count.bytes(&f.original.join("entry")), 100000);
         assert_eq!(count.lists.load(Ordering::Relaxed), 0);
     }
+
+    #[cfg(not(feature = "file-comparison"))]
+    #[test]
+    fn disabled_declared_recipe_is_explicit_and_guarded() {
+        struct Disabled;
+        impl DeclaredSelection for Disabled {
+            type Context = ();
+            fn identity(&self) -> &SemanticId {
+                &OMITTED
+            }
+            fn comparison_recipe(&self, _: &(), _: DeclaredEntryCandidate<'_>) -> Option<ComparisonRecipe> {
+                Some(ComparisonRecipe::content_hash())
+            }
+            fn validate_context(&self, _: ContextSite<'_>, _: &()) -> Result<(), CheckError> {
+                Ok(())
+            }
+            fn demand(&self, _: &(), _: DeclaredCandidate<'_>) -> SideDemands {
+                SideDemands::default()
+            }
+            fn check(&self, _: &(), _: DeclaredCandidate<'_>, _: EntryFacts<'_>) -> Result<(), CheckError> {
+                Ok(())
+            }
+            fn select(&self, _: &(), at: DeclaredEntryCandidate<'_>) -> Result<DeclaredChoice<()>, CheckError> {
+                assert_eq!(
+                    at.comparison,
+                    Comparison::Unsupported {
+                        code: diff_dirs_tree_observe::file::BACKEND_UNAVAILABLE
+                    }
+                );
+                Ok(DeclaredChoice {
+                    action: Action::InstallLeaf,
+                    install: Some(InstallAuthority {
+                        intent: InstallIntent::Renew,
+                        destination: DestinationGrant::ReplaceLeaf,
+                    }),
+                    removal: Some(RemovalAuthority::OwnedLeaf { owned: id(2), leaf: LeafId(0) }),
+                    interior: None,
+                })
+            }
+        }
+        let f = Fixture::new();
+        f.both_file("entry", b"same");
+        let source = SourceSession::new(&f.original);
+        let names = [DeclaredName {
+            name: OsStr::new("entry"),
+            desired: desired(LeafExpectation::SupportedLeaf),
+        }];
+        let out = inspect_declared_group(
+            &source,
+            DeclaredRequest {
+                relative: Path::new(""),
+                purpose: Purpose::Compare,
+            },
+            &[DeclaredInspection {
+                target: 0,
+                logical_root: &f.target,
+                physical_directory: Some(&f.target),
+                desired: id(1),
+                owned: id(2),
+                context: &(),
+                names: DeclaredNames::Exact(&names),
+                selection: &Disabled,
+            }],
+            &NoExecutionDemand,
+            &InspectionEpoch::new(),
+            Execution::Sequential,
+        )
+        .unwrap();
+        assert!(out[0].outcome.is_ok(), "{:?}", out[0].outcome);
+    }
 }

@@ -5,12 +5,14 @@ description: Ownership of immediate name unions, acquisition demands, visitor po
 resource: /tree/inspect/README.md
 status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-22 }
-updated: { by: "model:openai/gpt-6.1-sol#high", at: 2026-10-30 }
+updated: { by: "model:openai/gpt-6.1-sol#high", at: 2026-11-06 }
 verification:
   scope: Immediate source-once acquisition and pair/sync regressions; not coordinated traversal, resumable execution or performance
   method: Counted and faulted real-filesystem acquisition tests, pure-default owner and Linux nightly workspace default/all-features nextest, strict clippy, formatting, doctests and Rustdoc
   result: Baseline 2c29671b passed 123 pure-default owner/consumer tests, 172 default and 175 all-feature workspace tests and 18 doctests; the lowering/admission successor passed 27 default and 30 all-feature inspection tests
 sources:
+  - resource: "opencode://ses_e5009bd83ffehhoGoyVjYkbBmu"
+    title: Completes finite selected comparisons, guarded declared scheduling, compact facts and bounded call-local source evidence
   - resource: "opencode://ses_e744de129ffeJFNaoEhNajEXMV"
     title: Implements reusable selected stat comparison and compatible desired-leaf comparison for owned refresh
   - resource: /design/comparison/refresh0.sol61h.md
@@ -95,6 +97,15 @@ readonly elsewhere. Its semantic identity records the mask. Literal links always
 compare by target spelling; no stat mask substitutes for their target. This
 comparator is a heuristic, not content/sharing/privacy verification. `StatKey` and
 `SizeAndLink` keep their existing public identities and delegate the same predicate.
+
+The opt-in [selected comparison guide](comparison.md) documents `ComparisonRecipe`,
+`RecipeComparator`, contextual per-entry selection and the `file-comparison` backend.
+Its static order is cheap stat predicates, layout sample/full, then content
+sample/full. Sample filters use XXH64 seed zero and complete hashes XXH3-128 seed
+zero. Exact bytes and direct normalized layouts are separate controls. Guarded
+declared inspection and ordinary staged inspection share this assessment machinery;
+LegacyFull remains StatKey-only. Source continuations/maps are bounded and
+call-local; prepared facts retain only their own reached compact observations.
 
 `DirectorySelection<C>` owns metadata-free semantics and compact names. Live plans,
 coordinated groups and application barriers share its immutable body. Decoded
