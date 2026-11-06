@@ -8,9 +8,11 @@ generated: { by: "model:openai/gpt-6.1-sol#high", at: "2026-11-03" }
 updated: { by: "model:openai/gpt-6-astra#xhigh", at: "2026-11-06" }
 sources:
   - resource: "opencode://ses_e61a523a6ffef0z5ECCK5z73dC"
-    title: Human requests reassessment, verification and hint exposure; parent records delivery and the later decision-oriented pitch for integrated storage resolution
+    title: Human requests reassessment and hint delivery, then corrects the later pitch to app-selected equality checks with transient hashes rather than deduplication effects
+  - resource: /design/observation/equality-checks-pitch0.gpt6ax.md
+    title: Current human-corrected scope and equality-check composition pitch
   - resource: /design/observation/storage-resolution-pitch0.gpt6ax.md
-    title: Subsequent pitch joining the check interface map with the broader fingerprint and verify-and-merge destination
+    title: Superseded pitch whose mutation-oriented destination the human rejected
   - resource: /design/observation/early-views0.gpt61th.md
     title: Subsequent delivered original-hint exposure, optional-value decision, API0.11 and verification
   - resource: "opencode://ses_e6097ce54ffeLz11I6guRJ19pT"
@@ -78,10 +80,11 @@ verification:
 
 # Integration verdict
 
-For the subsequent recommendation and a compact cost/benefit and delivery map,
-start with the [storage-resolution pitch](storage-resolution-pitch0.gpt6ax.md).
-It joins this assessment and the completed interface map to the broader
-fingerprint/verify-and-merge proposals, while keeping implementation standing clear.
+For the current human-corrected direction, start with the
+[equality-checks pitch](equality-checks-pitch0.gpt6ax.md): application-selected
+preliminary tests, FIEMAP integrated with other facts, and short-lived layout hashes
+against a canonical source. The earlier storage-resolution pitch was rejected for
+turning this into a deduplication-effect project. It does not define current scope.
 
 **Keep the component architecture; revise the integration map before building.**
 The requested pairwise check and later-stage access to enumeration facts fit the

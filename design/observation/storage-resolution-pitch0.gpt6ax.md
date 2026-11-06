@@ -3,11 +3,13 @@ type: Proposal
 title: Build storage resolution as one capability, delivered in useful checkpoints
 description: A decision-oriented pitch joining exact backing comparison, compact layout fingerprints and authorized verify-and-merge, with benefits, complexity, delivery outcomes and a smaller human decision burden.
 resource: /design/observation/storage-resolution-pitch0.gpt6ax.md
-status: proposed
+status: superseded-after-human-correction
 generated: { by: "model:openai/gpt-6-astra#xhigh", at: "2026-11-06" }
 sources:
   - resource: "opencode://ses_e61a523a6ffef0z5ECCK5z73dC"
-    title: Human requests a total view after decision overload, then commissions this pitch for the integrated recommendation and delivery checkpoints
+    title: Initial pitch and subsequent human rejection of its mutation-oriented goal; replaced by composable equality checks with transient layout hashes
+  - resource: /design/observation/equality-checks-pitch0.gpt6ax.md
+    title: Corrected successor following the human's explicit equality-only direction
   - resource: /design/observation/backing-integration0.sol61h.md
     title: Session assessment, alternatives and delivered enumeration-exposure correction
   - resource: /design/observation/interface-map0.glm53max.md
@@ -36,6 +38,13 @@ verification:
 ---
 
 # The pitch
+
+**Superseded after human correction.** The scope below was wrong for this request:
+the human wanted composable equality checks, integrated FIEMAP facts and short-lived
+layout hashes, not deduplication effects or long-lived fingerprint retention.
+Read the [corrected equality-checks pitch](equality-checks-pitch0.gpt6ax.md).
+The original recommendation below is preserved as rejected reasoning, not current
+scope or an implementation commission (pre-correction commit `7c1821b2`).
 
 **Build one storage-resolution capability with three useful tools: inspect exact
 backing correspondence, retain compact layout fingerprints, and verify-and-merge

@@ -12,7 +12,7 @@ sources:
   - resource: "opencode://ses_e607ce2cfffeiMnliEJWFRltXa"
     title: Implements and connects the original early-fact later-view exposure account
   - resource: "opencode://ses_e61a523a6ffef0z5ECCK5z73dC"
-    title: Rechecks the integration, records delivered hints, and pitches the broader storage-resolution destination with benefits, costs and bounded implementation checkpoints
+    title: Rechecks integration and records delivered hints, then corrects the rejected mutation pitch to app-selected equality checks and transient layout hashes under human direction
   - resource: "opencode://ses_e61d98bcaffeiaFqKs1lWbNlhq"
     title: Maps Kubeless reconciliation and native execution to diff-dirs and identifies execution-composition gaps
   - resource: "opencode://ses_e61b46566ffepjbUHB3WwYrJZd"
@@ -73,11 +73,12 @@ The [root specification](../README.md) owns the current public contract.
 
 ## Optional comparison research
 
-- [Storage-resolution pitch](observation/storage-resolution-pitch0.gpt6ax.md):
-  decision-oriented starting point joining exact backing checks, compact layout
-  fingerprints and authorized verify-and-merge. Gives benefits, relative costs,
-  working delivery checkpoints and recommended engineering defaults; distinguishes
-  completed hint work from the proposed build.
+- [Equality-checks pitch](observation/equality-checks-pitch0.gpt6ax.md): current
+  human-corrected direction: apps compose preliminary checks over existing facts,
+  request integrated FIEMAP data only when needed, and compare short-lived layout
+  hashes against a canonical source. Includes benefits, costs and a focused build
+  path. The [earlier storage-resolution pitch](observation/storage-resolution-pitch0.gpt6ax.md)
+  is superseded: its mutation-oriented scope was rejected.
 - [Early facts through later inspection](observation/early-views0.gpt61th.md):
   delivered original type/inode hints in shape, comparison, selection, declared
   and prepared views, without a new demand or additional observation I/O.
