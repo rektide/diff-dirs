@@ -447,6 +447,12 @@ implementation completion.
   [Independent fixture review](performance/fixture-review0.sol61h.md) found one
   canonical-replay timestamp overflow, corrected separately at `0d3c6521` with
   an actual replay regression; the implementation receipt preserves the checks.
+- [Independent layout oracle](performance/layout-oracle0.sol61xh.md): raw bounded
+  FIEMAP acquisition and a separate interval relation, Ready-bound captures and
+  physical stable-start checks. Actual Btrfs evidence includes cross-subvolume
+  identity, partial-CoW and equal-content/different-layout cases; encoded exclusions
+  stay explicit. Native/Criterion adapters consume this reference independently
+  of the production normalizer and hashes.
 - [Rust-only tooling completion](performance/tooling-completion0.sol61m.md):
   implemented artifact/control/scenario engine, real tracked-tree/nested-root JW
   import, native process-count parity, verified smokes and active Python retirement.
