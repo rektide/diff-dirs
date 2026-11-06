@@ -1,5 +1,6 @@
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use diff_dirs_perf_comparison::{
+    cases,
     config::{Coverage, Inspection, RunSpec, SourceMode},
     diagnostics::Recorder,
     inspect::Prepared,
@@ -125,46 +126,23 @@ fn real(c: &mut Criterion) {
     );
     let plan = Plan::read(&ready.root.join("plan.json")).unwrap();
     let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
-    let mut cases = Vec::new();
-    for (case, size) in [
-        ("empty", 0),
-        ("short", 16383),
-        ("threshold16", 16384),
-        ("over16", 16385),
-        ("below32", 32767),
-        ("threshold32", 32768),
-        ("over32", 32769),
-    ] {
-        if let Some(e) = plan.entries.iter().find(|e| e.size() == Some(size)) {
-            cases.push((case.to_string(), plan.destinations[0].id.clone(), e.path.clone()));
-        }
-    }
-    for (case, class) in [
-        ("early", diff_dirs_perf_fixture::spec::MutationClass::BytesEarly),
-        ("middle", diff_dirs_perf_fixture::spec::MutationClass::BytesBetweenPrefixes),
-        ("late", diff_dirs_perf_fixture::spec::MutationClass::BytesLate),
-    ] {
-        if let Some((d, m)) = plan
-            .destinations
-            .iter()
-            .find_map(|d| d.mutations.iter().find(|m| m.class == class).map(|m| (d, m)))
-        {
-            cases.push((case.into(), d.id.clone(), m.path.clone()));
-        }
-    }
-    if let Some(e) = plan.entries.iter().find(|e| e.size().is_some_and(|s| s > 65536)) {
-        cases.push(("equal-long".into(), plan.destinations[0].id.clone(), e.path.clone()));
+    let selection = cases::select(&ready.root, &plan).unwrap();
+    eprintln!("CRITERION_CASES {}", serde_json::to_string(&selection).unwrap());
+    for reason in &selection.skipped {
+        eprintln!("CAPABILITY SKIP: {reason}");
     }
     let mut group = c.benchmark_group("warm-file-exact-name-inspector");
-    for (case, id, path) in cases {
+    for case in selection.cases {
         for method in ["content-full", "content-sampled-16k", "content-sampled-32k", "content-exact"] {
             let spec = RunSpec {
                 recipe: Recipe::alias(method).unwrap(),
                 inspection: Inspection::Declared,
                 directory: String::new(),
-                destination_ids: vec![id.clone()],
+                destination_ids: vec![case.destination.clone()],
                 source_mode: SourceMode::Joined,
-                coverage: Coverage::Paths { paths: vec![path.clone()] },
+                coverage: Coverage::Paths {
+                    paths: vec![case.path.clone()],
+                },
                 threads: 0,
                 max_outcomes: 10000,
                 max_outcome_bytes: 4 * 1024 * 1024,
@@ -173,7 +151,8 @@ fn real(c: &mut Criterion) {
             let inputs = p.inputs().unwrap();
             let validation = p.run(&Recorder::new(0).unwrap(), &pool).unwrap();
             assert!(oracle::validate(&p, None, &validation.outcomes).unwrap().valid);
-            group.bench_function(BenchmarkId::new(method, &case), |bench| {
+            cases::validate(&case, &validation.outcomes).unwrap();
+            group.bench_function(BenchmarkId::new(method, &case.name), |bench| {
                 bench.iter(|| black_box(p.run_with_inputs(&Recorder::new(0).unwrap(), &pool, &inputs).unwrap()))
             });
         }

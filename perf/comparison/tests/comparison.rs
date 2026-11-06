@@ -35,6 +35,54 @@ fn fixture(root: &Path) -> diff_dirs_perf_fixture::Ready {
     let plan = generate(FixtureSpec::preset(Preset::Tiny, 1701, 4)).unwrap();
     materialize(&plan, &root.join("fixture")).unwrap()
 }
+#[test]
+fn criterion_cases_require_the_promised_realized_relation() {
+    for (seed, dense_only) in [(4, true), (1701, false)] {
+        let scratch = scratch("criterion-cases");
+        let mut spec = FixtureSpec::preset(Preset::Tiny, seed, 4);
+        if dense_only {
+            spec.destinations.retain(|d| d.id == "d3");
+        }
+        let plan = generate(spec).unwrap();
+        let ready = materialize(&plan, &scratch.join("fixture")).unwrap();
+        let selection = diff_dirs_perf_comparison::cases::select(&ready.root, &plan).unwrap();
+        let long = selection.cases.iter().find(|c| c.name == "equal-long").unwrap();
+        if dense_only {
+            let formerly_selected = plan.entries.iter().find(|e| e.size().is_some_and(|s| s > 65536)).unwrap();
+            assert_ne!(long.path, formerly_selected.path, "resized first long file must not be labelled equal");
+        } else {
+            assert_eq!(selection.cases.len(), 11);
+            assert!(selection.skipped.is_empty());
+            assert_eq!(long.destination, "d0");
+        }
+        for case in selection.cases {
+            assert_eq!(case.source_size, case.target_size);
+            let mut run = self::spec("content-sampled-16k", Inspection::Declared, SourceMode::Joined);
+            run.destination_ids = vec![case.destination.clone()];
+            run.coverage = Coverage::Paths {
+                paths: vec![case.path.clone()],
+            };
+            let p = Prepared::new(&ready.root, &ready, &run, None).unwrap();
+            let (row, _) = counters(&p);
+            assert!(oracle::validate(&p, None, &row.outcomes).unwrap().valid);
+            diff_dirs_perf_comparison::cases::validate(&case, &row.outcomes).unwrap();
+            let mut wrong = row.outcomes;
+            let selected = wrong.iter_mut().find(|o| o.selected).unwrap();
+            selected.verdict = if case.expected == diff_dirs_perf_comparison::inspect::Verdict::Equal {
+                diff_dirs_perf_comparison::inspect::Verdict::Different
+            } else {
+                diff_dirs_perf_comparison::inspect::Verdict::Equal
+            };
+            assert!(diff_dirs_perf_comparison::cases::validate(&case, &wrong).is_err());
+        }
+        if !dense_only {
+            let mut clean_plan = plan.clone();
+            clean_plan.destinations.retain(|d| d.id == "d0");
+            let clean = diff_dirs_perf_comparison::cases::select(&ready.root, &clean_plan).unwrap();
+            assert_eq!(clean.skipped.len(), 3, "missing mutation-region cases must have explicit skips");
+        }
+    }
+}
 fn spec(recipe: &str, inspection: Inspection, source_mode: SourceMode) -> RunSpec {
     RunSpec {
         recipe: Recipe::alias(recipe).unwrap(),

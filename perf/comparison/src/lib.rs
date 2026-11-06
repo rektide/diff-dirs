@@ -1,6 +1,7 @@
 //! Predicate-aware, read-only comparison observations and native campaigns.
 pub mod build;
 pub mod campaign;
+pub mod cases;
 pub mod config;
 pub mod diagnostics;
 pub mod inspect;

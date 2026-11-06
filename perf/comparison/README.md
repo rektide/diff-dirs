@@ -6,6 +6,8 @@ resource: /perf/comparison/README.md
 status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: "2026-11-06" }
 sources:
+  - resource: "opencode://ses_e4f756365ffezqRQBSV8YBoKjQ"
+    title: Independent review corrections for Criterion case truth, layout binding certification and retained reports
   - resource: "opencode://ses_e4fb24f5fffesL3DEo58vuBJx4"
     title: Fresh Sol xhigh implements Criterion, native production adapters, strict matrices, archived builds and bounded acceptance
   - resource: /design/performance/comparison-bench0.gpt6ah.md
@@ -271,6 +273,14 @@ has the native scope above. Calibration warms caches and does not measure physic
 I/O throughput. Missing explicit real fixture prints a capability skip; it never
 substitutes a duplicate in-memory content implementation. Diagnostic-feature
 Criterion artifacts are refused, keeping timing and counter evidence separate.
+
+Case selection uses the realized exact per-destination oracle, regular-file sizes
+and paired routes. Equal/threshold completion cases require actual equal bytes;
+early/middle/late cases require the intended preserved-length XOR class/offset and
+actual unequal bytes. `CRITERION_CASES` records selected paths, destinations, sizes
+and expected verdicts outside timing. Missing semantic cases produce explicit
+capability skips, never a mislabeled structural/size rejection. Production results
+must satisfy both the independent oracle and the promised case verdict.
 
 ## Verification and retained evidence
 
