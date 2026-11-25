@@ -5,8 +5,10 @@ description: Reading paths through consumer fit, I/O research, implementation de
 resource: /design/index.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:openai/gpt-6-astra#xhigh", at: "2026-11-06" }
+updated: { by: "model:openai/gpt-6.2-astra#xhigh", at: "2026-11-27" }
 sources:
+  - resource: "opencode://ses_de0e9af2dffeFhYbjIRK3pon7I"
+    title: Add the verified Criterion iteration loop and proposed perf and Tracy rollout to benchmark tooling
   - resource: "opencode://ses_deb6e9b95ffeIQya1uzjWxyW7Y"
     title: Connect the current Kubeless comparison, with source and acceptance boundaries and a native receiving proof
   - resource: "opencode://ses_e5021d885ffeDzmu0E0iJllvDi"
@@ -439,6 +441,10 @@ implementation completion.
 
 ## Benchmark tooling
 
+- [Criterion, Linux perf and Tracy plan](performance/profiling0.gpt62a.md):
+  runnable named-baseline comparisons, a same-binary drift check, and a CPU
+  sample from the production layout kernel. Proposes a matched replay and
+  optional Tracy zones for investigating comparison phases and worker overlap.
 - [Comparison benchmark and fixture design](performance/comparison-bench0.gpt6ah.md):
   parent-reviewed Astra-high design commissioned for Sol-xhigh implementation;
   Criterion plus native predicate-aware campaigns, deep/skewed seeded source
