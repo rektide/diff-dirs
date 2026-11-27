@@ -5,7 +5,10 @@ description: Criterion production kernels and warm-file observations, strict nat
 resource: /perf/comparison/README.md
 status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: "2026-11-06" }
+updated: { by: "model:openai/gpt-6.2-sol#xhigh", at: "2026-11-28" }
 sources:
+  - resource: "opencode://ses_dde77f5e1ffeUP84YJIVaQGO7T"
+    title: Tested the named Criterion reference loop and release-derived Linux perf captures
   - resource: "opencode://ses_e4f756365ffezqRQBSV8YBoKjQ"
     title: Independent review corrections for Criterion case truth, layout binding certification and retained reports
   - resource: "opencode://ses_e4fb24f5fffesL3DEo58vuBJx4"
@@ -297,6 +300,171 @@ actual unequal bytes. `CRITERION_CASES` records selected paths, destinations, si
 and expected verdicts outside timing. Missing semantic cases produce explicit
 capability skips, never a mislabeled structural/size rejection. Production results
 must satisfy both the independent oracle and the promised case verdict.
+
+### Keep a named timing reference
+
+Pick one exact ID and a nearby control before editing. For the layout kernel,
+the control is `equal-coalesced` at the same logical coverage. For prefix rejection,
+use `warm-file-exact-name-inspector/content-sampled-16k/early` with an immutable
+[Ready fixture](#seeded-substantial-fixtures-and-matrices), and check `equal-long`
+(which must complete the full check) or run `content-full` on the same selected
+files. Compare each case to itself across revisions.
+
+From the workspace root, using the **ordinary** bench profile:
+
+```sh
+series="$PWD/.test-agent/comparison-iteration-01"
+mkdir -p "$PWD/.test-agent" && mkdir "$series" || exit 1
+export CRITERION_HOME="$series/criterion"
+unset DIFF_DIRS_BENCH_FIXTURE      # kernel only; set an absolute Ready root for real-file cases
+case_id=kernels/production-layout-cursor-encoder-xxh3/split-shared-128/1048576
+base=before-layout-change
+bench() { cargo bench --locked -p diff-dirs-perf-comparison --bench comparison -- "$case_id" --exact --noplot "$@"; }
+bench --save-baseline "$base" >"$series/before.log" 2>&1
+# A/A: repeat on the same build before editing.
+bench --baseline "$base" >"$series/repeat.log" 2>&1
+# After editing and rebuilding, use a new log for each candidate.
+bench --baseline "$base" >"$series/candidate-01.log" 2>&1
+```
+
+Check the status and exact case's estimates in each log before continuing. An
+unmatched ID or unavailable fixture/case can exit zero without estimates. A kernel
+with no fixture prints a skip for the unrelated real-file groups, not for the
+kernel. Use `cargo bench`, not `cargo criterion`, for these flags. `--baseline`
+leaves the named reference intact; reusing `--save-baseline` replaces it. Copy
+the desired case's `new/` and `change/` evidence before the next comparison
+overwrites it. Across checkouts keep the same absolute `CRITERION_HOME` and
+fixture root. Retain the build/fixture/case log records, revision, estimates
+and A/A spread. Match host, mount, cache regime and threads; within-run
+confidence intervals do not rule out between-run drift.
+
+### Attribute CPU cost with Linux perf
+
+Use the workspace's `profiling` profile (release optimization, line tables,
+no stripping) for stacks, **not** for before/after timing estimates. Run from a
+quiet workspace with no overlapping builds, tests or campaigns. The following
+Bash recipe needs `perf` with DWARF unwinding, `jq`, `readelf` (binutils) and
+`lscpu` (util-linux).
+It defaults to the split-layout kernel; for that case, unset
+`DIFF_DIRS_BENCH_FIXTURE`. For the real-file case, export an absolute Ready root
+and `CASE_ID=warm-file-exact-name-inspector/content-sampled-16k/early` first;
+start with `PROFILE_SECS=15` there to give the loop time relative to setup.
+
+```bash
+(
+  set -euo pipefail
+  umask 077
+  export LC_ALL=C
+  case_id=${CASE_ID:-kernels/production-layout-cursor-encoder-xxh3/split-shared-128/1048576}
+  seconds=${PROFILE_SECS:-5}
+  event=${PERF_EVENT:-cycles:u}
+  case "$event" in
+    cycles:u) events=cycles:u,instructions:u ;;
+    cpu-clock:u) events=cpu-clock:u ;;
+    *) echo 'PERF_EVENT must be cycles:u or cpu-clock:u' >&2; exit 1 ;;
+  esac
+  mkdir -p .test-agent
+  out=$(mktemp -d "$PWD/.test-agent/comparison-perf.XXXXXXXX")
+  printf 'Evidence: %s\n' "$out"
+  trap 'printf "exit=%s stage=%s\n" "$?" "$stage" > "$out/status.txt"' EXIT
+  exec 3>"$out/commands.log"
+  BASH_XTRACEFD=3
+  set -x
+
+  stage=probe
+  {
+    printf 'cwd=%s\ncase=%s\nfixture=%s\nprofile_seconds=%s\nstat_events=%s\nrecord_event=%s\n' \
+      "$PWD" "$case_id" "${DIFF_DIRS_BENCH_FIXTURE:-<unset>}" "$seconds" "$events" "$event"
+    uname -srmo
+    lscpu
+    perf version --build-options
+    cargo --version
+    rustc --version --verbose
+  } >"$out/manifest.txt" 2>&1
+  counters_ok() { ! grep -Eq '<not (counted|supported)>' "$1"; }
+  if ! perf stat -e "$events" -- true >"$out/probe.log" 2>&1 || ! counters_ok "$out/probe.log"; then
+    echo "perf event unavailable; see $out/probe.log" >&2
+    exit 1
+  fi
+
+  stage=build
+  cargo bench --locked --profile profiling -p diff-dirs-perf-comparison --bench comparison \
+    --no-run --message-format=json >"$out/cargo.jsonl" 2>"$out/build.log"
+  jq -es 'map(select(.reason == "compiler-artifact" and .target.name == "comparison"
+       and .target.kind == ["bench"] and (.executable | type == "string")))
+       | if length == 1 then .[0] else error("expected one comparison bench executable") end' \
+    "$out/cargo.jsonl" >"$out/artifact.json"
+  exe=$(jq -er .executable "$out/artifact.json")
+  bench="$out/comparison"
+  cp -- "$exe" "$bench"
+  sha256sum "$bench" >"$out/binary.sha256"
+  readelf -nW "$bench" >"$out/elf-notes.txt"
+  readelf -SW "$bench" >"$out/elf-sections.txt"
+  grep -q '\.debug_line ' "$out/elf-sections.txt"
+  grep -q '\.symtab ' "$out/elf-sections.txt"
+  args=(--bench "$case_id" --exact --profile-time "$seconds" --color never)
+  complete() {
+    grep -Fxq "Benchmarking $case_id: Complete (Analysis Disabled)" "$1" || {
+      echo "Requested case did not complete; check skips and errors in $1" >&2
+      return 1
+    }
+  }
+
+  stage=stat
+  perf stat -o "$out/stat.txt" -e "$events" -- "$bench" "${args[@]}" >"$out/stat.log" 2>&1
+  complete "$out/stat.log"
+  counters_ok "$out/stat.txt"
+  stage=record
+  perf record -o "$out/perf.data" -e "$event" -F 99 --call-graph dwarf -- \
+    "$bench" "${args[@]}" >"$out/record.log" 2>&1
+  complete "$out/record.log"
+  test -s "$out/perf.data"
+
+  stage=report
+  perf buildid-list -i "$out/perf.data" >"$out/buildids.txt"
+  perf report -i "$out/perf.data" --stdio --no-children >"$out/self.txt" 2>"$out/self.log"
+  perf report -i "$out/perf.data" --stdio --children >"$out/callers.txt" 2>"$out/callers.log"
+  stage=review
+)
+```
+
+The recipe runs the copied executable, not Cargo or Criterion's statistical
+analysis. Keep that exact binary beside `perf.data` and compare its ELF build ID
+to `buildids.txt`. If you move the directory and symbols disappear, register
+the preserved ELF with `perf buildid-cache --add /new/path/to/comparison` on the
+analysis host and re-run the reports. Cargo's `CRITERION_BUILD` record can say
+`release` for this custom profile; the explicit build command, `artifact.json`
+and ELF sections distinguish the artifact. Keep the logs (including fixture
+and case identities), build command and source revision/diff with the reports.
+
+`stage=review` means the commands finished, not that attribution succeeded.
+Check the requested case completed in both logs, `stat.txt` contains counts, and
+the reports have nonzero samples and useful production stacks. Note lost samples,
+truncated stacks and unresolved addresses; even `cycles:u` can land samples just
+inside a syscall boundary (PMU skid). `self.txt` shows sampled leaves;
+`callers.txt` shows accumulated stack context. The filter does **not** bypass
+fixture verification, case preparation or teardown. If setup is prominent,
+increase `PROFILE_SECS` or inspect a middle slice of the captured interval:
+
+```sh
+perf report -i "$out/perf.data" --stdio --children --time 25%-75% >"$out/middle-callers.txt"
+```
+
+Here `out` is the printed evidence directory. A slice is not an exact phase
+boundary: compare its symbols with the whole-process report and use a long
+enough loop to separate it from setup. Counts cover the process and its threads,
+including setup and teardown. These events do not explain time asleep in
+filesystem calls or measure I/O bytes.
+
+On a PMU/permission failure, retain the probe or capture log as a skipped or
+incomplete attempt. You may retry with `PERF_EVENT=cpu-clock:u` in a fresh output
+directory if supported; label it as software clock samples, not user cycles.
+No privilege changes or system-wide sampling are needed. Missing fixture/case
+and typoed IDs are not successful captures even if `perf` exits zero. Ordinary
+Criterion kernels remain runnable without a fixture or perf access.
+
+The [implementation receipt](../../design/performance/profiling-perf0.sol62xh.md)
+shows the kernel and inspector captures and an example of separating setup.
 
 ## Verification and retained evidence
 

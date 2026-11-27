@@ -5,8 +5,10 @@ description: Separately generated trees, strictly read-only live comparisons, sa
 resource: /perf/README.md
 status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:openai/gpt-6.2-astra#xhigh", at: 2026-11-27 }
+updated: { by: "model:openai/gpt-6.2-sol#xhigh", at: 2026-11-28 }
 sources:
+  - resource: "opencode://ses_dde77f5e1ffeUP84YJIVaQGO7T"
+    title: Linked the tested Criterion and Linux perf workflows from the harness overview
   - resource: "opencode://ses_de0e9af2dffeFhYbjIRK3pon7I"
     title: Connect the verified Criterion before/after loop and Linux perf capture to the proposed Tracy integration
   - resource: opencode://ses_e4fb24f5fffesL3DEo58vuBJx4
@@ -34,9 +36,10 @@ sources:
 # Directory-walk harness
 
 To measure the impact of a comparison change as you edit, start with the
-[Criterion baseline loop and profiling plan](../design/performance/profiling0.gpt62a.md).
-It includes a fixture-free kernel, a verified real-file baseline, a Linux `perf`
-capture recipe, and the proposed Tracy zones for inspecting worker overlap.
+[named Criterion reference loop](comparison/README.md#keep-a-named-timing-reference).
+For CPU attribution, use the [Linux perf recipe](comparison/README.md#attribute-cpu-cost-with-linux-perf)
+on the same case. The [profiling plan](../design/performance/profiling0.gpt62a.md)
+also proposes replay and Tracy zones for inspecting worker overlap.
 
 For selected stat/content/layout approaches, substantial seeded required-reflink
 source-to-many fixtures, Criterion and strict native campaigns, use the separate
