@@ -1,7 +1,8 @@
 //! Call-local, no-follow route admission. This is never serialized.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fs::Metadata;
+use std::ops::Bound::{Included, Unbounded};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{
     Arc, Mutex, OnceLock,
@@ -32,7 +33,7 @@ fn normalized(path: &Path) -> PathBuf {
 /// callbacks or recursive work run under either lock. Callers must invalidate
 /// their successful namespace/permission changes before further admission.
 pub struct InspectionEpoch {
-    entries: Mutex<HashMap<PathBuf, Cell>>,
+    entries: Mutex<BTreeMap<PathBuf, Cell>>,
     checks: AtomicU64,
     #[cfg(feature = "phase-diagnostics")]
     phases: Option<diff_dirs_measure_phases::PhaseContext>,
@@ -45,7 +46,7 @@ impl std::fmt::Debug for InspectionEpoch {
 impl Default for InspectionEpoch {
     fn default() -> Self {
         Self {
-            entries: Mutex::new(HashMap::new()),
+            entries: Mutex::new(BTreeMap::new()),
             checks: AtomicU64::new(0),
             #[cfg(feature = "phase-diagnostics")]
             phases: None,
@@ -134,7 +135,20 @@ impl InspectionEpoch {
     pub fn invalidate_subtree(&self, path: &Path) {
         let path = normalized(path);
         let mut entries = self.entries.lock().expect("route index poisoned");
-        entries.retain(|p, _| !p.starts_with(&path) && Some(p.as_path()) != path.parent());
+        if let Some(parent) = path.parent() {
+            entries.remove(parent);
+        }
+        // Path ordering compares components: the endpoint and its descendants
+        // form one contiguous range, even when the endpoint itself isn't cached.
+        let subtree: Vec<_> = entries
+            .range::<Path, _>((Included(path.as_path()), Unbounded))
+            .map(|(key, _)| key)
+            .take_while(|key| key.starts_with(&path))
+            .cloned()
+            .collect();
+        for key in subtree {
+            entries.remove(&key);
+        }
     }
 
     pub fn invalidate_attributes(&self, path: &Path) {
@@ -210,6 +224,41 @@ mod tests {
         epoch.acquired_directory(&child, &std::fs::symlink_metadata(&child).unwrap()).unwrap();
         epoch.directory(&child).unwrap();
         assert_eq!(before, epoch.metadata_checks());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn rename_invalidates_both_subtrees_and_parents_but_keeps_siblings() {
+        let root = tempfile_root();
+        let staging = root.join("staging");
+        let output = root.join("output");
+        let slot = staging.join("a");
+        let target = output.join("a");
+        let sibling = staging.join("a-sibling");
+        std::fs::create_dir_all(slot.join("child")).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        std::fs::create_dir(&output).unwrap();
+
+        let epoch = InspectionEpoch::new();
+        epoch.directory(&slot.join("child")).unwrap();
+        epoch.directory(&slot.join("missing")).unwrap_err();
+        epoch.directory(&target).unwrap_err();
+        let kept = epoch.directory(&sibling).unwrap();
+        let old_parent = epoch.directory(&staging).unwrap();
+        let new_parent = epoch.directory(&output).unwrap();
+        // Attribute eviction can leave descendants cached without their parent.
+        epoch.invalidate_attributes(&slot);
+
+        std::fs::rename(&slot, &target).unwrap();
+        std::fs::create_dir_all(slot.join("missing")).unwrap();
+        epoch.invalidate_subtree(&slot);
+        epoch.invalidate_subtree(&target);
+
+        epoch.directory(&target.join("child")).unwrap();
+        epoch.directory(&slot.join("missing")).unwrap();
+        epoch.directory(&slot.join("child")).unwrap_err();
+        assert!(!Arc::ptr_eq(&old_parent, &epoch.directory(&staging).unwrap()));
+        assert!(!Arc::ptr_eq(&new_parent, &epoch.directory(&output).unwrap()));
+        assert!(Arc::ptr_eq(&kept, &epoch.directory(&sibling).unwrap()));
         std::fs::remove_dir_all(root).unwrap();
     }
     fn tempfile_root() -> PathBuf {
