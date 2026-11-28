@@ -51,6 +51,7 @@ pub struct Completion {
 }
 
 pub fn campaign(root: &Path, output: &Path, build_path: &Path, matrix: &Matrix, blocks: usize, seed: u64, regime: Regime) -> Result<bool> {
+    crate::require_no_profile_instrumentation()?;
     let cells = matrix.resolve()?;
     let build = build::read(build_path)?;
     let kind: Measurement = serde_json::from_value(build.provenance["measurement"].clone())?;

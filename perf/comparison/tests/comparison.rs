@@ -293,6 +293,7 @@ fn compiled_benchmark_identity_binds_lock_sources_and_feature_mode() {
     assert!(id["sources"]["tree/inspect/src/recipe_acquire.rs"].is_string());
     assert!(id["sources"]["perf/comparison/benches/comparison.rs"].is_string());
     assert_eq!(id["phase_diagnostics"], cfg!(feature = "phase-diagnostics"));
+    assert_eq!(id["tracy"], cfg!(feature = "tracy"));
     assert!(id["compiler"].as_str().unwrap().contains("rustc"));
 }
 

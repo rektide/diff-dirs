@@ -458,6 +458,8 @@ fn union(source: &[(OsString, Arc<AcquisitionCell>)], target: Listed) -> Vec<Pai
     entries
 }
 fn listed(path: &Path, acquire: &impl Acquire) -> Result<Listed, Error> {
+    #[cfg(feature = "profile-zones")]
+    let _zone = tracing::info_span!("inspect.list").entered();
     let mut entries: Vec<_> = acquire
         .list(path)?
         .into_iter()
@@ -982,9 +984,20 @@ pub(crate) fn indexed_map<T: Sync, U: Send>(items: &[T], execution: Execution, m
     #[cfg(feature = "parallel")]
     if execution == Execution::Parallel && items.len() >= 64 {
         use rayon::prelude::*;
+        #[cfg(feature = "profile-zones")]
+        // Rayon initializes this non-Send guard in the worker's folder. The
+        // indexed splitting, minimum batch size and collection stay unchanged.
+        return items
+            .par_iter()
+            .with_min_len(8)
+            .map_init(|| tracing::info_span!("inspect.worker.batch").entered(), |_, item| map(item))
+            .collect();
+        #[cfg(not(feature = "profile-zones"))]
         return items.par_iter().with_min_len(8).map(map).collect();
     }
     let _ = execution;
+    #[cfg(feature = "profile-zones")]
+    let _zone = tracing::info_span!("inspect.acquire").entered();
     items.iter().map(map).collect()
 }
 

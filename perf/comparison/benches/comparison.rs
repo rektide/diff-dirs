@@ -209,6 +209,7 @@ fn enumerated(c: &mut Criterion, ready: &diff_dirs_perf_fixture::Ready, plan: &P
 // target, while executing an instrumented artifact must not masquerade as timing.
 #[allow(clippy::assertions_on_constants)]
 fn benches(c: &mut Criterion) {
+    diff_dirs_perf_comparison::require_no_profile_instrumentation().expect("Criterion timing requires a feature-off artifact");
     assert!(
         !cfg!(feature = "phase-diagnostics"),
         "Criterion timing must use a feature-off artifact; native diagnostics are separate"
@@ -238,7 +239,7 @@ fn benches(c: &mut Criterion) {
     .collect::<serde_json::Map<_, _>>();
     eprintln!(
         "CRITERION_BUILD {}",
-        serde_json::json!({"compiled_inputs":serde_json::from_str::<serde_json::Value>(diff_dirs_perf_comparison::BUILD_IDENTITY).unwrap(),
+        serde_json::json!({"compiled_inputs":diff_dirs_perf_comparison::compiled_inputs().unwrap(),
         "binary_sha256":diff_dirs_perf_runner::artifacts::sha256(&std::env::current_exe().unwrap()).unwrap(),"criterion":"0.8.2","recipes":recipes})
     );
     kernels(c);

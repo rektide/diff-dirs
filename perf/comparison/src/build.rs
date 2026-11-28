@@ -46,6 +46,7 @@ fn inputs(root: &Path) -> Result<BTreeMap<String, String>> {
     Ok(out)
 }
 pub fn build(repository: &Path, revision: &str, output: &Path, measurement: Measurement) -> Result<()> {
+    crate::require_no_profile_instrumentation()?;
     let _lock = host_lock()?;
     if ![40, 64].contains(&revision.len()) || !revision.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("build requires a full immutable git commit ID".into());
@@ -119,6 +120,37 @@ pub fn build(repository: &Path, revision: &str, output: &Path, measurement: Meas
         }
         let argv = format!("{cargo:?}");
         command(&mut cargo, &output.join("cargo-build"))?;
+        let mut tree = Command::new("cargo");
+        tree.current_dir(&source).args([
+            "tree",
+            "--locked",
+            "--no-default-features",
+            "-p",
+            "diff-dirs-perf-comparison",
+            "-e",
+            "normal",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}\t{f}",
+        ]);
+        if !features.is_empty() {
+            tree.args(["--features", &features.join(",")]);
+        }
+        let resolved = command(&mut tree, &output.join("resolved-features"))?;
+        let has = |package: &str, feature: &str| {
+            resolved.lines().any(|line| {
+                line.split_once('\t').is_some_and(|(name, list)| {
+                    name.split_ascii_whitespace().next() == Some(package) && list.trim_end_matches(" (*)").split(',').any(|f| f == feature)
+                })
+            })
+        };
+        let tracy = has("diff-dirs-perf-comparison", "tracy");
+        let profile_zones = json!({
+            "inspect": has("diff-dirs-tree-inspect", "profile-zones"),
+            "compare": has("diff-dirs-tree-compare", "profile-zones"),
+        });
+        require_native_provenance(&json!({"tracy": tracy, "profile_zones": profile_zones}))?;
         let mut metadata = Command::new("cargo");
         metadata
             .current_dir(&source)
@@ -157,6 +189,7 @@ pub fn build(repository: &Path, revision: &str, output: &Path, measurement: Meas
         let provenance = json!({"schema":"diff-dirs.comparison-build/v1","source_revision":revision,"repository":repository,
             "archive_sha256":artifacts::sha256(&output.join("source.tar"))?,"source_inputs":before,"source_input_scheme":"SHA-256 canonical(mode,SHA-256 bytes or symlink target); archive-relative names",
             "instrument_inputs_sha256":sha256(&canonical(&instrument)?),"compiler":compiler,"cargo":cargo_version,"profile":"release","measurement":measurement,"features":features,
+            "tracy":tracy,"profile_zones":profile_zones,"resolved_features_sha256":artifacts::sha256(&output.join("resolved-features.stdout"))?,
             "build_argv":argv,"metadata_argv":metadata_argv,"dependency_graph_sha256":artifacts::sha256(&output.join("dependency-graph.stdout"))?,
             "lock_sha256":lock_sha,"binary_sha256":artifacts::sha256(&binary)?,"flags":flags,"locked":true});
         let provenance_path = output.join("provenance.json");
@@ -192,5 +225,15 @@ pub fn read(root: &Path) -> Result<Control> {
     {
         return Err("comparison build provenance mismatch".into());
     }
+    require_native_provenance(&c.provenance)?;
     Ok(c)
+}
+
+pub(crate) fn require_native_provenance(value: &Value) -> Result<()> {
+    // Existing archived controls predate these keys. New controls declare both
+    // owner bits, which may be enabled without the instrument's feature.
+    if value.get("tracy").is_some_and(|v| v != false) || value.get("profile_zones").is_some_and(|v| v != &json!({"inspect":false,"compare":false})) {
+        return Err("instrumented build provenance cannot supply native controls".into());
+    }
+    Ok(())
 }

@@ -47,6 +47,10 @@ fn profile_replays_the_same_cases_with_bounded_verified_outcomes_and_retains_err
     let serial_id = format!("{}/serial", cases::ENUMERATED_GROUP);
     let serial = profile_case("serial", &serial_id);
     let parallel = profile_case("parallel", &format!("{}/width-4", cases::ENUMERATED_GROUP));
+    let compiled = &parallel["build"]["compiled_inputs"];
+    assert_eq!(compiled["tracy"], cfg!(feature = "tracy"));
+    assert_eq!(compiled["profile_zones"]["inspect"], diff_dirs_tree_inspect::PROFILE_ZONES);
+    assert_eq!(compiled["profile_zones"]["compare"], diff_dirs_tree_compare::PROFILE_ZONES);
     assert_eq!(serial["workload"]["wide_group"]["compatible_files_per_lane"], json!([128, 128]));
     assert_eq!(serial["outcome"], parallel["outcome"]);
     assert_ne!(serial["workload"]["run_id"], parallel["workload"]["run_id"]);
@@ -106,4 +110,62 @@ fn profile_replays_the_same_cases_with_bounded_verified_outcomes_and_retains_err
     assert!(!run(&fixture, &scratch.join("early"), &["--case", &serial_id], "1").0);
     assert_eq!(receipt(&scratch.join("early")), exact);
     assert_eq!(verify(&fixture).unwrap().identity().unwrap(), ready.identity().unwrap());
+}
+
+#[test]
+fn sample_refuses_even_dependency_only_profile_zones_before_observing() {
+    let instrumented = cfg!(feature = "tracy") || diff_dirs_tree_inspect::PROFILE_ZONES || diff_dirs_tree_compare::PROFILE_ZONES;
+    let out = Command::new(env!("CARGO_BIN_EXE_diff-dirs-perf-comparison"))
+        .args(["sample", "/nonexistent-ready-fixture"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).contains("without tracy or linked profile-zones"),
+        instrumented
+    );
+}
+
+#[cfg(feature = "tracy")]
+#[test]
+fn attach_timeout_never_replays_and_retains_an_incomplete_receipt() {
+    use std::{
+        net::TcpListener,
+        os::unix::fs::PermissionsExt,
+        time::{Duration, Instant},
+    };
+
+    let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.test-agent/comparison-tests");
+    fs::create_dir_all(&parent).unwrap();
+    let scratch = tempfile::tempdir_in(parent).unwrap();
+    let fixture = scratch.path().join("fixture");
+    let plan = generate(serde_json::from_str::<FixtureSpec>(include_str!("../specs/profile-wide-1701.json")).unwrap()).unwrap();
+    materialize(&plan, &fixture).unwrap();
+    let tool = scratch.path().join("never-connects");
+    fs::write(&tool, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let dir = scratch.path().join("timeout");
+    let start = Instant::now();
+    let out = Command::new(env!("CARGO_BIN_EXE_diff-dirs-perf-comparison"))
+        .env("TRACY_PORT", port.to_string())
+        .env_remove("TRACY_NO_EXIT")
+        .arg("profile")
+        .arg(&fixture)
+        .arg(&dir)
+        .args(["--case", cases::EARLY_ID, "--repeats", "1", "--tracy-capture"])
+        .arg(&tool)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(start.elapsed() < Duration::from_secs(20));
+    let row = receipt(&dir);
+    assert_eq!(row["status"], "incomplete");
+    assert_eq!(row["error"]["stage"], "capture");
+    assert!(row["error"]["message"].as_str().unwrap().contains("attach deadline"));
+    assert_eq!(row["verified_repeats"], 0);
+    assert_eq!(row["capture"]["attached"], false);
+    assert_eq!(row["fixture_postverified"], true);
+    assert!(!dir.join("comparison.tracy").exists());
 }

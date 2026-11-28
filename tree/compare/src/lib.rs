@@ -10,6 +10,10 @@ mod model;
 mod pair;
 mod walk;
 
+/// Effective build feature; also reflects Cargo feature unification.
+#[doc(hidden)]
+pub const PROFILE_ZONES: bool = cfg!(feature = "profile-zones");
+
 #[cfg(feature = "parallel")]
 mod frontier;
 #[cfg(feature = "parallel")]

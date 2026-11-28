@@ -416,6 +416,8 @@ impl<C: Clone + Eq + fmt::Debug + Send + Sync> Coordinated<C> {
             self.parts.root_pending = false;
             return Ok(None);
         }
+        #[cfg(feature = "profile-zones")]
+        let _zone = tracing::info_span!("coordinated.group").entered();
         let next_sequence = add(self.parts.next_sequence, 1)?;
         // A route failure is a lane outcome, not a global abort. In particular a
         // replaced target ancestor must not redirect inspection through a link.

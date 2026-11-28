@@ -7,6 +7,8 @@ status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: "2026-11-06" }
 updated: { by: "model:openai/gpt-6.2-sol#xhigh", at: "2026-11-28" }
 sources:
+  - resource: "opencode://ses_dde632ec0ffeZ8JQ0Fw5sZ2M7o"
+    title: Implemented opt-in localhost Tracy capture and verified worker zones on the wide replay
   - resource: "opencode://ses_dde6e0ec2ffeLLlO6DuVwZhv08"
     title: Implemented verified replay and exercised the shared exact-name and wide enumerated cases
   - resource: "opencode://ses_dde77f5e1ffeUP84YJIVaQGO7T"
@@ -538,6 +540,53 @@ and any detected change; incomplete layout support is not called certified.
 External profiles are **process-wide**, including setup, oracle, layout
 checks, checksumming and teardown. Replay produces no `api_ns`, Criterion
 estimates or native campaign observations and cannot be paired for timing.
+
+### Capture a Tracy timeline on Linux
+
+Build with a C++ compiler and `--features tracy`. Use **Tracy 0.15.0** tools
+(protocol 83): the lock selects `tracing-tracy 0.12.0`, `tracy-client 0.19.1`
+and `tracy-client-sys 0.31.0`. This is an event timeline: native sampling,
+system tracing and broadcasts are disabled. Use a trusted local collector on
+an owned fixture. The socket is IPv4 loopback only, not authenticated.
+
+```sh
+cargo build --locked --profile profiling -p diff-dirs-perf-comparison --features tracy
+bin="$PWD/target/profiling/diff-dirs-perf-comparison"
+fixture="$PWD/.test-agent/replay-wide-NEW/fixture"  # from the recipe above
+capture="$PWD/.test-agent/tracy-width4-NEW"        # must not exist
+group=inspector/fresh-enumerated-session/content-sampled-16k
+unset TRACY_NO_EXIT
+TRACY_PORT=18086 "$bin" profile "$fixture" "$capture" --case "$group/width-4" \
+  --repeats 8 --regime warm-repeat --tracy-capture /usr/local/bin/tracy-capture
+/usr/local/bin/tracy-csvexport -u "$capture/comparison.tracy" > "$capture/zones.csv"
+```
+
+Pick a free `TRACY_PORT` (1024–65535); do **not** start a second collector. The
+driver verifies Ready before opening the client, gives the collector three
+seconds to attach, and brackets replay with the native client and subscriber.
+There is a 60-second capture budget, a 10-second shutdown/save deadline, and a
+64 MiB per-file collector limit. If the collector times out or disconnects,
+or the workload or verification fails, the command exits nonzero and retains
+incomplete evidence. Keep `request.json`, any `receipt.json`, collector logs
+and partial outputs together. A hard shutdown timeout may leave only the
+request, logs and `capture-timeout.txt`. These are not timing rows.
+
+Check the receipt's per-repeat verification and match the outcome SHA-256
+against feature-off replay. Check the CSV (or the matching viewer) for one
+`comparison.run` per repeat; `comparison.warmup`, `comparison.prepare` and
+`comparison.verify` are separate. `coordinated.group` is a joined directory;
+`inspect.list` covers a directory listing, `inspect.acquire` a serial batch,
+and `inspect.worker.batch` work on actual Rayon workers. Use the CSV's thread
+and time columns to check overlap, not just names or summed durations. Try the
+same command with `--case "$group/serial"` and a new output to contrast the
+paths. An exit code or nonempty trace alone does not establish useful zones.
+
+A `tracy` build used without `--tracy-capture` is a dormant replay control: no
+collector, subscriber or native client is started. Both that build and any
+build with a linked `profile-zones` owner (even if Cargo unified it from another
+package) are refused for Criterion and native campaign measurements. Keep a
+separate feature-off build for timings; never subtract observer overhead from
+trace durations.
 
 ## Verification and retained evidence
 

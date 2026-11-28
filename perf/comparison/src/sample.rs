@@ -79,6 +79,7 @@ pub(crate) fn verify_unchanged(root: &Path, ready: &Ready) -> Result<Ready> {
 /// Standalone boundary. Campaign children intentionally do NOT acquire the host
 /// lock: their parent owns it for the entire balanced cell.
 pub fn observe(root: &Path, spec: &RunSpec, regime: Regime, evidence: Option<&Path>) -> Result<Observation> {
+    crate::require_no_profile_instrumentation()?;
     spec.validate()?;
     let start = Instant::now();
     let ready = verify(root)?;

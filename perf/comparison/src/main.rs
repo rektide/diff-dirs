@@ -60,6 +60,9 @@ enum Commands {
         repeats: usize,
         #[arg(long, value_parser = ["preverified", "warm-repeat"], default_value = "preverified")]
         regime: String,
+        /// Start this local Tracy collector explicitly (requires --features tracy and TRACY_PORT).
+        #[arg(long)]
+        tracy_capture: Option<PathBuf>,
     },
     Build {
         repository: PathBuf,
@@ -148,8 +151,9 @@ fn main() -> Result<()> {
             case,
             repeats,
             regime: cache,
-        } => profile::run(
-            &profile::Request {
+            tracy_capture,
+        } => {
+            let request = profile::Request {
                 fixture,
                 workload: match (run, case) {
                     (Some(file), None) => profile::Workload::Run { file },
@@ -158,9 +162,15 @@ fn main() -> Result<()> {
                 },
                 repeats,
                 regime: regime(&cache)?,
-            },
-            &output,
-        )?,
+            };
+            if let Some(collector) = tracy_capture {
+                // SAFETY: this single-command process is the only Tracy owner;
+                // neither startup nor teardown is used by other command paths.
+                unsafe { profile::run_with_tracy(&request, &output, &collector)? };
+            } else {
+                profile::run(&request, &output)?;
+            }
+        }
         Commands::Build {
             repository,
             revision,

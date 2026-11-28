@@ -3,6 +3,10 @@
 //! No recursive traversal or filesystem mutation occurs here. Physical acquisition
 //! belongs to observation; this crate decides demands and comparison policy.
 
+/// Effective build feature; also reflects Cargo feature unification.
+#[doc(hidden)]
+pub const PROFILE_ZONES: bool = cfg!(feature = "profile-zones");
+
 mod acquire;
 mod check;
 mod comparison;

@@ -10,10 +10,12 @@ diff-dirs-tree-observe = { path = "../observe", version = "=0.12.0" }
 diff-dirs-measure-phases = { path = "../../measure/phases", version = "=0.12.0", optional = true }
 rayon = { version = "1.12.0", optional = true }
 xxhash-rust = { version = "0.8.19", features = ["xxh64", "xxh3"], optional = true }
+tracing = { version = "0.1", default-features = false, features = ["std"], optional = true }
 
 [features]
 file-comparison = ["dep:xxhash-rust", "diff-dirs-tree-observe/file-comparison"]
 native-dirent = ["diff-dirs-tree-observe/native-dirent"]
 parallel = ["dep:rayon"]
+profile-zones = ["dep:tracing"]
 phase-diagnostics = ["dep:diff-dirs-measure-phases"]
 phase-histograms = ["phase-diagnostics", "diff-dirs-measure-phases/phase-histograms"]

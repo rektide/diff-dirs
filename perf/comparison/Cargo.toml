@@ -15,8 +15,16 @@ clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rayon = "1.12"
+libc = { version = "0.2", optional = true }
+tracing = { version = "0.1", default-features = false, features = ["std"], optional = true }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"], optional = true }
+tracing-tracy = { version = "=0.12.0", default-features = false, features = ["enable", "ondemand", "only-localhost", "only-ipv4", "manual-lifetime"], optional = true }
+tracy-client = { version = "=0.19.1", default-features = false, optional = true }
+# Locked protocol 83 (Tracy 0.15.0); update with the collector contract.
+tracy-client-sys = { version = "=0.31.0", default-features = false, optional = true }
 
 [features]
+tracy = ["dep:libc", "dep:tracing", "dep:tracing-subscriber", "dep:tracing-tracy", "dep:tracy-client", "dep:tracy-client-sys", "diff-dirs-tree-inspect/profile-zones", "diff-dirs-tree-compare/profile-zones"]
 phase-diagnostics = ["diff-dirs-tree-inspect/phase-diagnostics", "diff-dirs-tree-compare/phase-diagnostics"]
 phase-histograms = ["phase-diagnostics", "diff-dirs-measure-phases/phase-histograms", "diff-dirs-tree-inspect/phase-histograms", "diff-dirs-tree-compare/phase-histograms"]
 

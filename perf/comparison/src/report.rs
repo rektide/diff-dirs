@@ -424,6 +424,7 @@ fn cell(root: &Path, manifest: &Manifest, definition: &ResolvedCell, global: Opt
 }
 pub fn retained(root: &Path) -> Result<Value> {
     let manifest: Manifest = read(&root.join("manifest.json"))?;
+    crate::build::require_native_provenance(&manifest.build.provenance)?;
     let complete: Completion = read(&root.join("complete.json"))?;
     let matrix: Matrix = read(&root.join("matrix.json"))?;
     if manifest.schema != "diff-dirs.comparison-campaign/v1"

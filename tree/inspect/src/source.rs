@@ -388,6 +388,8 @@ impl SourceLease<'_> {
         Ok(Some(Arc::new(AcquisitionCell::source(cell, hints, self.counter.clone()))))
     }
     pub(crate) fn listed(&self, path: &Path, acquire: &impl Acquire) -> Result<Vec<(OsString, Arc<AcquisitionCell>)>, Error> {
+        #[cfg(feature = "profile-zones")]
+        let _zone = tracing::info_span!("inspect.list").entered();
         // Only a per-directory lock spans enumeration, never the cache index.
         let mut batch = self.batch.lock().expect("source batch poisoned");
         if batch.complete_names.is_none() {

@@ -1,11 +1,14 @@
 //! Bounded, independently verified replay, not a native campaign observation.
 use crate::{
-    BUILD_IDENTITY, Result, cases,
+    Result, cases, compiled_inputs,
     config::{Regime, RunSpec},
     diagnostics::Recorder,
-    inspect::{Inputs, Outcome, Prepared},
+    inspect::{Outcome, Prepared},
     oracle, sample,
 };
+
+#[cfg(feature = "tracy")]
+mod tracy;
 use diff_dirs_perf_fixture::{
     Plan, Ready, canonical,
     layout::inventory::{self, Inventory, Stability},
@@ -42,6 +45,9 @@ struct Receipt<'a> {
     schema: &'static str,
     status: &'static str,
     request: &'a Request,
+    capture_requested: Option<&'a Path>,
+    #[cfg(feature = "tracy")]
+    capture: Option<tracy::Evidence>,
     build: Option<Value>,
     fixture_identity: Option<String>,
     plan_sha256: Option<String>,
@@ -62,6 +68,7 @@ struct Start<'a> {
     schema: &'static str,
     status: &'static str,
     request: &'a Request,
+    capture_requested: Option<&'a Path>,
 }
 
 #[derive(Serialize)]
@@ -86,11 +93,30 @@ struct LayoutBaseline {
 /// Create a new output directory outside the fixture. Keep a start record if
 /// interrupted and publish a terminal receipt by rename on ordinary return.
 pub fn run(request: &Request, output: &Path) -> Result<()> {
+    // SAFETY: no native client will be started.
+    unsafe { run_inner(request, output, None) }
+}
+
+/// Explicit capture entry for the one-shot CLI process.
+///
+/// # Safety
+/// No other Tracy client use is allowed during or after this call, and the
+/// native client must not have been started before it. Call at most once.
+#[doc(hidden)]
+pub unsafe fn run_with_tracy(request: &Request, output: &Path, collector: &Path) -> Result<()> {
+    // SAFETY: delegated to the one-shot caller.
+    unsafe { run_inner(request, output, Some(collector)) }
+}
+
+unsafe fn run_inner(request: &Request, output: &Path, capture: Option<&Path>) -> Result<()> {
     let output = create_output(&request.fixture, output)?;
     let mut receipt = Receipt {
         schema: SCHEMA,
         status: "incomplete",
         request,
+        capture_requested: capture,
+        #[cfg(feature = "tracy")]
+        capture: None,
         build: None,
         fixture_identity: None,
         plan_sha256: None,
@@ -111,6 +137,7 @@ pub fn run(request: &Request, output: &Path) -> Result<()> {
             schema: SCHEMA,
             status: "incomplete",
             request,
+            capture_requested: capture,
         },
     )?;
     let mut stage = "request";
@@ -123,7 +150,7 @@ pub fn run(request: &Request, output: &Path) -> Result<()> {
         stage = "build-identity";
         receipt.build = Some(json!({
             "binary_sha256": artifacts::sha256(&std::env::current_exe()?)?,
-            "compiled_inputs": serde_json::from_str::<Value>(BUILD_IDENTITY)?,
+            "compiled_inputs": compiled_inputs()?,
         }));
         stage = "fixture-precheck";
         let ready = verify(&request.fixture)?;
@@ -131,7 +158,35 @@ pub fn run(request: &Request, output: &Path) -> Result<()> {
         receipt.plan_sha256 = Some(ready.plan_sha256.clone());
 
         let mut baseline = None;
-        let operation = replay(&ready, &output, &mut baseline, &mut receipt);
+        let operation = if let Some(tool) = capture {
+            stage = "capture";
+            #[cfg(feature = "tracy")]
+            {
+                let mut evidence = None;
+                // SAFETY: the entry point requires exclusive one-shot client ownership.
+                let result = unsafe {
+                    tracy::capture(tool, &output, &mut evidence, |active| {
+                        replay(&ready, &output, &mut baseline, &mut receipt, Some(active))
+                    })
+                };
+                receipt.capture = evidence;
+                result
+            }
+            #[cfg(not(feature = "tracy"))]
+            {
+                let _ = tool;
+                Err("explicit capture requires a build with --features tracy".into())
+            }
+        } else {
+            replay(
+                &ready,
+                &output,
+                &mut baseline,
+                &mut receipt,
+                #[cfg(feature = "tracy")]
+                None,
+            )
+        };
         // Even an earlier failure cannot bypass the postcheck after a Ready
         // precheck. Capture final layout after the full logical fixture check.
         if let Err(error) = postcheck(&ready, &output, baseline.as_ref(), &mut receipt) {
@@ -152,11 +207,12 @@ pub fn run(request: &Request, output: &Path) -> Result<()> {
             message: message.clone(),
         });
     }
-    if receipt.error.is_some() {
-        receipt.status = "error";
-    } else {
-        receipt.status = "complete";
-    }
+    receipt.status = match (receipt.error.is_some(), capture.is_some()) {
+        (false, _) => "complete",
+        // A partial trace or partial verification is not a completed capture.
+        (true, true) => "incomplete",
+        (true, false) => "error",
+    };
     let temp = output.join(".receipt.json.new");
     let final_path = output.join("receipt.json");
     write_record(&temp, &receipt)?;
@@ -179,10 +235,18 @@ fn create_output(fixture: &Path, output: &Path) -> Result<PathBuf> {
     Ok(output)
 }
 
-fn replay(ready: &Ready, output: &Path, baseline: &mut Option<LayoutBaseline>, receipt: &mut Receipt<'_>) -> Result<()> {
+fn replay(
+    ready: &Ready,
+    output: &Path,
+    baseline: &mut Option<LayoutBaseline>,
+    receipt: &mut Receipt<'_>,
+    #[cfg(feature = "tracy")] mut capture: Option<&mut tracy::Active<'_>>,
+) -> Result<()> {
     let mut stage = "prepare";
     let mut iteration = None;
     let result = (|| -> Result<()> {
+        #[cfg(feature = "tracy")]
+        let prepare = tracing::info_span!("comparison.prepare").entered();
         let (spec, exact) = match &receipt.request.workload {
             Workload::Run { file } => (serde_json::from_slice::<RunSpec>(&fs::read(file)?)?, None),
             Workload::Case { id } => cases::resolve(id, &ready.root, &Plan::read(&ready.root.join("plan.json"))?)?,
@@ -219,11 +283,26 @@ fn replay(ready: &Ready, output: &Path, baseline: &mut Option<LayoutBaseline>, r
         }));
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(spec.threads.max(1))
-            .thread_name(|i| format!("comparison-{i}"))
-            .build()?;
+            .thread_name(|i| format!("comparison-{i}"));
+        #[cfg(feature = "tracy")]
+        let dispatch = capture.as_ref().map(|active| active.dispatch().clone());
         let inputs = prepared.inputs()?;
-        let one = |receipt: &mut Receipt<'_>| -> Result<()> {
-            let summary = operation(&prepared, &inputs, &pool, &expected, exact.as_ref())?;
+        let one = |pool: &rayon::ThreadPool, receipt: &mut Receipt<'_>, warmup: bool| -> Result<()> {
+            let mut outcomes = {
+                #[cfg(feature = "tracy")]
+                let _zone = if warmup {
+                    tracing::info_span!("comparison.warmup")
+                } else {
+                    tracing::info_span!("comparison.run")
+                }
+                .entered();
+                #[cfg(not(feature = "tracy"))]
+                let _ = warmup;
+                prepared.run_with_inputs(&Recorder::new(prepared.spec.threads)?, pool, &inputs)?.outcomes
+            };
+            #[cfg(feature = "tracy")]
+            let _zone = tracing::info_span!("comparison.verify").entered();
+            let summary = summarize(&prepared, &expected, exact.as_ref(), &mut outcomes)?;
             if let Some(before) = before {
                 let (after, stable) = check_layout(ready, before)?;
                 if !stable.changed.is_empty() {
@@ -242,18 +321,47 @@ fn replay(ready: &Ready, output: &Path, baseline: &mut Option<LayoutBaseline>, r
             }
             Ok(())
         };
-        if receipt.request.regime == Regime::WarmRepeat {
-            stage = "warmup";
-            one(receipt)?;
-            receipt.warmup_verified = true;
+        #[allow(unused_mut)] // With Tracy `prepare` is consumed; without it this is FnMut.
+        let mut execute = |pool: &rayon::ThreadPool| -> Result<()> {
+            #[cfg(feature = "tracy")]
+            drop(prepare);
+            #[allow(unused_mut)] // Only capture mode updates the collector status.
+            let mut checked = |receipt: &mut Receipt<'_>, stage: &mut &'static str, phase, warmup| -> Result<()> {
+                #[cfg(feature = "tracy")]
+                if let Some(active) = capture.as_mut() {
+                    *stage = "capture";
+                    active.check()?;
+                }
+                *stage = phase;
+                one(pool, receipt, warmup)
+            };
+            if receipt.request.regime == Regime::WarmRepeat {
+                checked(receipt, &mut stage, "warmup", true)?;
+                receipt.warmup_verified = true;
+            }
+            for n in 1..=receipt.request.repeats {
+                iteration = Some(n);
+                checked(receipt, &mut stage, "repeat", false)?;
+                receipt.verified_repeats += 1;
+            }
+            Ok(())
+        };
+        #[cfg(feature = "tracy")]
+        if let Some(dispatch) = dispatch {
+            return pool.build_scoped(
+                |thread| {
+                    tracing::dispatcher::with_default(&dispatch, || {
+                        // Use the actual worker configured by the unchanged pool builder.
+                        if let Some(name) = thread.name() {
+                            tracy_client::Client::running().expect("active Tracy driver").set_thread_name(name);
+                        }
+                        thread.run();
+                    })
+                },
+                execute,
+            )?;
         }
-        stage = "repeat";
-        for n in 1..=receipt.request.repeats {
-            iteration = Some(n);
-            one(receipt)?;
-            receipt.verified_repeats += 1;
-        }
-        Ok(())
+        execute(&pool.build()?)
     })();
     if let Err(error) = &result {
         receipt.error = Some(Failure {
@@ -263,11 +371,6 @@ fn replay(ready: &Ready, output: &Path, baseline: &mut Option<LayoutBaseline>, r
         });
     }
     result
-}
-
-fn operation(p: &Prepared, inputs: &Inputs<'_>, pool: &rayon::ThreadPool, expected: &[Outcome], exact: Option<&cases::Case>) -> Result<OutcomeSummary> {
-    let mut outcomes = p.run_with_inputs(&Recorder::new(p.spec.threads)?, pool, inputs)?.outcomes;
-    summarize(p, expected, exact, &mut outcomes)
 }
 
 fn summarize(p: &Prepared, expected: &[Outcome], exact: Option<&cases::Case>, outcomes: &mut Vec<Outcome>) -> Result<OutcomeSummary> {

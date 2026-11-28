@@ -55,6 +55,10 @@ fn main() {
         "CARGO_PROFILE_RELEASE_CODEGEN_UNITS",
         "CARGO_PROFILE_RELEASE_DEBUG",
         "CARGO_PROFILE_RELEASE_PANIC",
+        "CARGO_PROFILE_PROFILING_DEBUG",
+        "CARGO_PROFILE_PROFILING_STRIP",
+        "CXX",
+        "CXXFLAGS",
     ]
     .into_iter()
     .map(|name| {
@@ -70,7 +74,8 @@ fn main() {
     let source_identity = hash(&serde_json::to_vec(&sources).unwrap());
     let identity = serde_json::json!({"schema":"diff-dirs.comparison-compiled-inputs/v1","sources_sha256":source_identity,"sources":sources,
         "compiler":String::from_utf8(compiler.stdout).unwrap(),"profile":std::env::var("PROFILE").unwrap(),"target":std::env::var("TARGET").unwrap(),"flags":flags,
-        "phase_diagnostics":std::env::var_os("CARGO_FEATURE_PHASE_DIAGNOSTICS").is_some(),"phase_histograms":std::env::var_os("CARGO_FEATURE_PHASE_HISTOGRAMS").is_some()});
+        "phase_diagnostics":std::env::var_os("CARGO_FEATURE_PHASE_DIAGNOSTICS").is_some(),"phase_histograms":std::env::var_os("CARGO_FEATURE_PHASE_HISTOGRAMS").is_some(),
+        "tracy":std::env::var_os("CARGO_FEATURE_TRACY").is_some()});
     fs::write(
         Path::new(&std::env::var_os("OUT_DIR").unwrap()).join("identity.json"),
         serde_json::to_vec(&identity).unwrap(),
