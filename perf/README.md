@@ -7,6 +7,8 @@ status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
 updated: { by: "model:openai/gpt-6.2-sol#xhigh", at: 2026-11-28 }
 sources:
+  - resource: "opencode://ses_dde5907f3ffeNK4ZRxkVESSO8L"
+    title: Verified final timing references, matched replay controls and serial and worker Tracy timelines
   - resource: "opencode://ses_dde77f5e1ffeUP84YJIVaQGO7T"
     title: Linked the tested Criterion and Linux perf workflows from the harness overview
   - resource: "opencode://ses_de0e9af2dffeFhYbjIRK3pon7I"
@@ -38,8 +40,11 @@ sources:
 To measure the impact of a comparison change as you edit, start with the
 [named Criterion reference loop](comparison/README.md#keep-a-named-timing-reference).
 For CPU attribution, use the [Linux perf recipe](comparison/README.md#attribute-cpu-cost-with-linux-perf)
-on the same case. The [profiling plan](../design/performance/profiling0.gpt62a.md)
-also proposes replay and Tracy zones for inspecting worker overlap.
+on the same case. Use [verified replay](comparison/README.md#replay-one-verified-workload)
+and the opt-in [Tracy timeline](comparison/README.md#capture-a-tracy-timeline-on-linux)
+for phase boundaries and worker overlap. The [verification receipt](../design/performance/profiling-tracy0.sol62xh.md)
+records the matched capture controls and how to open a retained trace. Confirm
+before/after timing with ordinary Criterion, not the trace.
 
 For selected stat/content/layout approaches, substantial seeded required-reflink
 source-to-many fixtures, Criterion and strict native campaigns, use the separate

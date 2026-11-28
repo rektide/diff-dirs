@@ -3,10 +3,11 @@ type: ImplementationPlan
 title: Measuring changes with Criterion, Linux perf and Tracy
 description: A working before/after baseline and a proposed sequence for attributing comparison costs to code and execution phases.
 resource: /design/performance/profiling0.gpt62a.md
-status: proposed
+status: historical
 generated: { by: "model:openai/gpt-6.2-astra#xhigh", at: 2026-11-27 }
 updated: { by: "model:openai/gpt-6.2-sol#xhigh", at: 2026-11-28 }
 sources:
+  - { resource: "opencode://ses_dde5907f3ffeNK4ZRxkVESSO8L", title: "Verified the final Tracy controls and the local timing and capture entrypoints" }
   - { resource: "opencode://ses_dde632ec0ffeZ8JQ0Fw5sZ2M7o", title: "Implemented and smoke-tested opt-in Tracy capture with the protocol 83 client" }
   - { resource: "opencode://ses_dde6e0ec2ffeLLlO6DuVwZhv08", title: "Implemented verified replay and selected a fixture that exercises Rayon" }
   - { resource: "opencode://ses_dde77f5e1ffeUP84YJIVaQGO7T", title: "Implemented and exercised the Criterion and Linux perf parts of the plan" }
@@ -20,8 +21,15 @@ sources:
 
 # Measuring changes with Criterion, Linux perf and Tracy
 
-The maintained commands for §§1–2 are now in the [comparison benchmark guide](../../perf/comparison/README.md#criterion).
-See the [Linux perf implementation receipt](profiling-perf0.sol62xh.md) for the second set of captures and the [verified replay receipt](profiling-replay0.sol62h.md) for §3 item 1, including the separate wide fixture that replaces scaling for the enumerated overlap case. The [Tracy recipe](../../perf/comparison/README.md#capture-a-tracy-timeline-on-linux) now runs the implementation of §3; comparative controls are separate from that smoke test.
+**Delivery addendum (2026-11-28).** The comparison workflow below is implemented;
+use the [maintained guide](../../perf/comparison/README.md#criterion) for current
+commands. The receipts cover [symbolized Linux perf](profiling-perf0.sol62xh.md),
+[shared verified replay](profiling-replay0.sol62h.md) and
+[final Tracy capture, controls and local deployment](profiling-tracy0.sol62xh.md).
+Use `profile-wide-1701`, not the scaling fixture originally proposed in §3,
+for the worker overlap case. Capture is explicitly opt-in; use the ordinary
+bench profile, without trace features, for before/after estimates. §4 unit D
+is a workflow for a future production change, not an optimization made here.
 
 **Recommendation:** save a Criterion baseline for the case a change is meant to improve. When it moves, sample the same work with Linux `perf` to find where CPU cycles went. Use Tracy when the question is about elapsed time: which stage ran, on which thread, and what overlapped? Confirm the change with the original uninstrumented benchmark. Each step can land and be useful independently.
 

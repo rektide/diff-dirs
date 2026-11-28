@@ -7,6 +7,8 @@ status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: "2026-11-06" }
 updated: { by: "model:openai/gpt-6.2-sol#xhigh", at: "2026-11-28" }
 sources:
+  - resource: "opencode://ses_dde5907f3ffeNK4ZRxkVESSO8L"
+    title: Verified serial and width-four trace contents, balanced observer controls and separate locally installed commands
   - resource: "opencode://ses_dde632ec0ffeZ8JQ0Fw5sZ2M7o"
     title: Implemented opt-in localhost Tracy capture and verified worker zones on the wide replay
   - resource: "opencode://ses_dde6e0ec2ffeLLlO6DuVwZhv08"
@@ -550,8 +552,8 @@ system tracing and broadcasts are disabled. Use a trusted local collector on
 an owned fixture. The socket is IPv4 loopback only, not authenticated.
 
 ```sh
-cargo build --locked --profile profiling -p diff-dirs-perf-comparison --features tracy
-bin="$PWD/target/profiling/diff-dirs-perf-comparison"
+cargo build --locked --profile profiling -p diff-dirs-perf-comparison --features tracy --target-dir target/comparison-tracy
+bin="$PWD/target/comparison-tracy/profiling/diff-dirs-perf-comparison"
 fixture="$PWD/.test-agent/replay-wide-NEW/fixture"  # from the recipe above
 capture="$PWD/.test-agent/tracy-width4-NEW"        # must not exist
 group=inspector/fresh-enumerated-session/content-sampled-16k
@@ -559,22 +561,29 @@ unset TRACY_NO_EXIT
 TRACY_PORT=18086 "$bin" profile "$fixture" "$capture" --case "$group/width-4" \
   --repeats 8 --regime warm-repeat --tracy-capture /usr/local/bin/tracy-capture
 /usr/local/bin/tracy-csvexport -u "$capture/comparison.tracy" > "$capture/zones.csv"
+# From a desktop session, open the completed trace offline:
+tracy-profiler "$capture/comparison.tracy"
 ```
 
 Pick a free `TRACY_PORT` (1024–65535); do **not** start a second collector. The
 driver verifies Ready before opening the client, gives the collector three
 seconds to attach, and brackets replay with the native client and subscriber.
-There is a 60-second capture budget, a 10-second shutdown/save deadline, and a
-64 MiB per-file collector limit. If the collector times out or disconnects,
-or the workload or verification fails, the command exits nonzero and retains
-incomplete evidence. Keep `request.json`, any `receipt.json`, collector logs
-and partial outputs together. A hard shutdown timeout may leave only the
-request, logs and `capture-timeout.txt`. These are not timing rows.
+There is a 60-second capture budget, checked between operations, a 10-second
+shutdown/save deadline, and a 64 MiB per-file collector limit. If the collector
+times out or disconnects, or the workload or verification fails, the command
+exits nonzero and retains incomplete evidence. Keep `request.json`,
+`capture-start.json` when present, any `receipt.json`, collector logs and
+partial outputs together. A hard shutdown timeout may leave no terminal
+receipt; look for `capture-timeout.txt`. These are not timing rows.
 
-Check the receipt's per-repeat verification and match the outcome SHA-256
+Check the receipt's verified repeat count, fixture postcheck and outcome SHA-256
 against feature-off replay. Check the CSV (or the matching viewer) for one
-`comparison.run` per repeat; `comparison.warmup`, `comparison.prepare` and
-`comparison.verify` are separate. `coordinated.group` is a joined directory;
+`comparison.run` per repeat. It brackets recorder construction and the prepared
+operation, including the handoff to the pool at nonzero width; it is not exactly
+`api_ns`. `comparison.warmup` brackets the extra operation. `comparison.prepare`
+is workload/oracle/input/pool setup, and `comparison.verify` is per-operation
+validation and digest (and any layout checks). Full Ready pre/postchecks are
+outside those zones and the capture. `coordinated.group` is a joined directory;
 `inspect.list` covers a directory listing, `inspect.acquire` a serial batch,
 and `inspect.worker.batch` work on actual Rayon workers. Use the CSV's thread
 and time columns to check overlap, not just names or summed durations. Try the
@@ -587,6 +596,13 @@ build with a linked `profile-zones` owner (even if Cargo unified it from another
 package) are refused for Criterion and native campaign measurements. Keep a
 separate feature-off build for timings; never subtract observer overhead from
 trace durations.
+
+For a local setup that installs both builds, keep the feature-off release CLI at
+`diff-dirs-perf-comparison` and install the capture CLI under a different name,
+e.g. `diff-dirs-perf-comparison-tracy`. Use ordinary `cargo bench` for named
+references regardless of which CLI is installed. The
+[final verification receipt](../../design/performance/profiling-tracy0.sol62xh.md)
+lists the verified local command paths, retained traces and matched overhead controls.
 
 ## Verification and retained evidence
 
