@@ -7,6 +7,7 @@ status: proposed
 generated: { by: "model:openai/gpt-6.2-astra#xhigh", at: 2026-11-27 }
 updated: { by: "model:openai/gpt-6.2-sol#xhigh", at: 2026-11-28 }
 sources:
+  - { resource: "opencode://ses_dde6e0ec2ffeLLlO6DuVwZhv08", title: "Implemented verified replay and selected a fixture that exercises Rayon" }
   - { resource: "opencode://ses_dde77f5e1ffeUP84YJIVaQGO7T", title: "Implemented and exercised the Criterion and Linux perf parts of the plan" }
   - { resource: "opencode://ses_de0e9af2dffeFhYbjIRK3pon7I", title: "Saved kernel and real-file Criterion baselines, sampled the kernel with perf and checked Tracy protocol compatibility" }
   - { resource: /perf/comparison/benches/comparison.rs, title: "Existing comparison benchmarks, setup, capability skips and timing-build guard" }
@@ -19,7 +20,7 @@ sources:
 # Measuring changes with Criterion, Linux perf and Tracy
 
 The maintained commands for §§1–2 are now in the [comparison benchmark guide](../../perf/comparison/README.md#criterion).
-See the [Linux perf implementation receipt](profiling-perf0.sol62xh.md) for the second set of captures. This plan retains the original controls and the proposal for replay and Tracy.
+See the [Linux perf implementation receipt](profiling-perf0.sol62xh.md) for the second set of captures and the [verified replay receipt](profiling-replay0.sol62h.md) for §3 item 1, including the separate wide fixture that replaces scaling for the enumerated overlap case. Tracy is still proposed.
 
 **Recommendation:** save a Criterion baseline for the case a change is meant to improve. When it moves, sample the same work with Linux `perf` to find where CPU cycles went. Use Tracy when the question is about elapsed time: which stage ran, on which thread, and what overlapped? Confirm the change with the original uninstrumented benchmark. Each step can land and be useful independently.
 
