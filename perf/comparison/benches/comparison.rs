@@ -131,22 +131,10 @@ fn real(c: &mut Criterion) {
     for reason in &selection.skipped {
         eprintln!("CAPABILITY SKIP: {reason}");
     }
-    let mut group = c.benchmark_group("warm-file-exact-name-inspector");
+    let mut group = c.benchmark_group(cases::EXACT_GROUP);
     for case in selection.cases {
-        for method in ["content-full", "content-sampled-16k", "content-sampled-32k", "content-exact"] {
-            let spec = RunSpec {
-                recipe: Recipe::alias(method).unwrap(),
-                inspection: Inspection::Declared,
-                directory: String::new(),
-                destination_ids: vec![case.destination.clone()],
-                source_mode: SourceMode::Joined,
-                coverage: Coverage::Paths {
-                    paths: vec![case.path.clone()],
-                },
-                threads: 0,
-                max_outcomes: 10000,
-                max_outcome_bytes: 4 * 1024 * 1024,
-            };
+        for method in ["content-full", cases::SAMPLED_16K, "content-sampled-32k", "content-exact"] {
+            let spec = cases::exact_run(&case, method).unwrap();
             let p = Prepared::new(&ready.root, &ready, &spec, None).unwrap();
             let inputs = p.inputs().unwrap();
             let validation = p.run(&Recorder::new(0).unwrap(), &pool).unwrap();
@@ -184,7 +172,38 @@ fn real(c: &mut Criterion) {
         }
     }
     group.finish();
+    enumerated(c, &ready, &plan);
     assert_eq!(verify(&ready.root).unwrap().identity().unwrap(), ready.identity().unwrap());
+}
+
+fn enumerated(c: &mut Criterion, ready: &diff_dirs_perf_fixture::Ready, plan: &Plan) {
+    if !["d0", "d1"].iter().all(|id| plan.destinations.iter().any(|d| d.id == *id)) {
+        eprintln!("CAPABILITY SKIP: {}", cases::NO_WIDE_GROUP);
+        return;
+    }
+    let mut group = c.benchmark_group(cases::ENUMERATED_GROUP);
+    for (label, threads) in cases::ENUMERATED_CASES {
+        let spec = cases::enumerated_run(threads).unwrap();
+        let p = Prepared::new(&ready.root, ready, &spec, None).unwrap();
+        let Some(wide) = cases::wide_group(&p) else {
+            eprintln!("CAPABILITY SKIP: {}", cases::NO_WIDE_GROUP);
+            break;
+        };
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads.max(1)).build().unwrap();
+        let inputs = p.inputs().unwrap();
+        let validation = p.run_with_inputs(&Recorder::new(threads).unwrap(), &pool, &inputs).unwrap();
+        assert!(oracle::validate(&p, None, &validation.outcomes).unwrap().valid);
+        eprintln!(
+            "CRITERION_ENUMERATED_CASE {}",
+            serde_json::json!({
+                "id": format!("{}/{label}", cases::ENUMERATED_GROUP), "run_id": spec.identity().unwrap(), "run": spec, "wide_group": wide,
+            })
+        );
+        group.bench_function(BenchmarkId::from_parameter(label), |bench| {
+            bench.iter(|| black_box(p.run_with_inputs(&Recorder::new(threads).unwrap(), &pool, &inputs).unwrap()))
+        });
+    }
+    group.finish();
 }
 // Runtime refusal is deliberate: --all-features checks must still compile this
 // target, while executing an instrumented artifact must not masquerade as timing.

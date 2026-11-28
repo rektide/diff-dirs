@@ -1,0 +1,16 @@
+{
+  "schema": "diff-dirs.fixture-spec/v1", "seed": 1701,
+  "shape": {"files": 128, "directories": 0, "links": 0, "depth": 1, "directory_fanout": 1, "leaf_fanout": 128,
+    "depth_weights": [1], "hot_subtree_multiplier": 1, "name_min": 12, "name_max": 28},
+  "sizes": [{"min":32769,"max":49152,"weight":1}],
+  "content_weights": {"random":50,"repeated":25,"common-header":25,"sparse":0,"all-hole":0,"zero-allocated":0},
+  "common_header_bytes": 32768,
+  "budgets": {"max_entries":256,"max_path_bytes":4095,"max_depth":1,"max_file_bytes":131072,
+    "source_logical_bytes":8388608,"source_written_bytes":8388608,"mutation_write_bytes":1048576},
+  "metadata": {"epoch_seconds":1700000000,"resolution_ns":1000000000,"mtime_delta_seconds":2,"file_mode":420,"directory_mode":493},
+  "optional_policy": "allow-unsupported",
+  "destinations": [
+    {"id":"d0","profile":"wide-early-middle-late","seed":null,"quotas":{"kind":"exact","counts":{"bytes-early":2,"bytes-between-prefixes":2,"bytes-late":2}},"structural_subtrees":false},
+    {"id":"d1","profile":"wide-early-middle-late","seed":null,"quotas":{"kind":"exact","counts":{"bytes-early":2,"bytes-between-prefixes":2,"bytes-late":2}},"structural_subtrees":false}
+  ]
+}

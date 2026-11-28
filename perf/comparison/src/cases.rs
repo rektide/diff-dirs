@@ -1,13 +1,21 @@
-//! Untimed Criterion case selection from a verified realization, not source sizes
+//! Shared Criterion/replay case selection from a verified realization, not source sizes
 //! alone. This module is not a comparator: exact fixture references establish the
 //! intended relation and production inspection must independently return it.
 use crate::{
     Result,
-    inspect::{Outcome, Verdict},
+    config::{Coverage, Inspection, RunSpec, SourceMode},
+    inspect::{Outcome, Prepared, Verdict, visible},
+    recipes::Recipe,
 };
 use diff_dirs_perf_fixture::{Plan, mutation::Operation, oracle::ReferenceRow, spec::MutationClass};
 use serde::Serialize;
 use std::{collections::BTreeMap, fs, path::Path};
+
+pub const EXACT_GROUP: &str = "warm-file-exact-name-inspector";
+pub const SAMPLED_16K: &str = "content-sampled-16k";
+pub const EARLY_ID: &str = "warm-file-exact-name-inspector/content-sampled-16k/early";
+pub const ENUMERATED_GROUP: &str = "inspector/fresh-enumerated-session/content-sampled-16k";
+pub const ENUMERATED_CASES: [(&str, usize); 2] = [("serial", 0), ("width-4", 4)];
 
 #[derive(Debug, Serialize)]
 pub struct Case {
@@ -24,6 +32,85 @@ pub struct Case {
 pub struct Selection {
     pub cases: Vec<Case>,
     pub skipped: Vec<String>,
+}
+
+pub fn exact_run(case: &Case, method: &str) -> Result<RunSpec> {
+    Ok(RunSpec {
+        recipe: Recipe::alias(method)?,
+        inspection: Inspection::Declared,
+        coverage: Coverage::Paths {
+            paths: vec![case.path.clone()],
+        },
+        destination_ids: vec![case.destination.clone()],
+        threads: 0,
+        directory: String::new(),
+        source_mode: SourceMode::Joined,
+        max_outcomes: 10_000,
+        max_outcome_bytes: 4 * 1024 * 1024,
+    })
+}
+
+pub fn enumerated_run(threads: usize) -> Result<RunSpec> {
+    Ok(RunSpec {
+        recipe: Recipe::alias(SAMPLED_16K)?,
+        inspection: Inspection::Enumerated,
+        coverage: Coverage::Union,
+        destination_ids: vec!["d0".into(), "d1".into()],
+        threads,
+        directory: String::new(),
+        source_mode: SourceMode::Joined,
+        max_outcomes: 10_000,
+        max_outcome_bytes: 4 * 1024 * 1024,
+    })
+}
+
+#[derive(Debug, Serialize)]
+pub struct WideGroup<'a> {
+    pub directory: &'a str,
+    pub compatible_files_per_lane: Vec<usize>,
+}
+
+/// Require a paired, visible batch of at least 64 admitted regular-file names
+/// in *each* lane (shared.rs `indexed_map`); two destinations do not multiply
+/// per-lane width. This qualifies the input, not measured worker utilization.
+pub fn wide_group(p: &Prepared) -> Option<WideGroup<'_>> {
+    let mut groups = BTreeMap::<&str, BTreeMap<&str, usize>>::new();
+    for ((id, path), row) in &p.reference {
+        if row.source_kind.as_deref() == Some("file")
+            && row.target_kind.as_deref() == Some("file")
+            && p.selected(path)
+            && visible(&p.reference, id, path, &p.spec)
+        {
+            *groups.entry(diff_dirs_perf_fixture::plan::parent(path)).or_default().entry(id).or_default() += 1;
+        }
+    }
+    groups.into_iter().find_map(|(directory, lanes)| {
+        let counts: Vec<_> = p.spec.destination_ids.iter().map(|id| lanes.get(id.as_str()).copied().unwrap_or(0)).collect();
+        counts.iter().all(|&n| n >= 64).then_some(WideGroup {
+            directory,
+            compatible_files_per_lane: counts,
+        })
+    })
+}
+
+pub const NO_WIDE_GROUP: &str = "enumerated case needs one paired directory with at least 64 compatible regular files in each of d0,d1";
+
+pub fn resolve(id: &str, root: &Path, plan: &Plan) -> Result<(RunSpec, Option<Case>)> {
+    if id == EARLY_ID {
+        let case = select(root, plan)?
+            .cases
+            .into_iter()
+            .find(|c| c.name == "early")
+            .ok_or("fixture has no realized early case")?;
+        return Ok((exact_run(&case, SAMPLED_16K)?, Some(case)));
+    }
+    if let Some((_, threads)) = ENUMERATED_CASES
+        .iter()
+        .find(|(label, _)| id.strip_prefix(ENUMERATED_GROUP).and_then(|s| s.strip_prefix('/')) == Some(label))
+    {
+        return Ok((enumerated_run(*threads)?, None));
+    }
+    Err(format!("unknown profile case {id:?}; use --help for case IDs or supply --run").into())
 }
 
 /// Caller must first verify the Ready fixture, including its exact byte recipes.
@@ -157,7 +244,7 @@ pub fn validate(case: &Case, outcomes: &[Outcome]) -> Result<()> {
         || selected[0].verdict != case.expected
     {
         return Err(format!(
-            "Criterion case {} did not produce its promised {:?} regular-file relation",
+            "exact-name case {} did not produce its promised {:?} regular-file relation",
             case.name, case.expected
         )
         .into());

@@ -6,6 +6,7 @@ pub mod config;
 pub mod diagnostics;
 pub mod inspect;
 pub mod oracle;
+pub mod profile;
 pub mod recipes;
 pub mod report;
 pub mod sample;

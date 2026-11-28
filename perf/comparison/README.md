@@ -1,12 +1,14 @@
 ---
 type: ToolGuide
 title: Production comparison benchmarks
-description: Criterion production kernels and warm-file observations, strict native read-only comparison matrices, archived locked builds, independent predicate verification and coverage-gated reporting.
+description: Criterion production kernels and warm-file observations, verified profile replay, strict native comparison matrices and coverage-gated reporting.
 resource: /perf/comparison/README.md
 status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: "2026-11-06" }
 updated: { by: "model:openai/gpt-6.2-sol#xhigh", at: "2026-11-28" }
 sources:
+  - resource: "opencode://ses_dde6e0ec2ffeLLlO6DuVwZhv08"
+    title: Implemented verified replay and exercised the shared exact-name and wide enumerated cases
   - resource: "opencode://ses_dde77f5e1ffeUP84YJIVaQGO7T"
     title: Tested the named Criterion reference loop and release-derived Linux perf captures
   - resource: "opencode://ses_e4f756365ffezqRQBSV8YBoKjQ"
@@ -465,6 +467,77 @@ Criterion kernels remain runnable without a fixture or perf access.
 
 The [implementation receipt](../../design/performance/profiling-perf0.sol62xh.md)
 shows the kernel and inspector captures and an example of separating setup.
+
+## Replay one verified workload
+
+Use `profile` to repeat a read-only comparison for an external profiler. Build
+the executable before capture. `--run FILE` accepts the same strict JSON
+[descriptor as `sample`](#build-and-quick-sample); use **either** that flag or
+`--case ID`. The exact-name `early` ID selects the same realized file and
+declared names as Criterion, not a hard-coded path or a full walk.
+
+```sh
+cargo build --locked --profile profiling -p diff-dirs-perf-comparison
+mkdir -p .test-agent
+bin="$PWD/target/profiling/diff-dirs-perf-comparison"
+early=warm-file-exact-name-inspector/content-sampled-16k/early
+# Use this existing Ready root when available, otherwise materialize the scaling spec above.
+fixture="$PWD/.test-agent/profile-baseline-40bb5dc6/fixture"
+"$bin" profile "$fixture" .test-agent/replay-early-NEW --case "$early" --repeats 100 --regime warm-repeat
+# Same workload for a CPU profile. Keep the binary, perf output and receipt together.
+perf record -o .test-agent/replay-early-NEW.perf.data -e cycles:u -F 99 --call-graph dwarf -- \
+  "$bin" profile "$fixture" .test-agent/replay-early-perf-NEW --case "$early" --repeats 2000 --regime warm-repeat
+```
+
+For worker overlap, the scaling fixture is too narrow. Generate the separate
+[wide fixture](specs/profile-wide-1701.json) on a reflink filesystem. It has
+128 paired files in one directory per destination, above the current 64-item
+parallel threshold. The named enumerated cases require a qualifying paired
+directory in **both** lanes. A four-thread pool alone would not prove that the
+inspector split any work, nor does admission imply a particular utilization.
+
+```sh
+cargo build --locked --release -p diff-dirs-perf-fixture
+out="$PWD/.test-agent/replay-wide-NEW"
+mkdir "$out" || exit 1
+target/release/diff-dirs-perf-fixture plan --spec perf/comparison/specs/profile-wide-1701.json --output "$out/plan.json"
+target/release/diff-dirs-perf-fixture materialize --plan "$out/plan.json" --root "$out/fixture"
+group=inspector/fresh-enumerated-session/content-sampled-16k
+for label in serial width-4; do
+  "$bin" profile "$out/fixture" "$out/$label" --case "$group/$label" --repeats 100 --regime warm-repeat || exit 1
+  DIFF_DIRS_BENCH_FIXTURE="$out/fixture" cargo bench --locked -p diff-dirs-perf-comparison --bench comparison -- "$group/$label" --test || exit 1
+done
+```
+
+Both wide cases traverse the same root through exhaustion with `d0,d1` joined;
+only the execution width changes. `CRITERION_ENUMERATED_CASE` logs the exact
+`run_id` for comparison with the receipt. `--test` checks the case, not its
+timing; use [ordinary Criterion named baselines](#criterion) to time each width
+against itself. Existing `DIFF_DIRS_BENCH_FIXTURE` users keep their existing
+cases; the new group prints a capability skip if the fixture is too narrow.
+
+The output directory must be new and outside the fixture, with an existing
+parent. `request.json` marks an incomplete attempt until `receipt.json` is
+published. A completed receipt records the executable and compiled inputs,
+Ready/plan and resolved workload identities, verified repeat count and SHA-256
+of the outcomes in destination/path order. A normal failure exits nonzero and
+records its stage and repeat (if any); interruption can leave only the start
+record. Clap syntax/output-directory errors can occur before a record exists.
+
+`--repeats` is required (1–10,000). Replay holds the cooperative host lock,
+verifies the full immutable fixture before and after the batch (including after
+operation errors), and checks every repeat against the same independent
+predicate oracle. The default `preverified` runs no warmup; `warm-repeat` adds
+one identical verified operation, not counted as a repeat. There are no cache
+drops or residency guarantees. Immutable inputs and the pool are reused, but
+each operation binds fresh core sessions, consumes its results and drops them
+before the next repeat. Layout recipes also check independent raw map stability
+after warmup/each repeat and at the final postcheck. They retain pre/post maps
+and any detected change; incomplete layout support is not called certified.
+
+External profiles are **process-wide**, including setup, oracle, layout
+checks, checksumming and teardown. Replay produces no `api_ns`, Criterion
+estimates or native campaign observations and cannot be paired for timing.
 
 ## Verification and retained evidence
 

@@ -190,6 +190,11 @@ pub struct Validation {
 }
 pub fn validate(p: &Prepared, maps: Option<&Inventory>, actual: &[Outcome]) -> Result<Validation> {
     let expected = expected(p, maps)?;
+    validate_expected(p, &expected, actual)
+}
+
+/// Check each replay against the same precomputed independent predicate oracle.
+pub(crate) fn validate_expected(p: &Prepared, expected: &[Outcome], actual: &[Outcome]) -> Result<Validation> {
     let mut observed = BTreeMap::new();
     for a in actual {
         if observed.insert((a.destination.clone(), a.path.clone()), a).is_some() {
@@ -204,7 +209,7 @@ pub fn validate(p: &Prepared, maps: Option<&Inventory>, actual: &[Outcome]) -> R
         mutation_classes: BTreeMap::new(),
         mismatches: Vec::new(),
     };
-    for e in &expected {
+    for e in expected {
         v.selected += usize::from(e.selected);
         let key = (e.destination.clone(), e.path.clone());
         let Some(a) = observed.remove(&key) else {

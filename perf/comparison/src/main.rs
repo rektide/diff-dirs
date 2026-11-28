@@ -2,6 +2,7 @@ use clap::{Parser, Subcommand};
 use diff_dirs_perf_comparison::{
     Result, build, campaign,
     config::{Coverage, Inspection, Matrix, Measurement, Regime, RunSpec, SourceMode},
+    profile,
     recipes::Recipe,
     report, sample,
 };
@@ -42,6 +43,23 @@ enum Commands {
         /// Native campaign parent holds the cooperative host lock throughout.
         #[arg(long, hide = true)]
         parent_lock_held: bool,
+    },
+    /// Bounded, verified read-only replay for external profilers, not timing data.
+    Profile {
+        fixture: PathBuf,
+        /// New output directory with an existing parent, outside the fixture.
+        output: PathBuf,
+        /// Strict, complete RunSpec JSON (as with sample --run).
+        #[arg(long, required_unless_present = "case", conflicts_with = "case")]
+        run: Option<PathBuf>,
+        /// Shared Criterion case ID: warm-file-exact-name-inspector/content-sampled-16k/early or inspector/fresh-enumerated-session/content-sampled-16k/{serial,width-4}.
+        #[arg(long, required_unless_present = "run")]
+        case: Option<String>,
+        /// Number of fresh comparisons, excluding optional warmup (1..=10000).
+        #[arg(long)]
+        repeats: usize,
+        #[arg(long, value_parser = ["preverified", "warm-repeat"], default_value = "preverified")]
+        regime: String,
     },
     Build {
         repository: PathBuf,
@@ -123,6 +141,26 @@ fn main() -> Result<()> {
                 return Err("comparison disagreed with oracle; emitted row retained".into());
             }
         }
+        Commands::Profile {
+            fixture,
+            output,
+            run,
+            case,
+            repeats,
+            regime: cache,
+        } => profile::run(
+            &profile::Request {
+                fixture,
+                workload: match (run, case) {
+                    (Some(file), None) => profile::Workload::Run { file },
+                    (None, Some(id)) => profile::Workload::Case { id },
+                    _ => unreachable!("clap requires exactly one workload"),
+                },
+                repeats,
+                regime: regime(&cache)?,
+            },
+            &output,
+        )?,
         Commands::Build {
             repository,
             revision,

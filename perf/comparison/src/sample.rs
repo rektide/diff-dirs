@@ -68,6 +68,14 @@ pub fn certified(p: &Prepared, stable: &Stability) -> bool {
     !required.is_empty() && stable.changed.is_empty() && required.iter().all(|k| stable.stable_supported.contains(k))
 }
 
+pub(crate) fn verify_unchanged(root: &Path, ready: &Ready) -> Result<Ready> {
+    let after = verify(root)?;
+    if ready.identity()? != after.identity()? {
+        return Err("fixture identity changed".into());
+    }
+    Ok(after)
+}
+
 /// Standalone boundary. Campaign children intentionally do NOT acquire the host
 /// lock: their parent owns it for the entire balanced cell.
 pub fn observe(root: &Path, spec: &RunSpec, regime: Regime, evidence: Option<&Path>) -> Result<Observation> {
@@ -100,10 +108,7 @@ pub fn observe(root: &Path, spec: &RunSpec, regime: Regime, evidence: Option<&Pa
     if measurement() == Measurement::Diagnostic {
         diagnostics::validate(&phase_counters, spec.recipe.content.is_some(), spec.recipe.layout.is_some())?;
     }
-    let after_ready = verify(root)?;
-    if ready.identity()? != after_ready.identity()? {
-        return Err("fixture identity changed during sample".into());
-    }
+    let after_ready = verify_unchanged(root, &ready)?;
     let after = maps(root, &after_ready, spec)?;
     if let (Some(stem), Some(maps)) = (evidence, &after) {
         write_record(&stem.with_extension("layout-after.json"), maps)?;
