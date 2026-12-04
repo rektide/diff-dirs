@@ -270,14 +270,14 @@ impl<'a, P: SelectionPolicy, M: Comparator> LaneCall<'a, P, M> {
     ) -> Result<Progress, Failure> {
         self.count(&batch, true);
         self.gate(call, &batch, &place)?;
-        let scope = DirectoryScope::new(
-            if batch.selection().is_root() {
-                place.output_directory.parent().expect("bound parent")
-            } else {
-                place.output_directory
-            },
-            batch.selection().entries().map(|e| e.name()),
-        );
+        let containing_directory = if batch.selection().is_root() {
+            place.output_directory.parent().expect("bound parent")
+        } else {
+            place.output_directory
+        };
+        #[cfg(feature = "route-experiment")]
+        let _routes = call.epoch.observe_effect_scope(place.source_directory, containing_directory);
+        let scope = DirectoryScope::new(containing_directory, batch.selection().entries().map(|e| e.name()));
         let result = self.dispatch(call, batch, &place, &scope, owner, selected, None, false).map(|(p, _)| p);
         let complete = result.is_ok() && !self.stopped.load(Ordering::Acquire);
         scope.finish(result, DirectoryEnd::Retained, complete, call.epoch)
@@ -598,6 +598,8 @@ impl<'a, P: SelectionPolicy, M: Comparator> LaneCall<'a, P, M> {
         result
     }
     fn copy_directory(&self, call: &EffectCall<'_>, child: &Child<P::Context>, to: &Path, donor: Permissions, descend: bool) -> Result<Progress, Failure> {
+        #[cfg(feature = "route-experiment")]
+        let _routes = call.epoch.observe_effect_scope(child.from.as_deref(), to);
         let scope = DirectoryScope::new(to, std::iter::empty());
         kernel::create_directory(&scope, call.epoch)?;
         let result = (|| {
@@ -637,6 +639,8 @@ impl<'a, P: SelectionPolicy, M: Comparator> LaneCall<'a, P, M> {
         parent: &DirectoryScope,
         pending: &mut Vec<PendingDirectory>,
     ) -> Result<Progress, Failure> {
+        #[cfg(feature = "route-experiment")]
+        let _routes = call.epoch.observe_effect_scope(child.from.as_deref(), &child.to);
         let place = BatchPlace {
             relative: &child.relative,
             source_directory: child.from.as_deref(),
@@ -700,6 +704,8 @@ impl<'a, P: SelectionPolicy, M: Comparator> LaneCall<'a, P, M> {
         remove: bool,
         parent: &DirectoryScope,
     ) -> Result<(Progress, bool), Failure> {
+        #[cfg(feature = "route-experiment")]
+        let _routes = call.epoch.observe_effect_scope(child.from.as_deref(), &child.to);
         let place = BatchPlace {
             relative: &child.relative,
             source_directory: child.from.as_deref(),

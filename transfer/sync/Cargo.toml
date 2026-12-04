@@ -23,3 +23,4 @@ native-dirent = ["diff-dirs-tree-inspect/native-dirent", "diff-dirs-tree-compare
 parallel = ["dep:rayon", "diff-dirs-tree-inspect/parallel", "diff-dirs-tree-compare/parallel"]
 phase-diagnostics = ["dep:diff-dirs-measure-phases", "diff-dirs-tree-inspect/phase-diagnostics", "diff-dirs-tree-compare/phase-diagnostics"]
 phase-histograms = ["phase-diagnostics", "diff-dirs-measure-phases/phase-histograms", "diff-dirs-tree-inspect/phase-histograms", "diff-dirs-tree-compare/phase-histograms"]
+route-experiment = ["diff-dirs-tree-compare/route-experiment"]

@@ -326,6 +326,8 @@ impl<P: SelectionPolicy, M: Comparator> Applier<P, M> {
     }
     fn root_reported(&self, scope: &crate::RunScope, present: bool, parallel: bool) -> Result<Report, Failure> {
         let epoch = scope.epoch();
+        #[cfg(feature = "route-experiment")]
+        let epoch = epoch.with_route_role("root-effect");
         let source = &scope.source;
         let lane = LaneCall::new(self);
         let call = EffectCall {

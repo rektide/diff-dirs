@@ -201,6 +201,8 @@ impl<P: SelectionPolicy, M: Comparator> Applier<P, M> {
             return Ok(report);
         }
         let epoch = scope.epoch();
+        #[cfg(feature = "route-experiment")]
+        let epoch = epoch.with_route_role("stream-effect");
         let source = scope.source;
         let mut walk = diff_dirs_tree_compare::walk_with_source(
             Arc::clone(&source),
@@ -275,6 +277,8 @@ impl<P: SelectionPolicy, M: Comparator> Applier<P, M> {
             return Ok(report);
         }
         let epoch = scope.epoch();
+        #[cfg(feature = "route-experiment")]
+        let epoch = epoch.with_route_role("stream-effect");
         let source = scope.source;
         let mut walk = diff_dirs_tree_compare::walk_in_pool_with_source(
             Arc::clone(&source),

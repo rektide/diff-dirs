@@ -35,6 +35,8 @@ fn normalized(path: &Path) -> PathBuf {
 pub struct InspectionEpoch {
     entries: Mutex<BTreeMap<PathBuf, Cell>>,
     checks: AtomicU64,
+    #[cfg(feature = "route-experiment")]
+    probe: crate::route_experiment::Probe,
     #[cfg(feature = "phase-diagnostics")]
     phases: Option<diff_dirs_measure_phases::PhaseContext>,
 }
@@ -48,9 +50,18 @@ impl Default for InspectionEpoch {
         Self {
             entries: Mutex::new(BTreeMap::new()),
             checks: AtomicU64::new(0),
+            #[cfg(feature = "route-experiment")]
+            probe: crate::route_experiment::Probe::new(),
             #[cfg(feature = "phase-diagnostics")]
             phases: None,
         }
+    }
+}
+
+#[cfg(feature = "route-experiment")]
+impl Drop for InspectionEpoch {
+    fn drop(&mut self) {
+        self.probe.finish(self.metadata_checks());
     }
 }
 
@@ -63,10 +74,9 @@ impl InspectionEpoch {
     /// explicit diagnostic context. Cached routes never re-record.
     #[cfg(feature = "phase-diagnostics")]
     pub fn with_phases(phases: Option<&diff_dirs_measure_phases::PhaseContext>) -> Self {
-        Self {
-            phases: phases.cloned(),
-            ..Self::default()
-        }
+        let mut epoch = Self::default();
+        epoch.phases = phases.cloned();
+        epoch
     }
 
     #[cfg(feature = "phase-diagnostics")]
@@ -74,10 +84,36 @@ impl InspectionEpoch {
         self.phases.as_ref()
     }
 
+    #[cfg(feature = "route-experiment")]
+    #[doc(hidden)]
+    pub fn with_route_role(mut self, role: &'static str) -> Self {
+        self.probe.role = role;
+        self
+    }
+
+    #[cfg(feature = "route-experiment")]
+    #[doc(hidden)]
+    pub fn observe_effect_scope<'a>(&'a self, source: Option<&'a Path>, target: &'a Path) -> crate::route_experiment::EffectScope<'a> {
+        self.probe.scope(source, target)
+    }
+
     /// Admit every absolute ancestor, not merely the final component. Symlinks
     /// (including directory links) are refused, even immediately before `..`.
     /// Relative routes refuse; real parent components are admitted before ascent.
+    #[cfg_attr(feature = "route-experiment", track_caller)]
     pub fn directory(&self, path: &Path) -> Observation {
+        #[cfg(feature = "route-experiment")]
+        {
+            let mut prefixes = 0;
+            let result = self.directory_inner(path, &mut prefixes);
+            self.probe.lookup(path, std::panic::Location::caller(), prefixes);
+            result
+        }
+        #[cfg(not(feature = "route-experiment"))]
+        self.directory_inner(path)
+    }
+
+    fn directory_inner(&self, path: &Path, #[cfg(feature = "route-experiment")] prefixes: &mut u64) -> Observation {
         if !path.is_absolute() {
             return Err(Arc::new(Error::Io {
                 path: path.to_owned(),
@@ -87,6 +123,8 @@ impl InspectionEpoch {
         }
         let mut prefix = PathBuf::new();
         let mut last = None;
+        #[cfg(feature = "route-experiment")]
+        let uncached = self.probe.uncached;
         for part in path.components() {
             match part {
                 Component::ParentDir => {
@@ -95,45 +133,61 @@ impl InspectionEpoch {
                 Component::CurDir => {}
                 part => prefix.push(part),
             }
+            #[cfg(feature = "route-experiment")]
+            {
+                *prefixes += 1;
+                if uncached {
+                    last = Some(self.read_directory(&prefix)?);
+                    continue;
+                }
+            }
             let cell = {
                 let mut entries = self.entries.lock().expect("route index poisoned");
-                entries.entry(prefix.clone()).or_default().clone()
+                let cell = entries.entry(prefix.clone()).or_default().clone();
+                #[cfg(feature = "route-experiment")]
+                self.probe.retained(entries.len());
+                cell
             };
-            let value = cell
-                .get_or_init(|| {
-                    self.checks.fetch_add(1, Ordering::Relaxed);
-                    let read = || {
-                        std::fs::symlink_metadata(&prefix).map_err(|source| Error::Io {
-                            path: prefix.clone(),
-                            operation: "validate inspection route",
-                            source,
-                        })
-                    };
-                    #[cfg(feature = "phase-diagnostics")]
-                    let read = || match self.phases.as_ref() {
-                        Some(phases) => phases.operation(diff_dirs_measure_phases::Class::OBSERVE_METADATA, read),
-                        None => read(),
-                    };
-                    read()
-                        .and_then(|m| {
-                            if m.is_dir() {
-                                Ok(Arc::new(m))
-                            } else {
-                                Err(Error::NotDirectory { path: prefix.clone() })
-                            }
-                        })
-                        .map_err(Arc::new)
-                })
-                .clone()?;
-            last = Some(value);
+            last = Some(cell.get_or_init(|| self.read_directory(&prefix)).clone()?);
         }
         Ok(last.expect("absolute directory has root component"))
+    }
+
+    fn read_directory(&self, prefix: &Path) -> Observation {
+        self.checks.fetch_add(1, Ordering::Relaxed);
+        let read = || {
+            std::fs::symlink_metadata(prefix).map_err(|source| Error::Io {
+                path: prefix.to_owned(),
+                operation: "validate inspection route",
+                source,
+            })
+        };
+        #[cfg(feature = "phase-diagnostics")]
+        let read = || match self.phases.as_ref() {
+            Some(phases) => phases.operation(diff_dirs_measure_phases::Class::OBSERVE_METADATA, read),
+            None => read(),
+        };
+        read()
+            .and_then(|m| {
+                if m.is_dir() {
+                    Ok(Arc::new(m))
+                } else {
+                    Err(Error::NotDirectory { path: prefix.to_owned() })
+                }
+            })
+            .map_err(Arc::new)
     }
 
     /// Invalidate positive and negative route entries below a namespace change.
     /// Parent attributes change too; surviving leases keep their original modes.
     pub fn invalidate_subtree(&self, path: &Path) {
+        #[cfg(feature = "route-experiment")]
+        if self.probe.uncached {
+            return;
+        }
         let path = normalized(path);
+        #[cfg(feature = "route-experiment")]
+        self.probe.path_event('I', &path);
         let mut entries = self.entries.lock().expect("route index poisoned");
         if let Some(parent) = path.parent() {
             entries.remove(parent);
@@ -152,7 +206,14 @@ impl InspectionEpoch {
     }
 
     pub fn invalidate_attributes(&self, path: &Path) {
-        self.entries.lock().expect("route index poisoned").remove(&normalized(path));
+        #[cfg(feature = "route-experiment")]
+        if self.probe.uncached {
+            return;
+        }
+        let path = normalized(path);
+        #[cfg(feature = "route-experiment")]
+        self.probe.path_event('A', &path);
+        self.entries.lock().expect("route index poisoned").remove(&path);
     }
 
     pub fn metadata_checks(&self) -> u64 {
@@ -176,9 +237,19 @@ impl InspectionEpoch {
         if let Some(parent) = absolute.parent() {
             self.directory(parent)?;
         }
+        #[cfg(feature = "route-experiment")]
+        if self.probe.uncached {
+            return Ok(());
+        }
         let cell = Arc::new(OnceLock::new());
         let _ = cell.set(Ok(Arc::new(metadata.clone())));
-        self.entries.lock().expect("route index poisoned").insert(normalized(&absolute), cell);
+        let path = normalized(&absolute);
+        #[cfg(feature = "route-experiment")]
+        self.probe.path_event('P', &path);
+        let mut entries = self.entries.lock().expect("route index poisoned");
+        entries.insert(path, cell);
+        #[cfg(feature = "route-experiment")]
+        self.probe.retained(entries.len());
         Ok(())
     }
 }
@@ -224,6 +295,27 @@ mod tests {
         epoch.acquired_directory(&child, &std::fs::symlink_metadata(&child).unwrap()).unwrap();
         epoch.directory(&child).unwrap();
         assert_eq!(before, epoch.metadata_checks());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[cfg(feature = "route-experiment")]
+    #[test]
+    fn uncached_control_still_checks_every_ancestor_and_does_not_retain_acquisitions() {
+        let root = tempfile_root();
+        let real = root.join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, root.join("link")).unwrap();
+        let mut epoch = InspectionEpoch::new();
+        epoch.probe.uncached = true;
+        assert!(matches!(
+            epoch.directory(&root.join("link/../real")).unwrap_err().as_ref(),
+            Error::NotDirectory { .. }
+        ));
+        epoch.acquired_directory(&real, &std::fs::symlink_metadata(&real).unwrap()).unwrap();
+        let before = epoch.metadata_checks();
+        epoch.directory(&real).unwrap();
+        epoch.directory(&real).unwrap();
+        assert_eq!(epoch.metadata_checks() - before, 2 * real.components().count() as u64);
+        assert!(epoch.entries.lock().unwrap().is_empty());
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

@@ -28,6 +28,9 @@ pub use recipe::{
 mod scope;
 #[cfg(feature = "phase-diagnostics")]
 pub use diff_dirs_measure_phases::{WORK_COUNTERS as PHASE_WORK_COUNTERS, WorkCounter as PhaseWorkCounter};
+#[cfg(feature = "route-experiment")]
+#[doc(hidden)]
+pub mod route_experiment;
 pub mod selection;
 mod source;
 mod visitor;

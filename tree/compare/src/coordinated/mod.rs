@@ -423,7 +423,19 @@ impl<C: Clone + Eq + fmt::Debug + Send + Sync> Coordinated<C> {
         // replaced target ancestor must not redirect inspection through a link.
         let mut route_errors = Vec::new();
         let mut checked = Routes::default();
+        #[cfg(feature = "route-experiment")]
+        {
+            // Distinguish these short-lived epochs from binding checks.
+            checked.epoch = checked.epoch.with_route_role("coordinated-inspection");
+        }
         for member in &members {
+            #[cfg(feature = "route-experiment")]
+            diff_dirs_tree_inspect::route_experiment::comparison_scope(
+                true,
+                &self.parts.bindings.source,
+                &self.parts.bindings.targets[member.target].root,
+                &relative,
+            );
             let error = match self.validate_route(&relative, member.target, &mut checked) {
                 Ok(()) => None,
                 Err(Error::Source(error) | Error::Target { error, .. }) => Some(error),
@@ -750,6 +762,13 @@ impl<C: Clone + Eq + fmt::Debug + Send + Sync> Coordinated<C> {
         let frame = &mut self.parts.frames[depth];
         let position = frame.lanes.iter().position(|l| l.target == target).expect("closing live lane");
         let lane = frame.lanes.remove(position);
+        #[cfg(feature = "route-experiment")]
+        diff_dirs_tree_inspect::route_experiment::comparison_scope(
+            false,
+            &self.parts.bindings.source,
+            &self.parts.bindings.targets[target].root,
+            &frame.relative,
+        );
         if lane.subtree_changed {
             self.parts.lanes[target].summary.changed_dirs.push(frame.relative.clone());
         }

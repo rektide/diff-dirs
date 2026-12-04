@@ -775,6 +775,8 @@ impl<C: Clone + Eq + fmt::Debug + Send + Sync> SyncCursor<C> {
         }
         indices.sort_unstable();
         let epoch = InspectionEpoch::new();
+        #[cfg(feature = "route-experiment")]
+        let epoch = epoch.with_route_role("coordinated-effect");
         self.refresh_with(runtime, &epoch)?;
         let source = Arc::clone(self.comparison.source_session().ok_or(Error::NotBound)?);
         let mut results: Vec<_> = indices.iter().map(|_| None).collect();

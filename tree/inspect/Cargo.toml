@@ -19,3 +19,5 @@ parallel = ["dep:rayon"]
 profile-zones = ["dep:tracing"]
 phase-diagnostics = ["dep:diff-dirs-measure-phases"]
 phase-histograms = ["phase-diagnostics", "diff-dirs-measure-phases/phase-histograms"]
+# Developer-only route counters, serial event capture and uncached control.
+route-experiment = []

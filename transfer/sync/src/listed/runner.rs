@@ -156,6 +156,8 @@ pub(super) fn run<G: ListedGuard>(
         })
         .collect();
     let epoch = InspectionEpoch::new();
+    #[cfg(feature = "route-experiment")]
+    let epoch = epoch.with_route_role("listed-effect");
     let results = group(source, &epoch, &mut lanes, jobs);
     let outcomes = lanes
         .into_iter()

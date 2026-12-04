@@ -44,6 +44,8 @@ impl PairedRoots {
         let epoch = crate::InspectionEpoch::new();
         #[cfg(feature = "phase-diagnostics")]
         let epoch = crate::InspectionEpoch::with_phases(source.phases());
+        #[cfg(feature = "route-experiment")]
+        let epoch = epoch.with_route_role("paired-inspection");
         for path in [&from, &target] {
             let absolute = std::path::absolute(path).map_err(|source| Error::Io {
                 path: path.to_owned(),

@@ -71,6 +71,7 @@ pub(crate) mod effect {
     EFFECT_REMOVE_DIRECTORY, EFFECT_STAGE_ARENA, EFFECT_SET_MTIME, EFFECT_SET_PERMISSIONS, EFFECT_CLONE_OR_COPY_BACKEND, OBSERVE_METADATA, OBSERVE_OPEN_SOURCE);
 }
 
+#[cfg_attr(feature = "route-experiment", track_caller)]
 pub(crate) fn route(epoch: &InspectionEpoch, path: &Path) -> Result<std::sync::Arc<Metadata>, Failure> {
     epoch.directory(path).map_err(crate::apply::inspection_failure)
 }
