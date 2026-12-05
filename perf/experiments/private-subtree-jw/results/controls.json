@@ -1,0 +1,1460 @@
+[
+  {
+    "mode": "stock",
+    "scenario": "success",
+    "wall_ns": 543982346,
+    "user_us": 188252,
+    "system_us": 305032,
+    "trace": {
+      "clones": 16,
+      "root_renames": 0,
+      "arenas": 3,
+      "leaf_renames": 18
+    },
+    "shared_extents": [
+      [
+        0,
+        511,
+        152459816,
+        152460327
+      ]
+    ],
+    "after_provider": null
+  },
+  {
+    "mode": "stock",
+    "scenario": "clone-eio",
+    "wall_ns": 946690555,
+    "user_us": 280837,
+    "system_us": 297424,
+    "before_publish": null,
+    "after_provider": null,
+    "injected": "ioctl(9<<case>/receiver/node_modules/.bun/package-00001/.diff-dirs-sync-0-8QEyeY/0>, BTRFS_IOC_CLONE or FICLONE, 3) = -1 EIO (Input/output error) (INJECTED)",
+    "error": [
+      "jw: prepare reflink \"<case>/receiver/node_modules/.bun/package-00001/file-0\": Input/output error (os error 5): prepare reflink \"<case>/receiver/node_modules/.bun/package-00001/file-0\": Input/output error (os error 5): Input/output error (os error 5)"
+    ],
+    "outer_checkout_absent": true,
+    "outer_registration_bookmark_record_absent": true
+  },
+  {
+    "mode": "stock",
+    "scenario": "required-link",
+    "wall_ns": 992995686,
+    "user_us": 219854,
+    "system_us": 116679,
+    "before_publish": null,
+    "after_provider": null,
+    "injected": null,
+    "error": [
+      "jw: required link target is missing for z-missing: <case>/receiver/../no-such-link-target"
+    ],
+    "outer_checkout_absent": true,
+    "outer_registration_bookmark_record_absent": true
+  },
+  {
+    "mode": "stock",
+    "scenario": "administrative-entry",
+    "wall_ns": 938236037,
+    "user_us": 222283,
+    "system_us": 106971,
+    "before_publish": null,
+    "after_provider": null,
+    "injected": null,
+    "error": [
+      "jw: check \"<case>/receiver/node_modules/.bun/package-00001/.git\": check refused \"<case>/receiver/node_modules/.bun/package-00001/.git\": it is an administrative entry: check \"<case>/receiver/node_modules/.bun/package-00001/.git\": check refused \"<case>/receiver/node_modules/.bun/package-00001/.git\": it is an administrative entry: check refused \"<case>/receiver/node_modules/.bun/package-00001/.git\": it is an administrative entry: it is an administrative entry"
+    ],
+    "outer_checkout_absent": true,
+    "outer_registration_bookmark_record_absent": true
+  },
+  {
+    "mode": "stock",
+    "scenario": "mounted-source",
+    "wall_ns": 153191272,
+    "user_us": 97433,
+    "system_us": 61134,
+    "before_publish": null,
+    "after_provider": null,
+    "injected": null,
+    "error": [
+      "jw: refusing <case>/donor/node_modules/.bun/package-00001/mounted: it is a mounted filesystem boundary"
+    ],
+    "outer_checkout_absent": true,
+    "outer_registration_bookmark_record_absent": true
+  },
+  {
+    "mode": "off",
+    "scenario": "success",
+    "wall_ns": 963044259,
+    "user_us": 267761,
+    "system_us": 287061,
+    "core_ns": 16270102,
+    "status": "ok",
+    "reflinked": 16,
+    "copied": 0,
+    "dirs": 4,
+    "links": 2,
+    "trace": {
+      "clones": 16,
+      "root_renames": 0,
+      "arenas": 3,
+      "leaf_renames": 18
+    },
+    "shared_extents": [
+      [
+        0,
+        511,
+        7362979176,
+        7362979687
+      ]
+    ],
+    "after_provider": {
+      "workspace": {
+        "inode": 391441788,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "parent": {
+        "inode": 391441788,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "payload": {
+        "inode": 391441857,
+        "uid": 1000,
+        "mode": "0550",
+        "kind": "d"
+      },
+      "jj": {
+        "inode": 391441789,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "registration": {
+        "workspaces": [
+          "default",
+          "receiver"
+        ],
+        "bookmarks": [
+          "receiver"
+        ],
+        "managed": [
+          "receiver"
+        ]
+      },
+      "tracked_exists": true,
+      "link_exists": false,
+      "stages": [],
+      "first": {
+        "inode": 391441862,
+        "uid": 1000,
+        "mode": "0550",
+        "kind": "d"
+      },
+      "first_leaf": true,
+      "second_leaf": true
+    }
+  },
+  {
+    "mode": "off",
+    "scenario": "clone-eio",
+    "wall_ns": 1279552698,
+    "user_us": 308465,
+    "system_us": 334667,
+    "core_ns": 4227283,
+    "status": "error",
+    "reflinked": 8,
+    "copied": 0,
+    "dirs": 4,
+    "links": 2,
+    "before_publish": null,
+    "after_provider": {
+      "workspace": {
+        "inode": 391442106,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "parent": {
+        "inode": 391442106,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "payload": {
+        "inode": 391442174,
+        "uid": 1000,
+        "mode": "0550",
+        "kind": "d"
+      },
+      "jj": {
+        "inode": 391442107,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "registration": {
+        "workspaces": [
+          "default",
+          "receiver"
+        ],
+        "bookmarks": [
+          "receiver"
+        ],
+        "managed": [
+          "receiver"
+        ]
+      },
+      "tracked_exists": true,
+      "link_exists": false,
+      "stages": [],
+      "first": {
+        "inode": 391442179,
+        "uid": 1000,
+        "mode": "0550",
+        "kind": "d"
+      },
+      "first_leaf": true,
+      "second_leaf": false
+    },
+    "injected": "ioctl(9<<case>/receiver/node_modules/.bun/package-00001/.diff-dirs-sync-0-dJWTfo/0>, BTRFS_IOC_CLONE or FICLONE, 3) = -1 EIO (Input/output error) (INJECTED)",
+    "error": [
+      "jw: prepare reflink \"<case>/receiver/node_modules/.bun/package-00001/file-0\": Input/output error (os error 5): prepare reflink \"<case>/receiver/node_modules/.bun/package-00001/file-0\": Input/output error (os error 5): Input/output error (os error 5)"
+    ],
+    "outer_checkout_absent": true,
+    "outer_registration_bookmark_record_absent": true
+  },
+  {
+    "mode": "off",
+    "scenario": "required-link",
+    "wall_ns": 1026340428,
+    "user_us": 261585,
+    "system_us": 133516,
+    "core_ns": 2282411,
+    "status": "ok",
+    "reflinked": 16,
+    "copied": 0,
+    "dirs": 4,
+    "links": 2,
+    "before_publish": null,
+    "after_provider": {
+      "workspace": {
+        "inode": 391442434,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "parent": {
+        "inode": 391442434,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "payload": {
+        "inode": 391442502,
+        "uid": 1000,
+        "mode": "0550",
+        "kind": "d"
+      },
+      "jj": {
+        "inode": 391442435,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "registration": {
+        "workspaces": [
+          "default",
+          "receiver"
+        ],
+        "bookmarks": [
+          "receiver"
+        ],
+        "managed": [
+          "receiver"
+        ]
+      },
+      "tracked_exists": true,
+      "link_exists": false,
+      "stages": [],
+      "first": {
+        "inode": 391442507,
+        "uid": 1000,
+        "mode": "0550",
+        "kind": "d"
+      },
+      "first_leaf": true,
+      "second_leaf": true
+    },
+    "injected": null,
+    "error": [
+      "jw: required link target is missing for z-missing: <case>/receiver/../no-such-link-target"
+    ],
+    "outer_checkout_absent": true,
+    "outer_registration_bookmark_record_absent": true
+  },
+  {
+    "mode": "off",
+    "scenario": "administrative-entry",
+    "wall_ns": 993117399,
+    "user_us": 211867,
+    "system_us": 156199,
+    "core_ns": 1843391,
+    "status": "error",
+    "reflinked": 8,
+    "copied": 0,
+    "dirs": 4,
+    "links": 2,
+    "before_publish": null,
+    "after_provider": {
+      "workspace": {
+        "inode": 391442770,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "parent": {
+        "inode": 391442770,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "payload": {
+        "inode": 391442839,
+        "uid": 1000,
+        "mode": "0550",
+        "kind": "d"
+      },
+      "jj": {
+        "inode": 391442771,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "registration": {
+        "workspaces": [
+          "default",
+          "receiver"
+        ],
+        "bookmarks": [
+          "receiver"
+        ],
+        "managed": [
+          "receiver"
+        ]
+      },
+      "tracked_exists": true,
+      "link_exists": false,
+      "stages": [],
+      "first": {
+        "inode": 391442844,
+        "uid": 1000,
+        "mode": "0550",
+        "kind": "d"
+      },
+      "first_leaf": true,
+      "second_leaf": false
+    },
+    "injected": null,
+    "error": [
+      "jw: check \"<case>/receiver/node_modules/.bun/package-00001/.git\": check refused \"<case>/receiver/node_modules/.bun/package-00001/.git\": it is an administrative entry: check \"<case>/receiver/node_modules/.bun/package-00001/.git\": check refused \"<case>/receiver/node_modules/.bun/package-00001/.git\": it is an administrative entry: check refused \"<case>/receiver/node_modules/.bun/package-00001/.git\": it is an administrative entry: it is an administrative entry"
+    ],
+    "outer_checkout_absent": true,
+    "outer_registration_bookmark_record_absent": true
+  },
+  {
+    "mode": "off",
+    "scenario": "mounted-source",
+    "wall_ns": 154759967,
+    "user_us": 89401,
+    "system_us": 70258,
+    "before_publish": null,
+    "after_provider": null,
+    "injected": null,
+    "error": [
+      "jw: refusing <case>/donor/node_modules/.bun/package-00001/mounted: it is a mounted filesystem boundary"
+    ],
+    "outer_checkout_absent": true,
+    "outer_registration_bookmark_record_absent": true
+  },
+  {
+    "mode": "staged",
+    "scenario": "success",
+    "wall_ns": 976046569,
+    "user_us": 245198,
+    "system_us": 304064,
+    "core_ns": 5638317,
+    "status": "ok",
+    "reflinked": 16,
+    "copied": 0,
+    "dirs": 4,
+    "links": 2,
+    "trace": {
+      "clones": 16,
+      "root_renames": 1,
+      "arenas": 4,
+      "leaf_renames": 18
+    },
+    "shared_extents": [
+      [
+        0,
+        511,
+        7362982504,
+        7362983015
+      ]
+    ],
+    "after_provider": {
+      "workspace": {
+        "inode": 391443316,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "parent": {
+        "inode": 391443316,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "payload": {
+        "inode": 391443385,
+        "uid": 1000,
+        "mode": "0550",
+        "kind": "d"
+      },
+      "jj": {
+        "inode": 391443317,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "registration": {
+        "workspaces": [
+          "default",
+          "receiver"
+        ],
+        "bookmarks": [
+          "receiver"
+        ],
+        "managed": [
+          "receiver"
+        ]
+      },
+      "tracked_exists": true,
+      "link_exists": false,
+      "stages": [],
+      "first": {
+        "inode": 391443390,
+        "uid": 1000,
+        "mode": "0550",
+        "kind": "d"
+      },
+      "first_leaf": true,
+      "second_leaf": true
+    }
+  },
+  {
+    "mode": "staged",
+    "scenario": "clone-eio",
+    "wall_ns": 1986068121,
+    "user_us": 326888,
+    "system_us": 331013,
+    "core_ns": 4889220,
+    "status": "error",
+    "reflinked": 0,
+    "copied": 0,
+    "dirs": 0,
+    "links": 0,
+    "before_publish": null,
+    "after_provider": {
+      "workspace": {
+        "inode": 391443634,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "parent": {
+        "inode": 391443634,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "payload": null,
+      "jj": {
+        "inode": 391443635,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "registration": {
+        "workspaces": [
+          "default",
+          "receiver"
+        ],
+        "bookmarks": [
+          "receiver"
+        ],
+        "managed": [
+          "receiver"
+        ]
+      },
+      "tracked_exists": true,
+      "link_exists": false,
+      "stages": [],
+      "first": null,
+      "first_leaf": false,
+      "second_leaf": false
+    },
+    "injected": "ioctl(9<<case>/receiver/.diff-dirs-sync-0-EgpW53/.bun/package-00001/.diff-dirs-sync-0-xnsg8v/0>, BTRFS_IOC_CLONE or FICLONE, 3) = -1 EIO (Input/output error) (INJECTED)",
+    "error": [
+      "jw: prepare reflink \"<case>/receiver/.diff-dirs-sync-0-EgpW53/.bun/package-00001/file-0\": Input/output error (os error 5): prepare reflink \"<case>/receiver/.diff-dirs-sync-0-EgpW53/.bun/package-00001/file-0\": Input/output error (os error 5): Input/output error (os error 5)"
+    ],
+    "outer_checkout_absent": true,
+    "outer_registration_bookmark_record_absent": true
+  },
+  {
+    "mode": "staged",
+    "scenario": "required-link",
+    "wall_ns": 1069450829,
+    "user_us": 236499,
+    "system_us": 137134,
+    "core_ns": 2473914,
+    "status": "ok",
+    "reflinked": 16,
+    "copied": 0,
+    "dirs": 4,
+    "links": 2,
+    "before_publish": null,
+    "after_provider": {
+      "workspace": {
+        "inode": 391443963,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "parent": {
+        "inode": 391443963,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "payload": {
+        "inode": 391444032,
+        "uid": 1000,
+        "mode": "0550",
+        "kind": "d"
+      },
+      "jj": {
+        "inode": 391443964,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "registration": {
+        "workspaces": [
+          "default",
+          "receiver"
+        ],
+        "bookmarks": [
+          "receiver"
+        ],
+        "managed": [
+          "receiver"
+        ]
+      },
+      "tracked_exists": true,
+      "link_exists": false,
+      "stages": [],
+      "first": {
+        "inode": 391444037,
+        "uid": 1000,
+        "mode": "0550",
+        "kind": "d"
+      },
+      "first_leaf": true,
+      "second_leaf": true
+    },
+    "injected": null,
+    "error": [
+      "jw: required link target is missing for z-missing: <case>/receiver/../no-such-link-target"
+    ],
+    "outer_checkout_absent": true,
+    "outer_registration_bookmark_record_absent": true
+  },
+  {
+    "mode": "staged",
+    "scenario": "administrative-entry",
+    "wall_ns": 1077000155,
+    "user_us": 242148,
+    "system_us": 142824,
+    "core_ns": 2249990,
+    "status": "error",
+    "reflinked": 0,
+    "copied": 0,
+    "dirs": 0,
+    "links": 0,
+    "before_publish": null,
+    "after_provider": {
+      "workspace": {
+        "inode": 391444299,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "parent": {
+        "inode": 391444299,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "payload": null,
+      "jj": {
+        "inode": 391444300,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "registration": {
+        "workspaces": [
+          "default",
+          "receiver"
+        ],
+        "bookmarks": [
+          "receiver"
+        ],
+        "managed": [
+          "receiver"
+        ]
+      },
+      "tracked_exists": true,
+      "link_exists": false,
+      "stages": [],
+      "first": null,
+      "first_leaf": false,
+      "second_leaf": false
+    },
+    "injected": null,
+    "error": [
+      "jw: check \"<case>/receiver/node_modules/.bun/package-00001/.git\": check refused \"<case>/receiver/node_modules/.bun/package-00001/.git\": it is an administrative entry: check \"<case>/receiver/node_modules/.bun/package-00001/.git\": check refused \"<case>/receiver/node_modules/.bun/package-00001/.git\": it is an administrative entry: check refused \"<case>/receiver/node_modules/.bun/package-00001/.git\": it is an administrative entry: it is an administrative entry"
+    ],
+    "outer_checkout_absent": true,
+    "outer_registration_bookmark_record_absent": true
+  },
+  {
+    "mode": "staged",
+    "scenario": "collision-file",
+    "wall_ns": 1247081723,
+    "user_us": 266803,
+    "system_us": 140954,
+    "core_ns": 29012196,
+    "status": "error",
+    "reflinked": 0,
+    "copied": 0,
+    "dirs": 0,
+    "links": 0,
+    "before_publish": {
+      "stage": {
+        "inode": 391444701,
+        "uid": 1000,
+        "mode": "0550",
+        "kind": "d"
+      },
+      "parent": {
+        "inode": 391444626,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "initial_final": null,
+      "same_parent": true,
+      "collision": {
+        "inode": 391444726,
+        "uid": 1000,
+        "mode": "0600",
+        "kind": "-"
+      },
+      "value": "independent collider"
+    },
+    "after_provider": {
+      "workspace": {
+        "inode": 391444626,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "parent": {
+        "inode": 391444626,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "payload": {
+        "inode": 391444726,
+        "uid": 1000,
+        "mode": "0600",
+        "kind": "-"
+      },
+      "jj": {
+        "inode": 391444627,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "registration": {
+        "workspaces": [
+          "default",
+          "receiver"
+        ],
+        "bookmarks": [
+          "receiver"
+        ],
+        "managed": [
+          "receiver"
+        ]
+      },
+      "tracked_exists": true,
+      "link_exists": false,
+      "stages": [],
+      "first": null,
+      "first_leaf": false,
+      "second_leaf": false,
+      "collision_value": "independent collider"
+    },
+    "injected": null,
+    "error": [
+      "jw: publish absent experimental root \"<case>/receiver/node_modules\": File exists (os error 17): publish absent experimental root \"<case>/receiver/node_modules\": File exists (os error 17): File exists (os error 17)"
+    ],
+    "outer_checkout_absent": true,
+    "outer_registration_bookmark_record_absent": true
+  },
+  {
+    "mode": "staged",
+    "scenario": "collision-directory",
+    "wall_ns": 1109327204,
+    "user_us": 266146,
+    "system_us": 138119,
+    "core_ns": 27791619,
+    "status": "error",
+    "reflinked": 0,
+    "copied": 0,
+    "dirs": 0,
+    "links": 0,
+    "before_publish": {
+      "stage": {
+        "inode": 391445039,
+        "uid": 1000,
+        "mode": "0550",
+        "kind": "d"
+      },
+      "parent": {
+        "inode": 391444970,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "initial_final": null,
+      "same_parent": true,
+      "collision": {
+        "inode": 391445064,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "value": []
+    },
+    "after_provider": {
+      "workspace": {
+        "inode": 391444970,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "parent": {
+        "inode": 391444970,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "payload": {
+        "inode": 391445064,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "jj": {
+        "inode": 391444971,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "registration": {
+        "workspaces": [
+          "default",
+          "receiver"
+        ],
+        "bookmarks": [
+          "receiver"
+        ],
+        "managed": [
+          "receiver"
+        ]
+      },
+      "tracked_exists": true,
+      "link_exists": false,
+      "stages": [],
+      "first": null,
+      "first_leaf": false,
+      "second_leaf": false,
+      "collision_value": []
+    },
+    "injected": null,
+    "error": [
+      "jw: publish absent experimental root \"<case>/receiver/node_modules\": File exists (os error 17): publish absent experimental root \"<case>/receiver/node_modules\": File exists (os error 17): File exists (os error 17)"
+    ],
+    "outer_checkout_absent": true,
+    "outer_registration_bookmark_record_absent": true
+  },
+  {
+    "mode": "staged",
+    "scenario": "collision-link",
+    "wall_ns": 1025912365,
+    "user_us": 261493,
+    "system_us": 136392,
+    "core_ns": 28395662,
+    "status": "error",
+    "reflinked": 0,
+    "copied": 0,
+    "dirs": 0,
+    "links": 0,
+    "before_publish": {
+      "stage": {
+        "inode": 391445377,
+        "uid": 1000,
+        "mode": "0550",
+        "kind": "d"
+      },
+      "parent": {
+        "inode": 391445308,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "initial_final": null,
+      "same_parent": true,
+      "collision": {
+        "inode": 391445402,
+        "uid": 1000,
+        "mode": "0777",
+        "kind": "l"
+      },
+      "value": "../does-not-exist"
+    },
+    "after_provider": {
+      "workspace": {
+        "inode": 391445308,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "parent": {
+        "inode": 391445308,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "payload": {
+        "inode": 391445402,
+        "uid": 1000,
+        "mode": "0777",
+        "kind": "l"
+      },
+      "jj": {
+        "inode": 391445309,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "registration": {
+        "workspaces": [
+          "default",
+          "receiver"
+        ],
+        "bookmarks": [
+          "receiver"
+        ],
+        "managed": [
+          "receiver"
+        ]
+      },
+      "tracked_exists": true,
+      "link_exists": false,
+      "stages": [],
+      "first": null,
+      "first_leaf": false,
+      "second_leaf": false,
+      "collision_value": "../does-not-exist"
+    },
+    "injected": null,
+    "error": [
+      "jw: publish absent experimental root \"<case>/receiver/node_modules\": File exists (os error 17): publish absent experimental root \"<case>/receiver/node_modules\": File exists (os error 17): File exists (os error 17)"
+    ],
+    "outer_checkout_absent": true,
+    "outer_registration_bookmark_record_absent": true
+  },
+  {
+    "mode": "staged",
+    "scenario": "mounted-source",
+    "wall_ns": 161840023,
+    "user_us": 115416,
+    "system_us": 51205,
+    "before_publish": null,
+    "after_provider": null,
+    "injected": null,
+    "error": [
+      "jw: refusing <case>/donor/node_modules/.bun/package-00001/mounted: it is a mounted filesystem boundary"
+    ],
+    "outer_checkout_absent": true,
+    "outer_registration_bookmark_record_absent": true
+  },
+  {
+    "mode": "direct",
+    "scenario": "success",
+    "wall_ns": 1060392785,
+    "user_us": 293854,
+    "system_us": 265050,
+    "core_ns": 4466159,
+    "status": "ok",
+    "reflinked": 16,
+    "copied": 0,
+    "dirs": 4,
+    "links": 2,
+    "trace": {
+      "clones": 16,
+      "root_renames": 1,
+      "arenas": 1,
+      "leaf_renames": 0
+    },
+    "shared_extents": [
+      [
+        0,
+        511,
+        7362873056,
+        7362873567
+      ]
+    ],
+    "after_provider": {
+      "workspace": {
+        "inode": 391445866,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "parent": {
+        "inode": 391445866,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "payload": {
+        "inode": 391445935,
+        "uid": 1000,
+        "mode": "0550",
+        "kind": "d"
+      },
+      "jj": {
+        "inode": 391445867,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "registration": {
+        "workspaces": [
+          "default",
+          "receiver"
+        ],
+        "bookmarks": [
+          "receiver"
+        ],
+        "managed": [
+          "receiver"
+        ]
+      },
+      "tracked_exists": true,
+      "link_exists": false,
+      "stages": [],
+      "first": {
+        "inode": 391445939,
+        "uid": 1000,
+        "mode": "0550",
+        "kind": "d"
+      },
+      "first_leaf": true,
+      "second_leaf": true
+    }
+  },
+  {
+    "mode": "direct",
+    "scenario": "clone-eio",
+    "wall_ns": 1330356506,
+    "user_us": 295929,
+    "system_us": 346772,
+    "core_ns": 5905341,
+    "status": "error",
+    "reflinked": 0,
+    "copied": 0,
+    "dirs": 0,
+    "links": 0,
+    "before_publish": null,
+    "after_provider": {
+      "workspace": {
+        "inode": 391446181,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "parent": {
+        "inode": 391446181,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "payload": null,
+      "jj": {
+        "inode": 391446182,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "registration": {
+        "workspaces": [
+          "default",
+          "receiver"
+        ],
+        "bookmarks": [
+          "receiver"
+        ],
+        "managed": [
+          "receiver"
+        ]
+      },
+      "tracked_exists": true,
+      "link_exists": false,
+      "stages": [],
+      "first": null,
+      "first_leaf": false,
+      "second_leaf": false
+    },
+    "injected": "ioctl(9<<case>/receiver/.diff-dirs-sync-0-ICroEi/.bun/package-00001/file-0>, BTRFS_IOC_CLONE or FICLONE, 3) = -1 EIO (Input/output error) (INJECTED)",
+    "error": [
+      "jw: prepare reflink \"<case>/receiver/.diff-dirs-sync-0-ICroEi/.bun/package-00001/file-0\": Input/output error (os error 5): prepare reflink \"<case>/receiver/.diff-dirs-sync-0-ICroEi/.bun/package-00001/file-0\": Input/output error (os error 5): Input/output error (os error 5)"
+    ],
+    "outer_checkout_absent": true,
+    "outer_registration_bookmark_record_absent": true
+  },
+  {
+    "mode": "direct",
+    "scenario": "required-link",
+    "wall_ns": 1196994244,
+    "user_us": 265177,
+    "system_us": 109290,
+    "core_ns": 1901512,
+    "status": "ok",
+    "reflinked": 16,
+    "copied": 0,
+    "dirs": 4,
+    "links": 2,
+    "before_publish": null,
+    "after_provider": {
+      "workspace": {
+        "inode": 391446507,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "parent": {
+        "inode": 391446507,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "payload": {
+        "inode": 391446576,
+        "uid": 1000,
+        "mode": "0550",
+        "kind": "d"
+      },
+      "jj": {
+        "inode": 391446508,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "registration": {
+        "workspaces": [
+          "default",
+          "receiver"
+        ],
+        "bookmarks": [
+          "receiver"
+        ],
+        "managed": [
+          "receiver"
+        ]
+      },
+      "tracked_exists": true,
+      "link_exists": false,
+      "stages": [],
+      "first": {
+        "inode": 391446580,
+        "uid": 1000,
+        "mode": "0550",
+        "kind": "d"
+      },
+      "first_leaf": true,
+      "second_leaf": true
+    },
+    "injected": null,
+    "error": [
+      "jw: required link target is missing for z-missing: <case>/receiver/../no-such-link-target"
+    ],
+    "outer_checkout_absent": true,
+    "outer_registration_bookmark_record_absent": true
+  },
+  {
+    "mode": "direct",
+    "scenario": "administrative-entry",
+    "wall_ns": 1006423842,
+    "user_us": 261984,
+    "system_us": 105141,
+    "core_ns": 1751420,
+    "status": "error",
+    "reflinked": 0,
+    "copied": 0,
+    "dirs": 0,
+    "links": 0,
+    "before_publish": null,
+    "after_provider": {
+      "workspace": {
+        "inode": 391446840,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "parent": {
+        "inode": 391446840,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "payload": null,
+      "jj": {
+        "inode": 391446841,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "registration": {
+        "workspaces": [
+          "default",
+          "receiver"
+        ],
+        "bookmarks": [
+          "receiver"
+        ],
+        "managed": [
+          "receiver"
+        ]
+      },
+      "tracked_exists": true,
+      "link_exists": false,
+      "stages": [],
+      "first": null,
+      "first_leaf": false,
+      "second_leaf": false
+    },
+    "injected": null,
+    "error": [
+      "jw: check \"<case>/receiver/node_modules/.bun/package-00001/.git\": check refused \"<case>/receiver/node_modules/.bun/package-00001/.git\": it is an administrative entry: check \"<case>/receiver/node_modules/.bun/package-00001/.git\": check refused \"<case>/receiver/node_modules/.bun/package-00001/.git\": it is an administrative entry: check refused \"<case>/receiver/node_modules/.bun/package-00001/.git\": it is an administrative entry: it is an administrative entry"
+    ],
+    "outer_checkout_absent": true,
+    "outer_registration_bookmark_record_absent": true
+  },
+  {
+    "mode": "direct",
+    "scenario": "collision-file",
+    "wall_ns": 1122200398,
+    "user_us": 215625,
+    "system_us": 178379,
+    "core_ns": 26973611,
+    "status": "error",
+    "reflinked": 0,
+    "copied": 0,
+    "dirs": 0,
+    "links": 0,
+    "before_publish": {
+      "stage": {
+        "inode": 391447234,
+        "uid": 1000,
+        "mode": "0550",
+        "kind": "d"
+      },
+      "parent": {
+        "inode": 391447165,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "initial_final": null,
+      "same_parent": true,
+      "collision": {
+        "inode": 391447256,
+        "uid": 1000,
+        "mode": "0600",
+        "kind": "-"
+      },
+      "value": "independent collider"
+    },
+    "after_provider": {
+      "workspace": {
+        "inode": 391447165,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "parent": {
+        "inode": 391447165,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "payload": {
+        "inode": 391447256,
+        "uid": 1000,
+        "mode": "0600",
+        "kind": "-"
+      },
+      "jj": {
+        "inode": 391447166,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "registration": {
+        "workspaces": [
+          "default",
+          "receiver"
+        ],
+        "bookmarks": [
+          "receiver"
+        ],
+        "managed": [
+          "receiver"
+        ]
+      },
+      "tracked_exists": true,
+      "link_exists": false,
+      "stages": [],
+      "first": null,
+      "first_leaf": false,
+      "second_leaf": false,
+      "collision_value": "independent collider"
+    },
+    "injected": null,
+    "error": [
+      "jw: publish absent experimental root \"<case>/receiver/node_modules\": File exists (os error 17): publish absent experimental root \"<case>/receiver/node_modules\": File exists (os error 17): File exists (os error 17)"
+    ],
+    "outer_checkout_absent": true,
+    "outer_registration_bookmark_record_absent": true
+  },
+  {
+    "mode": "direct",
+    "scenario": "collision-directory",
+    "wall_ns": 1051849221,
+    "user_us": 235033,
+    "system_us": 160694,
+    "core_ns": 27970103,
+    "status": "error",
+    "reflinked": 0,
+    "copied": 0,
+    "dirs": 0,
+    "links": 0,
+    "before_publish": {
+      "stage": {
+        "inode": 391447569,
+        "uid": 1000,
+        "mode": "0550",
+        "kind": "d"
+      },
+      "parent": {
+        "inode": 391447500,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "initial_final": null,
+      "same_parent": true,
+      "collision": {
+        "inode": 391447591,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "value": []
+    },
+    "after_provider": {
+      "workspace": {
+        "inode": 391447500,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "parent": {
+        "inode": 391447500,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "payload": {
+        "inode": 391447591,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "jj": {
+        "inode": 391447501,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "registration": {
+        "workspaces": [
+          "default",
+          "receiver"
+        ],
+        "bookmarks": [
+          "receiver"
+        ],
+        "managed": [
+          "receiver"
+        ]
+      },
+      "tracked_exists": true,
+      "link_exists": false,
+      "stages": [],
+      "first": null,
+      "first_leaf": false,
+      "second_leaf": false,
+      "collision_value": []
+    },
+    "injected": null,
+    "error": [
+      "jw: publish absent experimental root \"<case>/receiver/node_modules\": File exists (os error 17): publish absent experimental root \"<case>/receiver/node_modules\": File exists (os error 17): File exists (os error 17)"
+    ],
+    "outer_checkout_absent": true,
+    "outer_registration_bookmark_record_absent": true
+  },
+  {
+    "mode": "direct",
+    "scenario": "collision-link",
+    "wall_ns": 1056865955,
+    "user_us": 259607,
+    "system_us": 129755,
+    "core_ns": 27163755,
+    "status": "error",
+    "reflinked": 0,
+    "copied": 0,
+    "dirs": 0,
+    "links": 0,
+    "before_publish": {
+      "stage": {
+        "inode": 391447903,
+        "uid": 1000,
+        "mode": "0550",
+        "kind": "d"
+      },
+      "parent": {
+        "inode": 391447834,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "initial_final": null,
+      "same_parent": true,
+      "collision": {
+        "inode": 391447925,
+        "uid": 1000,
+        "mode": "0777",
+        "kind": "l"
+      },
+      "value": "../does-not-exist"
+    },
+    "after_provider": {
+      "workspace": {
+        "inode": 391447834,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "parent": {
+        "inode": 391447834,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "payload": {
+        "inode": 391447925,
+        "uid": 1000,
+        "mode": "0777",
+        "kind": "l"
+      },
+      "jj": {
+        "inode": 391447835,
+        "uid": 1000,
+        "mode": "0700",
+        "kind": "d"
+      },
+      "registration": {
+        "workspaces": [
+          "default",
+          "receiver"
+        ],
+        "bookmarks": [
+          "receiver"
+        ],
+        "managed": [
+          "receiver"
+        ]
+      },
+      "tracked_exists": true,
+      "link_exists": false,
+      "stages": [],
+      "first": null,
+      "first_leaf": false,
+      "second_leaf": false,
+      "collision_value": "../does-not-exist"
+    },
+    "injected": null,
+    "error": [
+      "jw: publish absent experimental root \"<case>/receiver/node_modules\": File exists (os error 17): publish absent experimental root \"<case>/receiver/node_modules\": File exists (os error 17): File exists (os error 17)"
+    ],
+    "outer_checkout_absent": true,
+    "outer_registration_bookmark_record_absent": true
+  },
+  {
+    "mode": "direct",
+    "scenario": "mounted-source",
+    "wall_ns": 152495145,
+    "user_us": 132562,
+    "system_us": 24879,
+    "before_publish": null,
+    "after_provider": null,
+    "injected": null,
+    "error": [
+      "jw: refusing <case>/donor/node_modules/.bun/package-00001/mounted: it is a mounted filesystem boundary"
+    ],
+    "outer_checkout_absent": true,
+    "outer_registration_bookmark_record_absent": true
+  }
+]

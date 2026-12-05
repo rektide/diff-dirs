@@ -1,0 +1,939 @@
+[
+  {
+    "layout": "ambient-default",
+    "mode": "stock",
+    "umask": "0077",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": null,
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "error": null,
+    "directories_completed": null
+  },
+  {
+    "layout": "ambient-default",
+    "mode": "off",
+    "umask": "0077",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": {
+      "inode": 391419070,
+      "uid": 1000,
+      "mode": "0700",
+      "kind": "d"
+    },
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "error": null,
+    "directories_completed": 4
+  },
+  {
+    "layout": "ambient-default",
+    "mode": "staged",
+    "umask": "0077",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "parent_prepublication": {
+      "inode": 391419387,
+      "uid": 1000,
+      "mode": "0700",
+      "kind": "d"
+    },
+    "parent_at_provider_return": {
+      "inode": 391419387,
+      "uid": 1000,
+      "mode": "0700",
+      "kind": "d"
+    },
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "error": null,
+    "directories_completed": 4
+  },
+  {
+    "layout": "ambient-default",
+    "mode": "direct",
+    "umask": "0077",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "parent_prepublication": {
+      "inode": 391419705,
+      "uid": 1000,
+      "mode": "0700",
+      "kind": "d"
+    },
+    "parent_at_provider_return": {
+      "inode": 391419705,
+      "uid": 1000,
+      "mode": "0700",
+      "kind": "d"
+    },
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "error": null,
+    "directories_completed": 4
+  },
+  {
+    "layout": "public-default",
+    "mode": "stock",
+    "umask": "0022",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": null,
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "error": null,
+    "directories_completed": null
+  },
+  {
+    "layout": "public-default",
+    "mode": "off",
+    "umask": "0022",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": {
+      "inode": 391420334,
+      "uid": 1000,
+      "mode": "0755",
+      "kind": "d"
+    },
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "error": null,
+    "directories_completed": 4
+  },
+  {
+    "layout": "public-default",
+    "mode": "staged",
+    "umask": "0022",
+    "success": false,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": {
+      "inode": 391420651,
+      "uid": 1000,
+      "mode": "0755",
+      "kind": "d"
+    },
+    "parent_final": null,
+    "error": "jw: stage experimental root \"/home/rektide/src/diff-dirs/.test-agent/private-subtree-jw/authority/case-ji4uoji9/donor.receiver/\": requires a same-UID mode-0700 parent; observed uid=1000 mode=0755: stage experimental root \"/home/rektide/src/diff-dirs/.test-agent/private-subtree-jw/authority/case-ji4uoji9/donor.receiver/\": requires a same-UID mode-0700 parent; observed uid=1000 mode=0755: requires a same-UID mode-0700 parent; observed uid=1000 mode=0755",
+    "directories_completed": 0
+  },
+  {
+    "layout": "public-default",
+    "mode": "direct",
+    "umask": "0022",
+    "success": false,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": {
+      "inode": 391420962,
+      "uid": 1000,
+      "mode": "0755",
+      "kind": "d"
+    },
+    "parent_final": null,
+    "error": "jw: stage experimental root \"/home/rektide/src/diff-dirs/.test-agent/private-subtree-jw/authority/case-bbb9jy0o/donor.receiver/\": requires a same-UID mode-0700 parent; observed uid=1000 mode=0755: stage experimental root \"/home/rektide/src/diff-dirs/.test-agent/private-subtree-jw/authority/case-bbb9jy0o/donor.receiver/\": requires a same-UID mode-0700 parent; observed uid=1000 mode=0755: requires a same-UID mode-0700 parent; observed uid=1000 mode=0755",
+    "directories_completed": 0
+  },
+  {
+    "layout": "group-default",
+    "mode": "stock",
+    "umask": "0002",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0775"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": null,
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0775"
+    },
+    "error": null,
+    "directories_completed": null
+  },
+  {
+    "layout": "group-default",
+    "mode": "off",
+    "umask": "0002",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0775"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": {
+      "inode": 391421587,
+      "uid": 1000,
+      "mode": "0775",
+      "kind": "d"
+    },
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0775"
+    },
+    "error": null,
+    "directories_completed": 4
+  },
+  {
+    "layout": "group-default",
+    "mode": "staged",
+    "umask": "0002",
+    "success": false,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0775"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": {
+      "inode": 391421904,
+      "uid": 1000,
+      "mode": "0775",
+      "kind": "d"
+    },
+    "parent_final": null,
+    "error": "jw: stage experimental root \"/home/rektide/src/diff-dirs/.test-agent/private-subtree-jw/authority/case-kjl9iiul/donor.receiver/\": requires a same-UID mode-0700 parent; observed uid=1000 mode=0775: stage experimental root \"/home/rektide/src/diff-dirs/.test-agent/private-subtree-jw/authority/case-kjl9iiul/donor.receiver/\": requires a same-UID mode-0700 parent; observed uid=1000 mode=0775: requires a same-UID mode-0700 parent; observed uid=1000 mode=0775",
+    "directories_completed": 0
+  },
+  {
+    "layout": "group-default",
+    "mode": "direct",
+    "umask": "0002",
+    "success": false,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0775"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": {
+      "inode": 391422215,
+      "uid": 1000,
+      "mode": "0775",
+      "kind": "d"
+    },
+    "parent_final": null,
+    "error": "jw: stage experimental root \"/home/rektide/src/diff-dirs/.test-agent/private-subtree-jw/authority/case-7q9snu6s/donor.receiver/\": requires a same-UID mode-0700 parent; observed uid=1000 mode=0775: stage experimental root \"/home/rektide/src/diff-dirs/.test-agent/private-subtree-jw/authority/case-7q9snu6s/donor.receiver/\": requires a same-UID mode-0700 parent; observed uid=1000 mode=0775: requires a same-UID mode-0700 parent; observed uid=1000 mode=0775",
+    "directories_completed": 0
+  },
+  {
+    "layout": "private-default",
+    "mode": "stock",
+    "umask": "0077",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": null,
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "error": null,
+    "directories_completed": null
+  },
+  {
+    "layout": "private-default",
+    "mode": "off",
+    "umask": "0077",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": {
+      "inode": 391423710,
+      "uid": 1000,
+      "mode": "0700",
+      "kind": "d"
+    },
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "error": null,
+    "directories_completed": 4
+  },
+  {
+    "layout": "private-default",
+    "mode": "staged",
+    "umask": "0077",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "parent_prepublication": {
+      "inode": 391424027,
+      "uid": 1000,
+      "mode": "0700",
+      "kind": "d"
+    },
+    "parent_at_provider_return": {
+      "inode": 391424027,
+      "uid": 1000,
+      "mode": "0700",
+      "kind": "d"
+    },
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "error": null,
+    "directories_completed": 4
+  },
+  {
+    "layout": "private-default",
+    "mode": "direct",
+    "umask": "0077",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "parent_prepublication": {
+      "inode": 391424345,
+      "uid": 1000,
+      "mode": "0700",
+      "kind": "d"
+    },
+    "parent_at_provider_return": {
+      "inode": 391424345,
+      "uid": 1000,
+      "mode": "0700",
+      "kind": "d"
+    },
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "error": null,
+    "directories_completed": 4
+  },
+  {
+    "layout": "public-tracked-route",
+    "mode": "stock",
+    "umask": "0022",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": null,
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "error": null,
+    "directories_completed": null
+  },
+  {
+    "layout": "public-tracked-route",
+    "mode": "off",
+    "umask": "0022",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": {
+      "inode": 391425034,
+      "uid": 1000,
+      "mode": "0755",
+      "kind": "d"
+    },
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "error": null,
+    "directories_completed": 4
+  },
+  {
+    "layout": "public-tracked-route",
+    "mode": "staged",
+    "umask": "0022",
+    "success": false,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": {
+      "inode": 391425360,
+      "uid": 1000,
+      "mode": "0755",
+      "kind": "d"
+    },
+    "parent_final": null,
+    "error": "jw: stage experimental root \"/home/rektide/src/diff-dirs/.test-agent/private-subtree-jw/authority/case-67h7tsrf/receiver/routing\": requires a same-UID mode-0700 parent; observed uid=1000 mode=0755: stage experimental root \"/home/rektide/src/diff-dirs/.test-agent/private-subtree-jw/authority/case-67h7tsrf/receiver/routing\": requires a same-UID mode-0700 parent; observed uid=1000 mode=0755: requires a same-UID mode-0700 parent; observed uid=1000 mode=0755",
+    "directories_completed": 0
+  },
+  {
+    "layout": "public-tracked-route",
+    "mode": "direct",
+    "umask": "0022",
+    "success": false,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": {
+      "inode": 391425680,
+      "uid": 1000,
+      "mode": "0755",
+      "kind": "d"
+    },
+    "parent_final": null,
+    "error": "jw: stage experimental root \"/home/rektide/src/diff-dirs/.test-agent/private-subtree-jw/authority/case-2ejr40g_/receiver/routing\": requires a same-UID mode-0700 parent; observed uid=1000 mode=0755: stage experimental root \"/home/rektide/src/diff-dirs/.test-agent/private-subtree-jw/authority/case-2ejr40g_/receiver/routing\": requires a same-UID mode-0700 parent; observed uid=1000 mode=0755: requires a same-UID mode-0700 parent; observed uid=1000 mode=0755",
+    "directories_completed": 0
+  },
+  {
+    "layout": "private-tracked-route",
+    "mode": "stock",
+    "umask": "0077",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": null,
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "error": null,
+    "directories_completed": null
+  },
+  {
+    "layout": "private-tracked-route",
+    "mode": "off",
+    "umask": "0077",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": {
+      "inode": 391426323,
+      "uid": 1000,
+      "mode": "0755",
+      "kind": "d"
+    },
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "error": null,
+    "directories_completed": 4
+  },
+  {
+    "layout": "private-tracked-route",
+    "mode": "staged",
+    "umask": "0077",
+    "success": false,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": {
+      "inode": 391426649,
+      "uid": 1000,
+      "mode": "0755",
+      "kind": "d"
+    },
+    "parent_final": null,
+    "error": "jw: stage experimental root \"/home/rektide/src/diff-dirs/.test-agent/private-subtree-jw/authority/case-o2m67mjk/receiver/routing\": requires a same-UID mode-0700 parent; observed uid=1000 mode=0755: stage experimental root \"/home/rektide/src/diff-dirs/.test-agent/private-subtree-jw/authority/case-o2m67mjk/receiver/routing\": requires a same-UID mode-0700 parent; observed uid=1000 mode=0755: requires a same-UID mode-0700 parent; observed uid=1000 mode=0755",
+    "directories_completed": 0
+  },
+  {
+    "layout": "private-tracked-route",
+    "mode": "direct",
+    "umask": "0077",
+    "success": false,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": {
+      "inode": 391426969,
+      "uid": 1000,
+      "mode": "0755",
+      "kind": "d"
+    },
+    "parent_final": null,
+    "error": "jw: stage experimental root \"/home/rektide/src/diff-dirs/.test-agent/private-subtree-jw/authority/case-swyghp3r/receiver/routing\": requires a same-UID mode-0700 parent; observed uid=1000 mode=0755: stage experimental root \"/home/rektide/src/diff-dirs/.test-agent/private-subtree-jw/authority/case-swyghp3r/receiver/routing\": requires a same-UID mode-0700 parent; observed uid=1000 mode=0755: requires a same-UID mode-0700 parent; observed uid=1000 mode=0755",
+    "directories_completed": 0
+  },
+  {
+    "layout": "custom-private-donor-route",
+    "mode": "stock",
+    "umask": "0022",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": null,
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "error": null,
+    "directories_completed": null
+  },
+  {
+    "layout": "custom-private-donor-route",
+    "mode": "off",
+    "umask": "0022",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": {
+      "inode": 391427612,
+      "uid": 1000,
+      "mode": "0700",
+      "kind": "d"
+    },
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "error": null,
+    "directories_completed": 4
+  },
+  {
+    "layout": "custom-private-donor-route",
+    "mode": "staged",
+    "umask": "0022",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "parent_prepublication": {
+      "inode": 391427938,
+      "uid": 1000,
+      "mode": "0700",
+      "kind": "d"
+    },
+    "parent_at_provider_return": {
+      "inode": 391427938,
+      "uid": 1000,
+      "mode": "0700",
+      "kind": "d"
+    },
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "error": null,
+    "directories_completed": 4
+  },
+  {
+    "layout": "custom-private-donor-route",
+    "mode": "direct",
+    "umask": "0022",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "parent_prepublication": {
+      "inode": 391428265,
+      "uid": 1000,
+      "mode": "0700",
+      "kind": "d"
+    },
+    "parent_at_provider_return": {
+      "inode": 391428265,
+      "uid": 1000,
+      "mode": "0700",
+      "kind": "d"
+    },
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "error": null,
+    "directories_completed": 4
+  },
+  {
+    "layout": "public-created-route",
+    "mode": "stock",
+    "umask": "0022",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": null,
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "error": null,
+    "directories_completed": null
+  },
+  {
+    "layout": "public-created-route",
+    "mode": "off",
+    "umask": "0022",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": {
+      "inode": 391428926,
+      "uid": 1000,
+      "mode": "0755",
+      "kind": "d"
+    },
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "error": null,
+    "directories_completed": 5
+  },
+  {
+    "layout": "public-created-route",
+    "mode": "staged",
+    "umask": "0022",
+    "success": false,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": {
+      "inode": 391429245,
+      "uid": 1000,
+      "mode": "0755",
+      "kind": "d"
+    },
+    "parent_final": null,
+    "error": "jw: stage experimental root \"/home/rektide/src/diff-dirs/.test-agent/private-subtree-jw/authority/case-ptnw98yn/receiver/routing\": requires a same-UID mode-0700 parent; observed uid=1000 mode=0755: stage experimental root \"/home/rektide/src/diff-dirs/.test-agent/private-subtree-jw/authority/case-ptnw98yn/receiver/routing\": requires a same-UID mode-0700 parent; observed uid=1000 mode=0755: requires a same-UID mode-0700 parent; observed uid=1000 mode=0755",
+    "directories_completed": 1
+  },
+  {
+    "layout": "public-created-route",
+    "mode": "direct",
+    "umask": "0022",
+    "success": false,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": {
+      "inode": 391429557,
+      "uid": 1000,
+      "mode": "0755",
+      "kind": "d"
+    },
+    "parent_final": null,
+    "error": "jw: stage experimental root \"/home/rektide/src/diff-dirs/.test-agent/private-subtree-jw/authority/case-pcgdzamk/receiver/routing\": requires a same-UID mode-0700 parent; observed uid=1000 mode=0755: stage experimental root \"/home/rektide/src/diff-dirs/.test-agent/private-subtree-jw/authority/case-pcgdzamk/receiver/routing\": requires a same-UID mode-0700 parent; observed uid=1000 mode=0755: requires a same-UID mode-0700 parent; observed uid=1000 mode=0755",
+    "directories_completed": 1
+  },
+  {
+    "layout": "private-created-route",
+    "mode": "stock",
+    "umask": "0077",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": null,
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "error": null,
+    "directories_completed": null
+  },
+  {
+    "layout": "private-created-route",
+    "mode": "off",
+    "umask": "0077",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "parent_prepublication": null,
+    "parent_at_provider_return": {
+      "inode": 391430186,
+      "uid": 1000,
+      "mode": "0755",
+      "kind": "d"
+    },
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "error": null,
+    "directories_completed": 5
+  },
+  {
+    "layout": "private-created-route",
+    "mode": "staged",
+    "umask": "0077",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "parent_prepublication": {
+      "inode": 391430504,
+      "uid": 1000,
+      "mode": "0700",
+      "kind": "d"
+    },
+    "parent_at_provider_return": {
+      "inode": 391430504,
+      "uid": 1000,
+      "mode": "0755",
+      "kind": "d"
+    },
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "error": null,
+    "directories_completed": 5
+  },
+  {
+    "layout": "private-created-route",
+    "mode": "direct",
+    "umask": "0077",
+    "success": true,
+    "workspace": {
+      "uid": 1000,
+      "mode": "0700"
+    },
+    "routing_donor": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "parent_prepublication": {
+      "inode": 391430823,
+      "uid": 1000,
+      "mode": "0700",
+      "kind": "d"
+    },
+    "parent_at_provider_return": {
+      "inode": 391430823,
+      "uid": 1000,
+      "mode": "0755",
+      "kind": "d"
+    },
+    "parent_final": {
+      "uid": 1000,
+      "mode": "0755"
+    },
+    "error": null,
+    "directories_completed": 5
+  }
+]

@@ -1,0 +1,20 @@
+{
+  "packages": 1500,
+  "repeats": 8,
+  "mount_control": false,
+  "umask_inherited": "0077",
+  "measurement_umask": "0077",
+  "euid": 1000,
+  "kernel": "7.3.0-debplus.2",
+  "machine": "x86_64",
+  "mount": "btrfs rw,relatime,compress=zstd:5,ssd,discard=async,space_cache=v2,subvolid=260,subvol=/root",
+  "jj_version": "jj 0.47.1-d8bded912bf6eb28ee0ea8b6ac303d8d807b89b5",
+  "jj_hash": "b2be346c9c06c77d5845ab5496458057923afe0ad38b087b4604f22057455073",
+  "revisions": {
+    "diff-dirs": "8b6afced6bc092b682be05a43f15845e82724b32",
+    "jw": "644c20e33ddb36ef69b0912822c37d376bc009af"
+  },
+  "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)\nbinary: rustc\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\ncommit-date: 2026-09-28\nhost: x86_64-unknown-linux-gnu\nrelease: 1.99.0\nLLVM version: 23.1.1\n",
+  "binaries": "46ca2279e0c4eef74846d47c86344a7365d5062d410042cf85c0887e626ab14c  jw-stock\n09dc81a4cdba0d3bb7fb57192ebe0863fb44749cd470eceee999c08e6159966a  jw-experiment\n",
+  "patches": "60c53f9f56d340bcb277b458f9c0f1f22a39f9c7f6f9849ad98d207e3fc7eb08  ../private-subtree/experiment.patch\n93060b72004eee3df8bcd325ed7d10d51a957c36411008ceb6de08b5e19a3710  paired.patch\n2b9b9bbafd4e720c8eb4d3d7e76f4a54c2424ba9fc443bd4d0dfcea4bd5c9870  jw.patch\n"
+}

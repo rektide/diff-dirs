@@ -1,0 +1,274 @@
+diff --git a/transfer/sync/Cargo.toml b/transfer/sync/Cargo.toml
+index d60428e..a12f737 100644
+--- a/transfer/sync/Cargo.toml
++++ b/transfer/sync/Cargo.toml
+@@ -15,7 +15,7 @@ tempfile = "3"
+ blake3 = "1.8.7"
+ 
+ [target.'cfg(target_os = "linux")'.dependencies]
+-rustix = { version = "1.1.5", features = ["fs"] }
++rustix = { version = "1.1.5", features = ["fs", "process"] }
+ 
+ [features]
+ file-comparison = ["diff-dirs-tree-inspect/file-comparison", "diff-dirs-tree-compare/file-comparison"]
+diff --git a/transfer/sync/src/apply.rs b/transfer/sync/src/apply.rs
+index 0ebabd6..b33d5f6 100644
+--- a/transfer/sync/src/apply.rs
++++ b/transfer/sync/src/apply.rs
+@@ -117,6 +117,7 @@ impl<P: SelectionPolicy, M: Comparator> Applier<P, M> {
+         epoch: &InspectionEpoch,
+         prepared: PreparedDirectory<P::Context>,
+         parallel: bool,
++        private: Option<&crate::opaque::PrivateRoot<'_>>,
+     ) -> Result<Report, Failure> {
+         if prepared.selection().coverage().application_need == diff_dirs_tree_inspect::ApplicationNeed::None {
+             return Ok(Report {
+@@ -129,8 +130,9 @@ impl<P: SelectionPolicy, M: Comparator> Applier<P, M> {
+                 observed: None,
+             });
+         }
+-        self.apply_ready_accounted(source, epoch, prepared, parallel).only_additions()
++        self.apply_ready_with_private(source, epoch, prepared, parallel, private).only_additions()
+     }
++    #[cfg(test)]
+     pub(crate) fn apply_ready_accounted(
+         &self,
+         source: &SourceSession,
+@@ -138,7 +140,17 @@ impl<P: SelectionPolicy, M: Comparator> Applier<P, M> {
+         prepared: PreparedDirectory<P::Context>,
+         parallel: bool,
+     ) -> crate::opaque::ApplicationResult {
+-        let lane = LaneCall::new(self);
++        self.apply_ready_with_private(source, epoch, prepared, parallel, None)
++    }
++    fn apply_ready_with_private(
++        &self,
++        source: &SourceSession,
++        epoch: &InspectionEpoch,
++        prepared: PreparedDirectory<P::Context>,
++        parallel: bool,
++        private: Option<&crate::opaque::PrivateRoot<'_>>,
++    ) -> crate::opaque::ApplicationResult {
++        let lane = LaneCall::new(self).with_private_root(private);
+         let call = EffectCall {
+             source,
+             epoch,
+diff --git a/transfer/sync/src/kernel.rs b/transfer/sync/src/kernel.rs
+index 9cccfc0..d4e8fca 100644
+--- a/transfer/sync/src/kernel.rs
++++ b/transfer/sync/src/kernel.rs
+@@ -410,13 +410,19 @@ impl DirectoryScope {
+         })
+     }
+     pub(crate) fn stage_experimental_root(&self, to: &Path, epoch: &InspectionEpoch) -> Result<StageSlot, Failure> {
+-        use std::os::unix::fs::PermissionsExt;
++        use std::os::unix::fs::MetadataExt;
+         // Same-parent rename avoids Linux's write check on the directory
+         // being reparented after its read-only donor mode has been installed.
+         // Require a private parent because the finished mode may expose the
+         // sibling staging directory if anybody else could enter that parent.
+-        if route(epoch, &self.path)?.permissions().mode() & 0o777 != 0o700 {
+-            return Err(Failure::invalid("stage experimental root", to, "requires an exclusively owned mode-0700 parent"));
++        route(epoch, &self.path)?;
++        let parent = fs::symlink_metadata(&self.path).map_err(|e| Failure::io("inspect experimental root parent", &self.path, e))?;
++        if !parent.is_dir() || parent.uid() != rustix::process::geteuid().as_raw() || parent.mode() & 0o7777 != 0o700 {
++            let detail = format!(
++                "requires a same-UID mode-0700 parent; observed uid={} mode={:04o}",
++                parent.uid(), parent.mode() & 0o7777,
++            );
++            return Err(Failure::io("stage experimental root", &self.path, io::Error::new(io::ErrorKind::PermissionDenied, detail)));
+         }
+         Ok(StageSlot {
+             path: self.with_stage_arena(to, epoch, Path::to_path_buf)?,
+diff --git a/transfer/sync/src/lib.rs b/transfer/sync/src/lib.rs
+index 9eefba3..1860f87 100644
+--- a/transfer/sync/src/lib.rs
++++ b/transfer/sync/src/lib.rs
+@@ -197,8 +197,32 @@ impl<P: SelectionPolicy, M: Comparator> Applier<P, M> {
+     pub fn mirror_diagnosed(&self, recorder: &diff_dirs_measure_phases::RunRecorder) -> Result<Report, Failure> {
+         self.run_scoped(RunScope::diagnosed(Arc::new(SourceSession::with_phases(&self.original, recorder.context())), recorder))
+     }
++    /// Experiment: publish exactly one caller-selected absent directory in the
++    /// normal serial paired run. The caller must own its immediate parent.
++    pub fn run_private_creation_experiment(&self, relative: &Path, leaves: PrivateLeaves) -> Result<Report, Failure> {
++        if self.policy != CopyPolicy::ReflinkRequired
++            || relative.as_os_str().is_empty()
++            || relative.components().any(|c| !matches!(c, std::path::Component::Normal(_)))
++        {
++            return Err(Failure::invalid("admit private payload", relative, "requires a relative child and required reflinks"));
++        }
++        let root = opaque::PrivateRoot { relative, leaves, published: Default::default() };
++        let report = self.run_scoped_with_private(RunScope::plain(Arc::new(SourceSession::new(&self.original))), Some(&root))?;
++        if !root.published.load(std::sync::atomic::Ordering::Acquire) {
++            return Err(Failure::invalid("admit private payload", relative, "selected create was not reached"));
++        }
++        Ok(report)
++    }
+     fn run_scoped(&self, scope: RunScope) -> Result<Report, Failure> {
+-        if let Some(report) = self.whole_root(&scope, false)? {
++        self.run_scoped_with_private(scope, None)
++    }
++    fn run_scoped_with_private(&self, scope: RunScope, private: Option<&opaque::PrivateRoot<'_>>) -> Result<Report, Failure> {
++        if private.is_some() {
++            let target = std::fs::symlink_metadata(&self.target).map_err(|e| Failure::io("inspect workspace root", &self.target, e))?;
++            if !target.is_dir() {
++                return Err(Failure::invalid("admit private payload", &self.target, "requires an existing workspace directory"));
++            }
++        } else if let Some(report) = self.whole_root(&scope, false)? {
+             return Ok(report);
+         }
+         let epoch = scope.epoch();
+@@ -223,7 +247,7 @@ impl<P: SelectionPolicy, M: Comparator> Applier<P, M> {
+         while let Some(item) = walk.next() {
+             let result = item
+                 .map_err(Failure::comparison)
+-                .and_then(|prepared| self.apply_walk_ready(&source, &epoch, prepared, false));
++                .and_then(|prepared| self.apply_walk_ready(&source, &epoch, prepared, false, private));
+             if let Err(mut failure) = accumulate(&mut accumulated, result) {
+                 let observed = walk.into_summary();
+                 failure.policy.deviated += observed.deviated;
+@@ -301,7 +325,7 @@ impl<P: SelectionPolicy, M: Comparator> Applier<P, M> {
+         while let Some(item) = walk.next() {
+             let result = item
+                 .map_err(Failure::comparison)
+-                .and_then(|prepared| pool.install(|| self.apply_walk_ready(&source, &epoch, prepared, true)));
++                .and_then(|prepared| pool.install(|| self.apply_walk_ready(&source, &epoch, prepared, true, None)));
+             if let Err(mut failure) = accumulate(&mut accumulated, result) {
+                 let observed = walk.into_summary();
+                 failure.policy.deviated += observed.deviated;
+diff --git a/transfer/sync/src/opaque.rs b/transfer/sync/src/opaque.rs
+index bc080fe..d867add 100644
+--- a/transfer/sync/src/opaque.rs
++++ b/transfer/sync/src/opaque.rs
+@@ -25,7 +25,7 @@ pub(crate) struct EffectCall<'a> {
+ }
+ pub(crate) struct LaneCall<'a, P, M> {
+     pub(crate) binding: &'a Applier<P, M>,
+-    private_root: Option<PrivateLeaves>,
++    private_root: Option<&'a PrivateRoot<'a>>,
+     stopped: AtomicBool,
+     immediate: Counts,
+     opaque: Counts,
+@@ -38,6 +38,11 @@ pub enum PrivateLeaves {
+     Staged,
+     Direct,
+ }
++pub(crate) struct PrivateRoot<'a> {
++    pub(crate) relative: &'a Path,
++    pub(crate) leaves: PrivateLeaves,
++    pub(crate) published: AtomicBool,
++}
+ #[derive(Default)]
+ struct Counts {
+     deviated: AtomicU64,
+@@ -142,7 +147,7 @@ impl<'a, P: SelectionPolicy, M: Comparator> LaneCall<'a, P, M> {
+             planned: AtomicU64::new(0),
+         }
+     }
+-    pub(crate) fn with_private_root(mut self, private_root: Option<PrivateLeaves>) -> Self {
++    pub(crate) fn with_private_root(mut self, private_root: Option<&'a PrivateRoot<'a>>) -> Self {
+         self.private_root = private_root;
+         self
+     }
+@@ -282,23 +287,6 @@ impl<'a, P: SelectionPolicy, M: Comparator> LaneCall<'a, P, M> {
+     ) -> Result<Progress, Failure> {
+         self.count(&batch, true);
+         self.gate(call, &batch, &place)?;
+-        if self.private_root.is_some()
+-            && !(batch.selection().is_root()
+-                && batch.selection().len() == 1
+-                && matches!(
+-                    batch.selection().entry(SlotId(0)).action,
+-                    Action::Directory {
+-                        container: Container::Create,
+-                        ..
+-                    }
+-                ))
+-        {
+-            return Err(Failure::invalid(
+-                "initialize experimental root",
+-                place.output_directory,
+-                "requires one selected absent directory root",
+-            ));
+-        }
+         let containing_directory = if batch.selection().is_root() {
+             place.output_directory.parent().expect("bound parent")
+         } else {
+@@ -306,8 +294,7 @@ impl<'a, P: SelectionPolicy, M: Comparator> LaneCall<'a, P, M> {
+         };
+         #[cfg(feature = "route-experiment")]
+         let _routes = call.epoch.observe_effect_scope(place.source_directory, containing_directory);
+-        let final_name = self.private_root.and_then(|_| place.output_directory.file_name());
+-        let scope = DirectoryScope::new(containing_directory, batch.selection().entries().map(|e| e.name()).chain(final_name));
++        let scope = DirectoryScope::new(containing_directory, batch.selection().entries().map(|e| e.name()));
+         let result = self.dispatch(call, batch, &place, &scope, owner, selected, None, false).map(|(p, _)| p);
+         let complete = result.is_ok() && !self.stopped.load(Ordering::Acquire);
+         scope.finish(result, DirectoryEnd::Retained, complete, call.epoch)
+@@ -458,6 +445,12 @@ impl<'a, P: SelectionPolicy, M: Comparator> LaneCall<'a, P, M> {
+         #[cfg(all(test, feature = "parallel"))]
+         crate::apply::tests::observe(&to);
+         let facts = batch.facts(slot);
++        if self.private_root.is_some_and(|private| private.relative == relative)
++            && !(entry.target.is_none()
++                && matches!(entry.action, Action::Directory { container: Container::Create, descend: true }))
++        {
++            return Err(Failure::invalid("admit private payload", &to, "requires a selected absent directory with descent"));
++        }
+         let work = match entry.action {
+             Action::ConfirmAbsent => return Err(Failure::invalid("apply physical plan", &relative, "listed obligation in physical execution")),
+             Action::PreserveTree | Action::KeepLeaf => return Ok((Progress::default(), entry.target.is_some(), None)),
+@@ -587,8 +580,8 @@ impl<'a, P: SelectionPolicy, M: Comparator> LaneCall<'a, P, M> {
+         }
+         let result = match &child.work {
+             ChildWork::Create { donor, descend } => {
+-                let result = if let Some(leaves) = self.private_root.filter(|_| child.relative.as_os_str().is_empty()) {
+-                    self.copy_private_root(call, child, parent, donor.clone(), *descend, leaves)
++                let result = if let Some(private) = self.private_root.filter(|root| root.relative == child.relative) {
++                    self.copy_private_root(call, child, parent, donor.clone(), *descend, private)
+                 } else {
+                     parent
+                         .ensure_writable(call.epoch)
+@@ -653,11 +646,13 @@ impl<'a, P: SelectionPolicy, M: Comparator> LaneCall<'a, P, M> {
+         parent: &DirectoryScope,
+         donor: Permissions,
+         descend: bool,
+-        leaves: PrivateLeaves,
++        private: &PrivateRoot<'_>,
+     ) -> Result<Progress, Failure> {
++        // Do not take over an arena belonging to other work in the paired batch.
++        let parent = DirectoryScope::new(parent.path(), child.to.file_name().into_iter());
+         let result = (|| {
+             let staged = parent.stage_experimental_root(&child.to, call.epoch)?;
+-            let progress = self.copy_directory(call, child, staged.path(), donor, descend, Some(&staged), matches!(leaves, PrivateLeaves::Direct))?;
++            let progress = self.copy_directory(call, child, staged.path(), donor, descend, Some(&staged), matches!(private.leaves, PrivateLeaves::Direct))?;
+             if self.stopped.load(Ordering::Acquire) {
+                 return Err(Failure::invalid(
+                     "initialize experimental root",
+@@ -665,14 +660,23 @@ impl<'a, P: SelectionPolicy, M: Comparator> LaneCall<'a, P, M> {
+                     "private preparation did not finish",
+                 ));
+             }
+-            let destination = BoundDestination::new(&child.to, parent, DestinationGrant::AbsentOnly, None)?;
++            // Only the disposable driver sets this synchronous collision hook.
++            if let Some(hook) = std::env::var_os("JW_PRIVATE_SUBTREE_BEFORE_PUBLISH") {
++                let status = std::process::Command::new(hook).arg(staged.path()).arg(&child.to).status()
++                    .map_err(|e| Failure::io("run private publication fixture hook", &child.to, e))?;
++                if !status.success() {
++                    return Err(Failure::invalid("run private publication fixture hook", &child.to, "hook failed"));
++                }
++            }
++            let destination = BoundDestination::new(&child.to, &parent, DestinationGrant::AbsentOnly, None)?;
+             kernel::publish_absent_root(&staged, &destination, call.epoch)?;
+             parent.release_experimental_root(&staged);
++            private.published.store(true, Ordering::Release);
+             Ok(progress)
+         })();
+-        // apply_ready finishes the parent scope and recursively discards the
+-        // arena on failure, including finalized read-only children.
+-        if result.is_err() { kernel::discard_private(result) } else { result }
++        let complete = result.is_ok();
++        let result = if complete { result } else { kernel::discard_private(result) };
++        parent.finish(result, DirectoryEnd::Retained, complete, call.epoch)
+     }
+ 
+     #[allow(clippy::too_many_arguments)]

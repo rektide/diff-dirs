@@ -1,0 +1,22 @@
+{
+  "synthetic": {
+    "counts": {
+      "dir": 1502,
+      "file": 12000,
+      "link": 2
+    },
+    "logical_file_bytes": 600960,
+    "inventory_sha256": "2d40b817ff6ec6c3b65dd77124a24ca12f05a2b598d59a861bc6f765ed8e5714",
+    "origin": null
+  },
+  "dependency": {
+    "counts": {
+      "dir": 571,
+      "file": 4201,
+      "link": 182
+    },
+    "logical_file_bytes": 143705128,
+    "inventory_sha256": "863d7840824886b8474e03e9a374534f6520f51c70830eb32c498037a6f425ad",
+    "origin": "/home/rektide/src/blockrek/node_modules"
+  }
+}

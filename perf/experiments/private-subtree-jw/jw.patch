@@ -1,0 +1,75 @@
+diff --git a/transfer/workspace/src/transfer.rs b/transfer/workspace/src/transfer.rs
+index a6ba607..cf558c5 100644
+--- a/transfer/workspace/src/transfer.rs
++++ b/transfer/workspace/src/transfer.rs
+@@ -430,3 +430,53 @@ mod tests {
+         assert_eq!(workers, std::thread::available_parallelism().unwrap().get().min(4));
+     }
+ }
++
++/// Only the isolated creation experiment goes through this adapter. Bind with
++/// the same workspace-relative visitor, not a payload-rooted substitute.
++pub fn run_creation_experiment(
++    execution: &Execution, source: &Path, target: &Path, visitor: &Auxiliary, roots: &[PathBuf],
++) -> Result<diff_dirs_sync::Report> {
++    use diff_dirs_sync::PrivateLeaves;
++
++    let mode = std::env::var("JW_PRIVATE_SUBTREE_EXPERIMENT")?;
++    let private = match mode.as_str() {
++        "off" => None,
++        "staged" => Some(PrivateLeaves::Staged),
++        "direct" => Some(PrivateLeaves::Direct),
++        _ => bail!("unknown private payload experiment mode: {mode}"),
++    };
++    let root = if let Some(leaves) = private {
++        if cfg!(feature = "payload-parallel") {
++            bail!("the private payload experiment requires serial execution");
++        }
++        let [root] = roots else {
++            bail!("the private payload experiment requires exactly one selected root");
++        };
++        Some((root, leaves))
++    } else {
++        None
++    };
++
++    let start = std::time::Instant::now();
++    let applier = applier(source, target, visitor)?;
++    let result = match root {
++        None => execution.run(&applier),
++        Some((root, leaves)) => applier.run_private_creation_experiment(root, leaves),
++    };
++    let elapsed = start.elapsed().as_nanos();
++    let (status, progress) = match &result {
++        Ok(report) => ("ok", &report.completed),
++        Err(failure) => ("error", &failure.completed),
++    };
++    eprintln!(
++        "private-payload mode={mode} core_ns={elapsed} status={status} reflinked={} copied={} dirs={} links={}",
++        progress.files_reflinked, progress.files_copied, progress.directories_created, progress.symlinks_created,
++    );
++    if let Some(hook) = std::env::var_os("JW_PRIVATE_SUBTREE_OBSERVE") {
++        let observed = std::process::Command::new(hook).arg(target).args(roots).status()?;
++        if !observed.success() {
++            bail!("private payload observation fixture hook failed: {result:?}");
++        }
++    }
++    Ok(result?)
++}
+diff --git a/workspace/lifecycle/src/ignored.rs b/workspace/lifecycle/src/ignored.rs
+index acce1d9..4470d12 100644
+--- a/workspace/lifecycle/src/ignored.rs
++++ b/workspace/lifecycle/src/ignored.rs
+@@ -243,7 +243,11 @@ mod unix {
+             .new_targets_only();
+             // A single root-bound visitor owns child admission and writes;
+             // unrelated tracked/native/link names are preserved before stat.
+-            self.execution.run(&transfer::applier(&self.source, target, &visitor)?)?;
++            if std::env::var_os("JW_PRIVATE_SUBTREE_EXPERIMENT").is_some() {
++                transfer::run_creation_experiment(&self.execution, &self.source, target, &visitor, &self.roots)?;
++            } else {
++                self.execution.run(&transfer::applier(&self.source, target, &visitor)?)?;
++            }
+             Ok(())
+         }
+     }
