@@ -118,6 +118,12 @@ transfer crate showed the following:
   one inspection epoch, held two independent parents at the join, and
   completed eight siblings in each scope.
 
+The full release transfer suite also passed 144 tests in each of the five
+publication layouts. Its integration-test fixtures used short, real paths
+inside the private scratch directory so Unix-domain socket addresses fit;
+only fixture root literals changed for that run. The standalone five-test
+release check ran at the lower descriptor limit with the patch unmodified.
+
 The 16-credit budget bounds only this class of descriptor, not all I/O FDs.
 It is neither a reservation from `RLIMIT_NOFILE` nor dynamic headroom for
 the rest of the engine. An OS error from `openat` surfaces as a failure;
@@ -170,6 +176,21 @@ the [raw timings](/perf/experiments/parent-relative/results/timing.csv).
 The [build and run receipt](/perf/experiments/parent-relative/results/run.json)
 records revisions, hashes, compiler, filesystem and scheduled modes.
 
+The separate [route-count runs](/perf/experiments/parent-relative/results/counts.tsv)
+confirm the reused work in the payload's `stream-effect` epoch. Indexed,
+absolute-at and reopen have identical counts; held-absolute and
+held-relative also match one another. Each held layout removed exactly
+seven route requests and seven actual ancestor-stat reads per package.
+The large whole-epoch index peak stayed the same. Uncached retained zero
+entries; its actual reads equaled the indexed component attempts.
+
+| Shape | Packages | Route requests, indexed → held | Component attempts, indexed → held | Ancestor reads, indexed → held | Ancestor reads, uncached | Indexed / held peak entries |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Broad | 750 | 9,758 → 4,508 | 127,591 → 59,341 | 9,017 → 3,767 | 127,591 | 767 |
+| Broad | 1,500 | 19,508 → 9,008 | 255,091 → 118,591 | 18,017 → 7,517 | 255,091 | 1,517 |
+| Deep | 750 | 9,854 → 4,604 | 363,943 → 169,693 | 9,089 → 3,839 | 363,943 | 815 |
+| Deep | 1,500 | 19,604 → 9,104 | 725,443 → 336,943 | 18,089 → 7,589 | 725,443 | 1,565 |
+
 ## What does not generalize
 
 The measurement is local Btrfs, warm-path, small-file CoW publication in an
@@ -198,9 +219,9 @@ identical workloads. Cross the memo with indexed and uncached admission
 elsewhere, so their remaining costs are visible. The held-absolute control
 here deliberately keeps an unused FD and does not check identity. If
 publication is supposed to follow an opened object, extend the same stable
-parent to staging and cleanup before exposing that behavior. Compare those two approaches on a fresh
-broad add and on disjoint writable scopes with active siblings at multiple
-depths. Keep a fresh destination check, compare both indexed and uncached
+parent to staging and cleanup before exposing that behavior. Compare the
+two approaches on a fresh broad add and on disjoint writable scopes with
+active siblings at multiple depths. Keep a fresh destination check, compare both indexed and uncached
 controls, and measure the descriptor headroom, fallback rate and progress
 after errors. Those contrasts decide whether object ownership is worth
 carrying beyond a scope-local optimization.
