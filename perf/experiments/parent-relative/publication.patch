@@ -1,0 +1,478 @@
+diff --git a/transfer/sync/src/kernel.rs b/transfer/sync/src/kernel.rs
+index 45223c2..d18ec3d 100644
+--- a/transfer/sync/src/kernel.rs
++++ b/transfer/sync/src/kernel.rs
+@@ -9,6 +9,10 @@ use std::io;
+ use std::path::{Path, PathBuf};
+ use std::sync::Mutex;
+ 
++#[cfg(target_os = "linux")]
++#[path = "parent_relative.rs"]
++mod parent_relative;
++
+ // Recording probe threaded through effect preparation. Feature-off this is a
+ // zero-sized always-inactive value compiled out of every boundary below;
+ // feature-on it borrows the run's explicit phase context from its epoch.
+@@ -128,7 +132,7 @@ impl StageSlot {
+ 
+ pub(crate) struct BoundDestination<'a> {
+     path: &'a Path,
+-    parent: &'a Path,
++    scope: &'a DirectoryScope,
+     grant: DestinationGrant,
+     expected: Option<Kind>,
+     cleared: bool,
+@@ -140,7 +144,7 @@ impl<'a> BoundDestination<'a> {
+         }
+         Ok(Self {
+             path,
+-            parent: scope.path(),
++            scope,
+             grant,
+             expected,
+             cleared: false,
+@@ -149,18 +153,19 @@ impl<'a> BoundDestination<'a> {
+     pub(crate) fn cleared(&mut self) {
+         self.cleared = true;
+     }
+-    fn check(&self, slot: &StageSlot, epoch: &InspectionEpoch) -> Result<(), Failure> {
+-        if slot.parent != self.parent {
++    fn check_slot(&self, slot: &StageSlot) -> Result<(), Failure> {
++        if slot.parent != self.scope.path() {
+             return Err(Failure::invalid(
+                 "publish prepared node",
+                 self.path,
+                 "private slot belongs to another containing scope",
+             ));
+         }
+-        route(epoch, self.parent)?;
+-        let observed = Phases::from_epoch(epoch).operation(effect::OBSERVE_METADATA, || fs::symlink_metadata(self.path));
++        Ok(())
++    }
++    fn check(&self, observed: io::Result<Kind>) -> Result<(), Failure> {
+         let actual = match observed {
+-            Ok(m) => Some(Kind::from_metadata(&m)),
++            Ok(kind) => Some(kind),
+             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+             Err(e) => return Err(Failure::io("inspect publication destination", self.path, e)),
+         };
+@@ -240,9 +245,31 @@ pub(crate) fn publish_borrowed_leaf(
+ }
+ 
+ pub(crate) fn publish(slot: &StageSlot, destination: &BoundDestination<'_>, epoch: &InspectionEpoch) -> Result<(), Failure> {
+-    destination.check(slot, epoch)?;
+-    Phases::from_epoch(epoch)
+-        .operation(effect::EFFECT_PUBLISH, || fs::rename(slot.path(), destination.path))
++    #[cfg(target_os = "linux")]
++    return publish_with(slot, destination, epoch, parent_relative::Layout::selected());
++
++    #[cfg(not(target_os = "linux"))]
++    {
++        destination.check_slot(slot)?;
++        route(epoch, destination.scope.path())?;
++        let phases = Phases::from_epoch(epoch);
++        destination.check(phases.operation(effect::OBSERVE_METADATA, || fs::symlink_metadata(destination.path).map(|m| Kind::from_metadata(&m))))?;
++        phases.operation(effect::EFFECT_PUBLISH, || fs::rename(slot.path(), destination.path))
++            .map_err(|e| Failure::io("install prepared node", destination.path, e))?;
++        epoch.invalidate_subtree(slot.path());
++        epoch.invalidate_subtree(destination.path);
++        Ok(())
++    }
++}
++
++#[cfg(target_os = "linux")]
++fn publish_with(slot: &StageSlot, destination: &BoundDestination<'_>, epoch: &InspectionEpoch, layout: parent_relative::Layout) -> Result<(), Failure> {
++    destination.check_slot(slot)?;
++    let layout = if destination.path.file_name().is_some() { layout } else { parent_relative::Layout::Std };
++    let address = parent_relative::Address::select(destination.scope, epoch, layout)?;
++    let phases = Phases::from_epoch(epoch);
++    destination.check(phases.operation(effect::OBSERVE_METADATA, || address.kind(destination)))?;
++    phases.operation(effect::EFFECT_PUBLISH, || address.rename(slot, destination))
+         .map_err(|e| Failure::io("install prepared node", destination.path, e))?;
+     epoch.invalidate_subtree(slot.path());
+     epoch.invalidate_subtree(destination.path);
+@@ -302,6 +329,8 @@ pub(crate) struct DirectoryScope {
+     prefix: Mutex<String>,
+     temporary: Mutex<Option<tempfile::TempDir>>,
+     lease: Mutex<Option<(Permissions, bool)>>,
++    #[cfg(target_os = "linux")]
++    publication_parent: Mutex<Option<std::sync::Arc<parent_relative::Parent>>>,
+ }
+ impl DirectoryScope {
+     pub(crate) fn new<'n>(path: &Path, names: impl Iterator<Item = &'n OsStr>) -> Self {
+@@ -323,6 +352,8 @@ impl DirectoryScope {
+             prefix: Mutex::new(format!(".diff-dirs-sync-{index}-")),
+             temporary: Mutex::new(None),
+             lease: Mutex::new(None),
++            #[cfg(target_os = "linux")]
++            publication_parent: Mutex::new(None),
+         }
+     }
+     pub(crate) fn path(&self) -> &Path {
+diff --git a/transfer/sync/src/parent_relative.rs b/transfer/sync/src/parent_relative.rs
+new file mode 100644
+index 0000000..ae59e44
+--- /dev/null
++++ b/transfer/sync/src/parent_relative.rs
+@@ -0,0 +1,150 @@
++use super::{BoundDestination, DirectoryScope, StageSlot, route};
++use crate::Failure;
++use diff_dirs_tree_inspect::{InspectionEpoch, Kind};
++use rustix::fd::{BorrowedFd, OwnedFd};
++use rustix::fs::{self, AtFlags, CWD, FileType, Mode, OFlags};
++use std::io;
++use std::path::Path;
++use std::sync::{
++    Arc, OnceLock,
++    atomic::{AtomicUsize, Ordering::Relaxed},
++};
++
++#[derive(Clone, Copy)]
++pub(super) enum Layout {
++    Std,
++    AbsoluteAt,
++    Reopen,
++    HeldAbsolute,
++    HeldRelative,
++}
++
++impl Layout {
++    pub(super) fn selected() -> Self {
++        static SELECTION: OnceLock<Layout> = OnceLock::new();
++        *SELECTION.get_or_init(|| match std::env::var("DIFF_DIRS_PARENT_LAYOUT").as_deref() {
++            Err(std::env::VarError::NotPresent) | Ok("std") => Self::Std,
++            Ok("absolute-at") => Self::AbsoluteAt,
++            Ok("reopen") => Self::Reopen,
++            Ok("held-absolute") => Self::HeldAbsolute,
++            Ok("held-relative") => Self::HeldRelative,
++            _ => panic!("invalid DIFF_DIRS_PARENT_LAYOUT"),
++        })
++    }
++}
++
++const PARENT_BUDGET: usize = 16;
++static PARENTS: AtomicUsize = AtomicUsize::new(0);
++
++struct Credit;
++impl Credit {
++    fn claim() -> Option<Self> {
++        PARENTS
++            .try_update(Relaxed, Relaxed, |used| (used < PARENT_BUDGET).then_some(used + 1))
++            .ok()
++            .map(|_| Self)
++    }
++}
++impl Drop for Credit {
++    fn drop(&mut self) {
++        PARENTS.fetch_sub(1, Relaxed);
++    }
++}
++
++pub(super) struct Parent {
++    fd: OwnedFd,
++    _credit: Credit,
++}
++
++impl Parent {
++    fn open(path: &Path, epoch: &InspectionEpoch, credit: Credit) -> Result<Self, Failure> {
++        // The existing epoch admits absolute ancestors. O_NOFOLLOW additionally
++        // refuses a terminal link at actual open; this is not openat2 confinement.
++        route(epoch, path)?;
++        let fd = fs::openat(CWD, path, OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())
++            .map_err(|e| Failure::io("open experiment publication parent", path, e.into()))?;
++        Ok(Self { fd, _credit: credit })
++    }
++}
++
++pub(super) enum Address {
++    Std,
++    AbsoluteAt,
++    Relative(Arc<Parent>),
++}
++
++// Both relative operands start at the same output parent. The staging
++// coordinate includes its private arena component; the public leaf has one.
++impl Address {
++    pub(super) fn select(scope: &DirectoryScope, epoch: &InspectionEpoch, layout: Layout) -> Result<Self, Failure> {
++        match layout {
++            Layout::Std | Layout::AbsoluteAt => Self::by_name(scope, epoch, layout),
++            Layout::Reopen => match Credit::claim() {
++                Some(credit) => Ok(Self::Relative(Arc::new(Parent::open(scope.path(), epoch, credit)?))),
++                None => Self::by_name(scope, epoch, Layout::AbsoluteAt),
++            },
++            Layout::HeldAbsolute | Layout::HeldRelative => {
++                let mut held = scope.publication_parent.lock().expect("experiment parent poisoned");
++                if held.is_none() {
++                    let Some(credit) = Credit::claim() else {
++                        return Self::by_name(scope, epoch, Layout::AbsoluteAt);
++                    };
++                    *held = Some(Arc::new(Parent::open(scope.path(), epoch, credit)?));
++                }
++                if matches!(layout, Layout::HeldAbsolute) {
++                    Ok(Self::AbsoluteAt)
++                } else {
++                    Ok(Self::Relative(held.as_ref().unwrap().clone()))
++                }
++            }
++        }
++    }
++
++    fn by_name(scope: &DirectoryScope, epoch: &InspectionEpoch, layout: Layout) -> Result<Self, Failure> {
++        route(epoch, scope.path())?;
++        Ok(if matches!(layout, Layout::Std) { Self::Std } else { Self::AbsoluteAt })
++    }
++
++    fn target<'a>(&self, destination: &BoundDestination<'a>) -> &'a Path {
++        match self {
++            Self::Relative(_) => Path::new(destination.path.file_name().expect("direct child")),
++            _ => destination.path,
++        }
++    }
++
++    fn dirfd(&self) -> BorrowedFd<'_> {
++        use rustix::fd::AsFd;
++        match self {
++            Self::Relative(parent) => parent.fd.as_fd(),
++            _ => CWD,
++        }
++    }
++
++    pub(super) fn kind(&self, destination: &BoundDestination<'_>) -> io::Result<Kind> {
++        if matches!(self, Self::Std) {
++            return std::fs::symlink_metadata(destination.path).map(|m| Kind::from_metadata(&m));
++        }
++        let stat = fs::statat(self.dirfd(), self.target(destination), AtFlags::SYMLINK_NOFOLLOW)?;
++        Ok(match FileType::from_raw_mode(stat.st_mode) {
++            FileType::Directory => Kind::Directory,
++            FileType::RegularFile => Kind::File,
++            FileType::Symlink => Kind::Symlink,
++            _ => Kind::Other,
++        })
++    }
++
++    pub(super) fn rename(&self, slot: &StageSlot, destination: &BoundDestination<'_>) -> io::Result<()> {
++        if matches!(self, Self::Std) {
++            return std::fs::rename(slot.path(), destination.path);
++        }
++        let source = match self {
++            Self::Relative(_) => slot.path().strip_prefix(&slot.parent).expect("slot inside its containing scope"),
++            _ => slot.path(),
++        };
++        fs::renameat(self.dirfd(), source, self.dirfd(), self.target(destination)).map_err(Into::into)
++    }
++}
++
++#[cfg(test)]
++#[path = "parent_relative_tests.rs"]
++mod tests;
+diff --git a/transfer/sync/src/parent_relative_tests.rs b/transfer/sync/src/parent_relative_tests.rs
+new file mode 100644
+index 0000000..9c0cbca
+--- /dev/null
++++ b/transfer/sync/src/parent_relative_tests.rs
+@@ -0,0 +1,205 @@
++use super::super::{BoundDestination, DirectoryEnd, DirectoryScope, publish_with};
++use super::*;
++use crate::Progress;
++use diff_dirs_tree_inspect::{DestinationGrant, SlotId};
++use std::fs::{self, create_dir, read, write};
++use std::os::unix::fs::symlink;
++use std::sync::Mutex;
++
++const LAYOUTS: [Layout; 5] = [Layout::Std, Layout::AbsoluteAt, Layout::Reopen, Layout::HeldAbsolute, Layout::HeldRelative];
++// Capacity and until-join assertions share one production counter.
++static SERIAL: Mutex<()> = Mutex::new(());
++
++fn scratch() -> tempfile::TempDir {
++    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.test-agent/publication-tests");
++    fs::create_dir_all(&root).unwrap();
++    tempfile::tempdir_in(fs::canonicalize(root).unwrap()).unwrap()
++}
++fn scope(path: &Path) -> DirectoryScope {
++    DirectoryScope::new(path, std::iter::empty())
++}
++fn stage(scope: &DirectoryScope, index: usize, to: &Path, epoch: &InspectionEpoch) -> StageSlot {
++    let slot = scope.stage_slot(SlotId(index), to, epoch).unwrap();
++    write(slot.path(), b"staged").unwrap();
++    slot
++}
++
++#[test]
++fn fresh_absence_check_refuses_file_directory_and_dangling_link_and_releases_on_failure() {
++    let _guard = SERIAL.lock().unwrap();
++    let scratch = scratch();
++    for (i, layout) in LAYOUTS.into_iter().enumerate() {
++        let dir = scratch.path().join(i.to_string());
++        create_dir(&dir).unwrap();
++        let scope = scope(&dir);
++        let epoch = InspectionEpoch::new();
++        let first = dir.join("first");
++        let one = stage(&scope, 0, &first, &epoch);
++        let destination = BoundDestination::new(&first, &scope, DestinationGrant::AbsentOnly, None).unwrap();
++        publish_with(&one, &destination, &epoch, layout).unwrap();
++
++        // Bind the absent expectation before making each collision visible.
++        for (j, kind) in [Kind::File, Kind::Directory, Kind::Symlink].into_iter().enumerate() {
++            let path = dir.join(format!("collision-{j}"));
++            let staged = stage(&scope, j + 1, &path, &epoch);
++            let destination = BoundDestination::new(&path, &scope, DestinationGrant::AbsentOnly, None).unwrap();
++            match kind {
++                Kind::File => write(&path, b"independent").unwrap(),
++                Kind::Directory => create_dir(&path).unwrap(),
++                Kind::Symlink => symlink("missing", &path).unwrap(),
++                _ => unreachable!(),
++            }
++            let failure = publish_with(&staged, &destination, &epoch, layout).unwrap_err();
++            assert_eq!(failure.primary.operation, "publish prepared node");
++            assert_eq!(Kind::from_metadata(&fs::symlink_metadata(&path).unwrap()), kind);
++            assert_eq!(read(staged.path()).unwrap(), b"staged");
++            if kind == Kind::File {
++                assert_eq!(read(&path).unwrap(), b"independent");
++            }
++            if j == 2 {
++                let failure = scope.finish(Err(failure), DirectoryEnd::Retained, false, &epoch).unwrap_err();
++                assert!(failure.secondary.is_empty());
++                break;
++            }
++        }
++        assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
++        assert_eq!(PARENTS.load(Relaxed), 0);
++        assert_eq!(read(first).unwrap(), b"staged");
++    }
++}
++
++#[test]
++fn refuses_symlink_parent_and_symlink_ancestor_at_admission() {
++    let _guard = SERIAL.lock().unwrap();
++    let scratch = scratch();
++    let real = scratch.path().join("real");
++    create_dir(&real).unwrap();
++    create_dir(real.join("inside")).unwrap();
++    let alias = scratch.path().join("alias");
++    symlink(&real, &alias).unwrap();
++    for layout in LAYOUTS {
++        for parent in [alias.clone(), alias.join("inside")] {
++            let scope = scope(&parent);
++            let to = parent.join("leaf");
++            let slot = StageSlot {
++                path: parent.join("private/0"),
++                parent,
++            };
++            let destination = BoundDestination::new(&to, &scope, DestinationGrant::AbsentOnly, None).unwrap();
++            let failure = publish_with(&slot, &destination, &InspectionEpoch::new(), layout).unwrap_err();
++            assert_eq!(failure.primary.operation, "check");
++            assert_eq!(failure.primary.path, alias);
++            assert_eq!(PARENTS.load(Relaxed), 0);
++        }
++    }
++    // Even when the old terminal route is still cached, acquiring a new FD
++    // refuses an actual final symlink. This says nothing about ancestor races.
++    let old = scratch.path().join("old");
++    create_dir(&old).unwrap();
++    let epoch = InspectionEpoch::new();
++    epoch.directory(&old).unwrap();
++    fs::rename(&old, scratch.path().join("moved")).unwrap();
++    symlink(&real, &old).unwrap();
++    let failure = Address::select(&scope(&old), &epoch, Layout::HeldRelative).err().unwrap();
++    assert_eq!(failure.primary.operation, "open experiment publication parent");
++    assert_eq!(PARENTS.load(Relaxed), 0);
++}
++
++#[test]
++fn renamed_parent_publishes_by_original_name_or_open_object() {
++    let _guard = SERIAL.lock().unwrap();
++    let scratch = scratch();
++    for (i, layout) in LAYOUTS.into_iter().enumerate() {
++        let path = scratch.path().join(i.to_string());
++        let moved = path.with_extension("moved");
++        create_dir(&path).unwrap();
++        let scope = scope(&path);
++        let epoch = InspectionEpoch::new();
++        let first = path.join("first");
++        let a = stage(&scope, 0, &first, &epoch);
++        let second = path.join("second");
++        let b = stage(&scope, 1, &second, &epoch);
++        let first_destination = BoundDestination::new(&first, &scope, DestinationGrant::AbsentOnly, None).unwrap();
++        publish_with(&a, &first_destination, &epoch, layout).unwrap();
++        fs::rename(&path, &moved).unwrap();
++        create_dir(&path).unwrap();
++        create_dir(b.path().parent().unwrap()).unwrap();
++        write(b.path(), b"replacement").unwrap();
++
++        let destination = BoundDestination::new(&second, &scope, DestinationGrant::AbsentOnly, None).unwrap();
++        publish_with(&b, &destination, &epoch, layout).unwrap();
++        if matches!(layout, Layout::HeldRelative) {
++            assert_eq!(read(moved.join("second")).unwrap(), b"staged");
++            assert!(!second.exists());
++        } else {
++            assert_eq!(read(&second).unwrap(), b"replacement");
++            assert!(!moved.join("second").exists());
++        }
++        // Restore the original route before requesting current path-based
++        // cleanup; whole-scope mutation during rename is not supported.
++        fs::rename(&path, path.with_extension("replacement")).unwrap();
++        fs::rename(&moved, &path).unwrap();
++        scope.finish(Ok(Progress::default()), DirectoryEnd::Retained, false, &epoch).unwrap();
++        assert_eq!(PARENTS.load(Relaxed), 0);
++    }
++}
++
++#[test]
++fn budget_falls_back_without_waiting_and_recovers() {
++    let _guard = SERIAL.lock().unwrap();
++    let scratch = scratch();
++    let epoch = InspectionEpoch::new();
++    let mut scopes = Vec::new();
++    for i in 0..PARENT_BUDGET + 1 {
++        let dir = scratch.path().join(i.to_string());
++        create_dir(&dir).unwrap();
++        scopes.push(scope(&dir));
++        let address = Address::select(scopes.last().unwrap(), &epoch, Layout::HeldRelative).unwrap();
++        assert_eq!(matches!(address, Address::Relative(_)), i < PARENT_BUDGET);
++    }
++    assert_eq!(PARENTS.load(Relaxed), PARENT_BUDGET);
++    drop(scopes.remove(0));
++    assert!(matches!(
++        Address::select(scopes.last().unwrap(), &epoch, Layout::HeldRelative).unwrap(),
++        Address::Relative(_)
++    ));
++    assert_eq!(PARENTS.load(Relaxed), PARENT_BUDGET);
++    drop(scopes);
++    assert_eq!(PARENTS.load(Relaxed), 0);
++}
++
++#[test]
++fn two_disjoint_output_scopes_retain_independent_parents_through_sibling_join() {
++    let _guard = SERIAL.lock().unwrap();
++    let scratch = scratch();
++    let dirs = ["a", "b"].map(|name| {
++        let path = scratch.path().join(name);
++        create_dir(&path).unwrap();
++        path
++    });
++    let barrier = std::sync::Barrier::new(2);
++    let epoch = InspectionEpoch::new();
++    std::thread::scope(|threads| {
++        for dir in &dirs {
++            let epoch = &epoch;
++            let barrier = &barrier;
++            threads.spawn(move || {
++                let scope = scope(dir);
++                for i in 0..8 {
++                    let path = dir.join(format!("leaf-{i}"));
++                    let slot = stage(&scope, i, &path, epoch);
++                    let destination = BoundDestination::new(&path, &scope, DestinationGrant::AbsentOnly, None).unwrap();
++                    publish_with(&slot, &destination, epoch, Layout::HeldRelative).unwrap();
++                    if i == 0 {
++                        barrier.wait();
++                        assert_eq!(PARENTS.load(Relaxed), 2);
++                        barrier.wait();
++                    }
++                }
++                scope.finish(Ok(Progress::default()), DirectoryEnd::Retained, true, epoch).unwrap();
++                assert_eq!(fs::read_dir(dir).unwrap().count(), 8);
++            });
++        }
++    });
++    assert_eq!(PARENTS.load(Relaxed), 0);
++}

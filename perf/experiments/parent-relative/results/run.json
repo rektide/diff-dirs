@@ -1,0 +1,57 @@
+{
+  "packages": [
+    750,
+    1500
+  ],
+  "shapes": [
+    "broad",
+    "deep"
+  ],
+  "deep_components": [
+    "layer-00",
+    "layer-01",
+    "layer-02",
+    "layer-03",
+    "layer-04",
+    "layer-05",
+    "layer-06",
+    "layer-07",
+    "layer-08",
+    "layer-09",
+    "layer-10",
+    "layer-11",
+    "layer-12",
+    "layer-13",
+    "layer-14",
+    "layer-15",
+    "layer-16",
+    "layer-17",
+    "layer-18",
+    "layer-19",
+    "layer-20",
+    "layer-21",
+    "layer-22",
+    "layer-23"
+  ],
+  "leaves_per_package": 8,
+  "repeats": 5,
+  "modes": [
+    "stock",
+    "indexed",
+    "uncached",
+    "absolute-at",
+    "reopen",
+    "held-absolute",
+    "held-relative"
+  ],
+  "observe": null,
+  "jj_version": "jj 0.47.1-d8bded912bf6eb28ee0ea8b6ac303d8d807b89b5",
+  "mount": "btrfs rw,relatime,compress=zstd:5,ssd,discard=async,space_cache=v2,subvolid=260,subvol=/root",
+  "kernel": "7.3.0-debplus.2",
+  "strace": null,
+  "binaries": "78213f8151cabd5a35e55c3a0be41557da566024170c4179daf3d0dea1e52408  jw-stock\n167ff3a8d3f6b05b6dfee7b05f23ccc21ee42ce5e463400fc78bf2861a2de1aa  jw-experiment\n",
+  "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)\nbinary: rustc\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\ncommit-date: 2026-09-28\nhost: x86_64-unknown-linux-gnu\nrelease: 1.99.0\nLLVM version: 23.1.1\n",
+  "diff_dirs_revision": "8b6afced6bc092b682be05a43f15845e82724b32",
+  "jw_revision": "644c20e33ddb36ef69b0912822c37d376bc009af",
+  "patch_hash": "f45d0afe81f76c8ee1cc4c120d63c9891aad05f6f2ac14ea38ac249510e3bf06"
+}

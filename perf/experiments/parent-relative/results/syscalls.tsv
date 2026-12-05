@@ -1,0 +1,8 @@
+mode	payload_publications	fstat_kind	rename	fd_relative	parent_opens	parent_closes	peak_parent_fds	absolute_stage_opens	successful_ficlones
+stock	16	statx	rename	False	0	0	0	16	16
+indexed	16	statx	rename	False	0	0	0	16	16
+uncached	16	statx	rename	False	0	0	0	16	16
+absolute-at	16	newfstatat	renameat	False	0	0	0	16	16
+reopen	16	newfstatat	renameat	True	16	16	1	16	16
+held-absolute	16	newfstatat	renameat	False	2	2	1	16	16
+held-relative	16	newfstatat	renameat	True	2	2	1	16	16
