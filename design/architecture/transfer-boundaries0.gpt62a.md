@@ -5,9 +5,10 @@ description: Two rounds of measured private publication, parent admission reuse 
 resource: /design/architecture/transfer-boundaries0.gpt62a.md
 status: experimental
 generated: {by: "model:openai/gpt-6.2-astra", at: "2026-12-05"}
+updated: {by: "model:openai/gpt-6.2-astra", at: "2026-12-06"}
 sources:
   - resource: "opencode://ses_dbcc9638affefZGBdTPog9KFRu"
-    title: Commissioned two rounds of Sol experiments and compared the provider, caller and traversal contracts.
+    title: Commissioned two rounds of Sol experiments, compared the contracts and carried the findings into a draft RFC.
   - resource: /design/performance/private-subtree0.sol62h.md
     revision: 06769f72
     title: Matched real provider initialization under visible, private-staged and private-direct construction; collision and failure checks.
@@ -46,6 +47,10 @@ requiring an open descriptor. These address overlapping work. Separately, one
 physical observation served a read-only assessor and optional, separately
 validated mirror work. The [second-round comparison](#second-round-comparison)
 states which parts hold in a real command and which were shown on a specimen.
+
+For the proposed API and implementation decisions, see the
+[assessment-first implementation RFC](assessment-first-rfc0.gpt62a.md).
+This document retains the evidence the RFC draws on.
 
 At `8b6afced`, the [route-lifetime experiment](/design/observation/route-lifetime0.sol62xh.md)
 had found two different costs in a fresh, serial fill. Checking the containing

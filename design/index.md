@@ -5,10 +5,10 @@ description: Reading paths through consumer fit, I/O research, implementation de
 resource: /design/index.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:openai/gpt-6.2-astra", at: "2026-12-05" }
+updated: { by: "model:openai/gpt-6.2-astra", at: "2026-12-06" }
 sources:
   - resource: "opencode://ses_dbcc9638affefZGBdTPog9KFRu"
-    title: Connect the measured route lifetimes and the transfer and assessment experiment series.
+    title: Connect the measured route lifetimes and transfer experiments to the assessment-first implementation RFC.
   - resource: "opencode://ses_dde5907f3ffeNK4ZRxkVESSO8L"
     title: Connect the delivered Criterion, Linux perf, and Tracy workflows to their verification receipts
   - resource: "opencode://ses_de0e9af2dffeFhYbjIRK3pon7I"
@@ -89,6 +89,9 @@ The [root specification](../README.md) owns the current public contract.
 
 ## Directory lifetimes in real consumers
 
+- [Implementation RFC: make observation the unit of a directory walk](architecture/assessment-first-rfc0.gpt62a.md):
+  draft for comment on neutral traversal, optional validated effects, live-state
+  lifetime, and private publication. Start here for the build sequence and review decisions.
 - [Route-lifetime findings](observation/route-lifetime0.sol62xh.md): live route
   counts for fresh creation and clean comparison, with replay of finish-only
   retirement and active-ancestry retention.
