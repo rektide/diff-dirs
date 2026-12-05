@@ -1,0 +1,55 @@
+{
+  "base": "8b6afced6bc092b682be05a43f15845e82724b32",
+  "rustc": [
+    "rustc 1.102.0-nightly (bdf712ee8 2026-11-21)",
+    "binary: rustc",
+    "commit-hash: bdf712ee87c22a2b5c60db2e1af8a63e3cfd1a2e",
+    "commit-date: 2026-11-21",
+    "host: x86_64-unknown-linux-gnu",
+    "release: 1.102.0-nightly",
+    "LLVM version: 23.1.6"
+  ],
+  "binaries": [
+    "c8ab6f3a828e64752421df282964bc5aa64730c44e44d9471c4be8e3b14cd64e  visible",
+    "88c39c329a82bdf9b9d4a3a1240dd5e54a3d2a1f225803c78aec66075c2b2879  experiment"
+  ],
+  "filesystem": "btrfs",
+  "kernel": "7.3.0-debplus.2",
+  "machine": "x86_64",
+  "repeats": 8,
+  "fixtures": {
+    "750": {
+      "origin": "750",
+      "inventory_sha256": "ba45803e50c64b7df81cc41a90325e3020d2e87f50eda6909c3837a085541603",
+      "files_reflinked": 6000,
+      "bytes_reflinked": 904960,
+      "files_copied": 0,
+      "bytes_copied": 0,
+      "symlinks_created": 0,
+      "directories_created": 751,
+      "setup_and_initial_inventory_s": 0.9143959939974593
+    },
+    "1500": {
+      "origin": "1500",
+      "inventory_sha256": "4c4eb302abd9e8811a0b4c705734f0bc6a33764f64e1731739355f4d72429c9c",
+      "files_reflinked": 12000,
+      "bytes_reflinked": 1848960,
+      "files_copied": 0,
+      "bytes_copied": 0,
+      "symlinks_created": 0,
+      "directories_created": 1501,
+      "setup_and_initial_inventory_s": 0.7695723139986512
+    },
+    "payload": {
+      "origin": "/home/rektide/src/opencode-bus-smart/node_modules/.bun/effect@4.1.0",
+      "inventory_sha256": "1d65a76a99868cb4dfd8394ebf7d5ffaae9e5598c4434dd235c449c6710381dc",
+      "files_reflinked": 2947,
+      "bytes_reflinked": 55918990,
+      "files_copied": 0,
+      "bytes_copied": 0,
+      "symlinks_created": 0,
+      "directories_created": 128,
+      "setup_and_initial_inventory_s": 0.8646003899993957
+    }
+  }
+}

@@ -1,0 +1,10 @@
+fixture,mode,arenas,leaf_renames,absent_root_renames,ficlones
+750,visible,750,6000,0,6000
+750,staged,751,6000,1,6000
+750,direct,1,0,1,6000
+1500,visible,1500,12000,0,12000
+1500,staged,1501,12000,1,12000
+1500,direct,1,0,1,12000
+payload,visible,121,2947,0,2947
+payload,staged,122,2947,1,2947
+payload,direct,1,0,1,2947

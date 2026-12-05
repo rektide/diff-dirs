@@ -1,0 +1,454 @@
+--- a/transfer/sync/src/apply.rs
++++ b/transfer/sync/src/apply.rs
+@@ -313,23 +313,31 @@
+     }
+ 
+     pub(crate) fn initialize_reported(&self, parallel: bool) -> Result<Report, Failure> {
++        self.initialize_with(parallel, None)
++    }
++    /// Linux experiment: initialize one absent directory root with one final
++    /// publication. No existing-target execution uses this entry point.
++    pub fn initialize_private_experiment(&self, leaves: crate::PrivateLeaves) -> Result<Progress, Failure> {
++        self.initialize_with(false, Some(leaves)).map(|report| report.completed)
++    }
++    fn initialize_with(&self, parallel: bool, private: Option<crate::PrivateLeaves>) -> Result<Report, Failure> {
+         if paths::exists(&self.target)? {
+             return Err(Failure::invalid("initialize", &self.target, "target already exists"));
+         }
+-        self.root_reported(&crate::RunScope::plain(Arc::new(SourceSession::new(&self.original))), false, parallel)
++        self.root_reported(&crate::RunScope::plain(Arc::new(SourceSession::new(&self.original))), false, parallel, private)
+     }
+     pub(crate) fn replace_root_reported(&self, parallel: bool) -> Result<Report, Failure> {
+         if !self.replace_root {
+             return Err(Failure::invalid("replace root", &self.target, "requires explicit replacing root binding"));
+         }
+-        self.root_reported(&crate::RunScope::plain(Arc::new(SourceSession::new(&self.original))), true, parallel)
++        self.root_reported(&crate::RunScope::plain(Arc::new(SourceSession::new(&self.original))), true, parallel, None)
+     }
+-    fn root_reported(&self, scope: &crate::RunScope, present: bool, parallel: bool) -> Result<Report, Failure> {
++    fn root_reported(&self, scope: &crate::RunScope, present: bool, parallel: bool, private: Option<crate::PrivateLeaves>) -> Result<Report, Failure> {
+         let epoch = scope.epoch();
+         #[cfg(feature = "route-experiment")]
+         let epoch = epoch.with_route_role("root-effect");
+         let source = &scope.source;
+-        let lane = LaneCall::new(self);
++        let lane = LaneCall::new(self).with_private_root(private);
+         let call = EffectCall {
+             source,
+             epoch: &epoch,
+@@ -356,10 +364,10 @@
+             None => std::fs::symlink_metadata(&self.target),
+         };
+         match observed {
+-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.root_reported(scope, false, parallel).map(Some),
++            Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.root_reported(scope, false, parallel, None).map(Some),
+             Err(e) => Err(Failure::io("inspect target root", &self.target, e)),
+             Ok(m) if m.is_dir() => Ok(None),
+-            Ok(_) if self.replace_root => self.root_reported(scope, true, parallel).map(Some),
++            Ok(_) if self.replace_root => self.root_reported(scope, true, parallel, None).map(Some),
+             Ok(_) => Err(Failure::invalid("replace root", &self.target, "requires explicit replacing root binding")),
+         }
+     }
+--- a/transfer/sync/src/kernel.rs
++++ b/transfer/sync/src/kernel.rs
+@@ -150,14 +150,7 @@
+         self.cleared = true;
+     }
+     fn check(&self, slot: &StageSlot, epoch: &InspectionEpoch) -> Result<(), Failure> {
+-        if slot.parent != self.parent {
+-            return Err(Failure::invalid(
+-                "publish prepared node",
+-                self.path,
+-                "private slot belongs to another containing scope",
+-            ));
+-        }
+-        route(epoch, self.parent)?;
++        self.check_parent(slot, epoch)?;
+         let observed = Phases::from_epoch(epoch).operation(effect::OBSERVE_METADATA, || fs::symlink_metadata(self.path));
+         let actual = match observed {
+             Ok(m) => Some(Kind::from_metadata(&m)),
+@@ -178,6 +171,17 @@
+         }
+         Ok(())
+     }
++    fn check_parent(&self, slot: &StageSlot, epoch: &InspectionEpoch) -> Result<(), Failure> {
++        if slot.parent != self.parent {
++            return Err(Failure::invalid(
++                "publish prepared node",
++                self.path,
++                "private slot belongs to another containing scope",
++            ));
++        }
++        route(epoch, self.parent)?;
++        Ok(())
++    }
+ }
+ 
+ pub(crate) struct PreparedLeaf {
+@@ -195,14 +199,22 @@
+     postcheck: Postcheck,
+     phases: Phases<'_>,
+ ) -> Result<PreparedLeaf, Failure> {
++    prepare_leaf_at(from, facts, slot.path(), to, policy, postcheck, phases)
++}
++
++fn prepare_leaf_at(
++    from: &Path,
++    facts: SideFacts<'_>,
++    output: &Path,
++    to: &Path,
++    policy: CopyPolicy,
++    postcheck: Postcheck,
++    phases: Phases<'_>,
++) -> Result<PreparedLeaf, Failure> {
+     if facts.kind == Kind::Symlink {
+         phases
+             .operation(effect::EFFECT_SYMLINK, || {
+-                platform::symlink(
+-                    facts.literal_link.known().expect("execution inputs checked"),
+-                    slot.path(),
+-                    facts.attributes.known(),
+-                )
++                platform::symlink(facts.literal_link.known().expect("execution inputs checked"), output, facts.attributes.known())
+             })
+             .map_err(|e| Failure::io("prepare symlink", to, e))?;
+         Ok(PreparedLeaf {
+@@ -216,7 +228,7 @@
+     } else {
+         prepare_file(
+             from,
+-            slot.path(),
++            output,
+             to,
+             facts.attributes.known().expect("execution inputs checked"),
+             policy,
+@@ -226,6 +238,22 @@
+     }
+ }
+ 
++/// The final name is tested by the same syscall that installs the subtree.
++/// In particular an intervening empty directory is never replaced.
++pub(crate) fn publish_absent_root(slot: &StageSlot, destination: &BoundDestination<'_>, epoch: &InspectionEpoch) -> Result<(), Failure> {
++    destination.check_parent(slot, epoch)?;
++    assert!(destination.grant == DestinationGrant::AbsentOnly && destination.expected.is_none() && !destination.cleared);
++    Phases::from_epoch(epoch)
++        .operation(effect::EFFECT_PUBLISH, || {
++            use rustix::fs::{CWD, RenameFlags, renameat_with};
++            renameat_with(CWD, slot.path(), CWD, destination.path, RenameFlags::NOREPLACE).map_err(io::Error::from)
++        })
++        .map_err(|e| Failure::io("publish absent experimental root", destination.path, e))?;
++    epoch.invalidate_subtree(slot.path());
++    epoch.invalidate_subtree(destination.path);
++    Ok(())
++}
++
+ pub(crate) fn publish_leaf(prepared: PreparedLeaf, slot: &StageSlot, destination: &BoundDestination<'_>, epoch: &InspectionEpoch) -> Result<Progress, Failure> {
+     publish_borrowed_leaf(&prepared, slot, destination, epoch)
+ }
+@@ -299,6 +327,7 @@
+ /// constructing it, including for an absent conditional ancestor, does no I/O.
+ pub(crate) struct DirectoryScope {
+     path: PathBuf,
++    direct_private: bool,
+     prefix: Mutex<String>,
+     temporary: Mutex<Option<tempfile::TempDir>>,
+     lease: Mutex<Option<(Permissions, bool)>>,
+@@ -320,6 +349,7 @@
+         let index = (0..).find(|i| !reserved.contains(i)).unwrap();
+         Self {
+             path: path.to_owned(),
++            direct_private: false,
+             prefix: Mutex::new(format!(".diff-dirs-sync-{index}-")),
+             temporary: Mutex::new(None),
+             lease: Mutex::new(None),
+@@ -328,6 +358,29 @@
+     pub(crate) fn path(&self) -> &Path {
+         &self.path
+     }
++    pub(crate) fn with_direct_private(mut self, direct: bool) -> Self {
++        self.direct_private = direct;
++        self
++    }
++    pub(crate) fn direct_private(&self) -> bool {
++        self.direct_private
++    }
++    pub(crate) fn install_private_leaf(
++        &self,
++        from: &Path,
++        facts: SideFacts<'_>,
++        to: &Path,
++        policy: CopyPolicy,
++        postcheck: Postcheck,
++        epoch: &InspectionEpoch,
++    ) -> Result<Progress, Failure> {
++        assert!(self.direct_private && to.parent() == Some(self.path()));
++        // The private root owns any incomplete output. No leaf failure may
++        // escape this tree or be counted as a visible completed operation.
++        let prepared = prepare_leaf_at(from, facts, to, to, policy, postcheck, Phases::from_epoch(epoch));
++        epoch.invalidate_subtree(to);
++        prepared.map(|leaf| leaf.progress)
++    }
+     pub(crate) fn reserve_names<'n>(&self, names: impl Iterator<Item = &'n OsStr>) {
+         // Newly owned containers are created before child inspection. Install
+         // that inspection's reservations before any child can allocate an arena.
+@@ -351,6 +404,32 @@
+         Ok(())
+     }
+     pub(crate) fn stage_slot(&self, index: SlotId, to: &Path, epoch: &InspectionEpoch) -> Result<StageSlot, Failure> {
++        Ok(StageSlot {
++            path: self.with_stage_arena(to, epoch, |arena| arena.join(index.0.to_string()))?,
++            parent: self.path.clone(),
++        })
++    }
++    pub(crate) fn stage_experimental_root(&self, to: &Path, epoch: &InspectionEpoch) -> Result<StageSlot, Failure> {
++        use std::os::unix::fs::PermissionsExt;
++        // Same-parent rename avoids Linux's write check on the directory
++        // being reparented after its read-only donor mode has been installed.
++        // Require a private parent because the finished mode may expose the
++        // sibling staging directory if anybody else could enter that parent.
++        if route(epoch, &self.path)?.permissions().mode() & 0o777 != 0o700 {
++            return Err(Failure::invalid("stage experimental root", to, "requires an exclusively owned mode-0700 parent"));
++        }
++        Ok(StageSlot {
++            path: self.with_stage_arena(to, epoch, Path::to_path_buf)?,
++            parent: self.path.clone(),
++        })
++    }
++    pub(crate) fn release_experimental_root(&self, slot: &StageSlot) {
++        let temporary = self.temporary.lock().expect("arena poisoned").take().expect("published root arena");
++        assert_eq!(slot.path(), temporary.path());
++        // The old name has already been renamed; do not remove anything at it.
++        let _ = temporary.keep();
++    }
++    fn with_stage_arena<T>(&self, to: &Path, epoch: &InspectionEpoch, project: impl FnOnce(&Path) -> T) -> Result<T, Failure> {
+         self.ensure_writable(epoch)?;
+         let mut temporary = self.temporary.lock().expect("arena poisoned");
+         if temporary.is_none() {
+@@ -376,10 +455,7 @@
+                 .map_err(|e| Failure::io("relax private staging directory", path, e))?;
+             epoch.invalidate_attributes(path);
+         }
+-        Ok(StageSlot {
+-            path: temporary.as_ref().unwrap().path().join(index.0.to_string()),
+-            parent: self.path.clone(),
+-        })
++        Ok(project(temporary.as_ref().unwrap().path()))
+     }
+     pub(crate) fn clean(&self, mut result: Result<Progress, Failure>, complete: bool, epoch: &InspectionEpoch) -> Result<Progress, Failure> {
+         if let Some(temporary) = self.temporary.lock().expect("arena poisoned").take() {
+--- a/transfer/sync/src/lib.rs
++++ b/transfer/sync/src/lib.rs
+@@ -27,6 +27,7 @@
+     ManifestCoverage, ManifestId, NoListedGuard, OwnedLeafSet, PreparedLeafList, RetainedAttributes, reconcile_listed,
+ };
+ pub use model::{CopyPolicy, Failure, Issue, Policy, Progress, Report};
++pub use opaque::PrivateLeaves;
+ pub use seed::seed_leaves;
+ pub use visitor::{Prune, Seed, Steering, Update};
+ 
+--- a/transfer/sync/src/opaque.rs
++++ b/transfer/sync/src/opaque.rs
+@@ -7,9 +7,9 @@
+ };
+ pub(crate) use cohort::apply_cohort;
+ use diff_dirs_tree_inspect::{
+-    Action, Comparator, Container, DirectoryAdmission, DirectoryRequest, EntrySelectionRef, Execution, InspectionEpoch, Interior, InteriorRole, Kind,
+-    NoExecutionDemand, Policy as SelectionPolicy, PreparedDirectory, Purpose, SelectionDomain, SlotId, SourceSession, SourceWork, TargetInspection,
+-    inspect_group_with_work,
++    Action, Comparator, Container, DestinationGrant, DirectoryAdmission, DirectoryRequest, EntrySelectionRef, Execution, InspectionEpoch, Interior,
++    InteriorRole, Kind, NoExecutionDemand, Policy as SelectionPolicy, PreparedDirectory, Purpose, SelectionDomain, SlotId, SourceSession, SourceWork,
++    TargetInspection, inspect_group_with_work,
+ };
+ use std::fs::{Metadata, Permissions};
+ use std::path::{Path, PathBuf};
+@@ -25,12 +25,19 @@
+ }
+ pub(crate) struct LaneCall<'a, P, M> {
+     pub(crate) binding: &'a Applier<P, M>,
++    private_root: Option<PrivateLeaves>,
+     stopped: AtomicBool,
+     immediate: Counts,
+     opaque: Counts,
+     necessary: AtomicU64,
+     planned: AtomicU64,
+ }
++/// Two leaf placement controls within one unpublished directory root.
++#[derive(Clone, Copy)]
++pub enum PrivateLeaves {
++    Staged,
++    Direct,
++}
+ #[derive(Default)]
+ struct Counts {
+     deviated: AtomicU64,
+@@ -127,6 +134,7 @@
+     pub(crate) fn new(binding: &'a Applier<P, M>) -> Self {
+         Self {
+             binding,
++            private_root: None,
+             stopped: AtomicBool::new(false),
+             immediate: Counts::default(),
+             opaque: Counts::default(),
+@@ -134,6 +142,10 @@
+             planned: AtomicU64::new(0),
+         }
+     }
++    pub(crate) fn with_private_root(mut self, private_root: Option<PrivateLeaves>) -> Self {
++        self.private_root = private_root;
++        self
++    }
+     pub(crate) fn add_excluded(&self, count: u64) {
+         self.immediate.excluded.fetch_add(count, Ordering::Relaxed);
+     }
+@@ -270,6 +282,23 @@
+     ) -> Result<Progress, Failure> {
+         self.count(&batch, true);
+         self.gate(call, &batch, &place)?;
++        if self.private_root.is_some()
++            && !(batch.selection().is_root()
++                && batch.selection().len() == 1
++                && matches!(
++                    batch.selection().entry(SlotId(0)).action,
++                    Action::Directory {
++                        container: Container::Create,
++                        ..
++                    }
++                ))
++        {
++            return Err(Failure::invalid(
++                "initialize experimental root",
++                place.output_directory,
++                "requires one selected absent directory root",
++            ));
++        }
+         let containing_directory = if batch.selection().is_root() {
+             place.output_directory.parent().expect("bound parent")
+         } else {
+@@ -277,7 +306,8 @@
+         };
+         #[cfg(feature = "route-experiment")]
+         let _routes = call.epoch.observe_effect_scope(place.source_directory, containing_directory);
+-        let scope = DirectoryScope::new(containing_directory, batch.selection().entries().map(|e| e.name()));
++        let final_name = self.private_root.and_then(|_| place.output_directory.file_name());
++        let scope = DirectoryScope::new(containing_directory, batch.selection().entries().map(|e| e.name()).chain(final_name));
+         let result = self.dispatch(call, batch, &place, &scope, owner, selected, None, false).map(|(p, _)| p);
+         let complete = result.is_ok() && !self.stopped.load(Ordering::Acquire);
+         scope.finish(result, DirectoryEnd::Retained, complete, call.epoch)
+@@ -432,6 +462,19 @@
+             Action::ConfirmAbsent => return Err(Failure::invalid("apply physical plan", &relative, "listed obligation in physical execution")),
+             Action::PreserveTree | Action::KeepLeaf => return Ok((Progress::default(), entry.target.is_some(), None)),
+             Action::InstallLeaf => {
++                if scope.direct_private() {
++                    assert!(entry.target.is_none() && entry.install.unwrap().destination == DestinationGrant::AbsentOnly);
++                    return scope
++                        .install_private_leaf(
++                            from.as_deref().unwrap(),
++                            facts.source.unwrap(),
++                            &to,
++                            self.binding.policy,
++                            self.binding.postcheck,
++                            call.epoch,
++                        )
++                        .map(|p| (p, false, None));
++                }
+                 let staged = scope.stage_slot(slot, &to, call.epoch)?;
+                 let leaf = kernel::prepare_leaf(
+                     from.as_deref().unwrap(),
+@@ -543,10 +586,16 @@
+             return Ok((Progress::default(), true));
+         }
+         let result = match &child.work {
+-            ChildWork::Create { donor, descend } => parent
+-                .ensure_writable(call.epoch)
+-                .and_then(|()| self.copy_directory(call, child, child.to.as_path(), donor.clone(), *descend))
+-                .map(|p| (p, false)),
++            ChildWork::Create { donor, descend } => {
++                let result = if let Some(leaves) = self.private_root.filter(|_| child.relative.as_os_str().is_empty()) {
++                    self.copy_private_root(call, child, parent, donor.clone(), *descend, leaves)
++                } else {
++                    parent
++                        .ensure_writable(call.epoch)
++                        .and_then(|()| self.copy_directory(call, child, &child.to, donor.clone(), *descend, None, parent.direct_private()))
++                };
++                result.map(|p| (p, false))
++            }
+             ChildWork::Conditional { donor } => if let Some((parent, pending)) = pending {
+                 self.copy_pending(call, child, donor.clone(), parent, pending)
+             } else {
+@@ -563,7 +612,7 @@
+                 grant,
+             } => (|| {
+                 let staged = parent.stage_slot(*slot, &child.to, call.epoch)?;
+-                let prepared = self.copy_directory(call, child, staged.path(), donor.clone(), *descend);
++                let prepared = self.copy_directory(call, child, staged.path(), donor.clone(), *descend, None, false);
+                 match prepared {
+                     Ok(progress) if !self.stopped.load(Ordering::Acquire) => {
+                         let removed = kernel::remove_leaf_kind(&child.to, *old_kind, old_attributes.as_ref(), call.epoch)?;
+@@ -597,11 +646,54 @@
+         }
+         result
+     }
+-    fn copy_directory(&self, call: &EffectCall<'_>, child: &Child<P::Context>, to: &Path, donor: Permissions, descend: bool) -> Result<Progress, Failure> {
++    fn copy_private_root(
++        &self,
++        call: &EffectCall<'_>,
++        child: &Child<P::Context>,
++        parent: &DirectoryScope,
++        donor: Permissions,
++        descend: bool,
++        leaves: PrivateLeaves,
++    ) -> Result<Progress, Failure> {
++        let result = (|| {
++            let staged = parent.stage_experimental_root(&child.to, call.epoch)?;
++            let progress = self.copy_directory(call, child, staged.path(), donor, descend, Some(&staged), matches!(leaves, PrivateLeaves::Direct))?;
++            if self.stopped.load(Ordering::Acquire) {
++                return Err(Failure::invalid(
++                    "initialize experimental root",
++                    &child.to,
++                    "private preparation did not finish",
++                ));
++            }
++            let destination = BoundDestination::new(&child.to, parent, DestinationGrant::AbsentOnly, None)?;
++            kernel::publish_absent_root(&staged, &destination, call.epoch)?;
++            parent.release_experimental_root(&staged);
++            Ok(progress)
++        })();
++        // apply_ready finishes the parent scope and recursively discards the
++        // arena on failure, including finalized read-only children.
++        if result.is_err() { kernel::discard_private(result) } else { result }
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    fn copy_directory(
++        &self,
++        call: &EffectCall<'_>,
++        child: &Child<P::Context>,
++        to: &Path,
++        donor: Permissions,
++        descend: bool,
++        allocated: Option<&StageSlot>,
++        direct_private: bool,
++    ) -> Result<Progress, Failure> {
+         #[cfg(feature = "route-experiment")]
+         let _routes = call.epoch.observe_effect_scope(child.from.as_deref(), to);
+-        let scope = DirectoryScope::new(to, std::iter::empty());
+-        kernel::create_directory(&scope, call.epoch)?;
++        let scope = DirectoryScope::new(to, std::iter::empty()).with_direct_private(direct_private);
++        if let Some(staged) = allocated {
++            assert_eq!(scope.path(), staged.path());
++        } else {
++            kernel::create_directory(&scope, call.epoch)?;
++        }
+         let result = (|| {
+             scope.ensure_writable(call.epoch)?;
+             if !descend {
+@@ -649,7 +741,8 @@
+         };
+         let batch = self.inspect(call, &place, &child.interior.as_ref().unwrap().context, false, true)?;
+         self.gate(call, &batch, &place)?;
+-        let scope = Arc::new(DirectoryScope::new(&child.to, batch.selection().entries().map(|e| e.name())));
++        let direct = pending.last().map_or_else(|| parent.direct_private(), |frame| frame.scope.direct_private());
++        let scope = Arc::new(DirectoryScope::new(&child.to, batch.selection().entries().map(|e| e.name())).with_direct_private(direct));
+         pending.push(PendingDirectory {
+             scope: Arc::clone(&scope),
+             donor,
