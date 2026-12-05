@@ -207,9 +207,12 @@ combination requires matched arms for both changes in one run.
 ## Verification
 
 All 36 authority adds and 64 timed adds were checked. The 26 separate
-controls exercised both provider and native rollback behavior. Exact
-patch replay from fresh archives matched the built sources. All 12
-native JW `creation_ignored` release tests and 21 diff-dirs transfer
+controls exercised both provider and native rollback behavior. A second
+build from fresh archives matched the patch fingerprints and repeated
+all authority and control cases, plus a two-package, four-arm smoke
+round. In that single smoke round, direct and staged whole-command
+times were 576 and 546 ms; it is too small to estimate a break-even
+point. All 12 native JW `creation_ignored` release tests and 21 diff-dirs transfer
 library release tests passed. Clippy passed with warnings denied for
 the provider library with `parallel,route-experiment` enabled. The
 [rerun guide](/perf/experiments/private-subtree-jw/README.md) records the
