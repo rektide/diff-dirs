@@ -1,0 +1,262 @@
+{
+  "acquired_insertions": [
+    {
+      "count": 752,
+      "lifetime": "descendant-before-enter",
+      "role": "coordinated-inspection",
+      "side": "destination"
+    }
+  ],
+  "lookups": [
+    {
+      "active_added_reads": 0,
+      "active_reads": 2253,
+      "finish_added_reads": 0,
+      "finish_reads": 2253,
+      "lifetime": "active-ancestor",
+      "need": "route/kind",
+      "prefixes": 8258,
+      "read_after_earlier_group": 2253,
+      "requests": 2253,
+      "role": "coordinated-inspection",
+      "same_epoch_invalidated_reads": 0,
+      "side": "destination",
+      "whole_reads": 2253
+    },
+    {
+      "active_added_reads": 0,
+      "active_reads": 753,
+      "finish_added_reads": 0,
+      "finish_reads": 753,
+      "lifetime": "current",
+      "need": "route/kind",
+      "prefixes": 1505,
+      "read_after_earlier_group": 0,
+      "requests": 1505,
+      "role": "coordinated-inspection",
+      "same_epoch_invalidated_reads": 0,
+      "side": "destination",
+      "whole_reads": 753
+    },
+    {
+      "active_added_reads": 0,
+      "active_reads": 6777,
+      "finish_added_reads": 0,
+      "finish_reads": 6777,
+      "lifetime": "shared-ancestry",
+      "need": "route/kind",
+      "prefixes": 74421,
+      "read_after_earlier_group": 6768,
+      "requests": 1,
+      "role": "coordinated-inspection",
+      "same_epoch_invalidated_reads": 0,
+      "side": "shared",
+      "whole_reads": 6777
+    },
+    {
+      "active_added_reads": 0,
+      "active_reads": 2253,
+      "finish_added_reads": 0,
+      "finish_reads": 2253,
+      "lifetime": "active-ancestor",
+      "need": "route/kind",
+      "prefixes": 10511,
+      "read_after_earlier_group": 2253,
+      "requests": 2253,
+      "role": "coordinated-inspection",
+      "same_epoch_invalidated_reads": 0,
+      "side": "source",
+      "whole_reads": 2253
+    },
+    {
+      "active_added_reads": 0,
+      "active_reads": 753,
+      "finish_added_reads": 0,
+      "finish_reads": 753,
+      "lifetime": "current",
+      "need": "route/kind",
+      "prefixes": 2257,
+      "read_after_earlier_group": 752,
+      "requests": 1505,
+      "role": "coordinated-inspection",
+      "same_epoch_invalidated_reads": 0,
+      "side": "source",
+      "whole_reads": 753
+    },
+    {
+      "active_added_reads": 0,
+      "active_reads": 752,
+      "finish_added_reads": 0,
+      "finish_reads": 752,
+      "lifetime": "descendant-before-enter",
+      "need": "route/kind",
+      "prefixes": 752,
+      "read_after_earlier_group": 0,
+      "requests": 752,
+      "role": "coordinated-inspection",
+      "same_epoch_invalidated_reads": 0,
+      "side": "source",
+      "whole_reads": 752
+    },
+    {
+      "active_added_reads": 0,
+      "active_reads": 0,
+      "finish_added_reads": 0,
+      "finish_reads": 0,
+      "lifetime": "unmarked",
+      "need": "existence/kind",
+      "prefixes": 1,
+      "requests": 1,
+      "role": "listed-effect",
+      "side": "destination",
+      "whole_reads": 0
+    },
+    {
+      "active_added_reads": 0,
+      "active_reads": 1,
+      "finish_added_reads": 0,
+      "finish_reads": 1,
+      "lifetime": "unmarked",
+      "need": "identity-metadata",
+      "prefixes": 1,
+      "read_after_earlier_group": 0,
+      "requests": 1,
+      "role": "listed-effect",
+      "same_epoch_invalidated_reads": 0,
+      "side": "destination",
+      "whole_reads": 1
+    },
+    {
+      "active_added_reads": 0,
+      "active_reads": 9,
+      "finish_added_reads": 0,
+      "finish_reads": 9,
+      "lifetime": "unmarked",
+      "need": "route/kind",
+      "prefixes": 27,
+      "read_after_earlier_group": 0,
+      "role": "listed-effect",
+      "same_epoch_invalidated_reads": 0,
+      "side": "shared",
+      "whole_reads": 9
+    },
+    {
+      "active_added_reads": 0,
+      "active_reads": 1,
+      "finish_added_reads": 0,
+      "finish_reads": 1,
+      "lifetime": "unmarked",
+      "need": "identity-metadata",
+      "prefixes": 1,
+      "read_after_earlier_group": 0,
+      "requests": 1,
+      "role": "listed-effect",
+      "same_epoch_invalidated_reads": 0,
+      "side": "source",
+      "whole_reads": 1
+    },
+    {
+      "active_added_reads": 0,
+      "active_reads": 1,
+      "finish_added_reads": 0,
+      "finish_reads": 1,
+      "lifetime": "unmarked",
+      "need": "route/kind",
+      "prefixes": 1,
+      "read_after_earlier_group": 0,
+      "requests": 1,
+      "role": "other",
+      "same_epoch_invalidated_reads": 0,
+      "side": "destination",
+      "whole_reads": 1
+    },
+    {
+      "active_added_reads": 0,
+      "active_reads": 9,
+      "finish_added_reads": 0,
+      "finish_reads": 9,
+      "lifetime": "unmarked",
+      "need": "route/kind",
+      "prefixes": 18,
+      "read_after_earlier_group": 0,
+      "role": "other",
+      "same_epoch_invalidated_reads": 0,
+      "side": "shared",
+      "whole_reads": 9
+    },
+    {
+      "active_added_reads": 0,
+      "active_reads": 1,
+      "finish_added_reads": 0,
+      "finish_reads": 1,
+      "lifetime": "unmarked",
+      "need": "route/kind",
+      "prefixes": 1,
+      "read_after_earlier_group": 0,
+      "requests": 1,
+      "role": "other",
+      "same_epoch_invalidated_reads": 0,
+      "side": "source",
+      "whole_reads": 1
+    }
+  ],
+  "observed_trace_bytes": 3833897,
+  "process_index_peaks": {
+    "active": 17,
+    "finish": 1515,
+    "none": 0,
+    "whole": 1515
+  },
+  "roles": {
+    "coordinated-inspection": {
+      "active_peak_epoch": 17,
+      "active_reads": 13541,
+      "epochs": 753,
+      "finish_peak_epoch": 1515,
+      "finish_reads": 13541,
+      "none_reads": 97704,
+      "prefixes": 97704,
+      "requests": 8269,
+      "whole_peak_epoch": 1515,
+      "whole_reads": 13541
+    },
+    "listed-effect": {
+      "active_peak_epoch": 11,
+      "active_reads": 11,
+      "epochs": 1,
+      "finish_peak_epoch": 11,
+      "finish_reads": 11,
+      "none_reads": 30,
+      "prefixes": 30,
+      "requests": 3,
+      "whole_peak_epoch": 11,
+      "whole_reads": 11
+    },
+    "other": {
+      "active_peak_epoch": 11,
+      "active_reads": 11,
+      "epochs": 1,
+      "finish_peak_epoch": 11,
+      "finish_reads": 11,
+      "none_reads": 20,
+      "prefixes": 20,
+      "requests": 2,
+      "whole_peak_epoch": 11,
+      "whole_reads": 11
+    }
+  },
+  "scope": "clean-reseed",
+  "scope_returns": [
+    {
+      "count": 753,
+      "scope": "comparison",
+      "side": "destination"
+    },
+    {
+      "count": 753,
+      "scope": "comparison",
+      "side": "source"
+    }
+  ],
+  "whole_replay_matches_live_counts": true
+}

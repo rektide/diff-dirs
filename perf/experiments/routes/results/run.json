@@ -1,0 +1,42 @@
+{
+  "jw_revision": "644c20e33ddb36ef69b0912822c37d376bc009af",
+  "checkout_commit": "a7503731041d112aa4d9c205fb4a9785e9ce5620",
+  "kernel": "7.3.0-debplus.2",
+  "filesystem": "btrfs",
+  "processor": "AMD Ryzen 7 5800X 8-Core Processor",
+  "timing": {
+    "packages": [
+      750,
+      1500
+    ],
+    "leaves_per_package": 8,
+    "repeats": 5,
+    "modes": [
+      "plain",
+      "off",
+      "counts",
+      "none",
+      "none-counts"
+    ],
+    "jj": "/usr/local/bin/jj",
+    "jj_version": "jj 0.47.1-d8bded912bf6eb28ee0ea8b6ac303d8d807b89b5",
+    "binary_hashes": "460c724ac590da01d25851b13f961e5169bfe0d06b5f4de16fe18f01e7b90c05  jw-plain\n4c194fc366522b0730df9c4f849866977e36fe076c85b76ae2ae2a1aed986cc9  jw-routes\n",
+    "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)\nbinary: rustc\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\ncommit-date: 2026-09-28\nhost: x86_64-unknown-linux-gnu\nrelease: 1.99.0\nLLVM version: 23.1.1\n"
+  },
+  "trace_timing": {
+    "packages": [
+      750,
+      1500
+    ],
+    "leaves_per_package": 8,
+    "repeats": 2,
+    "modes": [
+      "trace",
+      "counts"
+    ],
+    "jj": "/usr/local/bin/jj",
+    "jj_version": "jj 0.47.1-d8bded912bf6eb28ee0ea8b6ac303d8d807b89b5",
+    "binary_hashes": "460c724ac590da01d25851b13f961e5169bfe0d06b5f4de16fe18f01e7b90c05  jw-plain\n4c194fc366522b0730df9c4f849866977e36fe076c85b76ae2ae2a1aed986cc9  jw-routes\n",
+    "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)\nbinary: rustc\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\ncommit-date: 2026-09-28\nhost: x86_64-unknown-linux-gnu\nrelease: 1.99.0\nLLVM version: 23.1.1\n"
+  }
+}

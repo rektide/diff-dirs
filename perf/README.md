@@ -5,8 +5,10 @@ description: Separately generated trees, strictly read-only live comparisons, sa
 resource: /perf/README.md
 status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:openai/gpt-6.2-sol#xhigh", at: 2026-11-28 }
+updated: { by: "model:openai/gpt-6.2-sol#xhigh", at: 2026-12-05 }
 sources:
+  - resource: "opencode://ses_dbc7f7a21ffer7aaM4VcjmhaFL"
+    title: Linked the disposable JW route-retention experiment and actual sync recorder
   - resource: "opencode://ses_dde5907f3ffeNK4ZRxkVESSO8L"
     title: Verified final timing references, matched replay controls and serial and worker Tracy timelines
   - resource: "opencode://ses_dde77f5e1ffeUP84YJIVaQGO7T"
@@ -45,6 +47,10 @@ and the opt-in [Tracy timeline](comparison/README.md#capture-a-tracy-timeline-on
 for phase boundaries and worker overlap. The [verification receipt](../design/performance/profiling-tracy0.sol62xh.md)
 records the matched capture controls and how to open a retained trace. Confirm
 before/after timing with ordinary Criterion, not the trace.
+
+For route admission during actual fresh `jw add --copy-ignored` and clean
+`jw reseed`, use the [isolated route-retention experiment](experiments/routes/README.md).
+It separates live epoch counters and serial scope events from retention replay.
 
 For selected stat/content/layout approaches, substantial seeded required-reflink
 source-to-many fixtures, Criterion and strict native campaigns, use the separate
