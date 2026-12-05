@@ -147,6 +147,22 @@ Raw receipts: [timing](/perf/experiments/private-subtree/results/timing.csv),
 [22 semantic cases](/perf/experiments/private-subtree/results/semantics.json),
 and [build and fixture fingerprints](/perf/experiments/private-subtree/results/run.json).
 
+## Verification
+
+The matrix verified all 96 untraced transfers and nine trace controls
+against their donor inventories. The 22 semantic cases also passed on a
+separate rerun. The patch applied cleanly to the pinned archive, and both
+knowledge documents passed the OKF link and provenance checks.
+
+All 128 existing release tests in `diff-dirs-transfer-sync` passed in the
+patched scratch checkout. The nested build path initially exceeded the
+Unix socket path limit; the regression rerun mapped three test fixture
+directories to the short scratch path and canonicalized that path in the
+scratch copies of `tests/sync.rs` and `tests/permissions.rs`. These changes
+only affected fixture placement and were not part of the measured build.
+Clippy passed with warnings denied for all sync targets with
+`parallel,phase-histograms,route-experiment` enabled.
+
 ## Next iteration
 
 Try the two private arms inside a disposable real JW add for one selected
