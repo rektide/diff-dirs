@@ -7,7 +7,16 @@ status: experimental
 generated: {by: "model:openai/gpt-6.2-astra", at: "2026-12-05"}
 sources:
   - resource: "opencode://ses_dbcc9638affefZGBdTPog9KFRu"
-    title: Commissioned the parallel Sol experiments and identified the consumer contract to test in the follow-up.
+    title: Commissioned two rounds of Sol experiments and compared the provider, caller and traversal contracts.
+  - resource: /design/performance/private-subtree0.sol62h.md
+    revision: 06769f72
+    title: Matched real provider initialization under visible, private-staged and private-direct construction; collision and failure checks.
+  - resource: /design/performance/parent-relative0.sol62h.md
+    revision: a164a980
+    title: Actual broad and deep JW timings separating parent reuse from fd-relative addressing.
+  - resource: /design/execution/assessment-first0.sol62h.md
+    revision: 22ecb404
+    title: Assessor-owned traversal and finishes, mixed source reuse and the remaining internal action requirement.
   - resource: /design/observation/route-lifetime0.sol62xh.md
     title: Measured first-fill and clean-reseed route demand; active-only retention is replay evidence.
   - resource: /transfer/sync/README.md
@@ -65,3 +74,31 @@ consumer. Do not add the speedups from separate experiments: parent access and
 subtree publication can eliminate some of the same work. A combined claim
 needs the same input and all contributing controls. None of these experiments
 changes an installed command or selects a new library default.
+
+## First results and what they changed
+
+- **Publishing once:** [The private-subtree specimen](/design/performance/private-subtree0.sol62h.md)
+  measured **667.8 vs. 366.3 ms** at 12,000 files when both variants prepared
+  the same private subtree and published it once. Direct construction removed
+  all 12,000 inner leaf renames. Simply staging the root while retaining those
+  leaf renames did not produce the gain. A Linux same-parent no-replace rename
+  preserved late collisions even with an empty directory; a cross-parent move
+  of the finalized read-only root failed. This is a provider-initialization
+  result. The next test is the actual JW creation and rollback under its real
+  parent permissions, not another isolated provider timing.
+- **Holding the parent:** [The descriptor experiment](/design/performance/parent-relative0.sol62h.md)
+  did exercise real JW. At 1,500 packages, held-relative publication took
+  **1.126 s broad / 1.819 s deep**, versus **1.250 / 2.682 s** indexed and
+  **1.074 / 2.052 s** uncached. Holding the FD while still using absolute
+  operands captured most of the benefit. When the parent moved, relative
+  publication followed the object while path-based cleanup still followed the
+  name. That introduces an identity choice without a demonstrated incremental
+  speed benefit. The next control reuses the admission without keeping an FD.
+- **Assessment:** [The consumer specimen](/design/execution/assessment-first0.sol62h.md)
+  emitted eight postorder finishes with consumer-owned recursion. Two receivers
+  required three joined donor listings instead of six separate listings, without
+  idle source retention. The assessor needed neither installation intent nor
+  write access, but the inspector still built mirror selections. A separate
+  production mirror converged both receivers. The next question is whether one
+  live observation at the mixed coordinate can serve a neutral finish and an
+  optionally selected mirror lane without relisting or weakening its grant.
