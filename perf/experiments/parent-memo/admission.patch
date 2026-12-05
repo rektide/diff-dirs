@@ -1,0 +1,363 @@
+--- a/transfer/sync/src/kernel.rs
++++ b/transfer/sync/src/kernel.rs
+@@ -128,7 +128,7 @@
+ 
+ pub(crate) struct BoundDestination<'a> {
+     path: &'a Path,
+-    parent: &'a Path,
++    scope: &'a DirectoryScope,
+     grant: DestinationGrant,
+     expected: Option<Kind>,
+     cleared: bool,
+@@ -140,7 +140,7 @@
+         }
+         Ok(Self {
+             path,
+-            parent: scope.path(),
++            scope,
+             grant,
+             expected,
+             cleared: false,
+@@ -149,15 +149,15 @@
+     pub(crate) fn cleared(&mut self) {
+         self.cleared = true;
+     }
+-    fn check(&self, slot: &StageSlot, epoch: &InspectionEpoch) -> Result<(), Failure> {
+-        if slot.parent != self.parent {
++    fn check(&self, slot: &StageSlot, epoch: &InspectionEpoch, memo: bool) -> Result<(), Failure> {
++        if slot.parent != self.scope.path() {
+             return Err(Failure::invalid(
+                 "publish prepared node",
+                 self.path,
+                 "private slot belongs to another containing scope",
+             ));
+         }
+-        route(epoch, self.parent)?;
++        self.scope.admit_publication(epoch, memo)?;
+         let observed = Phases::from_epoch(epoch).operation(effect::OBSERVE_METADATA, || fs::symlink_metadata(self.path));
+         let actual = match observed {
+             Ok(m) => Some(Kind::from_metadata(&m)),
+@@ -235,12 +235,24 @@
+     destination: &BoundDestination<'_>,
+     epoch: &InspectionEpoch,
+ ) -> Result<Progress, Failure> {
+-    publish(slot, destination, epoch)?;
++    #[cfg(feature = "route-experiment")]
++    let memo = {
++        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++        *ENABLED.get_or_init(|| std::env::var_os("DIFF_DIRS_PARENT_MEMO").is_some_and(|value| value == "1"))
++    };
++    #[cfg(not(feature = "route-experiment"))]
++    let memo = false;
++    publish_with(slot, destination, epoch, memo)?;
+     Ok(prepared.progress.clone())
+ }
+ 
+ pub(crate) fn publish(slot: &StageSlot, destination: &BoundDestination<'_>, epoch: &InspectionEpoch) -> Result<(), Failure> {
+-    destination.check(slot, epoch)?;
++    // The direct callers publish staged directories and keep their route check.
++    publish_with(slot, destination, epoch, false)
++}
++
++fn publish_with(slot: &StageSlot, destination: &BoundDestination<'_>, epoch: &InspectionEpoch, memo: bool) -> Result<(), Failure> {
++    destination.check(slot, epoch, memo)?;
+     Phases::from_epoch(epoch)
+         .operation(effect::EFFECT_PUBLISH, || fs::rename(slot.path(), destination.path))
+         .map_err(|e| Failure::io("install prepared node", destination.path, e))?;
+@@ -302,6 +314,8 @@
+     prefix: Mutex<String>,
+     temporary: Mutex<Option<tempfile::TempDir>>,
+     lease: Mutex<Option<(Permissions, bool)>>,
++    #[cfg(feature = "route-experiment")]
++    leaf_parent_admitted: Mutex<bool>,
+ }
+ impl DirectoryScope {
+     pub(crate) fn new<'n>(path: &Path, names: impl Iterator<Item = &'n OsStr>) -> Self {
+@@ -323,11 +337,30 @@
+             prefix: Mutex::new(format!(".diff-dirs-sync-{index}-")),
+             temporary: Mutex::new(None),
+             lease: Mutex::new(None),
++            #[cfg(feature = "route-experiment")]
++            leaf_parent_admitted: Mutex::new(false),
+         }
+     }
+     pub(crate) fn path(&self) -> &Path {
+         &self.path
+     }
++    fn admit_publication(&self, epoch: &InspectionEpoch, memo: bool) -> Result<(), Failure> {
++        #[cfg(feature = "route-experiment")]
++        if memo {
++            // The scope has one immutable parent route and is joined before it
++            // finishes. Only remember successful admission for leaf publication
++            // on caller-owned stable trees; leases and staging still use route().
++            let mut admitted = self.leaf_parent_admitted.lock().expect("publication admission poisoned");
++            if !*admitted {
++                route(epoch, self.path())?;
++                *admitted = true;
++            }
++            return Ok(());
++        }
++        #[cfg(not(feature = "route-experiment"))]
++        let _ = memo;
++        route(epoch, self.path()).map(|_| ())
++    }
+     pub(crate) fn reserve_names<'n>(&self, names: impl Iterator<Item = &'n OsStr>) {
+         // Newly owned containers are created before child inspection. Install
+         // that inspection's reservations before any child can allocate an arena.
+@@ -590,3 +623,7 @@
+ #[cfg(all(test, unix))]
+ #[path = "kernel_tests.rs"]
+ mod tests;
++
++#[cfg(all(test, unix, feature = "route-experiment"))]
++#[path = "parent_memo_tests.rs"]
++mod parent_memo_tests;
+diff --git a/transfer/sync/src/parent_memo_tests.rs b/transfer/sync/src/parent_memo_tests.rs
+new file mode 100644
+index 0000000..71bcbb2
+--- /dev/null
++++ b/transfer/sync/src/parent_memo_tests.rs
+@@ -0,0 +1,243 @@
++use super::*;
++use std::os::unix::fs::{PermissionsExt, symlink};
++use std::sync::Barrier;
++
++fn scratch() -> tempfile::TempDir {
++    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.test-agent/parent-memo-kernel");
++    fs::create_dir_all(&root).unwrap();
++    tempfile::tempdir_in(fs::canonicalize(root).unwrap()).unwrap()
++}
++
++fn scope(path: &Path) -> DirectoryScope {
++    DirectoryScope::new(path, std::iter::empty())
++}
++
++fn stage(parent: &DirectoryScope, source: &Path, target: &Path, index: usize, epoch: &InspectionEpoch) -> (StageSlot, PreparedLeaf) {
++    let slot = parent.stage_slot(SlotId(index), target, epoch).unwrap();
++    let facts = fs::symlink_metadata(source).unwrap();
++    let leaf = prepare_file(source, slot.path(), target, &facts, CopyPolicy::Copy, Postcheck::None, Phases::NONE).unwrap();
++    (slot, leaf)
++}
++
++fn bind<'a>(target: &'a Path, parent: &'a DirectoryScope) -> BoundDestination<'a> {
++    BoundDestination::new(target, parent, DestinationGrant::AbsentOnly, None).unwrap()
++}
++
++#[test]
++fn unused_scope_is_lazy_and_mismatches_do_not_admit() {
++    let root = scratch();
++    let missing = root.path().join("missing");
++    let parent = scope(&missing);
++    let target = missing.join("leaf");
++    let epoch = InspectionEpoch::new();
++
++    let unrelated = root.path().join("unrelated");
++    assert!(BoundDestination::new(&unrelated, &parent, DestinationGrant::AbsentOnly, None).is_err());
++    let wrong_slot = StageSlot {
++        path: unrelated.join("staged"),
++        parent: unrelated,
++    };
++    assert!(bind(&target, &parent).check(&wrong_slot, &epoch, true).is_err());
++    assert!(!*parent.leaf_parent_admitted.lock().unwrap());
++    parent.finish(Ok(Progress::default()), DirectoryEnd::Retained, true, &epoch).unwrap();
++    assert_eq!(epoch.metadata_checks(), 0);
++    assert!(!missing.exists());
++}
++
++#[test]
++fn first_admission_refuses_terminal_and_pre_ascent_symlinks_and_does_not_memoize_error() {
++    let root = scratch();
++    let actual = root.path().join("actual");
++    fs::create_dir(&actual).unwrap();
++    let link = root.path().join("link");
++    symlink(&actual, &link).unwrap();
++    let epoch = InspectionEpoch::new();
++
++    // A final-component-only check would accept the second route.
++    for path in [&link, &link.join("../actual")] {
++        let parent = scope(path);
++        let target = parent.path().join("leaf");
++        let slot = StageSlot {
++            path: parent.path().join("staged"),
++            parent: parent.path().to_owned(),
++        };
++        assert!(bind(&target, &parent).check(&slot, &epoch, true).is_err());
++        assert!(!*parent.leaf_parent_admitted.lock().unwrap());
++    }
++
++    let parent = scope(&link);
++    let target = link.join("leaf");
++    let slot = StageSlot {
++        path: link.join("staged"),
++        parent: link.clone(),
++    };
++    let destination = bind(&target, &parent);
++    assert!(destination.check(&slot, &epoch, true).is_err());
++    fs::remove_file(&link).unwrap();
++    fs::create_dir(&link).unwrap();
++    epoch.invalidate_subtree(&link);
++    let before = epoch.metadata_checks();
++    destination.check(&slot, &epoch, true).unwrap();
++    assert!(epoch.metadata_checks() > before);
++    epoch.invalidate_attributes(&link);
++    let before = epoch.metadata_checks();
++    destination.check(&slot, &epoch, true).unwrap();
++    assert_eq!(epoch.metadata_checks(), before);
++
++    parent.finish(Ok(Progress::default()), DirectoryEnd::Retained, true, &epoch).unwrap();
++    let fresh = scope(&link);
++    bind(&target, &fresh).check(&slot, &epoch, true).unwrap();
++    assert_eq!(epoch.metadata_checks(), before + 1);
++}
++
++#[test]
++fn joined_siblings_admit_once_per_independent_scope() {
++    let root = scratch();
++    let source = root.path().join("source");
++    fs::write(&source, b"payload").unwrap();
++    let epoch = InspectionEpoch::new();
++    let parents = ["left", "right"].map(|name| {
++        let path = root.path().join(name);
++        fs::create_dir(&path).unwrap();
++        scope(&path)
++    });
++
++    let mut jobs = Vec::new();
++    for parent in &parents {
++        for index in 0..3 {
++            let target = parent.path().join(format!("leaf-{index}"));
++            let (slot, leaf) = stage(parent, &source, &target, index, &epoch);
++            jobs.push((parent, target, slot, leaf));
++        }
++        epoch.invalidate_attributes(parent.path());
++    }
++    let before = epoch.metadata_checks();
++    let barrier = Barrier::new(jobs.len());
++    std::thread::scope(|threads| {
++        for (parent, target, slot, leaf) in jobs {
++            let epoch = &epoch;
++            let barrier = &barrier;
++            threads.spawn(move || {
++                barrier.wait();
++                publish_with(&slot, &bind(&target, parent), epoch, true).unwrap();
++                assert_eq!(leaf.progress.files_copied, 1);
++                assert_eq!(fs::read(target).unwrap(), b"payload");
++            });
++        }
++    });
++    assert_eq!(epoch.metadata_checks(), before + 2);
++    for parent in parents {
++        let path = parent.path().to_owned();
++        parent.finish(Ok(Progress::default()), DirectoryEnd::Retained, true, &epoch).unwrap();
++        assert_eq!(fs::read_dir(path).unwrap().count(), 3);
++    }
++}
++
++#[test]
++fn memo_hit_still_checks_collisions_and_preserves_partial_progress_on_failure() {
++    let root = scratch();
++    let source = root.path().join("source");
++    fs::write(&source, b"new").unwrap();
++    let path = root.path().join("parent");
++    fs::create_dir(&path).unwrap();
++    fs::set_permissions(&path, Permissions::from_mode(0o500)).unwrap();
++    let parent = scope(&path);
++    let epoch = InspectionEpoch::new();
++
++    let first = path.join("first");
++    let (slot, leaf) = stage(&parent, &source, &first, 0, &epoch);
++    publish_with(&slot, &bind(&first, &parent), &epoch, true).unwrap();
++
++    let file = path.join("file");
++    let directory = path.join("directory");
++    let link = path.join("link");
++    let missing_stage = path.join("missing-stage");
++    for (index, target) in [&file, &directory, &link].into_iter().enumerate() {
++        let (slot, _) = stage(&parent, &source, target, index + 1, &epoch);
++        let destination = bind(target, &parent);
++        match index {
++            0 => fs::write(target, b"sentinel").unwrap(),
++            1 => fs::create_dir(target).unwrap(),
++            _ => symlink("dangling", target).unwrap(),
++        }
++        let f = publish_with(&slot, &destination, &epoch, true).unwrap_err();
++        assert_eq!(f.primary.operation, "publish prepared node");
++        assert_eq!(f.completed, Progress::default());
++        assert_eq!(fs::read(slot.path()).unwrap(), b"new");
++    }
++    let (slot, _) = stage(&parent, &source, &missing_stage, 4, &epoch);
++    let arena = slot.path().parent().unwrap().to_owned();
++    fs::remove_file(slot.path()).unwrap();
++    let mut result = publish_with(&slot, &bind(&missing_stage, &parent), &epoch, true).map(|()| Progress::default());
++    add_progress(&mut result, leaf.progress.clone());
++    let f = parent.finish(result, DirectoryEnd::Retained, false, &epoch).unwrap_err();
++    assert_eq!(f.primary.operation, "install prepared node");
++    assert!(f.secondary.is_empty());
++    assert_eq!(f.completed.files_copied, 1);
++    assert_eq!(f.completed.bytes_copied, 3);
++    assert_eq!(f.completed.directory_permissions_set, 2);
++    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o500);
++    assert_eq!(fs::read(first).unwrap(), b"new");
++    assert_eq!(fs::read(file).unwrap(), b"sentinel");
++    assert!(directory.is_dir());
++    assert_eq!(fs::read_link(link).unwrap(), Path::new("dangling"));
++    assert!(!missing_stage.exists());
++    assert!(!arena.exists());
++    fs::set_permissions(path, Permissions::from_mode(0o700)).unwrap();
++}
++
++#[test]
++fn replacing_the_parent_during_a_scope_exposes_named_route_semantics() {
++    for (memo, link_replacement) in [(false, false), (true, false), (false, true), (true, true)] {
++        let root = scratch();
++        let source = root.path().join("source");
++        fs::write(&source, b"old object").unwrap();
++        let name = root.path().join("parent");
++        let moved = root.path().join("moved");
++        let replacement = root.path().join("replacement");
++        fs::create_dir(&name).unwrap();
++        let parent = scope(&name);
++        let epoch = InspectionEpoch::new();
++        let a = name.join("a");
++        let b = name.join("b");
++
++        // Prepare both before the swap. Publishing a invalidates the parent
++        // route, so the next memo-off call really re-observes that route.
++        let (first, _) = stage(&parent, &source, &a, 0, &epoch);
++        let (second, _) = stage(&parent, &source, &b, 1, &epoch);
++        publish_with(&first, &bind(&a, &parent), &epoch, memo).unwrap();
++        let relative_slot = second.path().strip_prefix(&name).unwrap();
++        fs::rename(&name, &moved).unwrap();
++        if link_replacement {
++            fs::create_dir(&replacement).unwrap();
++            symlink(&replacement, &name).unwrap();
++        } else {
++            fs::create_dir(&name).unwrap();
++        }
++        fs::create_dir(second.path().parent().unwrap()).unwrap();
++        fs::write(second.path(), b"replacement object").unwrap();
++
++        let result = publish_with(&second, &bind(&b, &parent), &epoch, memo);
++        if link_replacement && !memo {
++            assert!(result.is_err());
++            assert!(!b.exists());
++            assert_eq!(fs::read(second.path()).unwrap(), b"replacement object");
++        } else {
++            result.unwrap();
++            assert_eq!(fs::read(&b).unwrap(), b"replacement object");
++            assert!(!second.path().exists());
++        }
++        assert!(!moved.join("b").exists());
++        assert_eq!(fs::read(moved.join(relative_slot)).unwrap(), b"old object");
++
++        // Undo the out-of-contract swap before exercising ordinary cleanup.
++        if link_replacement {
++            fs::remove_file(&name).unwrap();
++        } else {
++            fs::rename(&name, &replacement).unwrap();
++        }
++        fs::rename(&moved, &name).unwrap();
++        parent.finish(Ok(Progress::default()), DirectoryEnd::Retained, false, &epoch).unwrap();
++        assert!(!second.path().exists());
++    }
++}

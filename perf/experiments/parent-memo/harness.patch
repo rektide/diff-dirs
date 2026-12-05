@@ -1,0 +1,99 @@
+--- a/build.sh
++++ b/build.sh
+@@ -11,7 +11,8 @@
+ jw=$(realpath "$1")
+ mkdir "$2"
+ build=$(realpath "$2")
+-base=8b6afced
++base=8b6afced6bc092b682be05a43f15845e82724b32
++patch="$repo/perf/experiments/parent-memo/admission.patch"
+ jw_revision=644c20e33ddb36ef69b0912822c37d376bc009af
+ mkdir "$build"/{diff-dirs,jj-waltz}
+ git -C "$repo" archive "$base" | tar -x -C "$build/diff-dirs"
+@@ -22,7 +23,7 @@
+ rustc +stable -Vv > "$build/rustc.txt"
+ printf '%s\n' "$jw_revision" > "$build/jw-revision"
+ git -C "$repo" rev-parse "$base" > "$build/diff-dirs-revision"
+-sha256sum "$experiment/publication.patch" > "$build/patch-sha256.txt"
++sha256sum "$patch" > "$build/patch-sha256.txt"
+
+ cd "$build/jj-waltz"
+ cargo +stable build --locked --offline --release -p jj-waltz --bin jw
+@@ -32,9 +33,9 @@
+     # Without a ceiling Git can find the outer worktree and skip every hunk.
+     cd "$build/diff-dirs"
+     export GIT_CEILING_DIRECTORIES="$build"
+-    git apply --check "$experiment/publication.patch"
+-    git apply "$experiment/publication.patch"
+-    test -f transfer/sync/src/parent_relative.rs
++    git apply --check "$patch"
++    git apply "$patch"
++    test -f transfer/sync/src/parent_memo_tests.rs
+ )
+
+ # The existing optional route probe is only used in separate diagnostic trials.
+--- a/run.py
++++ b/run.py
+@@ -1,5 +1,5 @@
+ #!/usr/bin/env python3
+-"""Compare actual fresh JW CoW adds on private, matched payloads."""
++"""Cross leaf admission reuse with epoch indexing in actual fresh JW CoW adds."""
+
+ import argparse
+ import csv
+@@ -16,7 +16,7 @@
+
+ HERE = Path(__file__).resolve().parent
+ LOCK = HERE.parents[2] / ".test-agent/sol-transfer-measure.lock"
+-MODES = ("stock", "indexed", "uncached", "absolute-at", "reopen", "held-absolute", "held-relative")
++MODES = ("stock", "indexed", "indexed-memo", "uncached", "uncached-memo")
+ SHAPES = ("broad", "deep")
+ LEAVES = 8
+ DEEP = tuple(f"layer-{i:02d}" for i in range(24))
+@@ -88,10 +88,10 @@
+             raise RuntimeError(failure.stderr.decode(errors="replace")) from failure
+         write_payload(donor, shape, packages)
+         binary = args.build / ("jw-stock" if mode == "stock" else "jw-experiment")
+-        if mode == "uncached":
++        if mode in ("uncached", "uncached-memo"):
+             env["DIFF_DIRS_ROUTE_POLICY"] = "none"
+-        if mode not in ("stock", "indexed", "uncached"):
+-            env["DIFF_DIRS_PARENT_LAYOUT"] = mode
++        if mode.endswith("-memo"):
++            env["DIFF_DIRS_PARENT_MEMO"] = "1"
+         if args.observe == "counts":
+             env["DIFF_DIRS_ROUTE_COUNTS"] = str(output / f"{stem}.counts")
+         command = [binary, "add", "receiver", "--from", donor, "--path", receiver, "--cow",
+--- a/summarize.py
++++ b/summarize.py
+@@ -10,13 +10,12 @@
+
+ COMPARISONS = (
+     ("indexed", "stock"),
+-    ("absolute-at", "indexed"),
+-    ("held-absolute", "absolute-at"),
+-    ("held-relative", "reopen"),
+-    ("held-relative", "held-absolute"),
+-    ("held-relative", "stock"),
+-    ("held-relative", "indexed"),
+-    ("held-relative", "uncached"),
++    ("indexed-memo", "indexed"),
++    ("uncached-memo", "uncached"),
++    ("indexed-memo", "uncached"),
++    ("uncached-memo", "indexed"),
++    ("uncached", "indexed"),
++    ("uncached-memo", "indexed-memo"),
+ )
+
+
+--- a/trace.py
++++ b/trace.py
+@@ -18,7 +18,7 @@
+ def evidence(trace, mode, packages):
+     expected = 8 * packages
+     relative = mode in ("reopen", "held-relative")
+-    stat_call = "statx" if mode in ("stock", "indexed", "uncached") else "newfstatat"
++    stat_call = "statx" if mode in ("stock", "indexed", "indexed-memo", "uncached", "uncached-memo") else "newfstatat"
+     rename_call = "rename" if stat_call == "statx" else "renameat"
+     opens, closes, peak, clones, stage_opens, publishes = 0, 0, 0, 0, 0, 0
+     live = set()
