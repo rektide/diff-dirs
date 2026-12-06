@@ -8,7 +8,7 @@ generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
 updated: { by: "model:openai/gpt-6.2-astra", at: "2026-12-06" }
 sources:
   - resource: "opencode://ses_dbcc9638affefZGBdTPog9KFRu"
-    title: Connect the measured route lifetimes and transfer experiments to the assessment-first implementation RFC.
+    title: Connect the route and transfer experiments to the assessment-first RFC and the whole-engine cutover response.
   - resource: "opencode://ses_dde5907f3ffeNK4ZRxkVESSO8L"
     title: Connect the delivered Criterion, Linux perf, and Tracy workflows to their verification receipts
   - resource: "opencode://ses_de0e9af2dffeFhYbjIRK3pon7I"
@@ -89,9 +89,12 @@ The [root specification](../README.md) owns the current public contract.
 
 ## Directory lifetimes in real consumers
 
+- [RFC review response: one observation-driven engine](architecture/assessment-first-rfc0-response0.gpt62a.md):
+  the operator's whole-replacement direction, the engines to retire, and the
+  author's positions on D1–D4. Use this for the proposed cutover in place of RFC0's additive rollout.
 - [Implementation RFC: make observation the unit of a directory walk](architecture/assessment-first-rfc0.gpt62a.md):
   draft for comment on neutral traversal, optional validated effects, live-state
-  lifetime, and private publication. Start here for the build sequence and review decisions.
+  lifetime, and private publication; records the original build sequence and review decisions.
 - [Route-lifetime findings](observation/route-lifetime0.sol62xh.md): live route
   counts for fresh creation and clean comparison, with replay of finish-only
   retirement and active-ancestry retention.
