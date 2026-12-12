@@ -5,7 +5,7 @@ description: Reading paths through consumer fit, I/O research, implementation de
 resource: /design/index.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:openai/gpt-6.2-astra", at: "2026-12-06" }
+updated: { by: "model:google/gemini-4-neon#high", at: "2026-12-12" }
 sources:
   - resource: "opencode://ses_dbcc9638affefZGBdTPog9KFRu"
     title: Connect the route and transfer experiments to the assessment-first RFC and the whole-engine cutover response.
@@ -89,12 +89,22 @@ The [root specification](../README.md) owns the current public contract.
 
 ## Directory lifetimes in real consumers
 
+- [RFC1: One observation-driven traversal engine](architecture/assessment-first-rfc1.gem4nh.md):
+  canonical whole-replacement architecture specification superseding `rfc0`,
+  `review0`, and `response0`; locks D1–D4, records the 8-owner retirement map
+  and future `jj-waltz` app architecture, and integrates compile-tested Slice 1
+  witness evidence. Backed by the runnable
+  [Slice 1 observation-walk experiment](/experiments/slice1-observation-walk/README.md)
+  (pure `std`, compile-time sync isolation, 11/11 real-filesystem witnesses).
 - [RFC review response: one observation-driven engine](architecture/assessment-first-rfc0-response0.gpt62a.md):
-  the operator's whole-replacement direction, the engines to retire, and the
-  author's positions on D1–D4. Use this for the proposed cutover in place of RFC0's additive rollout.
+  superseded by RFC1; preserves the operator's whole-replacement direction,
+  positions on D1–D4, rejection of `PublishThenRestrictRoot`, and the four
+  integrated acceptance witnesses.
+- [RFC0 major-version review](architecture/assessment-first-rfc0-review0.gem4nh.md):
+  superseded by RFC1; preserves the original architectural critique of RFC0.
 - [Implementation RFC: make observation the unit of a directory walk](architecture/assessment-first-rfc0.gpt62a.md):
-  draft for comment on neutral traversal, optional validated effects, live-state
-  lifetime, and private publication; records the original build sequence and review decisions.
+  superseded by RFC1; original draft for comment on neutral traversal, optional
+  validated effects, live-state lifetime, and private publication.
 - [Route-lifetime findings](observation/route-lifetime0.sol62xh.md): live route
   counts for fresh creation and clean comparison, with replay of finish-only
   retirement and active-ancestry retention.
