@@ -221,6 +221,33 @@ impl<C, S, A> Default for CommitPlan<C, S, A> {
     }
 }
 
+/// Pure, handle-free snapshot of one lane participating in a walker frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnapshotLane<C> {
+    pub lane: usize,
+    pub sides: Sides,
+    pub context: C,
+    pub pruned_children: usize,
+    pub visited: bool,
+}
+
+/// Pure, handle-free snapshot of an unentered pending child directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnapshotPendingChild<C> {
+    pub name: OsString,
+    pub relative: PathBuf,
+    pub lanes: Vec<SnapshotLane<C>>,
+}
+
+/// Pure, handle-free snapshot of one active DFS frame on the walker stack.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnapshotFrame<C> {
+    pub relative: PathBuf,
+    pub unvisited: bool,
+    pub lanes: Vec<SnapshotLane<C>>,
+    pub pending_children: Vec<SnapshotPendingChild<C>>,
+}
+
 struct PendingLane<C, S, A> {
     lane: usize,
     sides: Sides,
@@ -283,6 +310,10 @@ pub struct GroupVisit<'w, P: ObservationPolicy, S = (), A = ()> {
 }
 
 impl<P: ObservationPolicy, S, A> GroupVisit<'_, P, S, A> {
+    pub fn policy(&self) -> &P {
+        &self.walker.policy
+    }
+
     pub fn relative(&self) -> &Path {
         self.walker.live_group.as_ref().expect("live group").relative()
     }
@@ -661,6 +692,202 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         &self.outcomes
     }
 
+    /// Returns `true` when no open frames, unwinding lanes, or pending finish failures remain.
+    pub fn is_finished(&self) -> bool {
+        self.stack.is_empty() && self.unwinding_lanes.is_empty() && self.pending_finish_failure.is_none()
+    }
+
+    /// Returns `true` if any lane is currently unwinding through [`Step::Cleanup`] or has a
+    /// pending finalization failure.
+    pub fn has_unwinding_lanes(&self) -> bool {
+        !self.unwinding_lanes.is_empty() || self.pending_finish_failure.is_some()
+    }
+
+    /// Returns `true` if `pred` holds for ANY open frame's `S` state OR any unentered
+    /// pending child's `S` state on the walker stack.
+    pub fn any_state(&self, mut pred: impl FnMut(&S) -> bool) -> bool {
+        for frame in &self.stack {
+            if frame.lanes.iter().any(|l| pred(&l.state)) {
+                return true;
+            }
+            for child in &frame.pending_children {
+                if child.lanes.iter().any(|l| pred(&l.state)) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Capture a pure, handle-free snapshot of the current stack frames and pending children
+    /// (zero `AdmittedRoute`s, metadata, or live scopes).
+    pub fn snapshot_frames(&self) -> Vec<SnapshotFrame<P::Context>> {
+        self.stack
+            .iter()
+            .map(|frame| SnapshotFrame {
+                relative: frame.relative.clone(),
+                unvisited: frame.unvisited,
+                lanes: frame
+                    .lanes
+                    .iter()
+                    .map(|l| SnapshotLane {
+                        lane: l.lane,
+                        sides: l.sides,
+                        context: l.context.clone(),
+                        pruned_children: l.pruned_children,
+                        visited: l.visited,
+                    })
+                    .collect(),
+                pending_children: frame
+                    .pending_children
+                    .iter()
+                    .map(|c| SnapshotPendingChild {
+                        name: c.name.clone(),
+                        relative: c.relative.clone(),
+                        lanes: c
+                            .lanes
+                            .iter()
+                            .map(|l| SnapshotLane {
+                                lane: l.lane,
+                                sides: l.sides,
+                                context: l.context.clone(),
+                                pruned_children: 0,
+                                visited: false,
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// Resume a walker from a pure quiescent frame snapshot, re-admitting all active-ancestry
+    /// [`AdmittedRoute`]s afresh from disk without reviving any old handles or metadata.
+    #[allow(clippy::too_many_arguments)]
+    pub fn resume_from_snapshot(
+        policy: P,
+        source_root: impl Into<PathBuf>,
+        target_roots: Vec<PathBuf>,
+        outcomes: Vec<LaneOutcome>,
+        frames: Vec<SnapshotFrame<P::Context>>,
+        mut make_state: impl FnMut(usize, &Path, Sides, &P::Context) -> S,
+        mut make_acc: impl FnMut(usize, &Path) -> A,
+        config: WalkerConfig,
+    ) -> Result<Self, WalkerError> {
+        let source_root = source_root.into();
+        let resources = config
+            .resources
+            .clone()
+            .unwrap_or_else(|| Arc::new(ObservationResources::default()));
+        let counters = Arc::new(ObservationCounters::new(target_roots.len()));
+        let route_validator = RouteValidator::new();
+
+        let mut stack: Vec<ActiveFrame<P::Context, S, A>> = Vec::with_capacity(frames.len());
+        for snap in frames {
+            let any_source = snap
+                .lanes
+                .iter()
+                .any(|l| l.sides.source && matches!(outcomes.get(l.lane), Some(LaneOutcome::Active)));
+            let source_route = if any_source {
+                Some(
+                    route_validator.admit_root(&join_rel(&source_root, &snap.relative), config.route_validation)?,
+                )
+            } else {
+                None
+            };
+
+            let mut lanes = Vec::with_capacity(snap.lanes.len());
+            for sl in snap.lanes {
+                let target_root = target_roots.get(sl.lane).ok_or(WalkerError::InvalidLane(sl.lane))?;
+                let target_route = if sl.sides.target && matches!(outcomes.get(sl.lane), Some(LaneOutcome::Active)) {
+                    Some(
+                        route_validator.admit_root(&join_rel(target_root, &snap.relative), config.route_validation)?,
+                    )
+                } else {
+                    None
+                };
+                let state = make_state(sl.lane, &snap.relative, sl.sides, &sl.context);
+                let acc = make_acc(sl.lane, &snap.relative);
+                lanes.push(OpenLaneFrame {
+                    lane: sl.lane,
+                    sides: sl.sides,
+                    context: sl.context,
+                    state,
+                    acc,
+                    target_route,
+                    pruned_children: sl.pruned_children,
+                    visited: sl.visited,
+                });
+            }
+
+            let pending_children = snap
+                .pending_children
+                .into_iter()
+                .map(|pc| {
+                    let rel = pc.relative;
+                    let p_lanes = pc
+                        .lanes
+                        .into_iter()
+                        .map(|pl| {
+                            let state = make_state(pl.lane, &rel, pl.sides, &pl.context);
+                            let acc = make_acc(pl.lane, &rel);
+                            PendingLane {
+                                lane: pl.lane,
+                                sides: pl.sides,
+                                context: pl.context,
+                                state,
+                                acc,
+                            }
+                        })
+                        .collect();
+                    PendingChildFrame {
+                        name: pc.name,
+                        relative: rel,
+                        lanes: p_lanes,
+                    }
+                })
+                .collect();
+
+            stack.push(ActiveFrame {
+                relative: snap.relative,
+                source_route,
+                unvisited: snap.unvisited,
+                lanes,
+                pending_children,
+            });
+        }
+
+        let mut walker = Self {
+            policy,
+            config,
+            resources,
+            counters,
+            route_validator,
+            source_root,
+            target_roots,
+            stack,
+            live_group: None,
+            outcomes,
+            unwinding_lanes: BTreeSet::new(),
+            pending_finish_failure: None,
+            metrics: WalkerMetrics::default(),
+        };
+        walker.recompute_active_routes();
+        Ok(walker)
+    }
+
+    /// Inspect currently open frames' states for `lane` (bottom to top)
+    /// without performing any I/O.
+    pub fn open_frame_states(&self, lane: usize) -> impl DoubleEndedIterator<Item = (&Path, &S)> {
+        self.stack.iter().filter_map(move |frame| {
+            frame
+                .lanes
+                .iter()
+                .find(|l| l.lane == lane)
+                .map(|l| (frame.relative.as_path(), &l.state))
+        })
+    }
+
     /// Inspect currently open frames' accumulators for `lane` (bottom to top)
     /// without performing any I/O.
     pub fn open_frame_accs(&self, lane: usize) -> impl DoubleEndedIterator<Item = (&Path, &A)> {
@@ -706,6 +933,9 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
     /// Soft, low-obligation abort of all active lanes at pull-loop boundaries.
     /// Subsequent [`Self::next_step`] calls unwind every open frame via [`Step::Cleanup`].
     pub fn abort_all(&mut self, message: impl Into<String>) {
+        if let Some((lane, err, visible)) = self.pending_finish_failure.take() {
+            self.mark_lane_failed(lane, err, visible);
+        }
         let msg = message.into();
         let active: Vec<usize> = self
             .outcomes

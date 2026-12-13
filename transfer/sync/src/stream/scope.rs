@@ -1,0 +1,1529 @@
+//! Streaming `StreamScope` attached directly as `Walker`'s `S` frame state.
+//!
+//! Handles:
+//! - `Visible` (paired existing directory)
+//! - `VisibleDirect` (direct absent `CreateDir` subtree with zero unnecessary `0700` chmod churn)
+//! - `LazyConditional` (parent-linked `CreateIfNeeded` ancestor chain)
+//! - `ExpandStage` (non-destructive leaf -> directory replacement)
+//! - `RemoveDir` (target-only bottom-up directory removal)
+//! - `PrivateStage` (clean extension hook for Slice 4 Tier 1 / Tier 2 private publication)
+//! - `Collapse` (bounded read-only preflight + bottom-up removal on the exact same `Walker`)
+
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs::{self, File, Metadata, OpenOptions, Permissions};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use diff_dirs_tree_compare::{CommitPlan, LaneCommit, LaneError, LaneOutcome, LaneSpec, Step, Walker, WalkerConfig};
+use diff_dirs_tree_inspect::observation::{
+    Available, EarlyHints, NameAdmission, ObservationPolicy, PolicyError, RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides,
+};
+use diff_dirs_tree_inspect::{AdmittedRoute, Kind, RouteValidation};
+
+use crate::model::{CopyPolicy, Progress};
+use crate::{Postcheck, kernel, platform};
+
+use super::policy::{CreateMode, EffectAction, EffectError, EffectPolicy, LeafPayload, PreparedEntry, ReplaceMode};
+
+/// Optional deterministic fault-injection hooks for streaming tests.
+#[derive(Clone, Debug, Default)]
+pub struct StreamFaults {
+    inner: Arc<Mutex<StreamFaultState>>,
+}
+
+#[derive(Debug, Default)]
+struct StreamFaultState {
+    fail_write: BTreeMap<PathBuf, String>,
+    fail_clone: BTreeMap<PathBuf, String>,
+    fail_finalize: BTreeMap<PathBuf, String>,
+    fail_cleanup: BTreeMap<PathBuf, String>,
+}
+
+impl StreamFaults {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn inject_write_error(&self, rel: impl Into<PathBuf>, msg: impl Into<String>) {
+        self.inner.lock().expect("fault lock").fail_write.insert(rel.into(), msg.into());
+    }
+
+    pub fn inject_clone_error(&self, rel: impl Into<PathBuf>, msg: impl Into<String>) {
+        self.inner.lock().expect("fault lock").fail_clone.insert(rel.into(), msg.into());
+    }
+
+    pub fn inject_finalize_error(&self, rel: impl Into<PathBuf>, msg: impl Into<String>) {
+        self.inner.lock().expect("fault lock").fail_finalize.insert(rel.into(), msg.into());
+    }
+
+    pub fn inject_cleanup_error(&self, rel: impl Into<PathBuf>, msg: impl Into<String>) {
+        self.inner.lock().expect("fault lock").fail_cleanup.insert(rel.into(), msg.into());
+    }
+
+    fn check_write(&self, rel: &Path) -> Result<(), EffectError> {
+        if let Some(msg) = self.inner.lock().expect("fault lock").fail_write.get(rel).cloned() {
+            return Err(EffectError::new("write", rel, msg));
+        }
+        Ok(())
+    }
+
+    fn check_clone(&self, rel: &Path) -> Result<(), EffectError> {
+        if let Some(msg) = self.inner.lock().expect("fault lock").fail_clone.get(rel).cloned() {
+            return Err(EffectError::new("clone", rel, msg));
+        }
+        Ok(())
+    }
+
+    fn check_finalize(&self, rel: &Path) -> Result<(), EffectError> {
+        if let Some(msg) = self.inner.lock().expect("fault lock").fail_finalize.get(rel).cloned() {
+            return Err(EffectError::new("finalize", rel, msg));
+        }
+        Ok(())
+    }
+
+    fn check_cleanup(&self, rel: &Path) -> Result<(), EffectError> {
+        if let Some(msg) = self.inner.lock().expect("fault lock").fail_cleanup.get(rel).cloned() {
+            return Err(EffectError::new("cleanup", rel, msg));
+        }
+        Ok(())
+    }
+}
+
+/// Execution options attached to each writer lane's [`StreamScope`].
+#[derive(Clone, Debug)]
+pub struct ScopeOptions {
+    pub copy_policy: CopyPolicy,
+    pub postcheck: Postcheck,
+    pub faults: StreamFaults,
+}
+
+impl Default for ScopeOptions {
+    fn default() -> Self {
+        Self {
+            copy_policy: CopyPolicy::Copy,
+            postcheck: Postcheck::None,
+            faults: StreamFaults::new(),
+        }
+    }
+}
+
+/// Accumulated per-scope accounting folded postorder into parent scopes / lane totals.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScopeAccounting {
+    pub progress: Progress,
+    /// Honest count of visible completed filesystem operations (0 for unpublished private stages!).
+    pub visible_completed: usize,
+    pub renewed_owned: usize,
+    pub staging_slots_created: usize,
+    pub retained_permissions_set: u64,
+}
+
+impl ScopeAccounting {
+    pub fn merge_from(&mut self, other: &Self) {
+        self.progress += other.progress.clone();
+        self.visible_completed += other.visible_completed;
+        self.renewed_owned += other.renewed_owned;
+        self.staging_slots_created += other.staging_slots_created;
+        self.retained_permissions_set += other.retained_permissions_set;
+    }
+}
+
+/// Parent-linked lazy ancestor node for streaming `CreateIfNeeded`.
+///
+/// Materializes uncreated ancestors top-down only when the first actual child write
+/// occurs inside the conditional subtree.
+#[derive(Debug)]
+pub struct LazyAncestor {
+    pub parent: Option<Arc<Mutex<LazyAncestor>>>,
+    pub parent_route: Option<Arc<AdmittedRoute>>,
+    pub physical_path: PathBuf,
+    pub desired_mode: u32,
+    pub materialized: bool,
+    pub needs_deferred_finalize: bool,
+    pub inside_private: bool,
+}
+
+impl LazyAncestor {
+    pub fn new(
+        parent: Option<Arc<Mutex<LazyAncestor>>>,
+        parent_route: Option<Arc<AdmittedRoute>>,
+        physical_path: PathBuf,
+        desired_mode: u32,
+        inside_private: bool,
+    ) -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self {
+            parent,
+            parent_route,
+            physical_path,
+            desired_mode,
+            materialized: false,
+            needs_deferred_finalize: needs_deferred_dir_mode(desired_mode),
+            inside_private,
+        }))
+    }
+
+    pub fn is_materialized(node: &Arc<Mutex<Self>>) -> bool {
+        node.lock().expect("lazy lock").materialized
+    }
+
+    /// Materialize this ancestor and any unmaterialized parents top-down.
+    /// Returns `(dirs_created, chmods_done, visible_credit)`.
+    pub fn ensure_materialized(node: &Arc<Mutex<Self>>) -> Result<(u64, u64, usize), EffectError> {
+        let parent = {
+            let guard = node.lock().expect("lazy lock");
+            if guard.materialized {
+                return Ok((0, 0, 0));
+            }
+            guard.parent.clone()
+        };
+        let (mut dirs, mut chmods, mut visible) = (0u64, 0u64, 0usize);
+        if let Some(p) = parent {
+            let (d, c, v) = Self::ensure_materialized(&p)?;
+            dirs += d;
+            chmods += c;
+            visible += v;
+        }
+        let mut guard = node.lock().expect("lazy lock");
+        if !guard.materialized {
+            let (used_chmod, deferred) = create_dir_direct(&guard.physical_path, guard.desired_mode)?;
+            guard.needs_deferred_finalize = deferred;
+            guard.materialized = true;
+            if let Some(route) = &guard.parent_route {
+                route.note_child_mutation();
+            }
+            dirs += 1;
+            chmods += u64::from(used_chmod);
+            if !guard.inside_private {
+                visible += 1;
+            }
+        }
+        Ok((dirs, chmods, visible))
+    }
+}
+
+/// Extension hook for Slice 4's optional Tier 1 (`0700` sibling) / Tier 2 (`0700` wrapper)
+/// private root publication.
+#[derive(Clone, Debug)]
+pub enum PrivateStageLayout {
+    /// Tier 1: exclusive sibling directory inside an already-private (`0700`) parent.
+    Sibling { stage_path: PathBuf },
+    /// Tier 2: exclusive `0700` wrapper directory holding the owner-writable root inside.
+    Wrapper { wrapper_path: PathBuf, root_path: PathBuf },
+}
+
+/// State for an optional `PrivateStaged` root (clean hook for Slice 4).
+#[derive(Clone, Debug)]
+pub struct PrivateStageState {
+    pub layout: PrivateStageLayout,
+    pub final_path: PathBuf,
+    pub desired_mode: u32,
+    pub staged: ScopeAccounting,
+}
+
+impl PrivateStageState {
+    pub fn active_dir(&self) -> &Path {
+        match &self.layout {
+            PrivateStageLayout::Sibling { stage_path } => stage_path,
+            PrivateStageLayout::Wrapper { root_path, .. } => root_path,
+        }
+    }
+
+    pub fn cleanup_root(&self) -> &Path {
+        match &self.layout {
+            PrivateStageLayout::Sibling { stage_path } => stage_path,
+            PrivateStageLayout::Wrapper { wrapper_path, .. } => wrapper_path,
+        }
+    }
+}
+
+/// State for non-destructive `Expand` (leaf -> directory replacement).
+#[derive(Clone, Debug)]
+pub struct ExpandStageState {
+    pub stage_path: PathBuf,
+    pub final_path: PathBuf,
+    pub old_kind: Kind,
+    pub desired_mode: u32,
+    pub staged: ScopeAccounting,
+}
+
+/// Physical scope kind attached to a walker frame.
+#[derive(Clone, Debug)]
+pub enum ScopeKind {
+    /// Paired existing directory (quiescent!).
+    Visible { desired_mode: Option<u32> },
+    /// Newly created absent directory (`VisibleDirect`).
+    VisibleDirect {
+        desired_mode: u32,
+        needs_deferred_finalize: bool,
+    },
+    /// Lazy conditional ancestor (`CreateIfNeeded`).
+    LazyConditional {
+        lazy: Arc<Mutex<LazyAncestor>>,
+        desired_mode: u32,
+    },
+    /// Non-destructive leaf -> directory expansion stage.
+    ExpandStage(ExpandStageState),
+    /// Target-only directory being removed bottom-up.
+    RemoveDir,
+    /// Optional private-staged root (extension hook for Slice 4 Tier 1 / Tier 2).
+    PrivateStage(PrivateStageState),
+}
+
+/// Streaming writer scope owned directly inside `Walker`'s `S` frame state.
+#[derive(Clone, Debug)]
+pub struct StreamScope {
+    pub relative: PathBuf,
+    pub physical_path: PathBuf,
+    pub final_path: PathBuf,
+    pub kind: ScopeKind,
+    pub inside_private: bool,
+    pub target_route: Option<Arc<AdmittedRoute>>,
+    /// Saved original permissions if we temporarily relaxed a read-only target dir for mutation.
+    relaxed_permissions: Option<Permissions>,
+    pub accounting: ScopeAccounting,
+    pub options: ScopeOptions,
+    pub finalized: bool,
+    pub cleaned_up: bool,
+}
+
+/// Polymorphic per-lane frame state allowing mixed read-only and writer lanes in ONE `Walker`.
+#[derive(Clone, Debug)]
+pub enum LaneFrame {
+    ReadOnly,
+    Writer(Box<StreamScope>),
+}
+
+impl LaneFrame {
+    pub fn writer(scope: StreamScope) -> Self {
+        Self::Writer(Box::new(scope))
+    }
+
+    pub fn as_writer(&self) -> Option<&StreamScope> {
+        match self {
+            Self::Writer(s) => Some(s),
+            Self::ReadOnly => None,
+        }
+    }
+
+    pub fn as_writer_mut(&mut self) -> Option<&mut StreamScope> {
+        match self {
+            Self::Writer(s) => Some(s),
+            Self::ReadOnly => None,
+        }
+    }
+
+    pub fn is_writer(&self) -> bool {
+        matches!(self, Self::Writer(_))
+    }
+
+    /// Returns `true` if this frame represents a pinned (non-quiescent) scope that cannot
+    /// cross a `PartsV6` checkpoint boundary without draining first.
+    pub fn is_pinned(&self) -> bool {
+        match self {
+            Self::ReadOnly => false,
+            Self::Writer(scope) => scope.is_pinned(),
+        }
+    }
+}
+
+impl StreamScope {
+    /// Root scope for a paired/existing target root directory.
+    pub fn visible_root(target_root: PathBuf, options: ScopeOptions) -> Self {
+        Self {
+            relative: PathBuf::new(),
+            physical_path: target_root.clone(),
+            final_path: target_root,
+            kind: ScopeKind::Visible { desired_mode: None },
+            inside_private: false,
+            target_route: None,
+            relaxed_permissions: None,
+            accounting: ScopeAccounting::default(),
+            options,
+            finalized: false,
+            cleaned_up: false,
+        }
+    }
+
+    /// Root scope for an absent target root that will be created directly (`VisibleDirect`).
+    pub fn absent_root(target_root: PathBuf, desired_mode: u32, options: ScopeOptions) -> Self {
+        Self {
+            relative: PathBuf::new(),
+            physical_path: target_root.clone(),
+            final_path: target_root,
+            kind: ScopeKind::VisibleDirect {
+                desired_mode,
+                needs_deferred_finalize: needs_deferred_dir_mode(desired_mode),
+            },
+            inside_private: false,
+            target_route: None,
+            relaxed_permissions: None,
+            accounting: ScopeAccounting::default(),
+            options,
+            finalized: false,
+            cleaned_up: false,
+        }
+    }
+
+    /// Reconstruct a clean paired visible scope for `QuiescentSync::resume(PartsV6)`.
+    pub fn visible_at(relative: PathBuf, target_abs: PathBuf, options: ScopeOptions) -> Self {
+        Self {
+            relative,
+            physical_path: target_abs.clone(),
+            final_path: target_abs,
+            kind: ScopeKind::Visible { desired_mode: None },
+            inside_private: false,
+            target_route: None,
+            relaxed_permissions: None,
+            accounting: ScopeAccounting::default(),
+            options,
+            finalized: false,
+            cleaned_up: false,
+        }
+    }
+
+    /// Attach the live active-ancestry `AdmittedRoute` for this frame on `Step::Group`.
+    pub fn attach_target_route(&mut self, route: Option<Arc<AdmittedRoute>>) {
+        if route.is_some() {
+            self.target_route = route;
+        }
+    }
+
+    /// Record an immediate child mutation on this scope's active-ancestry route.
+    pub fn note_child_mutation(&self) {
+        if let Some(route) = &self.target_route {
+            route.note_child_mutation();
+        }
+    }
+
+    /// Returns `true` if this scope is inside a pinned region (`ExpandStage`, `LazyConditional`,
+    /// `RemoveDir`, `PrivateStage`, or unfinalized `VisibleDirect` `CreateDir`).
+    pub fn is_pinned(&self) -> bool {
+        !matches!(self.kind, ScopeKind::Visible { .. })
+    }
+
+    /// Materialize the root directory if this scope started as an absent root and hasn't been created yet.
+    pub fn ensure_root_exists(&mut self) -> Result<(), EffectError> {
+        if self.relative.as_os_str().is_empty()
+            && let ScopeKind::VisibleDirect {
+                desired_mode,
+                needs_deferred_finalize,
+            } = &mut self.kind
+            && !self.physical_path.exists()
+        {
+            let (used_chmod, deferred) = create_dir_direct(&self.physical_path, *desired_mode)?;
+            *needs_deferred_finalize = deferred;
+            self.accounting.progress.directories_created += 1;
+            self.accounting.progress.directory_permissions_set += u64::from(used_chmod);
+            if !self.inside_private {
+                self.accounting.visible_completed += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Ensure any parent-linked `LazyConditional` ancestor chain is materialized before a child write.
+    pub fn ensure_materialized(&mut self) -> Result<(), EffectError> {
+        self.ensure_root_exists()?;
+        if let ScopeKind::LazyConditional { lazy, .. } = &self.kind {
+            let (dirs, chmods, visible) = LazyAncestor::ensure_materialized(lazy)?;
+            self.accounting.progress.directories_created += dirs;
+            self.accounting.progress.directory_permissions_set += chmods;
+            self.accounting.visible_completed += visible;
+        }
+        Ok(())
+    }
+
+    /// Ensure this existing target directory is owner-writable before mutating children.
+    pub fn ensure_writable(&mut self) -> Result<(), EffectError> {
+        self.ensure_materialized()?;
+        if self.relaxed_permissions.is_some() {
+            return Ok(());
+        }
+        let meta = fs::symlink_metadata(&self.physical_path)
+            .map_err(|e| EffectError::from_io("stat_dir", &self.relative, &e))?;
+        let orig = meta.permissions();
+        let writable = platform::writable(orig.clone(), true);
+        if !platform::same_permissions(&orig, &writable) {
+            fs::set_permissions(&self.physical_path, writable)
+                .map_err(|e| EffectError::from_io("relax_dir", &self.relative, &e))?;
+            self.accounting.progress.directory_permissions_set += 1;
+            self.relaxed_permissions = Some(orig);
+        }
+        Ok(())
+    }
+
+    /// Credit a leaf or directory mutation into either visible progress or an enclosing private stage.
+    fn record_mutation(&mut self, delta: Progress, visible_items: usize, renewed: usize) {
+        self.accounting.renewed_owned += renewed;
+        match &mut self.kind {
+            ScopeKind::ExpandStage(stage) => {
+                stage.staged.progress += delta;
+                stage.staged.visible_completed += visible_items;
+                stage.staged.renewed_owned += renewed;
+            }
+            ScopeKind::PrivateStage(stage) => {
+                stage.staged.progress += delta;
+                stage.staged.visible_completed += visible_items;
+                stage.staged.renewed_owned += renewed;
+            }
+            _ => {
+                self.accounting.progress += delta;
+                if !self.inside_private {
+                    self.accounting.visible_completed += visible_items;
+                }
+            }
+        }
+    }
+
+    /// Fold a completed child scope's accounting into this parent scope on postorder `Step::Finish`.
+    pub fn absorb_child_finish(&mut self, child_accounting: &ScopeAccounting) {
+        match &mut self.kind {
+            ScopeKind::ExpandStage(stage) => {
+                stage.staged.merge_from(child_accounting);
+            }
+            ScopeKind::PrivateStage(stage) => {
+                stage.staged.merge_from(child_accounting);
+            }
+            _ => {
+                self.accounting.merge_from(child_accounting);
+            }
+        }
+    }
+
+    /// Open a paired existing child directory scope (`KeepDir`).
+    pub fn open_paired_child(&self, name: &OsStr, rel: PathBuf, desired_mode: Option<u32>) -> Self {
+        Self {
+            relative: rel,
+            physical_path: self.physical_path.join(name),
+            final_path: self.final_path.join(name),
+            kind: ScopeKind::Visible { desired_mode },
+            inside_private: self.inside_private,
+            target_route: None,
+            relaxed_permissions: None,
+            accounting: ScopeAccounting::default(),
+            options: self.options.clone(),
+            finalized: false,
+            cleaned_up: false,
+        }
+    }
+
+    /// Open a newly created child directory scope (`CreateDir`: `VisibleDirect` or `PrivateStaged` hook).
+    pub fn open_created_child(&mut self, name: &OsStr, rel: PathBuf, mode: CreateMode, desired_mode: u32) -> Result<Self, EffectError> {
+        self.options.faults.check_write(&rel)?;
+        self.ensure_writable()?;
+
+        let final_path = self.final_path.join(name);
+        if mode == CreateMode::PrivateStaged && !self.inside_private {
+            let stage_path = create_exclusive_stage_dir(&self.physical_path, ".diff-dirs-stage-", &rel)?;
+            self.note_child_mutation();
+            self.accounting.staging_slots_created += 1;
+            let mut staged = ScopeAccounting::default();
+            staged.progress.directories_created = 1;
+            staged.visible_completed = 1;
+            Ok(Self {
+                relative: rel,
+                physical_path: stage_path.clone(),
+                final_path: final_path.clone(),
+                kind: ScopeKind::PrivateStage(PrivateStageState {
+                    layout: PrivateStageLayout::Sibling { stage_path },
+                    final_path,
+                    desired_mode,
+                    staged,
+                }),
+                inside_private: true,
+                target_route: None,
+                relaxed_permissions: None,
+                accounting: ScopeAccounting::default(),
+                options: self.options.clone(),
+                finalized: false,
+                cleaned_up: false,
+            })
+        } else {
+            let physical_path = self.physical_path.join(name);
+            let (used_chmod, needs_deferred_finalize) = create_dir_direct(&physical_path, desired_mode)?;
+            self.note_child_mutation();
+            let delta = Progress {
+                directories_created: 1,
+                directory_permissions_set: u64::from(used_chmod),
+                ..Progress::default()
+            };
+            self.record_mutation(delta, 1, 0);
+            Ok(Self {
+                relative: rel,
+                physical_path,
+                final_path,
+                kind: ScopeKind::VisibleDirect {
+                    desired_mode,
+                    needs_deferred_finalize,
+                },
+                inside_private: self.inside_private,
+                target_route: None,
+                relaxed_permissions: None,
+                accounting: ScopeAccounting::default(),
+                options: self.options.clone(),
+                finalized: false,
+                cleaned_up: false,
+            })
+        }
+    }
+
+    /// Open a lazy `CreateIfNeeded` child scope without touching the filesystem yet.
+    pub fn open_conditional_child(&self, name: &OsStr, rel: PathBuf, desired_mode: u32) -> Self {
+        let physical_path = self.physical_path.join(name);
+        let final_path = self.final_path.join(name);
+        let parent_lazy = match &self.kind {
+            ScopeKind::LazyConditional { lazy, .. } => Some(Arc::clone(lazy)),
+            _ => None,
+        };
+        let lazy = LazyAncestor::new(
+            parent_lazy,
+            self.target_route.clone(),
+            physical_path.clone(),
+            desired_mode,
+            self.inside_private,
+        );
+        Self {
+            relative: rel,
+            physical_path,
+            final_path,
+            kind: ScopeKind::LazyConditional { lazy, desired_mode },
+            inside_private: self.inside_private,
+            target_route: None,
+            relaxed_permissions: None,
+            accounting: ScopeAccounting::default(),
+            options: self.options.clone(),
+            finalized: false,
+            cleaned_up: false,
+        }
+    }
+
+    /// Open an `ExpandStage` private directory for non-destructive leaf -> directory replacement.
+    pub fn open_expand_child(&mut self, name: &OsStr, rel: PathBuf, desired_mode: u32, old_kind: Kind) -> Result<Self, EffectError> {
+        self.options.faults.check_write(&rel)?;
+        self.ensure_writable()?;
+
+        let final_path = self.final_path.join(name);
+        let stage_path = create_exclusive_stage_dir(&self.physical_path, ".diff-dirs-expand-", &rel)?;
+        self.note_child_mutation();
+        self.accounting.staging_slots_created += 1;
+
+        Ok(Self {
+            relative: rel,
+            physical_path: stage_path.clone(),
+            final_path: final_path.clone(),
+            kind: ScopeKind::ExpandStage(ExpandStageState {
+                stage_path,
+                final_path,
+                old_kind,
+                desired_mode,
+                staged: ScopeAccounting::default(),
+            }),
+            inside_private: true,
+            target_route: None,
+            relaxed_permissions: None,
+            accounting: ScopeAccounting::default(),
+            options: self.options.clone(),
+            finalized: false,
+            cleaned_up: false,
+        })
+    }
+
+    /// Open a target-only `RemoveDir` child scope for bottom-up removal.
+    pub fn open_remove_dir_child(&self, name: &OsStr, rel: PathBuf) -> Self {
+        Self {
+            relative: rel,
+            physical_path: self.physical_path.join(name),
+            final_path: self.final_path.join(name),
+            kind: ScopeKind::RemoveDir,
+            inside_private: self.inside_private,
+            target_route: None,
+            relaxed_permissions: None,
+            accounting: ScopeAccounting::default(),
+            options: self.options.clone(),
+            finalized: false,
+            cleaned_up: false,
+        }
+    }
+
+    /// Execute one prepared leaf action (including bounded `Collapse`) immediately inside this scope.
+    pub fn apply_leaf_action<P, E>(
+        &mut self,
+        entry: &PreparedEntry<P::Context>,
+        obs_policy: &P,
+        eff_policy: &E,
+        route_validation: RouteValidation,
+    ) -> Result<(), EffectError>
+    where
+        P: ObservationPolicy,
+        E: EffectPolicy<P::Context>,
+    {
+        match &entry.action {
+            EffectAction::Keep
+            | EffectAction::KeepDir { .. }
+            | EffectAction::CreateDir { .. }
+            | EffectAction::CreateIfNeeded { .. }
+            | EffectAction::RemoveDir { .. }
+            | EffectAction::Expand { .. } => Ok(()),
+
+            EffectAction::CreateLeaf { payload } => {
+                self.options.faults.check_write(&entry.rel)?;
+                self.ensure_writable()?;
+                let dst = self.physical_path.join(&entry.name);
+                let progress = install_leaf_direct(&dst, &entry.rel, payload, &self.options)?;
+                self.note_child_mutation();
+                self.record_mutation(progress, 1, 0);
+                Ok(())
+            }
+
+            EffectAction::ReplaceLeaf { mode, payload, old_kind } => {
+                self.options.faults.check_write(&entry.rel)?;
+                self.ensure_writable()?;
+                let dst = self.physical_path.join(&entry.name);
+                let progress = self.install_replacement_leaf(&dst, &entry.rel, *mode, payload, *old_kind)?;
+                self.note_child_mutation();
+                self.record_mutation(progress, 1, 0);
+                Ok(())
+            }
+
+            EffectAction::RenewOwned {
+                mode,
+                payload,
+                old_kind,
+                ..
+            } => {
+                self.options.faults.check_write(&entry.rel)?;
+                self.ensure_writable()?;
+                let dst = self.physical_path.join(&entry.name);
+                let progress = self.install_replacement_leaf(&dst, &entry.rel, *mode, payload, *old_kind)?;
+                self.note_child_mutation();
+                self.record_mutation(progress, 1, 1);
+                Ok(())
+            }
+
+            EffectAction::ConformMetadata {
+                executable,
+                target_metadata,
+            } => {
+                self.options.faults.check_write(&entry.rel)?;
+                let dst = self.physical_path.join(&entry.name);
+                let changed = kernel::conform_retained_executable(&dst, target_metadata, *executable, kernel::Phases::NONE)
+                    .map_err(|f| EffectError::new("conform_metadata", &entry.rel, f.to_string()))?;
+                if changed {
+                    self.accounting.retained_permissions_set += 1;
+                }
+                Ok(())
+            }
+
+            EffectAction::RemoveLeaf { old_kind } => {
+                self.options.faults.check_write(&entry.rel)?;
+                self.ensure_writable()?;
+                let dst = self.physical_path.join(&entry.name);
+                platform::remove_leaf(&dst, *old_kind, None).map_err(|e| EffectError::from_io("remove_leaf", &entry.rel, &e))?;
+                self.note_child_mutation();
+                let progress = if *old_kind == Kind::Symlink {
+                    Progress {
+                        symlinks_removed: 1,
+                        ..Progress::default()
+                    }
+                } else {
+                    Progress {
+                        files_removed: 1,
+                        ..Progress::default()
+                    }
+                };
+                self.record_mutation(progress, 1, 0);
+                Ok(())
+            }
+
+            EffectAction::Collapse { payload, child_context } => {
+                self.options.faults.check_write(&entry.rel)?;
+                let target_dir = self.physical_path.join(&entry.name);
+
+                // Phase 1: Bounded READ-ONLY preflight pass on the exact same `Walker`!
+                // Refuses cleanly BEFORE touching permissions or deleting ANY descendant.
+                collapse_preflight_on_walker(
+                    obs_policy,
+                    eff_policy,
+                    &entry.rel,
+                    &target_dir,
+                    child_context.clone(),
+                    route_validation,
+                )?;
+
+                // Phase 2: Preflight passed — now remove the target subtree bottom-up on `Walker`,
+                // then install the replacement leaf directly into the cleared slot!
+                self.ensure_writable()?;
+                let (removed_progress, removed_count) = collapse_remove_on_walker(&entry.rel, &target_dir, route_validation)?;
+                self.note_child_mutation();
+                self.record_mutation(removed_progress, removed_count, 0);
+
+                let installed = install_leaf_direct(&target_dir, &entry.rel, payload, &self.options)?;
+                self.note_child_mutation();
+                self.record_mutation(installed, 1, 0);
+                Ok(())
+            }
+        }
+    }
+
+    fn install_replacement_leaf(
+        &mut self,
+        dst: &Path,
+        rel: &Path,
+        mode: ReplaceMode,
+        payload: &LeafPayload,
+        old_kind: Kind,
+    ) -> Result<Progress, EffectError> {
+        match mode {
+            ReplaceMode::DirectReplace => {
+                // Lean happy path: unlink old leaf and recreate directly (0 staging slots/renames).
+                platform::remove_leaf(dst, old_kind, None).map_err(|e| EffectError::from_io("replace_unlink", rel, &e))?;
+                install_leaf_direct(dst, rel, payload, &self.options)
+            }
+            ReplaceMode::AtomicStagedReplace => {
+                // Opt-in atomic replace: prepare in a private sibling stage slot, then rename.
+                // Old leaf at `dst` stays untouched if clone/copy fails!
+                let stage_slot = reserve_sibling_slot(&self.physical_path, ".diff-dirs-leaf-");
+                self.accounting.staging_slots_created += 1;
+                let progress = match install_leaf_direct(&stage_slot, rel, payload, &self.options) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let _ = fs::remove_file(&stage_slot);
+                        return Err(e);
+                    }
+                };
+                if let Err(e) = fs::rename(&stage_slot, dst) {
+                    let _ = fs::remove_file(&stage_slot);
+                    return Err(EffectError::from_io("replace_rename", rel, &e));
+                }
+                Ok(progress)
+            }
+        }
+    }
+
+    /// Postorder finalization invoked ONLY on `Step::Finish`.
+    ///
+    /// Finalizes read-only directory modes (`0550`), publishes `ExpandStage` / `PrivateStage`,
+    /// or removes an emptied `RemoveDir`, folding visible progress into `parent`.
+    pub fn finalize(&mut self, parent: Option<&mut StreamScope>) -> Result<(), EffectError> {
+        self.options.faults.check_finalize(&self.relative)?;
+
+        // Restore any temporarily relaxed permissions on a kept directory first.
+        if let Some(orig) = self.relaxed_permissions.take()
+            && matches!(self.kind, ScopeKind::Visible { .. })
+            && self.physical_path.exists()
+        {
+            fs::set_permissions(&self.physical_path, orig)
+                .map_err(|e| EffectError::from_io("restore_dir_permissions", &self.relative, &e))?;
+            self.accounting.progress.directory_permissions_set += 1;
+        }
+
+        match &mut self.kind {
+            ScopeKind::Visible { desired_mode } => {
+                if let Some(mode) = *desired_mode {
+                    set_unix_mode(&self.physical_path, mode, &self.relative)?;
+                    self.accounting.progress.directory_permissions_set += 1;
+                }
+            }
+            ScopeKind::VisibleDirect {
+                desired_mode,
+                needs_deferred_finalize,
+            } => {
+                if *needs_deferred_finalize {
+                    set_unix_mode(&self.physical_path, *desired_mode, &self.relative)?;
+                    self.accounting.progress.directory_permissions_set += 1;
+                    *needs_deferred_finalize = false;
+                }
+            }
+            ScopeKind::LazyConditional { lazy, desired_mode } => {
+                let (materialized, needs_finalize) = {
+                    let guard = lazy.lock().expect("lazy lock");
+                    (guard.materialized, guard.needs_deferred_finalize)
+                };
+                if materialized && needs_finalize {
+                    set_unix_mode(&self.physical_path, *desired_mode, &self.relative)?;
+                    self.accounting.progress.directory_permissions_set += 1;
+                }
+            }
+            ScopeKind::ExpandStage(stage) => {
+                // 1. Finalize staged root's target permissions (including `0550`!).
+                set_unix_mode(&stage.stage_path, stage.desired_mode, &self.relative)?;
+                stage.staged.progress.directory_permissions_set += 1;
+
+                // 2. Unlink the old target leaf and rename the finalized stage into place.
+                platform::remove_leaf(&stage.final_path, stage.old_kind, None)
+                    .map_err(|e| EffectError::from_io("expand_unlink_old_leaf", &self.relative, &e))?;
+                fs::rename(&stage.stage_path, &stage.final_path)
+                    .map_err(|e| EffectError::from_io("expand_publish_rename", &self.relative, &e))?;
+
+                if let Some(p) = parent.as_deref() {
+                    p.note_child_mutation();
+                }
+
+                // 3. Credit all staged operations + removed old leaf + created dir to visible progress!
+                if stage.old_kind == Kind::Symlink {
+                    stage.staged.progress.symlinks_removed += 1;
+                } else {
+                    stage.staged.progress.files_removed += 1;
+                }
+                stage.staged.progress.directories_created += 1;
+                stage.staged.visible_completed += 1;
+
+                let published = std::mem::take(&mut stage.staged);
+                self.accounting.merge_from(&published);
+            }
+            ScopeKind::PrivateStage(stage) => {
+                // Clean publication hook for Slice 4 (Tier 1 / Tier 2 + atomic_noreplace_rename).
+                let active_dir = stage.active_dir().to_path_buf();
+                set_unix_mode(&active_dir, stage.desired_mode, &self.relative)?;
+                stage.staged.progress.directory_permissions_set += 1;
+                if stage.final_path.exists() {
+                    return Err(EffectError::new(
+                        "publish_private_noreplace",
+                        &self.relative,
+                        "destination already exists",
+                    ));
+                }
+                fs::rename(&active_dir, &stage.final_path)
+                    .map_err(|e| EffectError::from_io("publish_private_rename", &self.relative, &e))?;
+                if let PrivateStageLayout::Wrapper { wrapper_path, .. } = &stage.layout {
+                    let _ = fs::remove_dir(wrapper_path);
+                }
+                if let Some(p) = parent.as_deref() {
+                    p.note_child_mutation();
+                }
+                let published = std::mem::take(&mut stage.staged);
+                self.accounting.merge_from(&published);
+            }
+            ScopeKind::RemoveDir => {
+                fs::remove_dir(&self.physical_path)
+                    .map_err(|e| EffectError::from_io("remove_dir", &self.relative, &e))?;
+                if let Some(p) = parent.as_deref() {
+                    p.note_child_mutation();
+                }
+                self.accounting.progress.directories_removed += 1;
+                if !self.inside_private {
+                    self.accounting.visible_completed += 1;
+                }
+            }
+        }
+
+        self.finalized = true;
+        if let Some(p) = parent {
+            p.absorb_child_finish(&self.accounting);
+        }
+        Ok(())
+    }
+
+    /// Mandatory postorder cleanup invoked ONLY on `Step::Cleanup` when a lane has failed.
+    ///
+    /// - Restores `0700` on finalized `0550` interiors before removing unpublished `ExpandStage`
+    ///   or `PrivateStage` directories.
+    /// - Restores deferred target modes on created visible dirs so we don't leave broken modes.
+    /// - Preserves secondary cleanup errors instead of swallowing them.
+    /// - Folds honest visible completed credit (0 for unpublished private stages) into `parent`.
+    pub fn cleanup_on_failure(&mut self, parent: Option<&mut StreamScope>) -> Result<(), LaneError> {
+        self.cleaned_up = true;
+
+        let injected = self.options.faults.check_cleanup(&self.relative);
+
+        let physical_res: Result<(), LaneError> = match &mut self.kind {
+            ScopeKind::ExpandStage(stage) => {
+                // Unpublished ExpandStage NEVER credits visible work and NEVER touches old leaf!
+                stage.staged = ScopeAccounting::default();
+                self.accounting.visible_completed = 0;
+                self.accounting.progress = Progress::default();
+                if stage.stage_path.exists() {
+                    make_tree_writable_and_remove(&stage.stage_path)
+                        .map_err(|e| LaneError::new("cleanup_expand_stage", &self.relative, e.to_string()))
+                } else {
+                    Ok(())
+                }
+            }
+            ScopeKind::PrivateStage(stage) => {
+                stage.staged = ScopeAccounting::default();
+                self.accounting.visible_completed = 0;
+                self.accounting.progress = Progress::default();
+                let root = stage.cleanup_root().to_path_buf();
+                if root.exists() {
+                    make_tree_writable_and_remove(&root)
+                        .map_err(|e| LaneError::new("cleanup_private_stage", &self.relative, e.to_string()))
+                } else {
+                    Ok(())
+                }
+            }
+            ScopeKind::VisibleDirect {
+                desired_mode,
+                needs_deferred_finalize,
+            } => {
+                if !self.inside_private && *needs_deferred_finalize && self.physical_path.exists() {
+                    let _ = set_unix_mode(&self.physical_path, *desired_mode, &self.relative);
+                }
+                Ok(())
+            }
+            ScopeKind::LazyConditional { lazy, desired_mode } => {
+                if !self.inside_private {
+                    let (materialized, needs_finalize) = {
+                        let g = lazy.lock().expect("lazy lock");
+                        (g.materialized, g.needs_deferred_finalize)
+                    };
+                    if materialized && needs_finalize && self.physical_path.exists() {
+                        let _ = set_unix_mode(&self.physical_path, *desired_mode, &self.relative);
+                    }
+                }
+                Ok(())
+            }
+            ScopeKind::Visible { .. } | ScopeKind::RemoveDir => {
+                if let Some(orig) = self.relaxed_permissions.take()
+                    && self.physical_path.exists()
+                {
+                    let _ = fs::set_permissions(&self.physical_path, orig);
+                }
+                Ok(())
+            }
+        };
+
+        // Fold any genuinely completed visible work up to the parent frame so root cleanup
+        // knows the total honest `visible_completed` count across the whole failed lane.
+        if !self.inside_private
+            && let Some(p) = parent
+        {
+            p.accounting.merge_from(&self.accounting);
+        }
+
+        if let Err(err) = injected {
+            return Err(err.into_lane_error());
+        }
+        physical_res
+    }
+}
+
+/// Returns `true` if `desired_mode` is not owner-rwx (`0o700`), meaning we must start
+/// owner-writable while populating children and finalize the target mode on postorder `Step::Finish`.
+pub(crate) fn needs_deferred_dir_mode(desired_mode: u32) -> bool {
+    #[cfg(unix)]
+    {
+        (desired_mode & 0o700) != 0o700
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = desired_mode;
+        false
+    }
+}
+
+/// Create a directory directly according to the `VisibleDirect` contract:
+/// - Normal owner-writable dirs (`desired_mode & 0o700 == 0o700`): created directly with
+///   `DirBuilder::mode(desired_mode)` — ZERO unnecessary `0700` `chmod` churn! Only calls
+///   `set_permissions(desired_mode)` if the active process umask masked bits away.
+/// - Genuinely read-only donor dirs (e.g. `0o550`): created owner-writable (`0o700`) and
+///   marked `needs_deferred_finalize = true` for postorder `Step::Finish`.
+///
+/// Returns `(did_chmod, needs_deferred_finalize)`.
+fn create_dir_direct(path: &Path, desired_mode: u32) -> Result<(bool, bool), EffectError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let deferred = needs_deferred_dir_mode(desired_mode);
+        let create_mode = if deferred { 0o700 } else { desired_mode };
+        fs::DirBuilder::new()
+            .mode(create_mode)
+            .create(path)
+            .map_err(|e| EffectError::from_io("mkdir", path, &e))?;
+
+        // Check if umask stripped any required bits; under normal `umask 0022` and `0o755`/`0o710`/`0o700`,
+        // `actual == create_mode`, so ZERO `chmod` syscall is issued!
+        let actual = fs::symlink_metadata(path)
+            .map_err(|e| EffectError::from_io("stat_created_dir", path, &e))?
+            .permissions()
+            .mode()
+            & 0o7777;
+        let expected_now = create_mode & 0o7777;
+        if actual != expected_now {
+            fs::set_permissions(path, Permissions::from_mode(expected_now))
+                .map_err(|e| EffectError::from_io("chmod_created_dir", path, &e))?;
+            Ok((true, deferred))
+        } else {
+            Ok((false, deferred))
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = desired_mode;
+        fs::create_dir(path).map_err(|e| EffectError::from_io("mkdir", path, &e))?;
+        Ok((false, false))
+    }
+}
+
+fn set_unix_mode(path: &Path, mode: u32, rel: &Path) -> Result<(), EffectError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, Permissions::from_mode(mode & 0o7777))
+            .map_err(|e| EffectError::from_io("chmod_dir", rel, &e))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode, rel);
+        Ok(())
+    }
+}
+
+fn create_exclusive_stage_dir(parent: &Path, prefix: &str, rel: &Path) -> Result<PathBuf, EffectError> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(Permissions::from_mode(0o700));
+    }
+    let dir = builder
+        .tempdir_in(parent)
+        .map_err(|e| EffectError::from_io("create_stage_dir", rel, &e))?;
+    let path = dir.keep();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let actual = fs::symlink_metadata(&path)
+            .map_err(|e| EffectError::from_io("stat_stage_dir", rel, &e))?
+            .permissions()
+            .mode()
+            & 0o7777;
+        if actual & 0o700 != 0o700 {
+            fs::set_permissions(&path, Permissions::from_mode(0o700))
+                .map_err(|e| EffectError::from_io("chmod_stage_dir", rel, &e))?;
+        }
+    }
+    Ok(path)
+}
+
+fn reserve_sibling_slot(parent: &Path, prefix: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+    loop {
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!("{prefix}{pid}-{seq}"));
+        if fs::symlink_metadata(&candidate).is_err() {
+            return candidate;
+        }
+    }
+}
+
+/// Direct leaf installation (`O_CREAT | O_EXCL` + clone/copy/symlink respecting `CopyPolicy` & `Postcheck`).
+fn install_leaf_direct(dst: &Path, rel: &Path, payload: &LeafPayload, options: &ScopeOptions) -> Result<Progress, EffectError> {
+    match payload {
+        LeafPayload::Symlink { link_target, metadata } => {
+            platform::symlink(link_target, dst, metadata.as_deref())
+                .map_err(|e| EffectError::from_io("create_symlink", rel, &e))?;
+            Ok(Progress {
+                symlinks_created: 1,
+                ..Progress::default()
+            })
+        }
+        LeafPayload::File { source_abs, metadata } => {
+            options.faults.check_clone(rel)?;
+            let res = install_file_direct(source_abs, dst, rel, metadata, options.copy_policy, options.postcheck);
+            if res.is_err() {
+                let _ = fs::remove_file(dst);
+            }
+            res
+        }
+    }
+}
+
+fn install_file_direct(
+    from: &Path,
+    dst: &Path,
+    rel: &Path,
+    metadata: &Metadata,
+    policy: CopyPolicy,
+    postcheck: Postcheck,
+) -> Result<Progress, EffectError> {
+    let copied: Option<u64> = match policy {
+        policy if policy == CopyPolicy::Copy || cfg!(target_os = "linux") => {
+            let operation = if policy == CopyPolicy::Copy { "copy_file" } else { "reflink_file" };
+            let mut source = File::open(from).map_err(|e| EffectError::from_io(operation, rel, &e))?;
+            let mut output = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(dst)
+                .map_err(|e| EffectError::from_io("create_file_excl", rel, &e))?;
+            let copied = if policy == CopyPolicy::Copy {
+                Some(io::copy(&mut source, &mut output).map_err(|e| EffectError::from_io(operation, rel, &e))?)
+            } else {
+                #[cfg(target_os = "linux")]
+                {
+                    match rustix::fs::ioctl_ficlone(&output, &source).map_err(io::Error::from) {
+                        Ok(()) => None,
+                        Err(e)
+                            if policy == CopyPolicy::ReflinkOrCopy
+                                && !matches!(
+                                    e.kind(),
+                                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::AlreadyExists
+                                ) =>
+                        {
+                            output
+                                .set_len(0)
+                                .map_err(|e| EffectError::from_io("truncate_fallback", rel, &e))?;
+                            Some(io::copy(&mut source, &mut output).map_err(|e| EffectError::from_io(operation, rel, &e))?)
+                        }
+                        Err(e) => return Err(EffectError::from_io(operation, rel, &e)),
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
+                unreachable!()
+            };
+            preserve_direct_file(&output, metadata, rel, postcheck)?;
+            copied
+        }
+        policy => {
+            let copied = match policy {
+                CopyPolicy::ReflinkRequired => reflink_copy::reflink(from, dst).map(|()| None),
+                CopyPolicy::ReflinkOrCopy => reflink_copy::reflink_or_copy(from, dst),
+                CopyPolicy::Copy => unreachable!(),
+            }
+            .map_err(|e| EffectError::from_io("reflink_file", rel, &e))?;
+            fs::set_permissions(dst, platform::writable(metadata.permissions(), false))
+                .map_err(|e| EffectError::from_io("chmod_file", rel, &e))?;
+            let output = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(dst)
+                .map_err(|e| EffectError::from_io("open_file", rel, &e))?;
+            preserve_direct_file(&output, metadata, rel, postcheck)?;
+            copied
+        }
+    };
+
+    Ok(match copied {
+        Some(bytes) => Progress {
+            files_copied: 1,
+            bytes_copied: bytes,
+            ..Progress::default()
+        },
+        None => Progress {
+            files_reflinked: 1,
+            bytes_reflinked: metadata.len(),
+            ..Progress::default()
+        },
+    })
+}
+
+fn preserve_direct_file(output: &File, metadata: &Metadata, rel: &Path, postcheck: Postcheck) -> Result<(), EffectError> {
+    let modified = metadata
+        .modified()
+        .map_err(|e| EffectError::from_io("read_source_mtime", rel, &e))?;
+    output
+        .set_modified(modified)
+        .map_err(|e| EffectError::from_io("set_file_mtime", rel, &e))?;
+    if postcheck == Postcheck::Mtime {
+        let actual = output
+            .metadata()
+            .and_then(|m| m.modified())
+            .map_err(|e| EffectError::from_io("verify_file_mtime", rel, &e))?;
+        if modified != actual {
+            return Err(EffectError::new(
+                "verify_file_mtime",
+                rel,
+                "target cannot represent exact source modification time",
+            ));
+        }
+    }
+    output
+        .set_permissions(metadata.permissions())
+        .map_err(|e| EffectError::from_io("set_file_permissions", rel, &e))
+}
+
+/// Recursively remove an exclusively owned unpublished stage directory, first relaxing any
+/// finalized read-only (`0550`) interior subdirectories to `0700`.
+pub(crate) fn make_tree_writable_and_remove(root: &Path) -> io::Result<()> {
+    let meta = match fs::symlink_metadata(root) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if meta.is_dir() {
+        let _ = fs::set_permissions(root, platform::writable(meta.permissions(), true));
+        for entry in fs::read_dir(root)? {
+            let entry = entry?;
+            make_tree_writable_and_remove(&entry.path())?;
+        }
+        fs::remove_dir(root)?;
+    } else {
+        fs::remove_file(root)?;
+    }
+    Ok(())
+}
+
+/// Read-only `ObservationPolicy` adapter used by `Collapse` preflight on the exact same `Walker`.
+struct CollapsePreflightPolicy<'a, P: ObservationPolicy> {
+    inner: &'a P,
+    base_rel: PathBuf,
+    initial_ctx: P::Context,
+}
+
+impl<P: ObservationPolicy> ObservationPolicy for CollapsePreflightPolicy<'_, P> {
+    type Context = P::Context;
+
+    fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<Self::Context>, PolicyError> {
+        if root.target_kind != Some(Kind::Directory) {
+            return Err(PolicyError::new("collapse preflight target is not a directory"));
+        }
+        Ok(RootAdmission::Enter {
+            context: self.initial_ctx.clone(),
+            sides: Sides::TARGET_ONLY,
+        })
+    }
+
+    fn names(&self, ctx: &Self::Context, parent: &Path, name: &OsStr, presence: SidePresence, early: EarlyHints) -> NameAdmission {
+        let shifted = join_rel(&self.base_rel, parent);
+        self.inner.names(ctx, &shifted, name, presence, early)
+    }
+
+    fn shape(&self, ctx: &Self::Context, input: ShapeInput<'_>) -> Result<ShapeDecision<Self::Context>, PolicyError> {
+        let shifted = join_rel(&self.base_rel, input.parent_rel);
+        let shifted_input = ShapeInput {
+            parent_rel: &shifted,
+            ..input
+        };
+        let decision = self.inner.shape(ctx, shifted_input)?;
+        if decision.assessment == diff_dirs_tree_inspect::observation::Assessment::Omit {
+            return Err(PolicyError::new(format!(
+                "collapse refused: preserved descendant {:?}",
+                shifted.join(input.name)
+            )));
+        }
+        let child_ctx = decision
+            .default_descent
+            .as_ref()
+            .map(|d| d.context.clone())
+            .unwrap_or_else(|| ctx.clone());
+        let mut out = ShapeDecision::compare(diff_dirs_tree_inspect::ComparisonRecipe::stat_key(), decision.demands);
+        if input.target_kind == Available::Present(Kind::Directory) {
+            out = out.with_descent(Sides::TARGET_ONLY, child_ctx);
+        }
+        Ok(out)
+    }
+}
+
+/// Bounded read-only preflight pass on `Walker` for `EffectAction::Collapse`.
+/// Verifies zero preserved/pruned/refused descendants inside `target_dir` BEFORE
+/// deleting any child or changing any directory permissions.
+fn collapse_preflight_on_walker<'p, P, E>(
+    obs_policy: &'p P,
+    eff_policy: &E,
+    base_rel: &Path,
+    target_dir: &Path,
+    initial_ctx: P::Context,
+    route_validation: RouteValidation,
+) -> Result<(), EffectError>
+where
+    P: ObservationPolicy,
+    E: EffectPolicy<P::Context>,
+{
+    let adapter = CollapsePreflightPolicy {
+        inner: obs_policy,
+        base_rel: base_rel.to_path_buf(),
+        initial_ctx,
+    };
+    let mut walker = Walker::<CollapsePreflightPolicy<'p, P>, (), ()>::bind_roots_with_config(
+        adapter,
+        target_dir, // Unused because `sides = TARGET_ONLY` (0 donor syscalls)
+        vec![LaneSpec::new(target_dir)],
+        WalkerConfig {
+            route_validation,
+            ..WalkerConfig::default()
+        },
+    )
+    .map_err(|e| EffectError::new("collapse_preflight", base_rel, e.to_string()))?;
+
+    while let Some(step) = walker
+        .next_step()
+        .map_err(|e| EffectError::new("collapse_preflight", base_rel, e.to_string()))?
+    {
+        match step {
+            Step::Group(visit) => {
+                if let Some(lane) = visit.lane(0) {
+                    if lane.pruned_names() > 0 {
+                        let sub = join_rel(base_rel, visit.relative());
+                        return Err(EffectError::new(
+                            "collapse_preflight",
+                            sub,
+                            "collapse refused: target directory contains policy-preserved descendant",
+                        ));
+                    }
+                    let ctx = lane.context();
+                    for idx in 0..lane.len() {
+                        let entry = lane.entry(idx);
+                        eff_policy.check_collapse_descendant(ctx, entry)?;
+                    }
+                }
+                visit.commit_default();
+            }
+            Step::Finish(_) => {}
+            Step::Cleanup(cleanup) => {
+                return Err(EffectError::new(
+                    "collapse_preflight",
+                    join_rel(base_rel, &cleanup.relative),
+                    cleanup.primary_error.message,
+                ));
+            }
+        }
+    }
+
+    if let Some(LaneOutcome::Failed { primary, .. }) = walker.lane_outcome(0) {
+        return Err(EffectError::new(
+            "collapse_preflight",
+            join_rel(base_rel, &primary.relative),
+            primary.message.clone(),
+        ));
+    }
+    Ok(())
+}
+
+/// Target-only `ObservationPolicy` for bottom-up subtree removal after `Collapse` preflight succeeds.
+struct TargetOnlyRemovalPolicy;
+
+impl ObservationPolicy for TargetOnlyRemovalPolicy {
+    type Context = ();
+
+    fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+        if root.target_kind != Some(Kind::Directory) {
+            return Err(PolicyError::new("collapse removal target is not a directory"));
+        }
+        Ok(RootAdmission::Enter {
+            context: (),
+            sides: Sides::TARGET_ONLY,
+        })
+    }
+
+    fn shape(&self, _ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+        let mut decision = ShapeDecision::compare(
+            diff_dirs_tree_inspect::ComparisonRecipe::stat_key(),
+            diff_dirs_tree_inspect::SideDemands::default(),
+        );
+        if input.target_kind == Available::Present(Kind::Directory) {
+            decision = decision.with_descent(Sides::TARGET_ONLY, ());
+        }
+        Ok(decision)
+    }
+}
+
+/// Bottom-up target subtree removal driven by the exact same `Walker` (`Sides::TARGET_ONLY`).
+fn collapse_remove_on_walker(base_rel: &Path, target_dir: &Path, route_validation: RouteValidation) -> Result<(Progress, usize), EffectError> {
+    let mut walker: Walker<TargetOnlyRemovalPolicy, PathBuf, ()> = Walker::bind_roots_with_config(
+        TargetOnlyRemovalPolicy,
+        target_dir,
+        vec![LaneSpec::with_state(target_dir, target_dir.to_path_buf(), ())],
+        WalkerConfig {
+            route_validation,
+            ..WalkerConfig::default()
+        },
+    )
+    .map_err(|e| EffectError::new("collapse_remove", base_rel, e.to_string()))?;
+
+    let mut progress = Progress::default();
+    let mut visible_count = 0usize;
+
+    while let Some(step) = walker
+        .next_step()
+        .map_err(|e| EffectError::new("collapse_remove", base_rel, e.to_string()))?
+    {
+        match step {
+            Step::Group(visit) => {
+                let dir_abs = visit.lane_state(0).expect("state").clone();
+                // Ensure read-only target dir is owner-writable before removing children.
+                if let Ok(meta) = fs::symlink_metadata(&dir_abs) {
+                    let orig = meta.permissions();
+                    let writable = platform::writable(orig.clone(), true);
+                    if !platform::same_permissions(&orig, &writable) {
+                        fs::set_permissions(&dir_abs, writable)
+                            .map_err(|e| EffectError::from_io("collapse_relax_dir", base_rel, &e))?;
+                        progress.directory_permissions_set += 1;
+                    }
+                }
+
+                let mut leaves = Vec::new();
+                let mut child_descents = Vec::new();
+                if let Some(lane) = visit.lane(0) {
+                    for idx in 0..lane.len() {
+                        let entry = lane.entry(idx);
+                        match entry.target_kind() {
+                            Available::Present(Kind::Directory) => {
+                                child_descents.push(diff_dirs_tree_compare::ChildChoice {
+                                    name: entry.name.to_os_string(),
+                                    sides: Sides::TARGET_ONLY,
+                                    context: (),
+                                    state: dir_abs.join(entry.name),
+                                    acc: (),
+                                });
+                            }
+                            Available::Present(kind) => {
+                                leaves.push((dir_abs.join(entry.name), join_rel(base_rel, entry.rel), kind));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+
+                for (leaf_abs, leaf_rel, kind) in leaves {
+                    platform::remove_leaf(&leaf_abs, kind, None).map_err(|e| EffectError::from_io("collapse_remove_leaf", &leaf_rel, &e))?;
+                    if let Some(route) = visit.target_route(0) {
+                        route.note_child_mutation();
+                    }
+                    if kind == Kind::Symlink {
+                        progress.symlinks_removed += 1;
+                    } else {
+                        progress.files_removed += 1;
+                    }
+                    visible_count += 1;
+                }
+
+                visit.commit(CommitPlan {
+                    lanes: vec![LaneCommit {
+                        lane: 0,
+                        child_descents,
+                        extra_pruned_children: 0,
+                    }],
+                });
+            }
+            Step::Finish(finish) => {
+                let dir_abs = finish.state;
+                let rel = join_rel(base_rel, &finish.relative);
+                fs::remove_dir(&dir_abs).map_err(|e| EffectError::from_io("collapse_remove_dir", &rel, &e))?;
+                progress.directories_removed += 1;
+                visible_count += 1;
+            }
+            Step::Cleanup(cleanup) => {
+                return Err(EffectError::new(
+                    "collapse_remove",
+                    join_rel(base_rel, &cleanup.relative),
+                    cleanup.primary_error.message,
+                ));
+            }
+        }
+    }
+
+    if let Some(LaneOutcome::Failed { primary, .. }) = walker.lane_outcome(0) {
+        return Err(EffectError::new(
+            "collapse_remove",
+            join_rel(base_rel, &primary.relative),
+            primary.message.clone(),
+        ));
+    }
+    Ok((progress, visible_count))
+}
+
+fn join_rel(base: &Path, sub: &Path) -> PathBuf {
+    if base.as_os_str().is_empty() {
+        sub.to_path_buf()
+    } else if sub.as_os_str().is_empty() {
+        base.to_path_buf()
+    } else {
+        base.join(sub)
+    }
+}

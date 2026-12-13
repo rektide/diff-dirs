@@ -1,0 +1,633 @@
+//! Opt-in quiescent-only continuation (`QuiescentSync` / `PartsV6`).
+//!
+//! - Forward-only (`version == 6`): rejects any other version cleanly with ZERO legacy v3/v5
+//!   migration code.
+//! - Live metadata, `AcquisitionCell`s, `StreamScope`s, `AdmittedRoute`s, FDs, `ExpandStage`s,
+//!   `LazyConditional` chains, `RemoveDir`s, and unfinalized `CreateDir`s NEVER cross a
+//!   checkpoint boundary.
+//! - `pause()` inside a pinned region returns `PauseStatus::BusyPinnedRegion` with 0 extra writes.
+//! - `drain_and_pause()` settles the pinned region through its closing `Step::Finish` before
+//!   emitting a serializable `PartsV6`.
+//! - `resume(PartsV6)` validates `version == 6` and re-admits all active-ancestry routes afresh
+//!   in a brand-new `Walker`.
+//! - In-process [`SyncStream`] callers pay ZERO checkpoint cost.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use diff_dirs_tree_compare::{LaneError, LaneOutcome, SnapshotFrame, SnapshotLane, SnapshotPendingChild, Walker, WalkerConfig, WalkerError};
+use diff_dirs_tree_inspect::observation::{ObservationPolicy, Sides};
+use serde::{Deserialize, Serialize};
+
+use crate::model::{CopyPolicy, Progress};
+use crate::Postcheck;
+
+use super::policy::{EffectPolicy, FailPolicy};
+use super::scope::{LaneFrame, ScopeAccounting, ScopeOptions, StreamFaults, StreamScope};
+use super::{LaneMode, ReadOnlyCounts, StreamLaneSpec, StreamSyncReport, SyncStream, SyncStreamConfig};
+
+/// Canonical forward-only checkpoint format version (RFC1 Section 5.4).
+pub const PARTS_V6_VERSION: u32 = 6;
+
+/// Error raised when validating or resuming a [`PartsV6`] checkpoint.
+#[derive(Debug)]
+pub enum CheckpointError {
+    UnsupportedVersion { found: u32, expected: u32 },
+    InvalidState(&'static str),
+    Walker(WalkerError),
+}
+
+impl std::fmt::Display for CheckpointError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsupportedVersion { found, expected } => {
+                write!(f, "unsupported checkpoint version {found} (expected {expected}; forward-only, no legacy migration)")
+            }
+            Self::InvalidState(msg) => write!(f, "invalid checkpoint state: {msg}"),
+            Self::Walker(err) => err.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for CheckpointError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Walker(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<WalkerError> for CheckpointError {
+    fn from(err: WalkerError) -> Self {
+        Self::Walker(err)
+    }
+}
+
+/// Serializable copy-policy tag inside [`PartsV6`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SavedCopyPolicy {
+    Copy,
+    ReflinkRequired,
+    ReflinkOrCopy,
+}
+
+impl From<CopyPolicy> for SavedCopyPolicy {
+    fn from(p: CopyPolicy) -> Self {
+        match p {
+            CopyPolicy::Copy => Self::Copy,
+            CopyPolicy::ReflinkRequired => Self::ReflinkRequired,
+            CopyPolicy::ReflinkOrCopy => Self::ReflinkOrCopy,
+        }
+    }
+}
+
+impl From<SavedCopyPolicy> for CopyPolicy {
+    fn from(p: SavedCopyPolicy) -> Self {
+        match p {
+            SavedCopyPolicy::Copy => Self::Copy,
+            SavedCopyPolicy::ReflinkRequired => Self::ReflinkRequired,
+            SavedCopyPolicy::ReflinkOrCopy => Self::ReflinkOrCopy,
+        }
+    }
+}
+
+/// Serializable postcheck tag inside [`PartsV6`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SavedPostcheck {
+    None,
+    Mtime,
+}
+
+impl From<Postcheck> for SavedPostcheck {
+    fn from(p: Postcheck) -> Self {
+        match p {
+            Postcheck::None => Self::None,
+            Postcheck::Mtime => Self::Mtime,
+        }
+    }
+}
+
+impl From<SavedPostcheck> for Postcheck {
+    fn from(p: SavedPostcheck) -> Self {
+        match p {
+            SavedPostcheck::None => Self::None,
+            SavedPostcheck::Mtime => Self::Mtime,
+        }
+    }
+}
+
+/// Serializable mirror of [`Progress`] for [`PartsV6`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedProgress {
+    pub files_copied: u64,
+    pub files_reflinked: u64,
+    pub bytes_copied: u64,
+    pub bytes_reflinked: u64,
+    pub symlinks_created: u64,
+    pub directories_created: u64,
+    pub files_removed: u64,
+    pub symlinks_removed: u64,
+    pub directories_removed: u64,
+    pub directory_permissions_set: u64,
+}
+
+impl From<&Progress> for SavedProgress {
+    fn from(p: &Progress) -> Self {
+        Self {
+            files_copied: p.files_copied,
+            files_reflinked: p.files_reflinked,
+            bytes_copied: p.bytes_copied,
+            bytes_reflinked: p.bytes_reflinked,
+            symlinks_created: p.symlinks_created,
+            directories_created: p.directories_created,
+            files_removed: p.files_removed,
+            symlinks_removed: p.symlinks_removed,
+            directories_removed: p.directories_removed,
+            directory_permissions_set: p.directory_permissions_set,
+        }
+    }
+}
+
+impl From<SavedProgress> for Progress {
+    fn from(p: SavedProgress) -> Self {
+        Self {
+            files_copied: p.files_copied,
+            files_reflinked: p.files_reflinked,
+            bytes_copied: p.bytes_copied,
+            bytes_reflinked: p.bytes_reflinked,
+            symlinks_created: p.symlinks_created,
+            directories_created: p.directories_created,
+            files_removed: p.files_removed,
+            symlinks_removed: p.symlinks_removed,
+            directories_removed: p.directories_removed,
+            directory_permissions_set: p.directory_permissions_set,
+        }
+    }
+}
+
+/// Serializable lane error inside [`PartsV6`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedLaneError {
+    pub stage: String,
+    pub relative: PathBuf,
+    pub message: String,
+}
+
+/// Serializable lane outcome inside [`PartsV6`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SavedLaneOutcome {
+    Active,
+    PrunedAtRoot,
+    Completed,
+    Failed {
+        primary: SavedLaneError,
+        secondary_cleanup: Vec<SavedLaneError>,
+        visible_completed: usize,
+    },
+}
+
+impl From<&LaneOutcome> for SavedLaneOutcome {
+    fn from(o: &LaneOutcome) -> Self {
+        match o {
+            LaneOutcome::Active => Self::Active,
+            LaneOutcome::PrunedAtRoot => Self::PrunedAtRoot,
+            LaneOutcome::Completed => Self::Completed,
+            LaneOutcome::Failed {
+                primary,
+                secondary_cleanup,
+                visible_completed,
+            } => Self::Failed {
+                primary: SavedLaneError {
+                    stage: primary.stage.to_owned(),
+                    relative: primary.relative.clone(),
+                    message: primary.message.clone(),
+                },
+                secondary_cleanup: secondary_cleanup
+                    .iter()
+                    .map(|e| SavedLaneError {
+                        stage: e.stage.to_owned(),
+                        relative: e.relative.clone(),
+                        message: e.message.clone(),
+                    })
+                    .collect(),
+                visible_completed: *visible_completed,
+            },
+        }
+    }
+}
+
+impl From<SavedLaneOutcome> for LaneOutcome {
+    fn from(o: SavedLaneOutcome) -> Self {
+        match o {
+            SavedLaneOutcome::Active => Self::Active,
+            SavedLaneOutcome::PrunedAtRoot => Self::PrunedAtRoot,
+            SavedLaneOutcome::Completed => Self::Completed,
+            SavedLaneOutcome::Failed {
+                primary,
+                secondary_cleanup,
+                visible_completed,
+            } => Self::Failed {
+                primary: LaneError::new("resumed_failure", primary.relative, format!("{}: {}", primary.stage, primary.message)),
+                secondary_cleanup: secondary_cleanup
+                    .into_iter()
+                    .map(|e| LaneError::new("resumed_cleanup", e.relative, format!("{}: {}", e.stage, e.message)))
+                    .collect(),
+                visible_completed,
+            },
+        }
+    }
+}
+
+/// Per-lane quiescent state persisted inside [`PartsV6`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuiescentLaneState {
+    pub target_root: PathBuf,
+    pub is_writer: bool,
+    pub copy_policy: SavedCopyPolicy,
+    pub postcheck: SavedPostcheck,
+    pub outcome: SavedLaneOutcome,
+    pub progress: SavedProgress,
+    pub visible_completed: usize,
+    pub renewed_owned: usize,
+    pub staging_slots_created: usize,
+    pub retained_permissions_set: u64,
+    pub read_only_counts: ReadOnlyCounts,
+    pub finishes: Vec<PathBuf>,
+}
+
+/// Serializable lane entry inside a [`QuiescentFrame`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuiescentFrameLane<C> {
+    pub lane: usize,
+    pub source_side: bool,
+    pub target_side: bool,
+    pub context: C,
+    pub pruned_children: usize,
+    pub visited: bool,
+}
+
+/// Serializable unentered paired child coordinate inside a [`QuiescentFrame`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuiescentPendingChild<C> {
+    pub name: OsString,
+    pub relative: PathBuf,
+    pub lanes: Vec<QuiescentFrameLane<C>>,
+}
+
+/// Serializable quiescent paired frame on the stack.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuiescentFrame<C> {
+    pub relative: PathBuf,
+    pub unvisited: bool,
+    pub lanes: Vec<QuiescentFrameLane<C>>,
+    pub pending_children: Vec<QuiescentPendingChild<C>>,
+}
+
+/// Forward-only quiescent-only continuation checkpoint (`version == 6`).
+///
+/// Never carries live FDs, `AdmittedRoute`s, `AcquisitionCell`s, `StreamScope`s,
+/// `ExpandStage`s, `LazyConditional` chains, `RemoveDir`s, or unfinalized `CreateDir`s.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartsV6<C> {
+    pub version: u32,
+    pub source_root: PathBuf,
+    pub fail_policy: FailPolicy,
+    pub lanes: Vec<QuiescentLaneState>,
+    pub frames: Vec<QuiescentFrame<C>>,
+}
+
+impl<C> PartsV6<C> {
+    /// Validate forward-only checkpoint invariants (strictly `version == 6`).
+    pub fn validate(&self) -> Result<(), CheckpointError> {
+        if self.version != PARTS_V6_VERSION {
+            return Err(CheckpointError::UnsupportedVersion {
+                found: self.version,
+                expected: PARTS_V6_VERSION,
+            });
+        }
+        if self.lanes.is_empty() {
+            return Err(CheckpointError::InvalidState("checkpoint contains zero lanes"));
+        }
+        for frame in &self.frames {
+            for fl in &frame.lanes {
+                if fl.lane >= self.lanes.len() {
+                    return Err(CheckpointError::InvalidState("frame references out-of-range lane"));
+                }
+            }
+            for child in &frame.pending_children {
+                for pl in &child.lanes {
+                    if pl.lane >= self.lanes.len() {
+                        return Err(CheckpointError::InvalidState("pending child references out-of-range lane"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Outcome of [`QuiescentSync::pause`] or [`QuiescentSync::drain_and_pause`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PauseStatus<C> {
+    /// Emitted at a genuine quiescent paired boundary (or completed traversal).
+    Paused(PartsV6<C>),
+    /// Refused without performing any extra writes because at least one lane is inside
+    /// a pinned region (`ExpandStage`, `LazyConditional`, `RemoveDir`, `PrivateStage`,
+    /// or unfinalized `CreateDir`) or unwinding via `Step::Cleanup`.
+    BusyPinnedRegion,
+}
+
+/// Opt-in quiescent-only checkpoint wrapper over [`SyncStream`].
+pub struct QuiescentSync<P: ObservationPolicy, E: EffectPolicy<P::Context>> {
+    stream: SyncStream<P, E>,
+}
+
+impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
+    pub fn bind(
+        obs_policy: P,
+        effect_policy: E,
+        source_root: impl Into<PathBuf>,
+        lanes: Vec<StreamLaneSpec>,
+        config: SyncStreamConfig,
+    ) -> Result<Self, WalkerError> {
+        Ok(Self {
+            stream: SyncStream::bind(obs_policy, effect_policy, source_root, lanes, config)?,
+        })
+    }
+
+    pub fn from_stream(stream: SyncStream<P, E>) -> Self {
+        Self { stream }
+    }
+
+    pub fn stream(&self) -> &SyncStream<P, E> {
+        &self.stream
+    }
+
+    pub fn stream_mut(&mut self) -> &mut SyncStream<P, E> {
+        &mut self.stream
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.stream.is_finished()
+    }
+
+    /// Returns `true` if the walker is currently inside a pinned region where hard `pause()`
+    /// must return `PauseStatus::BusyPinnedRegion`.
+    pub fn is_pinned(&self) -> bool {
+        self.stream.is_pinned()
+    }
+
+    /// Advance one `Walker::next_step()` step.
+    pub fn step_once(&mut self) -> Result<bool, WalkerError> {
+        self.stream.step_once()
+    }
+
+    /// Hard pause: succeeds ONLY at a quiescent paired boundary (or completion).
+    /// Inside a pinned region, returns [`PauseStatus::BusyPinnedRegion`] with ZERO extra writes.
+    pub fn pause(&self) -> PauseStatus<P::Context> {
+        if self.is_pinned() {
+            return PauseStatus::BusyPinnedRegion;
+        }
+        PauseStatus::Paused(self.snapshot_quiescent())
+    }
+
+    /// Draining pause: if currently inside a pinned region, continues stepping until the
+    /// pinned region settles through its closing `Step::Finish` (or `Step::Cleanup`), and
+    /// then emits a valid resumable [`PartsV6`].
+    pub fn drain_and_pause(&mut self) -> Result<PartsV6<P::Context>, WalkerError> {
+        while self.is_pinned() {
+            if !self.stream.step_once()? {
+                break;
+            }
+        }
+        Ok(self.snapshot_quiescent())
+    }
+
+    /// Validate a [`PartsV6`] checkpoint (`version == 6`, zero migration code) and resume
+    /// cleanly in a brand-new `Walker` with freshly re-admitted routes.
+    pub fn resume(
+        parts: PartsV6<P::Context>,
+        obs_policy: P,
+        effect_policy: E,
+        walker_config: WalkerConfig,
+    ) -> Result<Self, CheckpointError> {
+        parts.validate()?;
+
+        let target_roots: Vec<PathBuf> = parts.lanes.iter().map(|l| l.target_root.clone()).collect();
+        let outcomes: Vec<LaneOutcome> = parts.lanes.iter().map(|l| l.outcome.clone().into()).collect();
+        let lane_modes: Vec<LaneMode> = parts
+            .lanes
+            .iter()
+            .map(|l| {
+                if l.is_writer {
+                    LaneMode::Writer(ScopeOptions {
+                        copy_policy: l.copy_policy.into(),
+                        postcheck: l.postcheck.into(),
+                        faults: StreamFaults::new(),
+                    })
+                } else {
+                    LaneMode::ReadOnly
+                }
+            })
+            .collect();
+        let lane_accounting: Vec<ScopeAccounting> = parts
+            .lanes
+            .iter()
+            .map(|l| ScopeAccounting {
+                progress: l.progress.clone().into(),
+                visible_completed: l.visible_completed,
+                renewed_owned: l.renewed_owned,
+                staging_slots_created: l.staging_slots_created,
+                retained_permissions_set: l.retained_permissions_set,
+            })
+            .collect();
+        let lane_ro_counts: Vec<ReadOnlyCounts> = parts.lanes.iter().map(|l| l.read_only_counts.clone()).collect();
+        let lane_finishes: Vec<Vec<PathBuf>> = parts.lanes.iter().map(|l| l.finishes.clone()).collect();
+
+        let snap_frames: Vec<SnapshotFrame<P::Context>> = parts
+            .frames
+            .into_iter()
+            .map(|f| SnapshotFrame {
+                relative: f.relative,
+                unvisited: f.unvisited,
+                lanes: f
+                    .lanes
+                    .into_iter()
+                    .map(|l| SnapshotLane {
+                        lane: l.lane,
+                        sides: Sides {
+                            source: l.source_side,
+                            target: l.target_side,
+                        },
+                        context: l.context,
+                        pruned_children: l.pruned_children,
+                        visited: l.visited,
+                    })
+                    .collect(),
+                pending_children: f
+                    .pending_children
+                    .into_iter()
+                    .map(|c| SnapshotPendingChild {
+                        name: c.name,
+                        relative: c.relative,
+                        lanes: c
+                            .lanes
+                            .into_iter()
+                            .map(|l| SnapshotLane {
+                                lane: l.lane,
+                                sides: Sides {
+                                    source: l.source_side,
+                                    target: l.target_side,
+                                },
+                                context: l.context,
+                                pruned_children: l.pruned_children,
+                                visited: l.visited,
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            })
+            .collect();
+
+        let route_validation = walker_config.route_validation;
+        let modes_ref = &lane_modes;
+        let roots_ref = &target_roots;
+        let walker = Walker::resume_from_snapshot(
+            obs_policy,
+            parts.source_root,
+            target_roots.clone(),
+            outcomes,
+            snap_frames,
+            |lane, rel, _sides, _ctx| match &modes_ref[lane] {
+                LaneMode::ReadOnly => LaneFrame::ReadOnly,
+                LaneMode::Writer(opts) => {
+                    let abs = join_rel(&roots_ref[lane], rel);
+                    LaneFrame::writer(StreamScope::visible_at(rel.to_path_buf(), abs, opts.clone()))
+                }
+            },
+            |_lane, _rel| ReadOnlyCounts::default(),
+            walker_config,
+        )?;
+
+        Ok(Self {
+            stream: SyncStream::from_resumed(
+                walker,
+                effect_policy,
+                parts.fail_policy,
+                route_validation,
+                lane_modes,
+                target_roots,
+                lane_accounting,
+                lane_ro_counts,
+                lane_finishes,
+            ),
+        })
+    }
+
+    pub fn run_to_completion(self) -> Result<StreamSyncReport, WalkerError> {
+        self.stream.run_to_completion()
+    }
+
+    fn snapshot_quiescent(&self) -> PartsV6<P::Context> {
+        let outcomes = self.stream.walker().outcomes();
+        let lane_modes = self.stream.lane_modes();
+        let target_roots = self.stream.target_roots();
+        let base_acc = self.stream.lane_accounting();
+        let base_ro = self.stream.lane_ro_counts();
+        let base_finishes = self.stream.lane_finishes();
+
+        let mut lanes = Vec::with_capacity(target_roots.len());
+        for lane in 0..target_roots.len() {
+            let mut acc = base_acc[lane].clone();
+            for (_, state) in self.stream.walker().open_frame_states(lane) {
+                if let LaneFrame::Writer(scope) = state {
+                    acc.merge_from(&scope.accounting);
+                }
+            }
+            let mut ro = base_ro[lane].clone();
+            for (_, frame_ro) in self.stream.walker().open_frame_accs(lane) {
+                ro.merge_from(frame_ro);
+            }
+
+            let (is_writer, copy_policy, postcheck) = match &lane_modes[lane] {
+                LaneMode::ReadOnly => (false, SavedCopyPolicy::Copy, SavedPostcheck::None),
+                LaneMode::Writer(opts) => (true, opts.copy_policy.into(), opts.postcheck.into()),
+            };
+
+            lanes.push(QuiescentLaneState {
+                target_root: target_roots[lane].clone(),
+                is_writer,
+                copy_policy,
+                postcheck,
+                outcome: (&outcomes[lane]).into(),
+                progress: (&acc.progress).into(),
+                visible_completed: acc.visible_completed,
+                renewed_owned: acc.renewed_owned,
+                staging_slots_created: acc.staging_slots_created,
+                retained_permissions_set: acc.retained_permissions_set,
+                read_only_counts: ro,
+                finishes: base_finishes[lane].clone(),
+            });
+        }
+
+        let frames = self
+            .stream
+            .walker()
+            .snapshot_frames()
+            .into_iter()
+            .map(|f| QuiescentFrame {
+                relative: f.relative,
+                unvisited: f.unvisited,
+                lanes: f
+                    .lanes
+                    .into_iter()
+                    .map(|l| QuiescentFrameLane {
+                        lane: l.lane,
+                        source_side: l.sides.source,
+                        target_side: l.sides.target,
+                        context: l.context,
+                        pruned_children: l.pruned_children,
+                        visited: l.visited,
+                    })
+                    .collect(),
+                pending_children: f
+                    .pending_children
+                    .into_iter()
+                    .map(|c| QuiescentPendingChild {
+                        name: c.name,
+                        relative: c.relative,
+                        lanes: c
+                            .lanes
+                            .into_iter()
+                            .map(|l| QuiescentFrameLane {
+                                lane: l.lane,
+                                source_side: l.sides.source,
+                                target_side: l.sides.target,
+                                context: l.context,
+                                pruned_children: l.pruned_children,
+                                visited: l.visited,
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            })
+            .collect();
+
+        PartsV6 {
+            version: PARTS_V6_VERSION,
+            source_root: self.stream.source_root().to_path_buf(),
+            fail_policy: self.stream.fail_policy,
+            lanes,
+            frames,
+        }
+    }
+}
+
+fn join_rel(root: &Path, rel: &Path) -> PathBuf {
+    if rel.as_os_str().is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(rel)
+    }
+}

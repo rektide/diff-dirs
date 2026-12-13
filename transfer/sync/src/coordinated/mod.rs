@@ -1,6 +1,7 @@
-//! Production source-to-many reconciliation with a current-group decision barrier.
-//! Comparison owns paired traversal; the existing sync kernel owns opaque
-//! one-sided/replacement interiors. Save only between returned calls.
+//! Legacy source-to-many reconciliation with a current-group decision barrier.
+//!
+//! Deprecated for Slice 5 deletion: new consumers should use [`crate::stream::SyncStream`]
+//! and [`crate::stream::QuiescentSync`] (`PartsV6`) over the unified `Walker`.
 
 mod decision;
 mod state;
@@ -802,12 +803,9 @@ impl<C: Clone + Eq + fmt::Debug + Send + Sync> SyncCursor<C> {
             applications.push((&runtime.target(target)?.applier, self.plans[i].take().expect("fresh validated plan")));
             dispatched.push((position, i));
         }
-        let call = crate::opaque::EffectCall {
-            source: &source,
-            epoch: &epoch,
-            execution: self.execution,
-        };
-        for ((position, i), result) in dispatched.into_iter().zip(crate::opaque::apply_cohort(&call, applications)) {
+        let parallel = !matches!(self.execution, Execution::Sequential);
+        for ((position, i), (applier, plan)) in dispatched.into_iter().zip(applications) {
+            let result = applier.apply_ready_accounted(&source, &epoch, plan, parallel);
             self.record_application(i, result.additions, &result.result);
             results[position] = Some(result.result);
         }

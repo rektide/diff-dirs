@@ -12,6 +12,7 @@ mod opaque;
 mod paths;
 mod platform;
 mod seed;
+pub mod stream;
 mod visitor;
 
 pub use apply::{PhysicalExecutionDemand, clear, clear_with_visitor};
@@ -28,6 +29,12 @@ pub use listed::{
 };
 pub use model::{CopyPolicy, Failure, Issue, Policy, Progress, Report};
 pub use seed::seed_leaves;
+pub use stream::{
+    CheckpointError, CleanupEvent, CreateMode, EffectAction, EffectError, EffectPolicy, ExpandStageState, FailPolicy, LaneFrame, LaneMode, LazyAncestor,
+    LeafPayload, MirrorEffectPolicy, PartsV6, PauseStatus, PreparedEntry, PreparedGroup, PrivateStageLayout, PrivateStageState, QuiescentSync,
+    ReadOnlyCounts, ReplaceMode, ScopeAccounting, ScopeKind, ScopeOptions, StreamFaults, StreamLaneReport, StreamLaneSpec, StreamScope, StreamSyncReport,
+    SyncStream, SyncStreamConfig, checkpoint::PARTS_V6_VERSION,
+};
 pub use visitor::{Prune, Seed, Steering, Update};
 
 use diff_dirs_tree_inspect::{
@@ -80,8 +87,11 @@ impl RunScope {
 /// Owned compatibility interpretation, in check/scope/absence/late-visitor order.
 pub type FullPolicy<C = NoCheck, S = NoScope, A = RemoveAll, V = NoVisitor> = FullVisitor<Steering<C, S, A, V>>;
 
-/// Validated, non-overlapping logical roots plus executable interpretation. Live
-/// source resources belong to a run/cursor, never to serialized selections.
+/// Legacy validated, non-overlapping logical roots plus executable interpretation.
+///
+/// Deprecated for Slice 5 deletion: new consumers should use [`stream::SyncStream`]
+/// and [`stream::QuiescentSync`] over the unified `Walker`. Live source resources belong
+/// to a run/cursor, never to serialized selections.
 #[derive(Debug)]
 pub struct Applier<P = FullPolicy, M = StatKey> {
     binding: EffectBinding,

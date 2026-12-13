@@ -1,8 +1,8 @@
 //! Complete desired/owned manifest execution. Native authority remains with the
 //! caller; physical equality never confers occupied-name replacement permission.
 mod manifest;
-mod runner;
 mod selection;
+mod walker;
 use crate::{EffectBinding, Failure, Report};
 use diff_dirs_tree_compare::coordinated::TargetId;
 use diff_dirs_tree_inspect::{CheckError, DeclaredCandidate, DesiredInput, EntryFacts, LeafId, NodeId, SideDemands, SourceSession};
@@ -147,5 +147,5 @@ pub fn reconcile_listed<G: ListedGuard>(
     desired: &PreparedLeafList,
     targets: &[ListedTarget<'_, G>],
 ) -> Result<ListedReport, crate::coordinated::Error> {
-    runner::run(source, desired, targets)
+    walker::run(source, desired, targets)
 }

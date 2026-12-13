@@ -39,8 +39,8 @@ pub use walk::{
     walk_with_options_visitor, walk_with_policy, walk_with_source, walk_with_visitor,
 };
 pub use walker::{
-    ChildChoice, CleanupFrame, CommitPlan, Coverage, DirFinish, GroupVisit, LaneCommit, LaneError, LaneOutcome, LaneSpec, Step, Walker, WalkerConfig,
-    WalkerError, WalkerMetrics,
+    ChildChoice, CleanupFrame, CommitPlan, Coverage, DirFinish, GroupVisit, LaneCommit, LaneError, LaneOutcome, LaneSpec, SnapshotFrame, SnapshotLane,
+    SnapshotPendingChild, Step, Walker, WalkerConfig, WalkerError, WalkerMetrics,
 };
 
 #[cfg(test)]

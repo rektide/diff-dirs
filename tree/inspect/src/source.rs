@@ -307,6 +307,14 @@ impl SourceSession {
             evictions: cache.evictions,
         }
     }
+    /// Record physical declared-input donor observation counters produced by a
+    /// unified [`crate::observation::observe_group`] / `Walker` traversal.
+    pub fn record_declared_metrics(&self, listings: u64, metadata: u64, links: u64) {
+        let c = &self.counters[SourceWork::Declared.index()];
+        c.listings.fetch_add(listings, Ordering::Relaxed);
+        c.metadata.fetch_add(metadata, Ordering::Relaxed);
+        c.links.fetch_add(links, Ordering::Relaxed);
+    }
     pub(crate) fn checkout(&self, relative: &Path, work: SourceWork) -> SourceLease<'_> {
         let mut cache = self.cache.lock().expect("source cache poisoned");
         cache.clock = cache.clock.wrapping_add(1);

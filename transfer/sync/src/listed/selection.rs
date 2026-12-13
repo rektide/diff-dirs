@@ -1,7 +1,10 @@
 use super::*;
 use diff_dirs_tree_inspect::*;
+#[cfg(test)]
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::sync::LazyLock;
 
 static ID: LazyLock<SemanticId> = LazyLock::new(|| SemanticId::new("diff-dirs.listed", 2, Vec::new()));
@@ -62,6 +65,7 @@ impl<'a, G: ListedGuard> Selector<'a, G> {
             owned_directory: owned.and_then(|(id, n)| n.leaf.is_none().then_some(id)),
         }
     }
+    #[cfg(test)]
     pub fn declarations(&self, at: &Path, context: &Context) -> Vec<(OsString, Option<DesiredInput>)> {
         let desired = if matches!(context.mode, Mode::Coupled { .. }) {
             &[][..]
@@ -311,6 +315,7 @@ impl<G: ListedGuard> DeclaredSelection for Selector<'_, G> {
     }
 }
 
+#[cfg(test)]
 pub(super) struct Scope {
     pub relative: PathBuf,
     pub context: Context,
@@ -318,9 +323,11 @@ pub(super) struct Scope {
     pub output: PathBuf,
 }
 /// A borrowed gate, not another selection body or serializable capability.
+#[cfg(test)]
 pub(super) struct BoundBatch<'a> {
-    pub batch: &'a PreparedDirectory<Context>,
+    pub _batch: &'a PreparedDirectory<Context>,
 }
+#[cfg(test)]
 pub(super) fn bind_listed_batch<'a, G: ListedGuard>(
     batch: &'a PreparedDirectory<Context>,
     source: &SourceSession,
@@ -445,7 +452,7 @@ pub(super) fn bind_listed_batch<'a, G: ListedGuard>(
     if effects {
         crate::apply::require_execution_inputs(batch)?;
     }
-    Ok(BoundBatch { batch })
+    Ok(BoundBatch { _batch: batch })
 }
 
 #[cfg(test)]

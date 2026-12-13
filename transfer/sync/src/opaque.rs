@@ -1,11 +1,12 @@
-//! Contextual recursive control over policy-free physical primitives.
-mod cohort;
+//! Legacy contextual recursive control over policy-free physical primitives.
+//!
+//! Deprecated for Slice 5 deletion: replaced by the unified streaming `stream::SyncStream`
+//! engine over `Walker::next_step()`. (`opaque/cohort.rs` has already been deleted in Slice 3.)
 use crate::{
     Applier, Failure, Policy, Progress, Report,
     apply::{PhysicalExecutionDemand, inspection_failure, require_execution_inputs},
     kernel::{self, BoundDestination, DirectoryEnd, DirectoryScope, Phases, PreparedLeaf, StageSlot},
 };
-pub(crate) use cohort::apply_cohort;
 use diff_dirs_tree_inspect::{
     Action, Comparator, Container, DirectoryAdmission, DirectoryRequest, EntrySelectionRef, Execution, InspectionEpoch, Interior, InteriorRole, Kind,
     NoExecutionDemand, Policy as SelectionPolicy, PreparedDirectory, Purpose, SelectionDomain, SlotId, SourceSession, SourceWork, TargetInspection,
