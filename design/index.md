@@ -5,8 +5,10 @@ description: Reading paths through consumer fit, I/O research, implementation de
 resource: /design/index.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:google/gemini-4-neon#high", at: "2026-12-12" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-13" }
 sources:
+  - resource: "opencode://ses_d91e561fcffexje7cNrE7ZXVJa"
+    title: Connect the post-fix architectural assessment and its clean-stream measurements and boundary probes.
   - resource: "opencode://ses_dbcc9638affefZGBdTPog9KFRu"
     title: Connect the route and transfer experiments to the assessment-first RFC and the whole-engine cutover response.
   - resource: "opencode://ses_dde5907f3ffeNK4ZRxkVESSO8L"
@@ -89,6 +91,12 @@ The [root specification](../README.md) owns the current public contract.
 
 ## Directory lifetimes in real consumers
 
+- [Before Slice 4: keep the walk, bind the writer](architecture/assessment-first-annealing0.gpt63a.md):
+  independent assessment at `cb851f62`, **after** the audit fixes. What to
+  preserve from the earlier API, which writer and lane boundaries failed on
+  stable trees, and how to sequence publication, scheduling and JW adoption.
+  [Replay and raw results](/perf/results/assessment-first-cb851f62/README.md)
+  cover clean single/cohort comparisons, allocation peaks and filesystem cases.
 - [RFC1: One observation-driven traversal engine](architecture/assessment-first-rfc1.gem4nh.md):
   canonical whole-replacement architecture specification superseding `rfc0`,
   `review0`, and `response0`; locks D1–D4, records the 8-owner retirement map

@@ -5,8 +5,10 @@ description: Current Slices 2–3 production RFC1 architecture (ObservationPolic
 resource: /doc/architecture/README.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-20 }
-updated: { by: "model:google/gemini-4-neon#high", at: "2026-12-12" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-13" }
 sources:
+  - resource: "opencode://ses_d91e561fcffexje7cNrE7ZXVJa"
+    title: "Distinguish the audit baseline from follow-up fixes and link the pre-Slice-4 assessment."
   - resource: /design/architecture/assessment-first-rfc1.gem4nh.md
     title: Canonical RFC1 whole-replacement architecture specification (D1–D4, five-slice workplan, and locked operator decisions)
   - resource: /design/architecture/assessment-first-audit0.gem4nh.md
@@ -125,8 +127,12 @@ Following [RFC1](/design/architecture/assessment-first-rfc1.gem4nh.md), **Slices
 production crates while retiring the first two legacy schedulers (`opaque/cohort.rs`
 and `listed/runner.rs`). See the
 [Slices 2–3 audit and forward roadmap](/design/architecture/assessment-first-audit0.gem4nh.md)
-for code-grounded verification, concrete Slice 3 findings to fix before/during
-Slice 4, and the remaining Slice 4–5 delivery plan.
+for the initial Slice 3 findings and the remaining Slice 4–5 delivery plan.
+The [pre-Slice-4 assessment](/design/architecture/assessment-first-annealing0.gpt63a.md)
+reviews the later fixes at `cb851f62`, reproduces writer-binding and
+receiver-identity failures, and proposes changes to the sequence below.
+Its [measurements](/perf/results/assessment-first-cb851f62/README.md) compare
+provider APIs on clean trees; the integrated JW verdict is still ahead.
 
 | Production RFC1 component | Owner & current standing |
 | --- | --- |
@@ -138,7 +144,7 @@ Slice 4, and the remaining Slice 4–5 delivery plan.
 | Opt-in quiescent continuation (`PartsV6`) | Delivered in `transfer/sync` (`stream/checkpoint.rs`): `QuiescentSync` wrapper adding zero overhead to in-process `SyncStream`, `pause()` → `BusyPinnedRegion` inside pinned regions, `drain_and_pause()`, and strict forward-only `version == 6` resume (see [continuation guide](/doc/continuation/README.md)). |
 
 **Scheduled for Slices 4–5 (not yet complete):**
-- **Slice 4:** Priority-1 audit fixes, `PublicationPolicy::{VisibleDirect, PreferPrivate, RequirePrivate}` with Tier 1 (`0700` sibling) / Tier 2 (`0700` wrapper) private publication (`PublishThenRestrictRoot` rejected) + verified `atomic_noreplace_rename`, parallel absent/private subtrees on caller-supplied pools, and re-attaching `Frontier` bounded `J`/`K` prefetch directly onto read-only/sealed-target `Walker`.
+- **Slice 4:** Remaining audit work, `PublicationPolicy::{VisibleDirect, PreferPrivate, RequirePrivate}` with Tier 1 (`0700` sibling) / Tier 2 (`0700` wrapper) private publication (`PublishThenRestrictRoot` rejected) + verified `atomic_noreplace_rename`, parallel absent/private subtrees on caller-supplied pools, and re-attaching `Frontier` bounded `J`/`K` prefetch directly onto read-only/sealed-target `Walker`.
 - **Slice 5:** Full `~/src/jj-waltz` cutover (multi-workspace `jw add`, batched JJ transitions for multi-receiver `reconcile_listed`, unified `JwOrdinaryObservation` + `JwOrdinaryEffect`, real `PLANNED`), `examples/` + `perf/*` migration, and deletion of all remaining deprecated legacy code.
 
 ### Deprecated transitional legacy surface (scheduled for Slice 5 deletion)
