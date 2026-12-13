@@ -1,0 +1,5 @@
+filter,call,result,count
+"/trace/a/payload""",mkdir,success,1
+"/trace/a/payload""",statx,success,64
+/trace/a/payload/,openat,success,64
+FICLONE,ioctl,success,64

@@ -1,0 +1,18 @@
+missing donor: Completed local present false removed 1
+target symlink: Completed new in referent true
+keep target-only: Completed old descendant present false removed 1
+shape for d/local: lane 0 parent "d"
+collapse lane 1: Completed old descendant present false
+soft: Failed { primary: LaneError { stage: "shape", relative: "deny", message: "check refused \"deny\": refused", source: Some(Refused { path: "deny", source: PolicyError("refused") }) }, secondary_cleanup: [], visible_completed: 0 } | Completed later file in B true
+nested PrivateStaged: Completed ScopeAccounting { progress: Progress { files_copied: 1, files_reflinked: 0, bytes_copied: 4, bytes_reflinked: 0, symlinks_created: 0, directories_created: 2, files_removed: 0, symlinks_removed: 0, directories_removed: 0, directory_permissions_set: 1 }, visible_completed: 2, renewed_owned: 0, staging_slots_created: 1, retained_permissions_set: 0 }
+nested VisibleDirect: Completed ScopeAccounting { progress: Progress { files_copied: 1, files_reflinked: 0, bytes_copied: 4, bytes_reflinked: 0, symlinks_created: 0, directories_created: 2, files_removed: 0, symlinks_removed: 0, directories_removed: 0, directory_permissions_set: 0 }, visible_completed: 3, renewed_owned: 0, staging_slots_created: 0, retained_permissions_set: 0 }
+nested prune: Completed last coverage Some(Complete) skip exists true
+width: pinned true entries 64 routes 2 live groups 0
+drained: finished 64 visible 64 pending frames 2 json bytes 1323
+unrelated pending relative validates: Ok(())
+changed effect policy: Completed local present false
+native JSON: Some(Error("path contains invalid UTF-8 characters", line: 0, column: 0))
+drop 0550 after first step: 750
+setgid: Completed, new directory mode 2755
+failed direct replacement: Failed { primary: LaneError { stage: "clone", relative: "x", message: "after unlink", source: None }, secondary_cleanup: [], visible_completed: 0 }, path exists false, reported removals 0
+pruned writer: 1, outcome Completed, last coverage Some(Partial { pruned_children: 1 }), stages 1
