@@ -1,0 +1,1178 @@
+//! Unified lending pull traversal engine (`Walker::next_step()`).
+//!
+//! Replaces separate single-target, multi-target, audit, and manifest schedulers
+//! with one neutral, observation-driven DFS state machine:
+//! - Explicit per-lane `bind_roots` before any directory listing.
+//! - Active-ancestry `AdmittedRoute` stack bounded strictly to `O(depth)` live routes.
+//! - 3-variant `Step::{Group, Finish, Cleanup}` with uncommitted `GroupVisit` drop
+//!   semantics and mandatory postorder `Cleanup` (including pre-opened pending siblings).
+//! - Unified support for `DirectoryInput::{Physical, DeclaredExact, TargetCensus, Manifest}`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::fs::Metadata;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use diff_dirs_tree_inspect::observation::{
+    DirectoryInput, EnrichableLane, GroupLaneFailure, GroupLaneRequest, ObservationCounters, ObservationCountersSnapshot, ObservationPolicy, ObservedGroup,
+    ObservedLane, PolicyError, RootAdmission, RootBinding, Sides, observe_group,
+};
+use diff_dirs_tree_inspect::{AdmittedRoute, Error, Execution, Kind, ObservationResources, RouteValidation, RouteValidator};
+
+/// Configuration for [`Walker::bind_roots_with_config`].
+#[derive(Clone, Debug)]
+pub struct WalkerConfig {
+    pub execution: Execution,
+    pub route_validation: RouteValidation,
+    pub input: DirectoryInput,
+    pub resources: Option<Arc<ObservationResources>>,
+}
+
+impl Default for WalkerConfig {
+    fn default() -> Self {
+        Self {
+            execution: Execution::Sequential,
+            route_validation: RouteValidation::ScopeStable,
+            input: DirectoryInput::Physical,
+            resources: None,
+        }
+    }
+}
+
+/// Live instrumentation and exact physical I/O counters for [`Walker`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WalkerMetrics {
+    pub active_live_batches: usize,
+    pub peak_live_batches: usize,
+    pub queued_prepared_batches: usize,
+    pub peak_queued_prepared_batches: usize,
+    pub active_route_nodes: usize,
+    pub peak_route_nodes: usize,
+    pub route_checks: u64,
+    pub groups_presented: usize,
+    pub groups_committed: usize,
+    pub uncommitted_drops: usize,
+    pub finishes_emitted: usize,
+    pub cleanups_emitted: usize,
+    pub observation: ObservationCountersSnapshot,
+}
+
+/// Coverage status reported at postorder [`Step::Finish`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Coverage {
+    Complete,
+    Partial { pruned_children: usize },
+}
+
+/// Error belonging to one specific lane.
+#[derive(Clone, Debug)]
+pub struct LaneError {
+    pub stage: &'static str,
+    pub relative: PathBuf,
+    pub message: String,
+    pub source: Option<Arc<Error>>,
+}
+
+impl PartialEq for LaneError {
+    fn eq(&self, other: &Self) -> bool {
+        self.stage == other.stage && self.relative == other.relative && self.message == other.message
+    }
+}
+
+impl Eq for LaneError {}
+
+impl LaneError {
+    pub fn new(stage: &'static str, relative: impl Into<PathBuf>, message: impl Into<String>) -> Self {
+        Self {
+            stage,
+            relative: relative.into(),
+            message: message.into(),
+            source: None,
+        }
+    }
+
+    pub fn from_inspect(stage: &'static str, relative: impl Into<PathBuf>, error: Arc<Error>) -> Self {
+        Self {
+            stage,
+            relative: relative.into(),
+            message: error.to_string(),
+            source: Some(error),
+        }
+    }
+
+    fn from_group_failure(fail: GroupLaneFailure) -> Self {
+        Self::from_inspect(fail.stage, fail.relative, fail.error)
+    }
+}
+
+impl std::fmt::Display for LaneError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {:?}: {}", self.stage, self.relative, self.message)
+    }
+}
+
+impl std::error::Error for LaneError {}
+
+/// Final per-lane outcome tracked by [`Walker`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LaneOutcome {
+    Active,
+    PrunedAtRoot,
+    Completed,
+    Failed {
+        primary: LaneError,
+        secondary_cleanup: Vec<LaneError>,
+        visible_completed: usize,
+    },
+}
+
+/// Top-level setup error returned by [`Walker::bind_roots`].
+#[derive(Debug)]
+pub enum WalkerError {
+    Policy(PolicyError),
+    Observe(Error),
+    InvalidLane(usize),
+}
+
+impl std::fmt::Display for WalkerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Policy(e) => write!(f, "policy error: {e}"),
+            Self::Observe(e) => e.fmt(f),
+            Self::InvalidLane(i) => write!(f, "invalid lane index: {i}"),
+        }
+    }
+}
+
+impl std::error::Error for WalkerError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Policy(e) => Some(e),
+            Self::Observe(e) => Some(e),
+            Self::InvalidLane(_) => None,
+        }
+    }
+}
+
+impl From<PolicyError> for WalkerError {
+    fn from(e: PolicyError) -> Self {
+        Self::Policy(e)
+    }
+}
+
+impl From<Error> for WalkerError {
+    fn from(e: Error) -> Self {
+        Self::Observe(e)
+    }
+}
+
+/// Per-lane specification passed to [`Walker::bind_roots`].
+pub struct LaneSpec<S = (), A = ()> {
+    pub target_root: PathBuf,
+    pub root_state: S,
+    pub root_acc: A,
+}
+
+impl LaneSpec<(), ()> {
+    pub fn new(target_root: impl Into<PathBuf>) -> Self {
+        Self {
+            target_root: target_root.into(),
+            root_state: (),
+            root_acc: (),
+        }
+    }
+}
+
+impl<S, A> LaneSpec<S, A> {
+    pub fn with_state(target_root: impl Into<PathBuf>, root_state: S, root_acc: A) -> Self {
+        Self {
+            target_root: target_root.into(),
+            root_state,
+            root_acc,
+        }
+    }
+}
+
+/// Consumer's explicit descent choice for one child directory in a lane.
+pub struct ChildChoice<C, S = (), A = ()> {
+    pub name: OsString,
+    pub sides: Sides,
+    pub context: C,
+    pub state: S,
+    pub acc: A,
+}
+
+/// What a consumer returns for one lane when committing a [`GroupVisit`].
+pub struct LaneCommit<C, S = (), A = ()> {
+    pub lane: usize,
+    pub child_descents: Vec<ChildChoice<C, S, A>>,
+    pub extra_pruned_children: usize,
+}
+
+/// Commit plan passed to [`GroupVisit::commit`].
+pub struct CommitPlan<C, S = (), A = ()> {
+    pub lanes: Vec<LaneCommit<C, S, A>>,
+}
+
+impl<C, S, A> Default for CommitPlan<C, S, A> {
+    fn default() -> Self {
+        Self { lanes: Vec::new() }
+    }
+}
+
+struct PendingLane<C, S, A> {
+    lane: usize,
+    sides: Sides,
+    context: C,
+    state: S,
+    acc: A,
+}
+
+/// Unentered child directory queued under its parent frame.
+///
+/// Crucially holds NO `AdmittedRoute` yet: child routes are admitted ONLY when
+/// the walker actually enters the child, keeping live routes strictly `O(depth)`
+/// even on wide directories with hundreds or thousands of sibling subdirectories.
+struct PendingChildFrame<C, S, A> {
+    name: OsString,
+    relative: PathBuf,
+    lanes: Vec<PendingLane<C, S, A>>,
+}
+
+struct OpenLaneFrame<C, S, A> {
+    lane: usize,
+    sides: Sides,
+    context: C,
+    state: S,
+    acc: A,
+    target_route: Option<Arc<AdmittedRoute>>,
+    pruned_children: usize,
+    visited: bool,
+}
+
+struct ActiveFrame<C, S, A> {
+    relative: PathBuf,
+    source_route: Option<Arc<AdmittedRoute>>,
+    unvisited: bool,
+    lanes: Vec<OpenLaneFrame<C, S, A>>,
+    /// Unentered child directories in reverse native-byte order (popped from back).
+    pending_children: Vec<PendingChildFrame<C, S, A>>,
+}
+
+/// Lending pull step returned by [`Walker::next_step`].
+pub enum Step<'w, P: ObservationPolicy, S = (), A = ()> {
+    /// Live pre-order observation of one directory across participating lanes.
+    Group(GroupVisit<'w, P, S, A>),
+    /// Postorder completion for one `(lane, coordinate)` after all children succeed.
+    Finish(DirFinish<'w, P::Context, S, A>),
+    /// Mandatory postorder unwinding of open `FrameState` on lane failure.
+    Cleanup(CleanupFrame<'w, P::Context, S, A>),
+}
+
+/// Live borrowed group visit.
+///
+/// Uncommitted drop semantics: dropping [`GroupVisit`] without calling [`Self::commit`]
+/// immediately drops the live observation group (`active_live_batches` returns to `0`),
+/// performs zero writes, emits zero [`Step::Finish`] events, and leaves the coordinate
+/// pending at the top of the stack so the next [`Walker::next_step`] re-presents it
+/// (or the caller may explicitly invoke [`Walker::abort_lane`] / [`Walker::abort_all`]).
+pub struct GroupVisit<'w, P: ObservationPolicy, S = (), A = ()> {
+    walker: &'w mut Walker<P, S, A>,
+    committed: bool,
+}
+
+impl<P: ObservationPolicy, S, A> GroupVisit<'_, P, S, A> {
+    pub fn relative(&self) -> &Path {
+        self.walker.live_group.as_ref().expect("live group").relative()
+    }
+
+    pub fn source_route(&self) -> Option<&Arc<AdmittedRoute>> {
+        self.walker.live_group.as_ref().expect("live group").source_route()
+    }
+
+    pub fn target_route(&self, lane: usize) -> Option<&Arc<AdmittedRoute>> {
+        self.walker
+            .stack
+            .last()?
+            .lanes
+            .iter()
+            .find(|l| l.lane == lane)
+            .and_then(|l| l.target_route.as_ref())
+    }
+
+    pub fn participating_lanes(&self) -> Vec<usize> {
+        self.walker.live_group.as_ref().expect("live group").participating_lanes()
+    }
+
+    pub fn lane(&self, lane: usize) -> Option<ObservedLane<'_, P::Context>> {
+        self.walker.live_group.as_ref().expect("live group").lane(lane)
+    }
+
+    pub fn lane_mut(&mut self, lane: usize) -> Option<EnrichableLane<'_, P::Context>> {
+        self.walker.live_group.as_mut().expect("live group").lane_mut(lane)
+    }
+
+    pub fn lane_state(&self, lane: usize) -> Option<&S> {
+        self.walker
+            .stack
+            .last()?
+            .lanes
+            .iter()
+            .find(|l| l.lane == lane)
+            .map(|l| &l.state)
+    }
+
+    pub fn lane_state_mut(&mut self, lane: usize) -> Option<&mut S> {
+        self.walker
+            .stack
+            .last_mut()?
+            .lanes
+            .iter_mut()
+            .find(|l| l.lane == lane)
+            .map(|l| &mut l.state)
+    }
+
+    pub fn lane_acc(&self, lane: usize) -> Option<&A> {
+        self.walker
+            .stack
+            .last()?
+            .lanes
+            .iter()
+            .find(|l| l.lane == lane)
+            .map(|l| &l.acc)
+    }
+
+    pub fn lane_acc_mut(&mut self, lane: usize) -> Option<&mut A> {
+        self.walker
+            .stack
+            .last_mut()?
+            .lanes
+            .iter_mut()
+            .find(|l| l.lane == lane)
+            .map(|l| &mut l.acc)
+    }
+
+    pub fn metrics(&self) -> WalkerMetrics {
+        self.walker.metrics()
+    }
+
+    /// Late execution enrichment on the shared donor `AcquisitionCell` strictly for `lane`.
+    pub fn enrich_donor_link(&mut self, lane: usize, entry_idx: usize) -> Result<PathBuf, Arc<Error>> {
+        self.lane_mut(lane).expect("valid lane").enrich_donor_link(entry_idx)
+    }
+
+    /// Late execution enrichment for donor metadata on the shared donor `AcquisitionCell`.
+    pub fn enrich_donor_attributes(&mut self, lane: usize, entry_idx: usize) -> Result<Option<Arc<Metadata>>, Arc<Error>> {
+        self.lane_mut(lane).expect("valid lane").enrich_donor_attributes(entry_idx)
+    }
+
+    /// Late execution enrichment for target symlink target on `lane`'s `AcquisitionCell`.
+    pub fn enrich_target_link(&mut self, lane: usize, entry_idx: usize) -> Result<PathBuf, Arc<Error>> {
+        self.lane_mut(lane).expect("valid lane").enrich_target_link(entry_idx)
+    }
+
+    /// Late execution enrichment for target metadata on `lane`'s `AcquisitionCell`.
+    pub fn enrich_target_attributes(&mut self, lane: usize, entry_idx: usize) -> Result<Option<Arc<Metadata>>, Arc<Error>> {
+        self.lane_mut(lane).expect("valid lane").enrich_target_attributes(entry_idx)
+    }
+
+    /// Mark one lane as failed during this group visit. Its open frames (including this one
+    /// and any pre-opened pending siblings) will unwind in strict postorder via [`Step::Cleanup`]
+    /// and NEVER receive [`Step::Finish`]. Peer lanes remain unaffected.
+    pub fn fail_lane(&mut self, lane: usize, error: LaneError, visible_completed: usize) {
+        self.walker.mark_lane_failed(lane, error, visible_completed);
+    }
+
+    /// Commit descent choices, drop the live observation group immediately
+    /// (`active_live_batches -> 0`), and attach compact unentered child edges to the
+    /// current frame.
+    pub fn commit(mut self, plan: CommitPlan<P::Context, S, A>) {
+        self.committed = true;
+        self.walker.commit_current_group(plan);
+    }
+
+    /// Zero-boilerplate commit for read-only consumers accepting every policy-suggested
+    /// `default_descent` with default `S` and `A`.
+    pub fn commit_default(self)
+    where
+        S: Default,
+        A: Default,
+    {
+        let mut plan = CommitPlan::default();
+        for lane_id in self.participating_lanes() {
+            let obs = self.lane(lane_id).expect("participating lane");
+            let mut child_descents = Vec::new();
+            for i in 0..obs.len() {
+                if let Some(descent) = obs.default_descent(i) {
+                    let entry = obs.entry(i);
+                    child_descents.push(ChildChoice {
+                        name: entry.name.to_os_string(),
+                        sides: descent.sides,
+                        context: descent.context.clone(),
+                        state: S::default(),
+                        acc: A::default(),
+                    });
+                }
+            }
+            plan.lanes.push(LaneCommit {
+                lane: lane_id,
+                child_descents,
+                extra_pruned_children: 0,
+            });
+        }
+        self.commit(plan);
+    }
+}
+
+impl<P: ObservationPolicy, S, A> Drop for GroupVisit<'_, P, S, A> {
+    fn drop(&mut self) {
+        if !self.committed {
+            if self.walker.live_group.take().is_some() {
+                self.walker.metrics.active_live_batches = self.walker.metrics.active_live_batches.saturating_sub(1);
+            }
+            self.walker.metrics.uncommitted_drops += 1;
+        }
+    }
+}
+
+/// Postorder completion for one `(lane, coordinate)`.
+pub struct DirFinish<'w, C, S = (), A = ()> {
+    pub lane: usize,
+    pub relative: PathBuf,
+    pub context: C,
+    pub state: S,
+    pub acc: A,
+    pub coverage: Coverage,
+    pub source_route: Option<Arc<AdmittedRoute>>,
+    pub target_route: Option<Arc<AdmittedRoute>>,
+    pub parent_acc: Option<&'w mut A>,
+    pub parent_state: Option<&'w mut S>,
+    lane_failed_hook: &'w mut Option<(usize, LaneError, usize)>,
+}
+
+impl<C, S, A> DirFinish<'_, C, S, A> {
+    /// If finalization itself (e.g. `chmod` or atomic root publication) fails during
+    /// `Finish`, report the failure so all remaining open ancestor frames unwind via
+    /// [`Step::Cleanup`] instead of receiving a false [`Step::Finish`].
+    pub fn fail_finalization(&mut self, error: LaneError, visible_completed: usize) {
+        *self.lane_failed_hook = Some((self.lane, error, visible_completed));
+    }
+}
+
+/// Mandatory postorder cleanup frame for a failed lane.
+pub struct CleanupFrame<'w, C, S = (), A = ()> {
+    pub lane: usize,
+    pub relative: PathBuf,
+    pub context: C,
+    pub state: S,
+    pub acc: A,
+    /// `true` if the lane entered this coordinate (`GroupVisit` presented);
+    /// `false` if this frame was an unentered pending sibling (or failed before
+    /// presentation) whose pre-opened `FrameState` still requires explicit cleanup.
+    pub was_visited: bool,
+    pub primary_error: LaneError,
+    pub source_route: Option<Arc<AdmittedRoute>>,
+    pub target_route: Option<Arc<AdmittedRoute>>,
+    pub parent_state: Option<&'w mut S>,
+    outcome: &'w mut LaneOutcome,
+}
+
+impl<C, S, A> CleanupFrame<'_, C, S, A> {
+    /// Preserve a secondary cleanup error alongside the primary failure.
+    pub fn record_secondary_error(&mut self, err: LaneError) {
+        if let LaneOutcome::Failed { secondary_cleanup, .. } = self.outcome {
+            secondary_cleanup.push(err);
+        }
+    }
+
+    /// Update the lane's honest visible completed count (e.g. `0` for an unpublished
+    /// private stage, `> 0` for earlier visible mutations).
+    pub fn set_visible_completed(&mut self, count: usize) {
+        if let LaneOutcome::Failed { visible_completed, .. } = self.outcome {
+            *visible_completed = count;
+        }
+    }
+
+    /// Ergonomic consuming helper recording an optional secondary cleanup error and
+    /// optional visible completed override without borrow conflicts against `self.state`.
+    pub fn finish(mut self, secondary_error: Option<LaneError>, visible_completed: Option<usize>) {
+        if let Some(err) = secondary_error {
+            self.record_secondary_error(err);
+        }
+        if let Some(count) = visible_completed {
+            self.set_visible_completed(count);
+        }
+    }
+}
+
+/// Unified source-to-many lending pull traversal engine.
+pub struct Walker<P: ObservationPolicy, S = (), A = ()> {
+    policy: P,
+    config: WalkerConfig,
+    resources: Arc<ObservationResources>,
+    counters: Arc<ObservationCounters>,
+    route_validator: RouteValidator,
+    source_root: PathBuf,
+    target_roots: Vec<PathBuf>,
+    stack: Vec<ActiveFrame<P::Context, S, A>>,
+    live_group: Option<ObservedGroup<P::Context>>,
+    outcomes: Vec<LaneOutcome>,
+    unwinding_lanes: BTreeSet<usize>,
+    pending_finish_failure: Option<(usize, LaneError, usize)>,
+    metrics: WalkerMetrics,
+}
+
+impl<P: ObservationPolicy, S, A> std::fmt::Debug for Walker<P, S, A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Walker")
+            .field("source_root", &self.source_root)
+            .field("target_roots", &self.target_roots)
+            .field("depth", &self.stack.len())
+            .field("outcomes", &self.outcomes)
+            .finish()
+    }
+}
+
+impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
+    /// Explicit root binding before the first directory listing using default [`WalkerConfig`].
+    pub fn bind_roots(policy: P, source_root: impl Into<PathBuf>, lanes: Vec<LaneSpec<S, A>>) -> Result<Self, WalkerError> {
+        Self::bind_roots_with_config(policy, source_root, lanes, WalkerConfig::default())
+    }
+
+    /// Explicit root binding before the first directory listing with explicit [`WalkerConfig`].
+    pub fn bind_roots_with_config(
+        policy: P,
+        source_root: impl Into<PathBuf>,
+        lanes: Vec<LaneSpec<S, A>>,
+        config: WalkerConfig,
+    ) -> Result<Self, WalkerError> {
+        let source_root = source_root.into();
+        let source_meta = probe_root_optional(&source_root)?;
+        let source_kind = source_meta.as_ref().map(Kind::from_metadata);
+
+        let resources = config
+            .resources
+            .clone()
+            .unwrap_or_else(|| Arc::new(ObservationResources::default()));
+        let counters = Arc::new(ObservationCounters::new(lanes.len()));
+        let route_validator = RouteValidator::new();
+
+        let mut target_roots = Vec::with_capacity(lanes.len());
+        let mut outcomes = Vec::with_capacity(lanes.len());
+        let mut root_lanes = Vec::new();
+        let mut source_route: Option<Arc<AdmittedRoute>> = None;
+
+        for (idx, spec) in lanes.into_iter().enumerate() {
+            let target_meta = probe_root_optional(&spec.target_root)?;
+            let target_kind = target_meta.as_ref().map(Kind::from_metadata);
+            let admission = policy.bind_root(RootBinding {
+                lane: idx,
+                source_root: &source_root,
+                target_root: &spec.target_root,
+                source_kind,
+                target_kind,
+                source_metadata: source_meta.as_ref(),
+                target_metadata: target_meta.as_ref(),
+            })?;
+            target_roots.push(spec.target_root);
+            match admission {
+                RootAdmission::Enter { context, sides } => {
+                    if sides.source && source_route.is_none() {
+                        source_route = Some(route_validator.admit_root(&source_root, config.route_validation)?);
+                    }
+                    let target_route = if sides.target {
+                        Some(route_validator.admit_root(&target_roots[idx], config.route_validation)?)
+                    } else {
+                        None
+                    };
+                    outcomes.push(LaneOutcome::Active);
+                    root_lanes.push(OpenLaneFrame {
+                        lane: idx,
+                        sides,
+                        context,
+                        state: spec.root_state,
+                        acc: spec.root_acc,
+                        target_route,
+                        pruned_children: 0,
+                        visited: false,
+                    });
+                }
+                RootAdmission::Prune => {
+                    outcomes.push(LaneOutcome::PrunedAtRoot);
+                }
+            }
+        }
+
+        let mut stack = Vec::new();
+        if !root_lanes.is_empty() {
+            stack.push(ActiveFrame {
+                relative: PathBuf::new(),
+                source_route,
+                unvisited: true,
+                lanes: root_lanes,
+                pending_children: Vec::new(),
+            });
+        }
+
+        let mut walker = Self {
+            policy,
+            config,
+            resources,
+            counters,
+            route_validator,
+            source_root,
+            target_roots,
+            stack,
+            live_group: None,
+            outcomes,
+            unwinding_lanes: BTreeSet::new(),
+            pending_finish_failure: None,
+            metrics: WalkerMetrics::default(),
+        };
+        walker.recompute_active_routes();
+        Ok(walker)
+    }
+
+    pub fn policy(&self) -> &P {
+        &self.policy
+    }
+
+    pub fn source_root(&self) -> &Path {
+        &self.source_root
+    }
+
+    pub fn target_root(&self, lane: usize) -> Option<&Path> {
+        self.target_roots.get(lane).map(PathBuf::as_path)
+    }
+
+    pub fn metrics(&self) -> WalkerMetrics {
+        let mut snapshot = self.metrics.clone();
+        snapshot.route_checks = self.route_validator.checks();
+        snapshot.observation = self.counters.snapshot();
+        snapshot
+    }
+
+    pub fn lane_outcome(&self, lane: usize) -> Option<&LaneOutcome> {
+        self.outcomes.get(lane)
+    }
+
+    pub fn outcomes(&self) -> &[LaneOutcome] {
+        &self.outcomes
+    }
+
+    /// Inspect currently open frames' accumulators for `lane` (bottom to top)
+    /// without performing any I/O.
+    pub fn open_frame_accs(&self, lane: usize) -> impl DoubleEndedIterator<Item = (&Path, &A)> {
+        self.stack.iter().filter_map(move |frame| {
+            frame
+                .lanes
+                .iter()
+                .find(|l| l.lane == lane)
+                .map(|l| (frame.relative.as_path(), &l.acc))
+        })
+    }
+
+    /// Suppress all pending unentered child descents for `lane` on the top visited
+    /// frame. Returns the number of child directories suppressed.
+    pub fn prune_top_children(&mut self, lane: usize) -> usize {
+        let Some(top) = self.stack.last_mut() else {
+            return 0;
+        };
+        if top.unvisited {
+            return 0;
+        }
+        let mut pruned = 0usize;
+        for child in &mut top.pending_children {
+            let before = child.lanes.len();
+            child.lanes.retain(|l| l.lane != lane);
+            if child.lanes.len() < before {
+                pruned += 1;
+            }
+        }
+        top.pending_children.retain(|c| !c.lanes.is_empty());
+        if let Some(open) = top.lanes.iter_mut().find(|l| l.lane == lane) {
+            open.pruned_children += pruned;
+        }
+        pruned
+    }
+
+    /// Explicitly abort one lane outside a [`GroupVisit`]; subsequent [`Self::next_step`]
+    /// calls unwind its open frames (including pre-opened pending siblings) via [`Step::Cleanup`].
+    pub fn abort_lane(&mut self, lane: usize, error: LaneError, visible_completed: usize) {
+        self.mark_lane_failed(lane, error, visible_completed);
+    }
+
+    /// Soft, low-obligation abort of all active lanes at pull-loop boundaries.
+    /// Subsequent [`Self::next_step`] calls unwind every open frame via [`Step::Cleanup`].
+    pub fn abort_all(&mut self, message: impl Into<String>) {
+        let msg = message.into();
+        let active: Vec<usize> = self
+            .outcomes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, o)| matches!(o, LaneOutcome::Active).then_some(i))
+            .collect();
+        for lane in active {
+            self.mark_lane_failed(lane, LaneError::new("abort_all", "", msg.clone()), 0);
+        }
+    }
+
+    fn mark_lane_failed(&mut self, lane: usize, error: LaneError, visible_completed: usize) {
+        if lane >= self.outcomes.len() {
+            return;
+        }
+        if !matches!(self.outcomes[lane], LaneOutcome::Failed { .. }) {
+            self.outcomes[lane] = LaneOutcome::Failed {
+                primary: error,
+                secondary_cleanup: Vec::new(),
+                visible_completed,
+            };
+            self.unwinding_lanes.insert(lane);
+        }
+    }
+
+    fn recompute_active_routes(&mut self) {
+        let active: usize = self
+            .stack
+            .iter()
+            .map(|f| usize::from(f.source_route.is_some()) + f.lanes.iter().filter(|l| l.target_route.is_some()).count())
+            .sum();
+        self.metrics.active_route_nodes = active;
+        if active > self.metrics.peak_route_nodes {
+            self.metrics.peak_route_nodes = active;
+        }
+    }
+
+    /// Pull the next deterministic step:
+    /// 1. Unwind any failed lanes in strict postorder via [`Step::Cleanup`] (including
+    ///    any pre-opened unentered pending siblings owned by the lane).
+    /// 2. If the top frame is unvisited, observe it once (sharing donor listing across lanes)
+    ///    and yield [`Step::Group`].
+    /// 3. If the top frame has an unentered pending child, enter that single child (admitting
+    ///    ONLY its 1-component route relative to parent) and observe it.
+    /// 4. Once all children of the top frame are complete, emit postorder [`Step::Finish`]
+    ///    for each remaining healthy lane and pop the frame (releasing its `AdmittedRoute`s).
+    pub fn next_step(&mut self) -> Result<Option<Step<'_, P, S, A>>, WalkerError> {
+        if let Some((lane, err, visible)) = self.pending_finish_failure.take() {
+            self.mark_lane_failed(lane, err, visible);
+        }
+
+        loop {
+            // Priority 1: unwind failed lanes postorder (innermost open frame or pending sibling first).
+            if let Some(&unwind_lane) = self.unwinding_lanes.iter().next() {
+                enum UnwindTarget {
+                    PendingChild { frame_idx: usize, child_idx: usize, lane_pos: usize },
+                    OpenFrame { frame_idx: usize, lane_pos: usize },
+                }
+
+                let mut target = None;
+                for frame_idx in (0..self.stack.len()).rev() {
+                    // First unwind any pre-opened pending siblings belonging to `unwind_lane`
+                    // under this frame (most-recently-pushed / back first).
+                    if let Some((child_idx, lane_pos)) = self.stack[frame_idx]
+                        .pending_children
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .find_map(|(ci, c)| c.lanes.iter().position(|l| l.lane == unwind_lane).map(|lp| (ci, lp)))
+                    {
+                        target = Some(UnwindTarget::PendingChild {
+                            frame_idx,
+                            child_idx,
+                            lane_pos,
+                        });
+                        break;
+                    }
+                    if let Some(lane_pos) = self.stack[frame_idx].lanes.iter().position(|l| l.lane == unwind_lane) {
+                        target = Some(UnwindTarget::OpenFrame { frame_idx, lane_pos });
+                        break;
+                    }
+                }
+
+                match target {
+                    Some(UnwindTarget::PendingChild {
+                        frame_idx,
+                        child_idx,
+                        lane_pos,
+                    }) => {
+                        let relative = self.stack[frame_idx].pending_children[child_idx].relative.clone();
+                        let pending = self.stack[frame_idx].pending_children[child_idx].lanes.remove(lane_pos);
+                        if self.stack[frame_idx].pending_children[child_idx].lanes.is_empty() {
+                            self.stack[frame_idx].pending_children.remove(child_idx);
+                        }
+                        let primary_error = match &self.outcomes[unwind_lane] {
+                            LaneOutcome::Failed { primary, .. } => primary.clone(),
+                            _ => unreachable!("unwinding lane must be Failed"),
+                        };
+                        let parent_state = self.stack[..=frame_idx]
+                            .iter_mut()
+                            .rev()
+                            .find_map(|f| f.lanes.iter_mut().find(|l| l.lane == unwind_lane))
+                            .map(|l| &mut l.state);
+                        self.metrics.cleanups_emitted += 1;
+                        return Ok(Some(Step::Cleanup(CleanupFrame {
+                            lane: unwind_lane,
+                            relative,
+                            context: pending.context,
+                            state: pending.state,
+                            acc: pending.acc,
+                            was_visited: false,
+                            primary_error,
+                            source_route: None,
+                            target_route: None,
+                            parent_state,
+                            outcome: &mut self.outcomes[unwind_lane],
+                        })));
+                    }
+                    Some(UnwindTarget::OpenFrame { frame_idx, lane_pos }) => {
+                        let relative = self.stack[frame_idx].relative.clone();
+                        let open = self.stack[frame_idx].lanes.remove(lane_pos);
+                        let source_route = self.stack[frame_idx].source_route.clone();
+                        if self.stack[frame_idx].lanes.is_empty() && self.stack[frame_idx].pending_children.is_empty() {
+                            self.stack[frame_idx].source_route = None;
+                        }
+                        self.recompute_active_routes();
+                        let primary_error = match &self.outcomes[unwind_lane] {
+                            LaneOutcome::Failed { primary, .. } => primary.clone(),
+                            _ => unreachable!("unwinding lane must be Failed"),
+                        };
+                        let parent_state = if frame_idx > 0 {
+                            self.stack[..frame_idx]
+                                .iter_mut()
+                                .rev()
+                                .find_map(|f| f.lanes.iter_mut().find(|l| l.lane == unwind_lane))
+                                .map(|l| &mut l.state)
+                        } else {
+                            None
+                        };
+                        self.metrics.cleanups_emitted += 1;
+                        return Ok(Some(Step::Cleanup(CleanupFrame {
+                            lane: unwind_lane,
+                            relative,
+                            context: open.context,
+                            state: open.state,
+                            acc: open.acc,
+                            was_visited: open.visited,
+                            primary_error,
+                            source_route,
+                            target_route: open.target_route,
+                            parent_state,
+                            outcome: &mut self.outcomes[unwind_lane],
+                        })));
+                    }
+                    None => {
+                        self.unwinding_lanes.remove(&unwind_lane);
+                        continue;
+                    }
+                }
+            }
+
+            // Pop any top frames whose lanes and pending children are all drained.
+            while let Some(top) = self.stack.last() {
+                if top.lanes.is_empty() && top.pending_children.is_empty() {
+                    self.stack.pop();
+                    self.recompute_active_routes();
+                } else {
+                    break;
+                }
+            }
+
+            let Some(top) = self.stack.last() else {
+                return Ok(None);
+            };
+
+            if top.unvisited {
+                let observation = self.observe_top_frame();
+                for fail in observation.failed_lanes {
+                    self.mark_lane_failed(fail.lane, LaneError::from_group_failure(fail), 0);
+                }
+                if observation.group.is_empty() {
+                    // All lanes in this frame failed during observation; loop to emit Cleanup.
+                    continue;
+                }
+                // Mark presented lanes as visited.
+                let presented: Vec<usize> = observation.group.participating_lanes();
+                if let Some(top_mut) = self.stack.last_mut() {
+                    for lane_id in presented {
+                        if let Some(open) = top_mut.lanes.iter_mut().find(|l| l.lane == lane_id) {
+                            open.visited = true;
+                        }
+                    }
+                }
+                self.live_group = Some(observation.group);
+                self.metrics.active_live_batches += 1;
+                if self.metrics.active_live_batches > self.metrics.peak_live_batches {
+                    self.metrics.peak_live_batches = self.metrics.active_live_batches;
+                }
+                self.metrics.groups_presented += 1;
+                return Ok(Some(Step::Group(GroupVisit {
+                    walker: self,
+                    committed: false,
+                })));
+            }
+
+            // If the visited top frame has an unentered pending child, enter ONE child now
+            // (admitting its 1-component route lazily on entry so live routes stay O(depth)!).
+            if !self.stack.last().expect("top").pending_children.is_empty() {
+                self.enter_next_pending_child();
+                continue;
+            }
+
+            // All children completed: emit postorder `Step::Finish` for the next healthy lane.
+            let frame_idx = self.stack.len() - 1;
+            let relative = self.stack[frame_idx].relative.clone();
+            let source_route = self.stack[frame_idx].source_route.clone();
+            let open = self.stack[frame_idx].lanes.remove(0);
+            let lane = open.lane;
+            if self.stack[frame_idx].lanes.is_empty() {
+                self.stack[frame_idx].source_route = None;
+            }
+            self.recompute_active_routes();
+
+            if frame_idx == 0 && matches!(self.outcomes[lane], LaneOutcome::Active) {
+                self.outcomes[lane] = LaneOutcome::Completed;
+            }
+
+            let coverage = if open.pruned_children == 0 {
+                Coverage::Complete
+            } else {
+                Coverage::Partial {
+                    pruned_children: open.pruned_children,
+                }
+            };
+
+            let (parent_acc, parent_state) = if frame_idx > 0 {
+                match self.stack[..frame_idx]
+                    .iter_mut()
+                    .rev()
+                    .find_map(|f| f.lanes.iter_mut().find(|l| l.lane == lane))
+                {
+                    Some(parent) => (Some(&mut parent.acc), Some(&mut parent.state)),
+                    None => (None, None),
+                }
+            } else {
+                (None, None)
+            };
+
+            self.metrics.finishes_emitted += 1;
+            return Ok(Some(Step::Finish(DirFinish {
+                lane,
+                relative,
+                context: open.context,
+                state: open.state,
+                acc: open.acc,
+                coverage,
+                source_route,
+                target_route: open.target_route,
+                parent_acc,
+                parent_state,
+                lane_failed_hook: &mut self.pending_finish_failure,
+            })));
+        }
+    }
+
+    fn enter_next_pending_child(&mut self) {
+        let parent_idx = self.stack.len() - 1;
+        let child = self.stack[parent_idx]
+            .pending_children
+            .pop()
+            .expect("non-empty pending_children");
+
+        let parent_source_route = self.stack[parent_idx].source_route.clone();
+        let any_source = child
+            .lanes
+            .iter()
+            .any(|l| l.sides.source && matches!(self.outcomes[l.lane], LaneOutcome::Active));
+
+        let child_source_result: Option<Result<Arc<AdmittedRoute>, Arc<Error>>> = if any_source {
+            let admitted = match &parent_source_route {
+                Some(parent_route) => self.route_validator.admit_child(parent_route, &child.name),
+                None => self
+                    .route_validator
+                    .admit_root(&join_rel(&self.source_root, &child.relative), self.config.route_validation),
+            };
+            Some(admitted.map_err(Arc::new))
+        } else {
+            None
+        };
+
+        let child_source_route = child_source_result.as_ref().and_then(|r| r.as_ref().ok()).cloned();
+        let mut child_lanes = Vec::with_capacity(child.lanes.len());
+        let mut newly_failed: Vec<(usize, LaneError)> = Vec::new();
+
+        for pending in child.lanes {
+            let mut target_route = None;
+            if matches!(self.outcomes[pending.lane], LaneOutcome::Active) {
+                if pending.sides.source
+                    && let Some(Err(err)) = &child_source_result
+                {
+                    newly_failed.push((
+                        pending.lane,
+                        LaneError::from_inspect("admit_route(donor)", &child.relative, err.clone()),
+                    ));
+                } else if pending.sides.target {
+                    let parent_target_route = self.stack[parent_idx]
+                        .lanes
+                        .iter()
+                        .find(|l| l.lane == pending.lane)
+                        .and_then(|l| l.target_route.clone());
+                    let admitted = match &parent_target_route {
+                        Some(parent_route) => self.route_validator.admit_child(parent_route, &child.name),
+                        None => self.route_validator.admit_root(
+                            &join_rel(&self.target_roots[pending.lane], &child.relative),
+                            self.config.route_validation,
+                        ),
+                    };
+                    match admitted {
+                        Ok(route) => target_route = Some(route),
+                        Err(err) => {
+                            newly_failed.push((
+                                pending.lane,
+                                LaneError::from_inspect("admit_route(target)", &child.relative, Arc::new(err)),
+                            ));
+                        }
+                    }
+                }
+            }
+
+            child_lanes.push(OpenLaneFrame {
+                lane: pending.lane,
+                sides: pending.sides,
+                context: pending.context,
+                state: pending.state,
+                acc: pending.acc,
+                target_route,
+                pruned_children: 0,
+                visited: false,
+            });
+        }
+
+        self.stack.push(ActiveFrame {
+            relative: child.relative,
+            source_route: child_source_route,
+            unvisited: true,
+            lanes: child_lanes,
+            pending_children: Vec::new(),
+        });
+
+        for (lane, err) in newly_failed {
+            self.mark_lane_failed(lane, err, 0);
+        }
+        self.recompute_active_routes();
+    }
+
+    fn observe_top_frame(&mut self) -> diff_dirs_tree_inspect::observation::GroupObservation<P::Context> {
+        let frame = self.stack.last().expect("non-empty stack");
+        let relative = frame.relative.clone();
+        let source_route = frame.source_route.clone();
+
+        let requests: Vec<GroupLaneRequest<'_, P::Context>> = frame
+            .lanes
+            .iter()
+            .filter(|l| matches!(self.outcomes[l.lane], LaneOutcome::Active))
+            .map(|l| GroupLaneRequest {
+                lane: l.lane,
+                sides: l.sides,
+                context: l.context.clone(),
+                target_root: &self.target_roots[l.lane],
+                target_route: l.target_route.clone(),
+            })
+            .collect();
+
+        observe_group(
+            &self.policy,
+            &self.source_root,
+            &relative,
+            source_route,
+            requests,
+            &self.config.input,
+            self.config.execution,
+            Arc::clone(&self.resources),
+            Arc::clone(&self.counters),
+        )
+    }
+
+    fn commit_current_group(&mut self, plan: CommitPlan<P::Context, S, A>) {
+        // Drop the live fact slab FIRST (`active_live_batches` returns to 0 immediately!).
+        let group = self.live_group.take().expect("live group on commit");
+        self.metrics.active_live_batches = self.metrics.active_live_batches.saturating_sub(1);
+        self.metrics.groups_committed += 1;
+
+        let top = self.stack.last_mut().expect("active top frame");
+        top.unvisited = false;
+        let parent_rel = top.relative.clone();
+
+        for (lane_id, pruned) in group.pruned_names_by_lane() {
+            if let Some(open) = top.lanes.iter_mut().find(|l| l.lane == lane_id) {
+                open.pruned_children += pruned;
+            }
+        }
+        drop(group);
+
+        // Group chosen child descents by child name in deterministic native-byte order,
+        // ignoring any lane that failed during this `GroupVisit`.
+        type ChildGroup<C, S, A> = (OsString, Vec<PendingLane<C, S, A>>);
+        let mut grouped_children: BTreeMap<Vec<u8>, ChildGroup<P::Context, S, A>> = BTreeMap::new();
+        for lane_commit in plan.lanes {
+            if !matches!(self.outcomes.get(lane_commit.lane), Some(LaneOutcome::Active)) {
+                continue;
+            }
+            if let Some(open) = top.lanes.iter_mut().find(|l| l.lane == lane_commit.lane) {
+                open.pruned_children += lane_commit.extra_pruned_children;
+            }
+            for child in lane_commit.child_descents {
+                if !child.sides.any() {
+                    continue;
+                }
+                let key = child.name.as_encoded_bytes().to_vec();
+                let entry = grouped_children
+                    .entry(key)
+                    .or_insert_with(|| (child.name.clone(), Vec::new()));
+                entry.1.push(PendingLane {
+                    lane: lane_commit.lane,
+                    sides: child.sides,
+                    context: child.context,
+                    state: child.state,
+                    acc: child.acc,
+                });
+            }
+        }
+
+        // Store pending child edges in REVERSE native-byte order so `.pop()` enters
+        // native-name-first — WITHOUT admitting any child `AdmittedRoute`s yet!
+        for (_, (name, mut pending)) in grouped_children.into_iter().rev() {
+            pending.sort_by_key(|p| p.lane);
+            let child_rel = if parent_rel.as_os_str().is_empty() {
+                PathBuf::from(&name)
+            } else {
+                parent_rel.join(&name)
+            };
+            top.pending_children.push(PendingChildFrame {
+                name,
+                relative: child_rel,
+                lanes: pending,
+            });
+        }
+    }
+}
+
+fn probe_root_optional(path: &Path) -> Result<Option<Metadata>, Error> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(Error::Io {
+            path: path.to_owned(),
+            operation: "inspect root",
+            source,
+        }),
+    }
+}
+
+fn join_rel(root: &Path, rel: &Path) -> PathBuf {
+    if rel.as_os_str().is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(rel)
+    }
+}

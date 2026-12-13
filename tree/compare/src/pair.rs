@@ -7,11 +7,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::{
-    ApplicationNeed, Check, CheckedScope, Comparator, DirDiff, DirectoryCoverage, Error, Execution, ExecutionDemand, PairedRoots, Policy, PreparedDirectory,
-    Scope, SemanticId, SourceSession,
+    ApplicationNeed, Comparator, DirDiff, DirectoryCoverage, Error, Execution, ExecutionDemand, PairedRoots, Policy, PreparedDirectory, SemanticId,
+    SourceSession,
 };
 #[cfg(feature = "parallel")]
-use crate::{FullVisitor, NoExecutionDemand, StatKey, Visitor};
+use crate::{Check, CheckedScope, FullVisitor, NoExecutionDemand, Scope, StatKey, Visitor};
 
 #[derive(Debug)]
 pub(crate) struct Roots {
@@ -39,6 +39,7 @@ impl Roots {
         &self.source
     }
 
+    #[cfg(feature = "parallel")]
     pub fn bind_scoped<C: Check, S: Scope>(
         original: impl AsRef<Path>,
         target: impl AsRef<Path>,

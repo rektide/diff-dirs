@@ -171,41 +171,7 @@ pub fn inspect_group_with_work<P: Policy, M: Comparator, E: ExecutionDemand>(
                 .collect());
         }
     }
-    let mut outcomes = inspect_group_work_using(source, at, lanes, execution_demand, execution, &source.physical(), None, work)?;
-    for (lane, outcome) in lanes.iter().zip(&mut outcomes) {
-        if let Ok(prepared) = &outcome.outcome {
-            let reused = (|| {
-                for i in 0..prepared.selection().len() {
-                    let name = prepared.selection().entry(SlotId(i)).name();
-                    let facts = prepared.facts(SlotId(i));
-                    for (is_source, directory, facts) in [(true, at.source_directory, facts.source), (false, lane.physical_directory, facts.target)] {
-                        if let (Some(directory), Some(facts)) = (directory, facts)
-                            && facts.kind == Kind::Directory
-                            && let Some(metadata) = facts.attributes.known()
-                        {
-                            let path = if prepared.selection().is_root() {
-                                directory.to_owned()
-                            } else {
-                                directory.join(name)
-                            };
-                            if is_source {
-                                // Retained attributes cannot install a fresh route
-                                // certificate for a child not admitted this call.
-                                epoch.directory(&std::path::absolute(&path).map_err(|e| Arc::new(Error::io(path.clone(), "resolve source route", e)))?)?;
-                            } else {
-                                epoch.acquired_directory(&path, metadata)?;
-                            }
-                        }
-                    }
-                }
-                Ok(())
-            })();
-            if let Err(error) = reused {
-                outcome.outcome = Err(error);
-            }
-        }
-    }
-    Ok(outcomes)
+    inspect_group_work_using(source, at, lanes, execution_demand, execution, &source.physical(), None, work)
 }
 
 type Listed = Vec<(OsString, Arc<AcquisitionCell>)>;

@@ -14,6 +14,7 @@ mod declared;
 mod epoch;
 mod error;
 mod model;
+pub mod observation;
 #[cfg(feature = "phase-diagnostics")]
 pub(crate) mod phase;
 mod policy;
@@ -49,8 +50,14 @@ pub use diff_dirs_measure_phases::{
 };
 pub use diff_dirs_tree_observe::{EarlyFacts, FactOrigin, FileKind};
 pub use diff_dirs_tree_observe::{ObservationBackend, ObservationConfig, ObservationResources, ResourceError};
+pub use epoch::{AdmittedRoute, RouteValidation, RouteValidator};
 pub use error::Error;
 pub use model::{AddedRemoved, ChangedAddedRemoved, DirDiff, EntryCounts, Execution};
+pub use observation::{
+    ChildDescent, DeclaredDirectory, DeclaredEntry, DirectoryInput, EarlyHints, EnrichableLane, EntrySummary, EntryView, GroupLaneFailure, GroupObservation,
+    GroupLaneRequest, LaneCountersSnapshot, NameAdmission, ObservationCounters, ObservationCountersSnapshot, ObservationPolicy, ObserveAll, ObservedGroup,
+    ObservedLane, PolicyError, RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, SideView, Sides, observe_group,
+};
 pub use policy::{
     Assessment, BatchInfo, Choices, ContextSite, Coordinate, ExecutionDemand, FullVisitor, Mirror, NoExecutionDemand, ObservationProfile, Policy,
     SelectionChoice, ShapeChoice, ShapeChoices,
@@ -77,6 +84,8 @@ pub use visitor::{
 #[path = "../../../tests/support/fixture.rs"]
 mod test_support;
 
+#[cfg(test)]
+mod observation_tests;
 #[cfg(test)]
 mod recipe_tests;
 #[cfg(test)]

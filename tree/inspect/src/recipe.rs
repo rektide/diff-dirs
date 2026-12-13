@@ -46,6 +46,11 @@ pub struct ComparisonRecipe {
     content: Option<ContentCheck>,
 }
 impl ComparisonRecipe {
+    /// Default metadata comparison recipe (`StatChecks::SIZE | StatChecks::MTIME`,
+    /// symlinks compared by literal target spelling).
+    pub fn stat_key() -> Self {
+        Self::stat(StatChecks::default())
+    }
     pub fn stat(checks: StatChecks) -> Self {
         Self {
             stat: Some(checks),

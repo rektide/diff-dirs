@@ -520,6 +520,14 @@ impl AcquisitionCell {
         self.metadata_locked(&mut state, acquire)
             .map(|m| (Kind::from_metadata(&m), FactOrigin::AcquiredMetadata))
     }
+    pub(crate) fn acquire_metadata(&self, acquire: &impl Acquire) -> Outcome<Metadata> {
+        let mut state = self.state.lock().expect("acquisition lock poisoned");
+        self.metadata_locked(&mut state, acquire)
+    }
+    pub(crate) fn acquire_link(&self, acquire: &impl Acquire) -> Outcome<PathBuf> {
+        let mut state = self.state.lock().expect("acquisition lock poisoned");
+        self.link_locked(&mut state, acquire)
+    }
     pub fn acquire(&self, demand: Demand, acquire: &impl Acquire) -> Result<LiveFacts, Arc<Error>> {
         let (kind, origin) = self.kind(acquire)?;
         let mut state = self.state.lock().expect("acquisition lock poisoned");

@@ -9,6 +9,7 @@ pub mod coordinated;
 mod model;
 mod pair;
 mod walk;
+mod walker;
 
 /// Effective build feature; also reflects Cargo feature unification.
 #[doc(hidden)]
@@ -37,7 +38,14 @@ pub use walk::{
     PlanWalk, PolicyWalk, Walk, walk, walk_checked, walk_scoped, walk_with_options, walk_with_options_checked, walk_with_options_scoped,
     walk_with_options_visitor, walk_with_policy, walk_with_source, walk_with_visitor,
 };
+pub use walker::{
+    ChildChoice, CleanupFrame, CommitPlan, Coverage, DirFinish, GroupVisit, LaneCommit, LaneError, LaneOutcome, LaneSpec, Step, Walker, WalkerConfig,
+    WalkerError, WalkerMetrics,
+};
 
 #[cfg(test)]
 #[path = "../../../tests/support/fixture.rs"]
 mod test_support;
+
+#[cfg(test)]
+mod walker_tests;
