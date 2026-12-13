@@ -1040,3 +1040,346 @@ fn collapse_preflight_refuses_when_observation_policy_prunes_target_descendant()
     assert_eq!(fs::read(target.join("bar/drop")).unwrap(), b"drop");
     assert_eq!(fs::read(target.join("bar/keep")).unwrap(), b"keep");
 }
+
+/// 11. CRITICAL regression: pre-existing collider at `dst` during `O_CREAT | O_EXCL`
+///     direct file creation MUST fail with `AlreadyExists` and leave the collider untouched!
+#[test]
+fn direct_create_preserves_preexisting_collider_on_already_exists() {
+    struct RacingColliderEffect {
+        target_root: PathBuf,
+        inner: MirrorEffectPolicy,
+    }
+
+    impl EffectPolicy<()> for RacingColliderEffect {
+        fn prepare(&self, lane: &mut EnrichableLane<'_, ()>) -> Result<PreparedGroup<()>, EffectError> {
+            let group = self.inner.prepare(lane)?;
+            // Simulate a concurrent external creation racing between observation and `create_new(true)`.
+            write_file(self.target_root.join("collide.txt"), b"pre-existing-collider-must-survive");
+            Ok(group)
+        }
+    }
+
+    let s = Scratch::new("collider-preserve");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    fs::create_dir(&donor).unwrap();
+    fs::create_dir(&target).unwrap();
+    write_file(donor.join("collide.txt"), b"incoming-donor-bytes");
+
+    let report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        RacingColliderEffect {
+            target_root: target.clone(),
+            inner: MirrorEffectPolicy::default(),
+        },
+        &donor,
+        vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    match &report.lanes[0].outcome {
+        LaneOutcome::Failed { primary, .. } => {
+            assert_eq!(primary.stage, "create_file_excl");
+            assert_eq!(primary.relative, Path::new("collide.txt"));
+        }
+        other => panic!("expected Failed on AlreadyExists collider, got {other:?}"),
+    }
+
+    assert!(target.join("collide.txt").is_file(), "pre-existing collider MUST NOT be deleted");
+    assert_eq!(
+        fs::read(target.join("collide.txt")).unwrap(),
+        b"pre-existing-collider-must-survive",
+        "pre-existing collider contents MUST survive untouched"
+    );
+}
+
+/// 12. HIGH regression: `StreamScope::is_pinned()` pins paired `Visible` directories that
+///     either had read-only permissions temporarily relaxed OR carry a pending `desired_mode`,
+///     so `pause()` returns `BusyPinnedRegion` and `drain_and_pause()` restores/finalizes
+///     permissions before emitting `PartsV6`.
+#[cfg(unix)]
+#[test]
+fn quiescent_pause_pins_relaxed_and_desired_mode_paired_dirs_and_restores_on_drain() {
+    // Subcase A: read-only (`0555`) paired directory temporarily relaxed during `Step::Group`.
+    let s = Scratch::new("quiescent-relaxed-dir");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    write_file(donor.join("a_ro/created.txt"), b"new-in-ro");
+    write_file(donor.join("a_ro/sub/inner.txt"), b"inner");
+    write_file(donor.join("b_paired/two.txt"), b"two");
+    fs::create_dir_all(target.join("a_ro/sub")).unwrap();
+    fs::create_dir_all(target.join("b_paired")).unwrap();
+    set_mode(target.join("a_ro"), 0o555);
+
+    let mut qsync = QuiescentSync::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap();
+
+    // Step 1: root commits paired children `[a_ro, b_paired]` (not yet relaxed -> quiescent).
+    assert!(qsync.step_once().unwrap());
+    assert!(!qsync.is_pinned());
+
+    // Step 2: visiting `a_ro` creates `created.txt` (relaxing `a_ro` from 0555 -> 0755)
+    // and commits paired child `a_ro/sub`. Now `a_ro` is open with `relaxed_permissions.is_some()`!
+    assert!(qsync.step_once().unwrap());
+    assert!(qsync.is_pinned(), "relaxed paired directory MUST be pinned");
+    assert_eq!(qsync.pause(), PauseStatus::BusyPinnedRegion);
+    assert_eq!(get_mode(target.join("a_ro")), 0o755, "still temporarily relaxed while pinned");
+
+    // `drain_and_pause()` finishes `a_ro/sub` and `a_ro`, restoring `a_ro` to `0555` before pausing!
+    let drained = qsync.drain_and_pause().unwrap();
+    let mode_after_drain = get_mode(target.join("a_ro"));
+    assert_eq!(drained.version, PARTS_V6_VERSION);
+    assert_eq!(mode_after_drain, 0o555, "drain_and_pause MUST restore 0555 before emitting PartsV6");
+    assert!(!target.join("b_paired/two.txt").exists(), "must stop before b_paired");
+
+    // Resume from `PartsV6` completes `b_paired`, while `a_ro` remains `0555`.
+    let resumed = QuiescentSync::resume(drained, ObserveAll::including_one_sided(), MirrorEffectPolicy::default(), WalkerConfig::default())
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+    let final_ro_mode = get_mode(target.join("a_ro"));
+    set_mode(target.join("a_ro"), 0o755);
+
+    assert_eq!(resumed.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(final_ro_mode, 0o555);
+    assert_eq!(fs::read(target.join("a_ro/created.txt")).unwrap(), b"new-in-ro");
+    assert_eq!(fs::read(target.join("a_ro/sub/inner.txt")).unwrap(), b"inner");
+    assert_eq!(fs::read(target.join("b_paired/two.txt")).unwrap(), b"two");
+
+    // Subcase B: paired directory opened with `ScopeKind::Visible { desired_mode: Some(0o750) }`.
+    struct DesiredModeKeepDirEffect(MirrorEffectPolicy);
+    impl EffectPolicy<()> for DesiredModeKeepDirEffect {
+        fn prepare(&self, lane: &mut EnrichableLane<'_, ()>) -> Result<PreparedGroup<()>, EffectError> {
+            let mut group = self.0.prepare(lane)?;
+            for entry in &mut group.entries {
+                if entry.rel == Path::new("a_mode")
+                    && let EffectAction::KeepDir { desired_mode, .. } = &mut entry.action
+                {
+                    *desired_mode = Some(0o750);
+                }
+            }
+            Ok(group)
+        }
+    }
+
+    let s2 = Scratch::new("quiescent-desired-mode-dir");
+    let donor2 = s2.path("donor");
+    let target2 = s2.path("target");
+    write_file(donor2.join("a_mode/one.txt"), b"one");
+    write_file(donor2.join("b_paired/two.txt"), b"two");
+    fs::create_dir_all(target2.join("a_mode")).unwrap();
+    set_mode(target2.join("a_mode"), 0o755);
+    fs::create_dir_all(target2.join("b_paired")).unwrap();
+
+    let mut qsync2 = QuiescentSync::bind(
+        ObserveAll::including_one_sided(),
+        DesiredModeKeepDirEffect(MirrorEffectPolicy::default()),
+        &donor2,
+        vec![StreamLaneSpec::writer(&target2, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap();
+
+    // After root GroupVisit, pending child `a_mode` has `desired_mode: Some(0o750)` -> pinned!
+    assert!(qsync2.step_once().unwrap());
+    assert!(qsync2.is_pinned(), "paired directory with desired_mode MUST be pinned");
+    assert_eq!(qsync2.pause(), PauseStatus::BusyPinnedRegion);
+    assert_eq!(get_mode(target2.join("a_mode")), 0o755);
+
+    let drained2 = qsync2.drain_and_pause().unwrap();
+    assert_eq!(get_mode(target2.join("a_mode")), 0o750, "drain_and_pause MUST finalize desired_mode");
+    assert!(!target2.join("b_paired/two.txt").exists(), "must stop before b_paired");
+
+    let resumed2 = QuiescentSync::resume(
+        drained2,
+        ObserveAll::including_one_sided(),
+        DesiredModeKeepDirEffect(MirrorEffectPolicy::default()),
+        WalkerConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(resumed2.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(get_mode(target2.join("a_mode")), 0o750);
+    assert_eq!(fs::read(target2.join("b_paired/two.txt")).unwrap(), b"two");
+}
+
+/// 13. MEDIUM-HIGH regression: secondary cleanup errors survive BOTH intra-group failure
+///     (uncommitted sibling scopes) AND root `Step::Finish` finalization failure!
+#[test]
+fn secondary_cleanup_errors_preserved_on_intra_group_and_root_finish_failures() {
+    // Case A: intra-group failure after opening sibling child scope `a_dir`, where cleaning
+    // up `a_dir` returns a secondary cleanup error (previously dropped!).
+    let s1 = Scratch::new("sec-err-intra-group");
+    let donor1 = s1.path("donor");
+    let target1 = s1.path("target");
+    write_file(donor1.join("a_dir/inner.txt"), b"inner");
+    write_file(donor1.join("b_boom.txt"), b"boom");
+    fs::create_dir(&target1).unwrap();
+
+    let faults1 = StreamFaults::new();
+    faults1.inject_write_error("b_boom.txt", "primary intra-group write error");
+    faults1.inject_cleanup_error("a_dir", "secondary intra-group child cleanup error");
+
+    let report1 = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor1,
+        vec![StreamLaneSpec::writer(
+            &target1,
+            ScopeOptions {
+                faults: faults1,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    match &report1.lanes[0].outcome {
+        LaneOutcome::Failed {
+            primary,
+            secondary_cleanup,
+            ..
+        } => {
+            assert!(primary.message.contains("primary intra-group write error"), "primary: {primary}");
+            assert!(
+                secondary_cleanup
+                    .iter()
+                    .any(|e| e.relative == Path::new("a_dir") && e.message.contains("secondary intra-group child cleanup error")),
+                "intra-group secondary cleanup error must survive in LaneOutcome::Failed, got {secondary_cleanup:?}"
+            );
+        }
+        other => panic!("expected Failed on intra-group error, got {other:?}"),
+    }
+
+    // Case B: root `Step::Finish` finalization failure where root `cleanup_on_failure`
+    // ALSO fails (no subsequent `Step::Cleanup` runs for root!).
+    let s2 = Scratch::new("sec-err-root-finish");
+    let donor2 = s2.path("donor");
+    let target2 = s2.path("target");
+    write_file(donor2.join("ok.txt"), b"ok");
+    fs::create_dir(&target2).unwrap();
+
+    let faults2 = StreamFaults::new();
+    faults2.inject_finalize_error("", "primary root finalize error");
+    faults2.inject_cleanup_error("", "secondary root cleanup error");
+
+    let report2 = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor2,
+        vec![StreamLaneSpec::writer(
+            &target2,
+            ScopeOptions {
+                faults: faults2,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    match &report2.lanes[0].outcome {
+        LaneOutcome::Failed {
+            primary,
+            secondary_cleanup,
+            ..
+        } => {
+            assert!(primary.message.contains("primary root finalize error"), "primary: {primary}");
+            assert!(
+                secondary_cleanup
+                    .iter()
+                    .any(|e| e.relative == Path::new("") && e.message.contains("secondary root cleanup error")),
+                "root Finish secondary cleanup error must survive in LaneOutcome::Failed, got {secondary_cleanup:?}"
+            );
+        }
+        other => panic!("expected Failed on root finalize error, got {other:?}"),
+    }
+}
+
+/// 14. MEDIUM-HIGH regression: `MirrorEffectPolicy::prepare` fails closed on
+///     `Comparison::Unsupported` (instead of silently lowering to `ReplaceLeaf`
+///     and overwriting the target file!).
+#[cfg(not(feature = "file-comparison"))]
+#[test]
+fn mirror_effect_policy_fails_closed_on_unsupported_comparison_without_overwriting_target() {
+    struct ExactBytesObsPolicy;
+    impl ObservationPolicy for ExactBytesObsPolicy {
+        type Context = ();
+
+        fn bind_root(&self, _root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            Ok(RootAdmission::Enter {
+                context: (),
+                sides: Sides::BOTH,
+            })
+        }
+
+        fn shape(&self, _ctx: &(), _input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            Ok(ShapeDecision::compare(
+                ComparisonRecipe::exact_bytes(),
+                SideDemands {
+                    source: Demand {
+                        attributes: true,
+                        literal_link: false,
+                    },
+                    target: Demand {
+                        attributes: true,
+                        literal_link: false,
+                    },
+                },
+            ))
+        }
+    }
+
+    let s = Scratch::new("mirror-fail-closed-unsupported");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    // Identical length so cheap stat precheck passes and invokes the heavy `exact_bytes` stage
+    // (which yields `Comparison::Unsupported` without `file-comparison`!).
+    write_file(donor.join("item.bin"), b"donor-payload-16");
+    write_file(target.join("item.bin"), b"target-untouched");
+
+    let report = SyncStream::bind(
+        ExactBytesObsPolicy,
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    match &report.lanes[0].outcome {
+        LaneOutcome::Failed { primary, .. } => {
+            assert_eq!(primary.stage, "prepare");
+            assert_eq!(primary.relative, Path::new("item.bin"));
+            assert!(
+                primary.message.contains("unsupported comparison"),
+                "expected fail-closed unsupported comparison error, got: {}",
+                primary.message
+            );
+        }
+        other => panic!("expected Failed on Unsupported comparison, got {other:?}"),
+    }
+
+    assert_eq!(
+        fs::read(target.join("item.bin")).unwrap(),
+        b"target-untouched",
+        "target file MUST survive untouched when comparison is Unsupported"
+    );
+}

@@ -491,6 +491,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
             .collect();
 
         let route_validation = walker_config.route_validation;
+        let cached_umask = super::scope::read_process_umask();
         let modes_ref = &lane_modes;
         let roots_ref = &target_roots;
         let walker = Walker::resume_from_snapshot(
@@ -503,7 +504,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 LaneMode::ReadOnly => LaneFrame::ReadOnly,
                 LaneMode::Writer(opts) => {
                     let abs = join_rel(&roots_ref[lane], rel);
-                    LaneFrame::writer(StreamScope::visible_at(rel.to_path_buf(), abs, opts.clone()))
+                    LaneFrame::writer(StreamScope::visible_at_with_umask(rel.to_path_buf(), abs, opts.clone(), cached_umask))
                 }
             },
             |_lane, _rel| ReadOnlyCounts::default(),

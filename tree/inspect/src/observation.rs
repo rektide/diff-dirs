@@ -3,7 +3,7 @@
 //! Compile-time isolation guarantee: this module has ZERO dependency on `transfer/sync`,
 //! `Action`, `InstallAuthority`, `RemovalAuthority`, or filesystem mutation types.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Debug;
 use std::fs::Metadata;
@@ -715,25 +715,28 @@ enum DonorSlot {
     NotRequested,
     Absent,
     Cell(Arc<AcquisitionCell>),
-    Deferred {
-        abs: PathBuf,
-        resolved: Option<Result<Option<Arc<AcquisitionCell>>, Arc<Error>>>,
-    },
+    Deferred(Option<Result<Option<Arc<AcquisitionCell>>, Arc<Error>>>),
 }
 
 enum TargetSlot {
     Cell(Arc<AcquisitionCell>),
-    Deferred {
-        abs: PathBuf,
-        resolved: Option<Result<Option<Arc<AcquisitionCell>>, Arc<Error>>>,
-    },
+    Deferred(Option<Result<Option<Arc<AcquisitionCell>>, Arc<Error>>>),
 }
 
 struct LiveEntrySlot {
     name: OsString,
+    /// Lazily materialized only for entries admitted by at least one lane's `policy.names()`.
     rel: PathBuf,
     donor: DonorSlot,
-    targets: BTreeMap<usize, TargetSlot>,
+    /// Inline compact target list (zero heap allocation on source-only lanes; avoids per-entry BTreeMap).
+    targets: Vec<(usize, TargetSlot)>,
+}
+
+impl LiveEntrySlot {
+    #[inline]
+    fn target(&self, lane: usize) -> Option<&TargetSlot> {
+        self.targets.iter().find_map(|(id, slot)| (*id == lane).then_some(slot))
+    }
 }
 
 struct LiveLaneEntry<C> {
@@ -882,10 +885,7 @@ impl<'a, C> ObservedLane<'a, C> {
             SourceObservation::Observed(kind) => {
                 let cell = match &slot.donor {
                     DonorSlot::Cell(c) => Some(c),
-                    DonorSlot::Deferred {
-                        resolved: Some(Ok(Some(c))),
-                        ..
-                    } => Some(c),
+                    DonorSlot::Deferred(Some(Ok(Some(c)))) => Some(c),
                     _ => None,
                 };
                 match cell {
@@ -929,12 +929,9 @@ impl<'a, C> ObservedLane<'a, C> {
         let target = match le.target_kind {
             Available::Absent => None,
             kind => {
-                let cell = slot.targets.get(&lane_data.lane).and_then(|t| match t {
+                let cell = slot.target(lane_data.lane).and_then(|t| match t {
                     TargetSlot::Cell(c) => Some(c),
-                    TargetSlot::Deferred {
-                        resolved: Some(Ok(Some(c))),
-                        ..
-                    } => Some(c),
+                    TargetSlot::Deferred(Some(Ok(Some(c)))) => Some(c),
                     _ => None,
                 });
                 cell.map(|c| {
@@ -1088,10 +1085,7 @@ impl<C> EnrichableLane<'_, C> {
         let slot = &self.group.slots[entry.slot_idx];
         let cell = match &slot.donor {
             DonorSlot::Cell(c) => Some(c),
-            DonorSlot::Deferred {
-                resolved: Some(Ok(Some(c))),
-                ..
-            } => Some(c),
+            DonorSlot::Deferred(Some(Ok(Some(c)))) => Some(c),
             DonorSlot::NotRequested => {
                 let err = Arc::new(Error::Io {
                     path: slot.rel.clone(),
@@ -1137,10 +1131,7 @@ impl<C> EnrichableLane<'_, C> {
         let slot = &self.group.slots[entry.slot_idx];
         let cell = match &slot.donor {
             DonorSlot::Cell(c) => Some(c),
-            DonorSlot::Deferred {
-                resolved: Some(Ok(Some(c))),
-                ..
-            } => Some(c),
+            DonorSlot::Deferred(Some(Ok(Some(c)))) => Some(c),
             _ => None,
         };
         let Some(cell) = cell else {
@@ -1171,12 +1162,9 @@ impl<C> EnrichableLane<'_, C> {
         let entry = &mut lane_data.entries[entry_idx];
         entry.demand.target.literal_link = true;
         let slot = &self.group.slots[entry.slot_idx];
-        let cell = slot.targets.get(&lane_id).and_then(|t| match t {
+        let cell = slot.target(lane_id).and_then(|t| match t {
             TargetSlot::Cell(c) => Some(c),
-            TargetSlot::Deferred {
-                resolved: Some(Ok(Some(c))),
-                ..
-            } => Some(c),
+            TargetSlot::Deferred(Some(Ok(Some(c)))) => Some(c),
             _ => None,
         });
         let Some(cell) = cell else {
@@ -1213,12 +1201,9 @@ impl<C> EnrichableLane<'_, C> {
         let entry = &mut lane_data.entries[entry_idx];
         entry.demand.target.attributes = true;
         let slot = &self.group.slots[entry.slot_idx];
-        let cell = slot.targets.get(&lane_id).and_then(|t| match t {
+        let cell = slot.target(lane_id).and_then(|t| match t {
             TargetSlot::Cell(c) => Some(c),
-            TargetSlot::Deferred {
-                resolved: Some(Ok(Some(c))),
-                ..
-            } => Some(c),
+            TargetSlot::Deferred(Some(Ok(Some(c)))) => Some(c),
             _ => None,
         });
         let Some(cell) = cell else {
@@ -1308,105 +1293,182 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
         };
     }
 
-    enum SlotBuild {
-        Physical {
-            donor: Option<Arc<AcquisitionCell>>,
-            targets: BTreeMap<usize, Arc<AcquisitionCell>>,
-        },
-        Declared {
-            source_requested: bool,
-            target_requested: bool,
-        },
-        Census {
-            targets: BTreeMap<usize, Arc<AcquisitionCell>>,
-        },
+    #[derive(Eq, PartialEq)]
+    struct NativeName(OsString);
+
+    impl Ord for NativeName {
+        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+            self.0.as_encoded_bytes().cmp(other.0.as_encoded_bytes())
+        }
     }
 
-    let mut union_map: BTreeMap<OsString, SlotBuild> = BTreeMap::new();
-    let mut healthy_lanes: Vec<GroupLaneRequest<'_, P::Context>> = Vec::new();
+    impl PartialOrd for NativeName {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+
+    const SLOT_SOURCE_PRESENT: u8 = 0b01;
+    const SLOT_SOURCE_REQUESTED: u8 = 0b10;
+
+    let mut slots: Vec<LiveEntrySlot> = Vec::new();
+    let mut slot_flags: Vec<u8> = Vec::new();
+    let mut healthy_lanes: Vec<GroupLaneRequest<'_, P::Context>> = Vec::with_capacity(lanes.len());
 
     match input.for_directory(relative) {
         ResolvedDirectoryInput::Physical => {
             let any_source = lanes.iter().any(|l| l.sides.source);
-            let mut donor_err: Option<Arc<Error>> = None;
-            if any_source {
-                let donor_dir = join_rel(source_root, relative);
-                let donor_acq = CountingAcquire {
-                    inner: acquire,
-                    counters: &counters,
-                    side: CountSide::Donor,
-                };
-                match listed_cells(&donor_dir, &donor_acq) {
-                    Ok(items) => {
-                        for (name, cell) in items {
-                            union_map.insert(
-                                name,
-                                SlotBuild::Physical {
-                                    donor: Some(cell),
-                                    targets: BTreeMap::new(),
-                                },
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        donor_err = Some(Arc::new(e));
-                    }
-                }
-            }
+            let any_target = lanes.iter().any(|l| l.sides.target);
 
-            for lane in lanes {
-                if lane.sides.source
-                    && let Some(err) = &donor_err
-                {
-                    failed_lanes.push(GroupLaneFailure {
-                        lane: lane.lane,
-                        stage: "read_dir(donor)",
-                        relative: relative.to_owned(),
-                        error: err.clone(),
-                    });
-                    continue;
-                }
-                if lane.sides.target {
-                    let target_dir = join_rel(lane.target_root, relative);
-                    let target_acq = CountingAcquire {
+            if !any_target {
+                // Source-only fast path (e.g. `jw add` / `CreateDir` / `Expand`):
+                // bypass `union_map: BTreeMap` completely — `listed_cells` is already sorted
+                // by `as_encoded_bytes()`! Zero per-entry target vectors and zero pre-prune `PathBuf`s.
+                let mut donor_items = Vec::new();
+                let mut donor_err: Option<Arc<Error>> = None;
+                if any_source {
+                    let donor_dir = join_rel(source_root, relative);
+                    let donor_acq = CountingAcquire {
                         inner: acquire,
                         counters: &counters,
-                        side: CountSide::Target(lane.lane),
+                        side: CountSide::Donor,
                     };
-                    match listed_cells(&target_dir, &target_acq) {
+                    match listed_cells(&donor_dir, &donor_acq) {
+                        Ok(items) => donor_items = items,
+                        Err(e) => donor_err = Some(Arc::new(e)),
+                    }
+                }
+                for lane in lanes {
+                    if lane.sides.source
+                        && let Some(err) = &donor_err
+                    {
+                        failed_lanes.push(GroupLaneFailure {
+                            lane: lane.lane,
+                            stage: "read_dir(donor)",
+                            relative: relative.to_owned(),
+                            error: err.clone(),
+                        });
+                    } else {
+                        // Source-only lane: ZERO target readdir!
+                        healthy_lanes.push(lane);
+                    }
+                }
+                slots.reserve(donor_items.len());
+                slot_flags.reserve(donor_items.len());
+                for (name, cell) in donor_items {
+                    slots.push(LiveEntrySlot {
+                        name,
+                        rel: PathBuf::new(),
+                        donor: DonorSlot::Cell(cell),
+                        targets: Vec::new(),
+                    });
+                    slot_flags.push(SLOT_SOURCE_PRESENT | SLOT_SOURCE_REQUESTED);
+                }
+            } else {
+                struct PhysicalBuild {
+                    donor: Option<Arc<AcquisitionCell>>,
+                    targets: Vec<(usize, Arc<AcquisitionCell>)>,
+                }
+
+                let mut union_map: BTreeMap<NativeName, PhysicalBuild> = BTreeMap::new();
+                let mut donor_err: Option<Arc<Error>> = None;
+                if any_source {
+                    let donor_dir = join_rel(source_root, relative);
+                    let donor_acq = CountingAcquire {
+                        inner: acquire,
+                        counters: &counters,
+                        side: CountSide::Donor,
+                    };
+                    match listed_cells(&donor_dir, &donor_acq) {
                         Ok(items) => {
                             for (name, cell) in items {
-                                match union_map.entry(name) {
-                                    std::collections::btree_map::Entry::Vacant(v) => {
-                                        let mut targets = BTreeMap::new();
-                                        targets.insert(lane.lane, cell);
-                                        v.insert(SlotBuild::Physical { donor: None, targets });
-                                    }
-                                    std::collections::btree_map::Entry::Occupied(mut o) => {
-                                        if let SlotBuild::Physical { targets, .. } = o.get_mut() {
-                                            targets.insert(lane.lane, cell);
+                                union_map.insert(
+                                    NativeName(name),
+                                    PhysicalBuild {
+                                        donor: Some(cell),
+                                        targets: Vec::new(),
+                                    },
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            donor_err = Some(Arc::new(e));
+                        }
+                    }
+                }
+
+                for lane in lanes {
+                    if lane.sides.source
+                        && let Some(err) = &donor_err
+                    {
+                        failed_lanes.push(GroupLaneFailure {
+                            lane: lane.lane,
+                            stage: "read_dir(donor)",
+                            relative: relative.to_owned(),
+                            error: err.clone(),
+                        });
+                        continue;
+                    }
+                    if lane.sides.target {
+                        let target_dir = join_rel(lane.target_root, relative);
+                        let target_acq = CountingAcquire {
+                            inner: acquire,
+                            counters: &counters,
+                            side: CountSide::Target(lane.lane),
+                        };
+                        match listed_cells(&target_dir, &target_acq) {
+                            Ok(items) => {
+                                for (name, cell) in items {
+                                    match union_map.entry(NativeName(name)) {
+                                        std::collections::btree_map::Entry::Vacant(v) => {
+                                            v.insert(PhysicalBuild {
+                                                donor: None,
+                                                targets: vec![(lane.lane, cell)],
+                                            });
+                                        }
+                                        std::collections::btree_map::Entry::Occupied(mut o) => {
+                                            o.get_mut().targets.push((lane.lane, cell));
                                         }
                                     }
                                 }
+                                healthy_lanes.push(lane);
                             }
-                            healthy_lanes.push(lane);
+                            Err(e) => {
+                                failed_lanes.push(GroupLaneFailure {
+                                    lane: lane.lane,
+                                    stage: "read_dir(target)",
+                                    relative: relative.to_owned(),
+                                    error: Arc::new(e),
+                                });
+                            }
                         }
-                        Err(e) => {
-                            failed_lanes.push(GroupLaneFailure {
-                                lane: lane.lane,
-                                stage: "read_dir(target)",
-                                relative: relative.to_owned(),
-                                error: Arc::new(e),
-                            });
-                        }
+                    } else {
+                        // Source-only lane: ZERO target readdir!
+                        healthy_lanes.push(lane);
                     }
-                } else {
-                    // Source-only lane: ZERO target readdir!
-                    healthy_lanes.push(lane);
+                }
+
+                slots.reserve(union_map.len());
+                slot_flags.reserve(union_map.len());
+                for (NativeName(name), build) in union_map {
+                    let flags = SLOT_SOURCE_REQUESTED | if build.donor.is_some() { SLOT_SOURCE_PRESENT } else { 0 };
+                    let targets = build
+                        .targets
+                        .into_iter()
+                        .map(|(lane_id, cell)| (lane_id, TargetSlot::Cell(cell)))
+                        .collect();
+                    slot_flags.push(flags);
+                    slots.push(LiveEntrySlot {
+                        name,
+                        rel: PathBuf::new(),
+                        donor: build.donor.map_or(DonorSlot::Absent, DonorSlot::Cell),
+                        targets,
+                    });
                 }
             }
         }
         ResolvedDirectoryInput::Exact(declared_entries) => {
+            let mut union_map: BTreeMap<NativeName, (bool, bool)> = BTreeMap::new();
             for decl in declared_entries {
                 if !native_name(&decl.name) {
                     let err = Arc::new(Error::Io {
@@ -1434,32 +1496,49 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                         failed_lanes,
                     };
                 }
-                union_map.insert(
-                    decl.name.clone(),
-                    SlotBuild::Declared {
-                        source_requested: decl.source_requested,
-                        target_requested: decl.target_requested,
-                    },
-                );
+                union_map.insert(NativeName(decl.name.clone()), (decl.source_requested, decl.target_requested));
             }
             healthy_lanes = lanes;
+            let target_lane_ids: Vec<usize> = healthy_lanes
+                .iter()
+                .filter(|l| l.sides.target)
+                .map(|l| l.lane)
+                .collect();
+
+            slots.reserve(union_map.len());
+            slot_flags.reserve(union_map.len());
+            for (NativeName(name), (source_requested, target_requested)) in union_map {
+                let donor = if source_requested {
+                    DonorSlot::Deferred(None)
+                } else {
+                    // CRITICAL: `NotRequested` never performs any donor syscall!
+                    DonorSlot::NotRequested
+                };
+                let targets = if target_requested {
+                    target_lane_ids.iter().map(|&id| (id, TargetSlot::Deferred(None))).collect()
+                } else {
+                    Vec::new()
+                };
+                let flags = if source_requested {
+                    SLOT_SOURCE_PRESENT | SLOT_SOURCE_REQUESTED
+                } else {
+                    0
+                };
+                slot_flags.push(flags);
+                slots.push(LiveEntrySlot {
+                    name,
+                    rel: PathBuf::new(),
+                    donor,
+                    targets,
+                });
+            }
         }
         ResolvedDirectoryInput::TargetCensus => {
             // Complete target-only census: ZERO donor readdir and ZERO donor lstat!
-            for lane in lanes {
-                if !lane.sides.target {
-                    failed_lanes.push(GroupLaneFailure {
-                        lane: lane.lane,
-                        stage: "target_census",
-                        relative: relative.to_owned(),
-                        error: Arc::new(Error::Io {
-                            path: join_rel(lane.target_root, relative),
-                            operation: "target census",
-                            source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "target census requires a real target route"),
-                        }),
-                    });
-                    continue;
-                }
+            let mut union_map: BTreeMap<NativeName, Vec<(usize, Arc<AcquisitionCell>)>> = BTreeMap::new();
+            let single_target_fast_path = lanes.len() == 1 && lanes[0].sides.target;
+            if single_target_fast_path {
+                let lane = lanes.into_iter().next().expect("single lane");
                 let target_dir = join_rel(lane.target_root, relative);
                 let target_acq = CountingAcquire {
                     inner: acquire,
@@ -1468,21 +1547,19 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                 };
                 match listed_cells(&target_dir, &target_acq) {
                     Ok(items) => {
-                        for (name, cell) in items {
-                            match union_map.entry(name) {
-                                std::collections::btree_map::Entry::Vacant(v) => {
-                                    let mut targets = BTreeMap::new();
-                                    targets.insert(lane.lane, cell);
-                                    v.insert(SlotBuild::Census { targets });
-                                }
-                                std::collections::btree_map::Entry::Occupied(mut o) => {
-                                    if let SlotBuild::Census { targets } = o.get_mut() {
-                                        targets.insert(lane.lane, cell);
-                                    }
-                                }
-                            }
-                        }
+                        let lane_id = lane.lane;
                         healthy_lanes.push(lane);
+                        slots.reserve(items.len());
+                        slot_flags.reserve(items.len());
+                        for (name, cell) in items {
+                            slot_flags.push(0);
+                            slots.push(LiveEntrySlot {
+                                name,
+                                rel: PathBuf::new(),
+                                donor: DonorSlot::NotRequested,
+                                targets: vec![(lane_id, TargetSlot::Cell(cell))],
+                            });
+                        }
                     }
                     Err(e) => {
                         failed_lanes.push(GroupLaneFailure {
@@ -1493,100 +1570,59 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                         });
                     }
                 }
-            }
-        }
-    }
-
-    // Build shared lazy slot table (ZERO lstat until admitted by `names()`!).
-    let mut slots: Vec<LiveEntrySlot> = Vec::with_capacity(union_map.len());
-    let mut slot_source_present: Vec<bool> = Vec::with_capacity(union_map.len());
-    let mut slot_source_requested: Vec<bool> = Vec::with_capacity(union_map.len());
-    let mut slot_target_present: Vec<BTreeSet<usize>> = Vec::with_capacity(union_map.len());
-
-    // Keep deterministic native-byte order (matching BTreeMap<&[u8]> or explicit sort by encoded bytes).
-    let mut ordered_union: Vec<(OsString, SlotBuild)> = union_map.into_iter().collect();
-    ordered_union.sort_unstable_by(|a, b| a.0.as_encoded_bytes().cmp(b.0.as_encoded_bytes()));
-
-    for (name, build) in ordered_union {
-        let entry_rel = if relative.as_os_str().is_empty() {
-            PathBuf::from(&name)
-        } else {
-            relative.join(&name)
-        };
-        match build {
-            SlotBuild::Physical { donor, targets } => {
-                let src_present = donor.is_some();
-                let mut tset = BTreeSet::new();
-                let mut tmap = BTreeMap::new();
-                for (lane_id, cell) in targets {
-                    tset.insert(lane_id);
-                    tmap.insert(lane_id, TargetSlot::Cell(cell));
-                }
-                slot_source_present.push(src_present);
-                slot_source_requested.push(true);
-                slot_target_present.push(tset);
-                slots.push(LiveEntrySlot {
-                    name,
-                    rel: entry_rel,
-                    donor: donor.map_or(DonorSlot::Absent, DonorSlot::Cell),
-                    targets: tmap,
-                });
-            }
-            SlotBuild::Declared {
-                source_requested,
-                target_requested,
-            } => {
-                let donor = if source_requested {
-                    DonorSlot::Deferred {
-                        abs: join_rel(source_root, &entry_rel),
-                        resolved: None,
+            } else {
+                for lane in lanes {
+                    if !lane.sides.target {
+                        failed_lanes.push(GroupLaneFailure {
+                            lane: lane.lane,
+                            stage: "target_census",
+                            relative: relative.to_owned(),
+                            error: Arc::new(Error::Io {
+                                path: join_rel(lane.target_root, relative),
+                                operation: "target census",
+                                source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "target census requires a real target route"),
+                            }),
+                        });
+                        continue;
                     }
-                } else {
-                    // CRITICAL: `NotRequested` never performs any donor syscall!
-                    DonorSlot::NotRequested
-                };
-                let mut tset = BTreeSet::new();
-                let mut tmap = BTreeMap::new();
-                if target_requested {
-                    for lane in &healthy_lanes {
-                        if lane.sides.target {
-                            tset.insert(lane.lane);
-                            tmap.insert(
-                                lane.lane,
-                                TargetSlot::Deferred {
-                                    abs: join_rel(lane.target_root, &entry_rel),
-                                    resolved: None,
-                                },
-                            );
+                    let target_dir = join_rel(lane.target_root, relative);
+                    let target_acq = CountingAcquire {
+                        inner: acquire,
+                        counters: &counters,
+                        side: CountSide::Target(lane.lane),
+                    };
+                    match listed_cells(&target_dir, &target_acq) {
+                        Ok(items) => {
+                            for (name, cell) in items {
+                                union_map.entry(NativeName(name)).or_default().push((lane.lane, cell));
+                            }
+                            healthy_lanes.push(lane);
+                        }
+                        Err(e) => {
+                            failed_lanes.push(GroupLaneFailure {
+                                lane: lane.lane,
+                                stage: "read_dir(target)",
+                                relative: relative.to_owned(),
+                                error: Arc::new(e),
+                            });
                         }
                     }
                 }
-                slot_source_present.push(source_requested);
-                slot_source_requested.push(source_requested);
-                slot_target_present.push(tset);
-                slots.push(LiveEntrySlot {
-                    name,
-                    rel: entry_rel,
-                    donor,
-                    targets: tmap,
-                });
-            }
-            SlotBuild::Census { targets } => {
-                let mut tset = BTreeSet::new();
-                let mut tmap = BTreeMap::new();
-                for (lane_id, cell) in targets {
-                    tset.insert(lane_id);
-                    tmap.insert(lane_id, TargetSlot::Cell(cell));
+                slots.reserve(union_map.len());
+                slot_flags.reserve(union_map.len());
+                for (NativeName(name), targets_vec) in union_map {
+                    let targets = targets_vec
+                        .into_iter()
+                        .map(|(lane_id, cell)| (lane_id, TargetSlot::Cell(cell)))
+                        .collect();
+                    slot_flags.push(0);
+                    slots.push(LiveEntrySlot {
+                        name,
+                        rel: PathBuf::new(),
+                        donor: DonorSlot::NotRequested,
+                        targets,
+                    });
                 }
-                slot_source_present.push(false);
-                slot_source_requested.push(false);
-                slot_target_present.push(tset);
-                slots.push(LiveEntrySlot {
-                    name,
-                    rel: entry_rel,
-                    donor: DonorSlot::NotRequested,
-                    targets: tmap,
-                });
             }
         }
     }
@@ -1603,20 +1639,23 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
         let lane = lane_req.lane;
         let sides = lane_req.sides;
         let ctx = lane_req.context;
+        let target_root = lane_req.target_root;
         let target_acq = CountingAcquire {
             inner: acquire,
             counters: &counters,
             side: CountSide::Target(lane),
         };
 
-        // Stage 1: pre-stat borrowed `&OsStr` admission (ZERO stats on pruned names!).
+        // Stage 1: pre-stat borrowed `&OsStr` admission (ZERO stats & ZERO PathBuf allocations on pruned names!).
         let mut admitted_slots: Vec<usize> = Vec::new();
         let mut pruned_names = 0usize;
 
         for (slot_idx, slot) in slots.iter().enumerate() {
-            let src_req = sides.source && slot_source_requested[slot_idx];
-            let src_present = sides.source && slot_source_present[slot_idx];
-            let tgt_present = sides.target && slot_target_present[slot_idx].contains(&lane);
+            let flags = slot_flags[slot_idx];
+            let src_req = sides.source && (flags & SLOT_SOURCE_REQUESTED) != 0;
+            let src_present = sides.source && (flags & SLOT_SOURCE_PRESENT) != 0;
+            let target_slot = if sides.target { slot.target(lane) } else { None };
+            let tgt_present = target_slot.is_some();
 
             if !src_present && !tgt_present {
                 continue;
@@ -1636,14 +1675,10 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                 } else {
                     None
                 },
-                target: if sides.target {
-                    slot.targets.get(&lane).and_then(|t| match t {
-                        TargetSlot::Cell(c) => Some(c.hints()),
-                        _ => None,
-                    })
-                } else {
-                    None
-                },
+                target: target_slot.and_then(|t| match t {
+                    TargetSlot::Cell(c) => Some(c.hints()),
+                    _ => None,
+                }),
             };
 
             if policy.names(&ctx, relative, &slot.name, presence, early) == NameAdmission::Prune {
@@ -1653,14 +1688,22 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
             admitted_slots.push(slot_idx);
         }
 
-        // Resolve any deferred declared slots ONCE before parallel/sequential evaluation.
+        // Materialize `slot.rel` ONLY for entries admitted by `policy.names()`, and resolve any
+        // deferred declared slots ONCE before parallel/sequential evaluation.
         let mut deferred_failure: Option<GroupLaneFailure> = None;
         for &slot_idx in &admitted_slots {
             let slot = &mut slots[slot_idx];
+            if slot.rel.as_os_str().is_empty() {
+                slot.rel = if relative.as_os_str().is_empty() {
+                    PathBuf::from(&slot.name)
+                } else {
+                    relative.join(&slot.name)
+                };
+            }
             if sides.source
-                && let DonorSlot::Deferred { abs, resolved } = &mut slot.donor
+                && let DonorSlot::Deferred(resolved) = &mut slot.donor
             {
-                let res = resolved.get_or_insert_with(|| lookup_optional(abs, &donor_acq));
+                let res = resolved.get_or_insert_with(|| lookup_optional(&join_rel(source_root, &slot.rel), &donor_acq));
                 if let Err(err) = res {
                     deferred_failure = Some(GroupLaneFailure {
                         lane,
@@ -1672,14 +1715,15 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                 }
             }
             if sides.target
-                && let Some(TargetSlot::Deferred { abs, resolved }) = slot.targets.get_mut(&lane)
+                && let Some((_, TargetSlot::Deferred(resolved))) = slot.targets.iter_mut().find(|(id, _)| *id == lane)
             {
-                let res = resolved.get_or_insert_with(|| lookup_optional(abs, &target_acq));
+                let rel = &slot.rel;
+                let res = resolved.get_or_insert_with(|| lookup_optional(&join_rel(target_root, rel), &target_acq));
                 if let Err(err) = res {
                     deferred_failure = Some(GroupLaneFailure {
                         lane,
                         stage: "lstat(target)",
-                        relative: slot.rel.clone(),
+                        relative: rel.clone(),
                         error: err.clone(),
                     });
                     break;
@@ -1768,10 +1812,7 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
     let donor_cell: Option<&Arc<AcquisitionCell>> = if sides.source {
         match &slot.donor {
             DonorSlot::Cell(c) => Some(c),
-            DonorSlot::Deferred {
-                resolved: Some(Ok(Some(c))),
-                ..
-            } => Some(c),
+            DonorSlot::Deferred(Some(Ok(Some(c)))) => Some(c),
             _ => None,
         }
     } else {
@@ -1779,12 +1820,9 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
     };
 
     let target_cell: Option<&Arc<AcquisitionCell>> = if sides.target {
-        slot.targets.get(&lane).and_then(|t| match t {
+        slot.target(lane).and_then(|t| match t {
             TargetSlot::Cell(c) => Some(c),
-            TargetSlot::Deferred {
-                resolved: Some(Ok(Some(c))),
-                ..
-            } => Some(c),
+            TargetSlot::Deferred(Some(Ok(Some(c)))) => Some(c),
             _ => None,
         })
     } else {
@@ -1804,11 +1842,7 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
     } else {
         match &slot.donor {
             DonorSlot::NotRequested => SourceObservation::NotRequested,
-            DonorSlot::Absent
-            | DonorSlot::Deferred {
-                resolved: Some(Ok(None)),
-                ..
-            } => SourceObservation::Observed(Available::Absent),
+            DonorSlot::Absent | DonorSlot::Deferred(Some(Ok(None))) => SourceObservation::Observed(Available::Absent),
             _ => match donor_cell {
                 Some(cell) => match cell.kind(donor_acq) {
                     Ok((k, _)) => SourceObservation::Observed(Available::Present(k)),

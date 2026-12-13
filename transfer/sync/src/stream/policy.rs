@@ -364,8 +364,8 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
                         let payload = enrich_leaf_payload(lane, idx, src_kind)?;
                         EffectAction::CreateLeaf { payload }
                     }
-                    Available::Present(old_kind @ (Kind::File | Kind::Symlink)) => {
-                        if summary.comparison == Comparison::Equal {
+                    Available::Present(old_kind @ (Kind::File | Kind::Symlink)) => match classify_paired_leaf_comparison(summary.comparison, &rel)? {
+                        PairedLeafVerdict::Equal => {
                             if self.renew_equal_files && src_kind == Kind::File {
                                 let payload = enrich_leaf_payload(lane, idx, src_kind)?;
                                 EffectAction::RenewOwned {
@@ -377,7 +377,8 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
                             } else {
                                 EffectAction::Keep
                             }
-                        } else {
+                        }
+                        PairedLeafVerdict::Different => {
                             let payload = enrich_leaf_payload(lane, idx, src_kind)?;
                             EffectAction::ReplaceLeaf {
                                 mode: self.replace_mode,
@@ -385,7 +386,7 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
                                 old_kind,
                             }
                         }
-                    }
+                    },
                     Available::Present(Kind::Directory) => {
                         let payload = enrich_leaf_payload(lane, idx, src_kind)?;
                         EffectAction::Collapse { payload, child_context }
@@ -458,5 +459,60 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
             relative,
             entries,
         })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PairedLeafVerdict {
+    Equal,
+    Different,
+}
+
+fn classify_paired_leaf_comparison(comparison: Comparison, rel: &std::path::Path) -> Result<PairedLeafVerdict, EffectError> {
+    match comparison {
+        Comparison::Equal => Ok(PairedLeafVerdict::Equal),
+        Comparison::Different => Ok(PairedLeafVerdict::Different),
+        Comparison::Unsupported { code } => Err(EffectError::new(
+            "prepare",
+            rel,
+            format!("unsupported comparison verdict ({code}); refusing to overwrite target"),
+        )),
+        Comparison::Unresolved { code } => Err(EffectError::new(
+            "prepare",
+            rel,
+            format!("unresolved comparison verdict ({code}); refusing to overwrite target"),
+        )),
+        Comparison::NotAssessed => Err(EffectError::new(
+            "prepare",
+            rel,
+            "leaf comparison was not assessed; refusing to overwrite target",
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn mirror_paired_leaf_comparison_fails_closed_on_non_equal_non_different_verdicts() {
+        let rel = Path::new("dir/file.bin");
+        assert_eq!(classify_paired_leaf_comparison(Comparison::Equal, rel).unwrap(), PairedLeafVerdict::Equal);
+        assert_eq!(
+            classify_paired_leaf_comparison(Comparison::Different, rel).unwrap(),
+            PairedLeafVerdict::Different
+        );
+
+        for (verdict, needle) in [
+            (Comparison::Unsupported { code: 42 }, "unsupported comparison"),
+            (Comparison::Unresolved { code: 7 }, "unresolved comparison"),
+            (Comparison::NotAssessed, "not assessed"),
+        ] {
+            let err = classify_paired_leaf_comparison(verdict, rel).expect_err("must fail closed");
+            assert_eq!(err.stage, "prepare");
+            assert_eq!(err.relative, rel);
+            assert!(err.message.contains(needle), "unexpected message: {}", err.message);
+        }
     }
 }

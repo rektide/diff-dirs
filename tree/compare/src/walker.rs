@@ -415,6 +415,26 @@ impl<P: ObservationPolicy, S, A> GroupVisit<'_, P, S, A> {
         self.walker.mark_lane_failed(lane, error, visible_completed);
     }
 
+    /// Mark one lane as failed during this group visit while also preserving any
+    /// secondary cleanup errors produced during immediate intra-group rollback.
+    pub fn fail_lane_with_secondary(
+        &mut self,
+        lane: usize,
+        error: LaneError,
+        secondary_errors: Vec<LaneError>,
+        visible_completed: usize,
+    ) {
+        self.walker.mark_lane_failed(lane, error, visible_completed);
+        for sec in secondary_errors {
+            self.walker.record_secondary_error(lane, sec);
+        }
+    }
+
+    /// Attach a secondary cleanup error to an already-failed lane.
+    pub fn record_secondary_error(&mut self, lane: usize, error: LaneError) {
+        self.walker.record_secondary_error(lane, error);
+    }
+
     /// Commit descent choices, drop the live observation group immediately
     /// (`active_live_batches -> 0`), and attach compact unentered child edges to the
     /// current frame.
@@ -467,6 +487,13 @@ impl<P: ObservationPolicy, S, A> Drop for GroupVisit<'_, P, S, A> {
     }
 }
 
+struct PendingFinishFailure {
+    lane: usize,
+    primary: LaneError,
+    secondary: Vec<LaneError>,
+    visible_completed: usize,
+}
+
 /// Postorder completion for one `(lane, coordinate)`.
 pub struct DirFinish<'w, C, S = (), A = ()> {
     pub lane: usize,
@@ -479,7 +506,7 @@ pub struct DirFinish<'w, C, S = (), A = ()> {
     pub target_route: Option<Arc<AdmittedRoute>>,
     pub parent_acc: Option<&'w mut A>,
     pub parent_state: Option<&'w mut S>,
-    lane_failed_hook: &'w mut Option<(usize, LaneError, usize)>,
+    lane_failed_hook: &'w mut Option<PendingFinishFailure>,
 }
 
 impl<C, S, A> DirFinish<'_, C, S, A> {
@@ -487,7 +514,18 @@ impl<C, S, A> DirFinish<'_, C, S, A> {
     /// `Finish`, report the failure so all remaining open ancestor frames unwind via
     /// [`Step::Cleanup`] instead of receiving a false [`Step::Finish`].
     pub fn fail_finalization(&mut self, error: LaneError, visible_completed: usize) {
-        *self.lane_failed_hook = Some((self.lane, error, visible_completed));
+        self.fail_finalization_with_secondary(error, Vec::new(), visible_completed);
+    }
+
+    /// Report finalization failure along with any secondary cleanup errors encountered
+    /// while cleaning up the failed frame (including on root finish).
+    pub fn fail_finalization_with_secondary(&mut self, error: LaneError, secondary_errors: Vec<LaneError>, visible_completed: usize) {
+        *self.lane_failed_hook = Some(PendingFinishFailure {
+            lane: self.lane,
+            primary: error,
+            secondary: secondary_errors,
+            visible_completed,
+        });
     }
 }
 
@@ -550,7 +588,7 @@ pub struct Walker<P: ObservationPolicy, S = (), A = ()> {
     live_group: Option<ObservedGroup<P::Context>>,
     outcomes: Vec<LaneOutcome>,
     unwinding_lanes: BTreeSet<usize>,
-    pending_finish_failure: Option<(usize, LaneError, usize)>,
+    pending_finish_failure: Option<PendingFinishFailure>,
     metrics: WalkerMetrics,
 }
 
@@ -789,9 +827,15 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                 .iter()
                 .any(|l| l.sides.source && matches!(outcomes.get(l.lane), Some(LaneOutcome::Active)));
             let source_route = if any_source {
-                Some(
-                    route_validator.admit_root(&join_rel(&source_root, &snap.relative), config.route_validation)?,
-                )
+                let parent_frame = stack.last();
+                Some(admit_chained_route(
+                    &route_validator,
+                    parent_frame.and_then(|f| f.source_route.as_ref()),
+                    parent_frame.map(|f| f.relative.as_path()),
+                    &source_root,
+                    &snap.relative,
+                    config.route_validation,
+                )?)
             } else {
                 None
             };
@@ -800,9 +844,21 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             for sl in snap.lanes {
                 let target_root = target_roots.get(sl.lane).ok_or(WalkerError::InvalidLane(sl.lane))?;
                 let target_route = if sl.sides.target && matches!(outcomes.get(sl.lane), Some(LaneOutcome::Active)) {
-                    Some(
-                        route_validator.admit_root(&join_rel(target_root, &snap.relative), config.route_validation)?,
-                    )
+                    let parent_frame = stack.last();
+                    let parent_target = parent_frame.and_then(|f| {
+                        f.lanes
+                            .iter()
+                            .find(|pl| pl.lane == sl.lane)
+                            .and_then(|pl| pl.target_route.as_ref())
+                    });
+                    Some(admit_chained_route(
+                        &route_validator,
+                        parent_target,
+                        parent_frame.map(|f| f.relative.as_path()),
+                        target_root,
+                        &snap.relative,
+                        config.route_validation,
+                    )?)
                 } else {
                     None
                 };
@@ -933,9 +989,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
     /// Soft, low-obligation abort of all active lanes at pull-loop boundaries.
     /// Subsequent [`Self::next_step`] calls unwind every open frame via [`Step::Cleanup`].
     pub fn abort_all(&mut self, message: impl Into<String>) {
-        if let Some((lane, err, visible)) = self.pending_finish_failure.take() {
-            self.mark_lane_failed(lane, err, visible);
-        }
+        self.apply_pending_finish_failure();
         let msg = message.into();
         let active: Vec<usize> = self
             .outcomes
@@ -945,6 +999,22 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             .collect();
         for lane in active {
             self.mark_lane_failed(lane, LaneError::new("abort_all", "", msg.clone()), 0);
+        }
+    }
+
+    /// Attach a secondary cleanup error to an already-failed lane.
+    pub fn record_secondary_error(&mut self, lane: usize, error: LaneError) {
+        if let Some(LaneOutcome::Failed { secondary_cleanup, .. }) = self.outcomes.get_mut(lane) {
+            secondary_cleanup.push(error);
+        }
+    }
+
+    fn apply_pending_finish_failure(&mut self) {
+        if let Some(fail) = self.pending_finish_failure.take() {
+            self.mark_lane_failed(fail.lane, fail.primary, fail.visible_completed);
+            for sec in fail.secondary {
+                self.record_secondary_error(fail.lane, sec);
+            }
         }
     }
 
@@ -984,9 +1054,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
     /// 4. Once all children of the top frame are complete, emit postorder [`Step::Finish`]
     ///    for each remaining healthy lane and pop the frame (releasing its `AdmittedRoute`s).
     pub fn next_step(&mut self) -> Result<Option<Step<'_, P, S, A>>, WalkerError> {
-        if let Some((lane, err, visible)) = self.pending_finish_failure.take() {
-            self.mark_lane_failed(lane, err, visible);
-        }
+        self.apply_pending_finish_failure();
 
         loop {
             // Priority 1: unwind failed lanes postorder (innermost open frame or pending sibling first).
@@ -1385,6 +1453,39 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             });
         }
     }
+}
+
+fn admit_chained_route(
+    route_validator: &RouteValidator,
+    parent_route: Option<&Arc<AdmittedRoute>>,
+    parent_rel: Option<&Path>,
+    root: &Path,
+    relative: &Path,
+    validation: RouteValidation,
+) -> Result<Arc<AdmittedRoute>, Error> {
+    if let (Some(parent), Some(p_rel)) = (parent_route, parent_rel)
+        && let Ok(rest) = relative.strip_prefix(p_rel)
+    {
+        let mut cur = Arc::clone(parent);
+        let mut stepped = false;
+        let mut all_normal = true;
+        for comp in rest.components() {
+            match comp {
+                std::path::Component::Normal(name) => {
+                    cur = route_validator.admit_child(&cur, name)?;
+                    stepped = true;
+                }
+                _ => {
+                    all_normal = false;
+                    break;
+                }
+            }
+        }
+        if stepped && all_normal {
+            return Ok(cur);
+        }
+    }
+    route_validator.admit_root(&join_rel(root, relative), validation)
 }
 
 fn probe_root_optional(path: &Path) -> Result<Option<Metadata>, Error> {

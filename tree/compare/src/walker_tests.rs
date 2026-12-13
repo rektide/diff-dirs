@@ -822,3 +822,139 @@ fn future_jw_monorepo_policy_zero_stats_on_pruned_vcs_and_source_subtrees() {
     assert_eq!(m.active_live_batches, 0);
     assert_eq!(m.active_route_nodes, 0);
 }
+
+/// Test 9: `Walker::resume_from_snapshot` chains `AdmittedRoute` parent pointers across
+/// nested resumed frames so parent invalidation under `RevalidateOnChildMutation`
+/// propagates to already-open resumed children.
+#[test]
+fn resume_from_snapshot_chains_admitted_route_parents_and_propagates_invalidation() {
+    use diff_dirs_tree_inspect::RouteValidation;
+
+    let f = Fixture::new();
+    f.both_dir("a");
+    f.both_dir("a/b");
+    f.both_dir("a/b/c");
+    f.both_file("a/b/c/leaf.txt", b"payload");
+
+    let cfg = WalkerConfig {
+        route_validation: RouteValidation::RevalidateOnChildMutation,
+        ..WalkerConfig::default()
+    };
+
+    // Walk down through `""` and `"a"` so stack holds `["", "a", "a/b"]` (with `"a/b"` unvisited).
+    let mut walker = Walker::bind_roots_with_config(
+        ObserveAll::paired_only(),
+        &f.original,
+        vec![LaneSpec::new(&f.target)],
+        cfg.clone(),
+    )
+    .unwrap();
+
+    // Visit `""` -> commits pending child `"a"`.
+    match walker.next_step().unwrap() {
+        Some(Step::Group(visit)) => {
+            assert_eq!(visit.relative(), Path::new(""));
+            visit.commit_default();
+        }
+        _ => panic!("expected root group"),
+    }
+    // Visit `"a"` -> commits pending child `"a/b"`.
+    match walker.next_step().unwrap() {
+        Some(Step::Group(visit)) => {
+            assert_eq!(visit.relative(), Path::new("a"));
+            visit.commit_default();
+        }
+        _ => panic!("expected group a"),
+    }
+    // Enter `"a/b"` and drop uncommitted so stack has `["", "a", "a/b"]`!
+    match walker.next_step().unwrap() {
+        Some(Step::Group(visit)) => {
+            assert_eq!(visit.relative(), Path::new("a/b"));
+            drop(visit);
+        }
+        _ => panic!("expected group a/b"),
+    }
+
+    let snap_frames = walker.snapshot_frames();
+    assert_eq!(snap_frames.len(), 3, "expected 3 nested open frames: '', 'a', 'a/b'");
+    let outcomes = walker.outcomes().to_vec();
+
+    // Resume in a fresh Walker with `RouteValidation::RevalidateOnChildMutation`.
+    let mut resumed = Walker::resume_from_snapshot(
+        ObserveAll::paired_only(),
+        &f.original,
+        vec![f.target.clone()],
+        outcomes,
+        snap_frames,
+        |_lane, _rel, _sides, _ctx| (),
+        |_lane, _rel| (),
+        cfg,
+    )
+    .unwrap();
+
+    let checks_after_resume = resumed.metrics().route_checks;
+
+    // Next step presents `"a/b"` with chained parent routes `"" -> "a" -> "a/b"`.
+    match resumed.next_step().unwrap() {
+        Some(Step::Group(visit)) => {
+            assert_eq!(visit.relative(), Path::new("a/b"));
+            let src_route = visit.source_route().expect("resumed source route").clone();
+            let tgt_route = visit.target_route(0).expect("resumed target route").clone();
+
+            assert_eq!(src_route.depth(), 3, "source route must chain through root -> a -> a/b");
+            assert_eq!(tgt_route.depth(), 3, "target route must chain through root -> a -> a/b");
+
+            let tgt_parent = tgt_route.parent().expect("a/b must have parent 'a'");
+            assert_eq!(tgt_parent.relative(), Path::new("a"));
+            let tgt_root = tgt_parent.parent().expect("'a' must have root parent ''");
+            assert_eq!(tgt_root.relative(), Path::new(""));
+            assert!(tgt_route.is_route_valid());
+
+            // Invalidate the resumed grandparent `""` via `note_child_mutation()`:
+            // under `RevalidateOnChildMutation`, invalidation MUST propagate down to `"a/b"`!
+            tgt_root.note_child_mutation();
+            assert!(!tgt_root.is_route_valid());
+            assert!(!tgt_parent.is_route_valid(), "invalidation must propagate to resumed child 'a'");
+            assert!(!tgt_route.is_route_valid(), "invalidation must propagate to resumed grandchild 'a/b'");
+
+            visit.commit_default();
+        }
+        _ => panic!("expected resumed group a/b"),
+    }
+
+    // Entering `"a/b/c"` after target parent invalidation MUST re-verify full target ancestry
+    // (more than 1 target check + 1 source check)!
+    match resumed.next_step().unwrap() {
+        Some(Step::Group(visit)) => {
+            assert_eq!(visit.relative(), Path::new("a/b/c"));
+            let checks_after_c = visit.metrics().route_checks;
+            assert!(
+                checks_after_c - checks_after_resume > 2,
+                "invalidated resumed ancestor must force full ancestry re-verification on child entry (delta = {})",
+                checks_after_c - checks_after_resume
+            );
+            assert!(visit.target_route(0).unwrap().is_route_valid());
+            visit.commit_default();
+        }
+        _ => panic!("expected group a/b/c"),
+    }
+
+    // Drain remaining finishes cleanly.
+    let mut finishes = Vec::new();
+    while let Some(step) = resumed.next_step().unwrap() {
+        match step {
+            Step::Finish(fin) => finishes.push(fin.relative),
+            Step::Group(_) | Step::Cleanup(_) => panic!("unexpected step while draining"),
+        }
+    }
+    assert_eq!(
+        finishes,
+        vec![
+            PathBuf::from("a/b/c"),
+            PathBuf::from("a/b"),
+            PathBuf::from("a"),
+            PathBuf::new(),
+        ]
+    );
+    assert_eq!(resumed.outcomes(), &[LaneOutcome::Completed]);
+}

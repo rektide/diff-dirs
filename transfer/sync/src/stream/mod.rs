@@ -145,6 +145,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         config: SyncStreamConfig,
     ) -> Result<Self, WalkerError> {
         let lane_count = lanes.len();
+        let cached_umask = scope::read_process_umask();
         let mut lane_modes = Vec::with_capacity(lane_count);
         let mut target_roots = Vec::with_capacity(lane_count);
         let mut walker_specs = Vec::with_capacity(lane_count);
@@ -155,12 +156,17 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                 LaneMode::ReadOnly => LaneFrame::ReadOnly,
                 LaneMode::Writer(opts) => {
                     if root_exists {
-                        LaneFrame::writer(StreamScope::visible_root(spec.target_root.clone(), opts.clone()))
+                        LaneFrame::writer(StreamScope::visible_root_with_umask(
+                            spec.target_root.clone(),
+                            opts.clone(),
+                            cached_umask,
+                        ))
                     } else {
-                        LaneFrame::writer(StreamScope::absent_root(
+                        LaneFrame::writer(StreamScope::absent_root_with_umask(
                             spec.target_root.clone(),
                             spec.absent_root_mode,
                             opts.clone(),
+                            cached_umask,
                         ))
                     }
                 }
@@ -223,7 +229,6 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             Step::Group(mut visit) => {
                 let participating = visit.participating_lanes();
                 let mut plan = CommitPlan::default();
-                let mut intra_group_cleanup_errors: Vec<(usize, Vec<LaneError>)> = Vec::new();
 
                 for lane_id in participating {
                     let is_writer = visit.lane_state(lane_id).is_some_and(LaneFrame::is_writer);
@@ -304,10 +309,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                     // Temporarily extract the writer scope so `apply_leaf_action` can borrow
                     // `&P` (`visit.policy()`) for `Collapse` preflight without a borrow conflict.
                     let mut scope = match visit.lane_state_mut(lane_id).expect("writer state") {
-                        LaneFrame::Writer(s) => std::mem::replace(
-                            s.as_mut(),
-                            StreamScope::visible_root(PathBuf::new(), ScopeOptions::default()),
-                        ),
+                        LaneFrame::Writer(s) => std::mem::replace(s.as_mut(), StreamScope::empty_placeholder()),
                         LaneFrame::ReadOnly => unreachable!(),
                     };
 
@@ -427,12 +429,9 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                             }
                             child.state = LaneFrame::ReadOnly;
                         }
-                        if !sec_errs.is_empty() {
-                            intra_group_cleanup_errors.push((lane_id, sec_errs));
-                        }
                         *visit.lane_state_mut(lane_id).expect("writer state") = LaneFrame::writer(scope);
                         let msg = err.to_string();
-                        visit.fail_lane(lane_id, err.into_lane_error(), 0);
+                        visit.fail_lane_with_secondary(lane_id, err.into_lane_error(), sec_errs, 0);
                         if self.fail_policy == FailPolicy::SoftFailFast {
                             trigger_soft_abort.get_or_insert(msg);
                         }
@@ -449,10 +448,6 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
 
                 // Commit drops the live observation slab immediately (`active_live_batches -> 0`).
                 visit.commit(plan);
-
-                // Record any secondary cleanup errors from intra-group rollback.
-                // (They will also be preserved on the lane's `Step::Cleanup` unwind.)
-                let _ = intra_group_cleanup_errors;
             }
 
             Step::Finish(mut finish) => {
@@ -487,12 +482,15 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                 let msg = err.to_string();
                                 // Best-effort cleanup of this scope's stage if finalize failed on a private/expand stage!
                                 let parent_for_cleanup = finish.parent_state.as_deref_mut().and_then(LaneFrame::as_writer_mut);
-                                let _ = scope.cleanup_on_failure(parent_for_cleanup);
+                                let mut sec_errs = Vec::new();
+                                if let Err(ce) = scope.cleanup_on_failure(parent_for_cleanup) {
+                                    sec_errs.push(ce);
+                                }
                                 if is_root {
                                     self.lane_accounting[lane_id].merge_from(&scope.accounting);
                                 }
                                 let visible = self.lane_accounting[lane_id].visible_completed;
-                                finish.fail_finalization(err.into_lane_error(), visible);
+                                finish.fail_finalization_with_secondary(err.into_lane_error(), sec_errs, visible);
                                 if self.fail_policy == FailPolicy::SoftFailFast {
                                     trigger_soft_abort.get_or_insert(msg);
                                 }

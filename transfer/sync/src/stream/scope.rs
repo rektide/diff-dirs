@@ -143,6 +143,7 @@ pub struct LazyAncestor {
     pub materialized: bool,
     pub needs_deferred_finalize: bool,
     pub inside_private: bool,
+    cached_umask: Option<u32>,
 }
 
 impl LazyAncestor {
@@ -153,6 +154,17 @@ impl LazyAncestor {
         desired_mode: u32,
         inside_private: bool,
     ) -> Arc<Mutex<Self>> {
+        Self::new_with_umask(parent, parent_route, physical_path, desired_mode, inside_private, read_process_umask())
+    }
+
+    pub(crate) fn new_with_umask(
+        parent: Option<Arc<Mutex<LazyAncestor>>>,
+        parent_route: Option<Arc<AdmittedRoute>>,
+        physical_path: PathBuf,
+        desired_mode: u32,
+        inside_private: bool,
+        cached_umask: Option<u32>,
+    ) -> Arc<Mutex<Self>> {
         Arc::new(Mutex::new(Self {
             parent,
             parent_route,
@@ -161,6 +173,7 @@ impl LazyAncestor {
             materialized: false,
             needs_deferred_finalize: needs_deferred_dir_mode(desired_mode),
             inside_private,
+            cached_umask,
         }))
     }
 
@@ -187,7 +200,7 @@ impl LazyAncestor {
         }
         let mut guard = node.lock().expect("lazy lock");
         if !guard.materialized {
-            let (used_chmod, deferred) = create_dir_direct(&guard.physical_path, guard.desired_mode)?;
+            let (used_chmod, deferred) = create_dir_direct(&guard.physical_path, guard.desired_mode, guard.cached_umask)?;
             guard.needs_deferred_finalize = deferred;
             guard.materialized = true;
             if let Some(route) = &guard.parent_route {
@@ -282,6 +295,8 @@ pub struct StreamScope {
     pub target_route: Option<Arc<AdmittedRoute>>,
     /// Saved original permissions if we temporarily relaxed a read-only target dir for mutation.
     relaxed_permissions: Option<Permissions>,
+    /// Per-run cached Linux process umask (from `/proc/self/status`) to avoid post-mkdir `lstat`.
+    cached_umask: Option<u32>,
     pub accounting: ScopeAccounting,
     pub options: ScopeOptions,
     pub finalized: bool,
@@ -331,6 +346,10 @@ impl LaneFrame {
 impl StreamScope {
     /// Root scope for a paired/existing target root directory.
     pub fn visible_root(target_root: PathBuf, options: ScopeOptions) -> Self {
+        Self::visible_root_with_umask(target_root, options, read_process_umask())
+    }
+
+    pub(crate) fn visible_root_with_umask(target_root: PathBuf, options: ScopeOptions, cached_umask: Option<u32>) -> Self {
         Self {
             relative: PathBuf::new(),
             physical_path: target_root.clone(),
@@ -339,6 +358,7 @@ impl StreamScope {
             inside_private: false,
             target_route: None,
             relaxed_permissions: None,
+            cached_umask,
             accounting: ScopeAccounting::default(),
             options,
             finalized: false,
@@ -346,8 +366,17 @@ impl StreamScope {
         }
     }
 
+    /// Zero-syscall placeholder used during temporary `std::mem::replace` borrows.
+    pub(crate) fn empty_placeholder() -> Self {
+        Self::visible_root_with_umask(PathBuf::new(), ScopeOptions::default(), None)
+    }
+
     /// Root scope for an absent target root that will be created directly (`VisibleDirect`).
     pub fn absent_root(target_root: PathBuf, desired_mode: u32, options: ScopeOptions) -> Self {
+        Self::absent_root_with_umask(target_root, desired_mode, options, read_process_umask())
+    }
+
+    pub(crate) fn absent_root_with_umask(target_root: PathBuf, desired_mode: u32, options: ScopeOptions, cached_umask: Option<u32>) -> Self {
         Self {
             relative: PathBuf::new(),
             physical_path: target_root.clone(),
@@ -359,6 +388,7 @@ impl StreamScope {
             inside_private: false,
             target_route: None,
             relaxed_permissions: None,
+            cached_umask,
             accounting: ScopeAccounting::default(),
             options,
             finalized: false,
@@ -368,6 +398,10 @@ impl StreamScope {
 
     /// Reconstruct a clean paired visible scope for `QuiescentSync::resume(PartsV6)`.
     pub fn visible_at(relative: PathBuf, target_abs: PathBuf, options: ScopeOptions) -> Self {
+        Self::visible_at_with_umask(relative, target_abs, options, read_process_umask())
+    }
+
+    pub(crate) fn visible_at_with_umask(relative: PathBuf, target_abs: PathBuf, options: ScopeOptions, cached_umask: Option<u32>) -> Self {
         Self {
             relative,
             physical_path: target_abs.clone(),
@@ -376,6 +410,7 @@ impl StreamScope {
             inside_private: false,
             target_route: None,
             relaxed_permissions: None,
+            cached_umask,
             accounting: ScopeAccounting::default(),
             options,
             finalized: false,
@@ -398,9 +433,10 @@ impl StreamScope {
     }
 
     /// Returns `true` if this scope is inside a pinned region (`ExpandStage`, `LazyConditional`,
-    /// `RemoveDir`, `PrivateStage`, or unfinalized `VisibleDirect` `CreateDir`).
+    /// `RemoveDir`, `PrivateStage`, unfinalized `VisibleDirect` `CreateDir`, or a `Visible`
+    /// paired directory with temporarily relaxed permissions or a pending `desired_mode`).
     pub fn is_pinned(&self) -> bool {
-        !matches!(self.kind, ScopeKind::Visible { .. })
+        self.relaxed_permissions.is_some() || !matches!(self.kind, ScopeKind::Visible { desired_mode: None })
     }
 
     /// Materialize the root directory if this scope started as an absent root and hasn't been created yet.
@@ -412,7 +448,7 @@ impl StreamScope {
             } = &mut self.kind
             && !self.physical_path.exists()
         {
-            let (used_chmod, deferred) = create_dir_direct(&self.physical_path, *desired_mode)?;
+            let (used_chmod, deferred) = create_dir_direct(&self.physical_path, *desired_mode, self.cached_umask)?;
             *needs_deferred_finalize = deferred;
             self.accounting.progress.directories_created += 1;
             self.accounting.progress.directory_permissions_set += u64::from(used_chmod);
@@ -456,7 +492,6 @@ impl StreamScope {
 
     /// Credit a leaf or directory mutation into either visible progress or an enclosing private stage.
     fn record_mutation(&mut self, delta: Progress, visible_items: usize, renewed: usize) {
-        self.accounting.renewed_owned += renewed;
         match &mut self.kind {
             ScopeKind::ExpandStage(stage) => {
                 stage.staged.progress += delta;
@@ -470,6 +505,7 @@ impl StreamScope {
             }
             _ => {
                 self.accounting.progress += delta;
+                self.accounting.renewed_owned += renewed;
                 if !self.inside_private {
                     self.accounting.visible_completed += visible_items;
                 }
@@ -502,6 +538,7 @@ impl StreamScope {
             inside_private: self.inside_private,
             target_route: None,
             relaxed_permissions: None,
+            cached_umask: self.cached_umask,
             accounting: ScopeAccounting::default(),
             options: self.options.clone(),
             finalized: false,
@@ -535,6 +572,7 @@ impl StreamScope {
                 inside_private: true,
                 target_route: None,
                 relaxed_permissions: None,
+                cached_umask: self.cached_umask,
                 accounting: ScopeAccounting::default(),
                 options: self.options.clone(),
                 finalized: false,
@@ -542,7 +580,7 @@ impl StreamScope {
             })
         } else {
             let physical_path = self.physical_path.join(name);
-            let (used_chmod, needs_deferred_finalize) = create_dir_direct(&physical_path, desired_mode)?;
+            let (used_chmod, needs_deferred_finalize) = create_dir_direct(&physical_path, desired_mode, self.cached_umask)?;
             self.note_child_mutation();
             let delta = Progress {
                 directories_created: 1,
@@ -561,6 +599,7 @@ impl StreamScope {
                 inside_private: self.inside_private,
                 target_route: None,
                 relaxed_permissions: None,
+                cached_umask: self.cached_umask,
                 accounting: ScopeAccounting::default(),
                 options: self.options.clone(),
                 finalized: false,
@@ -577,12 +616,13 @@ impl StreamScope {
             ScopeKind::LazyConditional { lazy, .. } => Some(Arc::clone(lazy)),
             _ => None,
         };
-        let lazy = LazyAncestor::new(
+        let lazy = LazyAncestor::new_with_umask(
             parent_lazy,
             self.target_route.clone(),
             physical_path.clone(),
             desired_mode,
             self.inside_private,
+            self.cached_umask,
         );
         Self {
             relative: rel,
@@ -592,6 +632,7 @@ impl StreamScope {
             inside_private: self.inside_private,
             target_route: None,
             relaxed_permissions: None,
+            cached_umask: self.cached_umask,
             accounting: ScopeAccounting::default(),
             options: self.options.clone(),
             finalized: false,
@@ -623,6 +664,7 @@ impl StreamScope {
             inside_private: true,
             target_route: None,
             relaxed_permissions: None,
+            cached_umask: self.cached_umask,
             accounting: ScopeAccounting::default(),
             options: self.options.clone(),
             finalized: false,
@@ -640,6 +682,7 @@ impl StreamScope {
             inside_private: self.inside_private,
             target_route: None,
             relaxed_permissions: None,
+            cached_umask: self.cached_umask,
             accounting: ScopeAccounting::default(),
             options: self.options.clone(),
             finalized: false,
@@ -720,7 +763,7 @@ impl StreamScope {
                 self.options.faults.check_write(&entry.rel)?;
                 self.ensure_writable()?;
                 let dst = self.physical_path.join(&entry.name);
-                platform::remove_leaf(&dst, *old_kind, None).map_err(|e| EffectError::from_io("remove_leaf", &entry.rel, &e))?;
+                remove_target_leaf(&dst, *old_kind, None).map_err(|e| EffectError::from_io("remove_leaf", &entry.rel, &e))?;
                 self.note_child_mutation();
                 let progress = if *old_kind == Kind::Symlink {
                     Progress {
@@ -778,7 +821,7 @@ impl StreamScope {
         match mode {
             ReplaceMode::DirectReplace => {
                 // Lean happy path: unlink old leaf and recreate directly (0 staging slots/renames).
-                platform::remove_leaf(dst, old_kind, None).map_err(|e| EffectError::from_io("replace_unlink", rel, &e))?;
+                remove_target_leaf(dst, old_kind, None).map_err(|e| EffectError::from_io("replace_unlink", rel, &e))?;
                 install_leaf_direct(dst, rel, payload, &self.options)
             }
             ReplaceMode::AtomicStagedReplace => {
@@ -786,13 +829,7 @@ impl StreamScope {
                 // Old leaf at `dst` stays untouched if clone/copy fails!
                 let stage_slot = reserve_sibling_slot(&self.physical_path, ".diff-dirs-leaf-");
                 self.accounting.staging_slots_created += 1;
-                let progress = match install_leaf_direct(&stage_slot, rel, payload, &self.options) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        let _ = fs::remove_file(&stage_slot);
-                        return Err(e);
-                    }
-                };
+                let progress = install_leaf_direct(&stage_slot, rel, payload, &self.options)?;
                 if let Err(e) = fs::rename(&stage_slot, dst) {
                     let _ = fs::remove_file(&stage_slot);
                     return Err(EffectError::from_io("replace_rename", rel, &e));
@@ -852,7 +889,7 @@ impl StreamScope {
                 stage.staged.progress.directory_permissions_set += 1;
 
                 // 2. Unlink the old target leaf and rename the finalized stage into place.
-                platform::remove_leaf(&stage.final_path, stage.old_kind, None)
+                remove_target_leaf(&stage.final_path, stage.old_kind, None)
                     .map_err(|e| EffectError::from_io("expand_unlink_old_leaf", &self.relative, &e))?;
                 fs::rename(&stage.stage_path, &stage.final_path)
                     .map_err(|e| EffectError::from_io("expand_publish_rename", &self.relative, &e))?;
@@ -933,6 +970,7 @@ impl StreamScope {
                 // Unpublished ExpandStage NEVER credits visible work and NEVER touches old leaf!
                 stage.staged = ScopeAccounting::default();
                 self.accounting.visible_completed = 0;
+                self.accounting.renewed_owned = 0;
                 self.accounting.progress = Progress::default();
                 if stage.stage_path.exists() {
                     make_tree_writable_and_remove(&stage.stage_path)
@@ -944,6 +982,7 @@ impl StreamScope {
             ScopeKind::PrivateStage(stage) => {
                 stage.staged = ScopeAccounting::default();
                 self.accounting.visible_completed = 0;
+                self.accounting.renewed_owned = 0;
                 self.accounting.progress = Progress::default();
                 let root = stage.cleanup_root().to_path_buf();
                 if root.exists() {
@@ -958,9 +997,11 @@ impl StreamScope {
                 needs_deferred_finalize,
             } => {
                 if !self.inside_private && *needs_deferred_finalize && self.physical_path.exists() {
-                    let _ = set_unix_mode(&self.physical_path, *desired_mode, &self.relative);
+                    set_unix_mode(&self.physical_path, *desired_mode, &self.relative)
+                        .map_err(EffectError::into_lane_error)
+                } else {
+                    Ok(())
                 }
-                Ok(())
             }
             ScopeKind::LazyConditional { lazy, desired_mode } => {
                 if !self.inside_private {
@@ -969,18 +1010,24 @@ impl StreamScope {
                         (g.materialized, g.needs_deferred_finalize)
                     };
                     if materialized && needs_finalize && self.physical_path.exists() {
-                        let _ = set_unix_mode(&self.physical_path, *desired_mode, &self.relative);
+                        set_unix_mode(&self.physical_path, *desired_mode, &self.relative)
+                            .map_err(EffectError::into_lane_error)
+                    } else {
+                        Ok(())
                     }
+                } else {
+                    Ok(())
                 }
-                Ok(())
             }
             ScopeKind::Visible { .. } | ScopeKind::RemoveDir => {
                 if let Some(orig) = self.relaxed_permissions.take()
                     && self.physical_path.exists()
                 {
-                    let _ = fs::set_permissions(&self.physical_path, orig);
+                    fs::set_permissions(&self.physical_path, orig)
+                        .map_err(|e| LaneError::new("cleanup_restore_dir_permissions", &self.relative, e.to_string()))
+                } else {
+                    Ok(())
                 }
-                Ok(())
             }
         };
 
@@ -1013,15 +1060,58 @@ pub(crate) fn needs_deferred_dir_mode(desired_mode: u32) -> bool {
     }
 }
 
+/// Remove a target leaf safely across platforms:
+/// - On Unix: delegates directly to `platform::remove_leaf` with ZERO extra syscalls.
+/// - On Windows: ensures `Kind::Symlink` always has `Metadata` (querying `symlink_metadata`
+///   when `None`) so `platform::remove_leaf` never panics distinguishing `symlink_dir` vs `symlink_file`.
+fn remove_target_leaf(path: &Path, kind: Kind, metadata: Option<&Metadata>) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        if kind == Kind::Symlink && metadata.is_none() {
+            let fetched = fs::symlink_metadata(path)?;
+            return platform::remove_leaf(path, kind, Some(&fetched));
+        }
+    }
+    platform::remove_leaf(path, kind, metadata)
+}
+
+/// Read the active process umask once per run on Linux from `/proc/self/status`.
+///
+/// Intentionally NOT cached in a process-global `OnceLock` so in-process callers/tests
+/// that change `umask` between runs remain 100% accurate.
+#[cfg(target_os = "linux")]
+pub(crate) fn read_process_umask() -> Option<u32> {
+    let status = fs::read_to_string("/proc/self/status").ok()?;
+    parse_proc_status_umask(&status)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn read_process_umask() -> Option<u32> {
+    None
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_status_umask(status: &str) -> Option<u32> {
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("Umask:") {
+            return u32::from_str_radix(rest.trim(), 8).ok().map(|m| m & 0o7777);
+        }
+    }
+    None
+}
+
 /// Create a directory directly according to the `VisibleDirect` contract:
 /// - Normal owner-writable dirs (`desired_mode & 0o700 == 0o700`): created directly with
-///   `DirBuilder::mode(desired_mode)` — ZERO unnecessary `0700` `chmod` churn! Only calls
-///   `set_permissions(desired_mode)` if the active process umask masked bits away.
+///   `DirBuilder::mode(desired_mode)` — ZERO unnecessary `0700` `chmod` churn! When
+///   `cached_umask` is available on Linux, checks `(create_mode & (umask | 0o7000)) != 0`
+///   with ZERO post-`mkdir` `lstat`; only issues `chmod` when umask masked bits away (or
+///   special bits were requested). Falls back to `symlink_metadata` only when `cached_umask`
+///   is `None`.
 /// - Genuinely read-only donor dirs (e.g. `0o550`): created owner-writable (`0o700`) and
 ///   marked `needs_deferred_finalize = true` for postorder `Step::Finish`.
 ///
 /// Returns `(did_chmod, needs_deferred_finalize)`.
-fn create_dir_direct(path: &Path, desired_mode: u32) -> Result<(bool, bool), EffectError> {
+fn create_dir_direct(path: &Path, desired_mode: u32, cached_umask: Option<u32>) -> Result<(bool, bool), EffectError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -1032,25 +1122,36 @@ fn create_dir_direct(path: &Path, desired_mode: u32) -> Result<(bool, bool), Eff
             .create(path)
             .map_err(|e| EffectError::from_io("mkdir", path, &e))?;
 
-        // Check if umask stripped any required bits; under normal `umask 0022` and `0o755`/`0o710`/`0o700`,
-        // `actual == create_mode`, so ZERO `chmod` syscall is issued!
-        let actual = fs::symlink_metadata(path)
-            .map_err(|e| EffectError::from_io("stat_created_dir", path, &e))?
-            .permissions()
-            .mode()
-            & 0o7777;
         let expected_now = create_mode & 0o7777;
-        if actual != expected_now {
-            fs::set_permissions(path, Permissions::from_mode(expected_now))
-                .map_err(|e| EffectError::from_io("chmod_created_dir", path, &e))?;
-            Ok((true, deferred))
+        if let Some(umask) = cached_umask {
+            // `mkdir(2)` applies `~umask` and ignores special bits (`0o7000`).
+            // When `(expected_now & (umask | 0o7000)) == 0`, ZERO `lstat` and ZERO `chmod`!
+            if (expected_now & (umask | 0o7000)) != 0 {
+                fs::set_permissions(path, Permissions::from_mode(expected_now))
+                    .map_err(|e| EffectError::from_io("chmod_created_dir", path, &e))?;
+                Ok((true, deferred))
+            } else {
+                Ok((false, deferred))
+            }
         } else {
-            Ok((false, deferred))
+            // Fallback when process umask is unavailable (non-Linux Unix or unmounted /proc).
+            let actual = fs::symlink_metadata(path)
+                .map_err(|e| EffectError::from_io("stat_created_dir", path, &e))?
+                .permissions()
+                .mode()
+                & 0o7777;
+            if actual != expected_now {
+                fs::set_permissions(path, Permissions::from_mode(expected_now))
+                    .map_err(|e| EffectError::from_io("chmod_created_dir", path, &e))?;
+                Ok((true, deferred))
+            } else {
+                Ok((false, deferred))
+            }
         }
     }
     #[cfg(not(unix))]
     {
-        let _ = desired_mode;
+        let _ = (desired_mode, cached_umask);
         fs::create_dir(path).map_err(|e| EffectError::from_io("mkdir", path, &e))?;
         Ok((false, false))
     }
@@ -1125,11 +1226,7 @@ fn install_leaf_direct(dst: &Path, rel: &Path, payload: &LeafPayload, options: &
         }
         LeafPayload::File { source_abs, metadata } => {
             options.faults.check_clone(rel)?;
-            let res = install_file_direct(source_abs, dst, rel, metadata, options.copy_policy, options.postcheck);
-            if res.is_err() {
-                let _ = fs::remove_file(dst);
-            }
-            res
+            install_file_direct(source_abs, dst, rel, metadata, options.copy_policy, options.postcheck)
         }
     }
 }
@@ -1152,33 +1249,46 @@ fn install_file_direct(
                 .create_new(true)
                 .open(dst)
                 .map_err(|e| EffectError::from_io("create_file_excl", rel, &e))?;
-            let copied = if policy == CopyPolicy::Copy {
-                Some(io::copy(&mut source, &mut output).map_err(|e| EffectError::from_io(operation, rel, &e))?)
-            } else {
-                #[cfg(target_os = "linux")]
-                {
-                    match rustix::fs::ioctl_ficlone(&output, &source).map_err(io::Error::from) {
-                        Ok(()) => None,
-                        Err(e)
-                            if policy == CopyPolicy::ReflinkOrCopy
-                                && !matches!(
-                                    e.kind(),
-                                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::AlreadyExists
-                                ) =>
-                        {
-                            output
-                                .set_len(0)
-                                .map_err(|e| EffectError::from_io("truncate_fallback", rel, &e))?;
-                            Some(io::copy(&mut source, &mut output).map_err(|e| EffectError::from_io(operation, rel, &e))?)
+            // Strictly AFTER `create_new(true)` succeeded, we exclusively created `dst`.
+            // Clean up `dst` on any subsequent failure so partial files never leak,
+            // while NEVER deleting a pre-existing collider when `create_new(true)` fails!
+            let res: Result<Option<u64>, EffectError> = (|| {
+                let copied = if policy == CopyPolicy::Copy {
+                    Some(io::copy(&mut source, &mut output).map_err(|e| EffectError::from_io(operation, rel, &e))?)
+                } else {
+                    #[cfg(target_os = "linux")]
+                    {
+                        match rustix::fs::ioctl_ficlone(&output, &source).map_err(io::Error::from) {
+                            Ok(()) => None,
+                            Err(e)
+                                if policy == CopyPolicy::ReflinkOrCopy
+                                    && !matches!(
+                                        e.kind(),
+                                        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::AlreadyExists
+                                    ) =>
+                            {
+                                output
+                                    .set_len(0)
+                                    .map_err(|e| EffectError::from_io("truncate_fallback", rel, &e))?;
+                                Some(io::copy(&mut source, &mut output).map_err(|e| EffectError::from_io(operation, rel, &e))?)
+                            }
+                            Err(e) => return Err(EffectError::from_io(operation, rel, &e)),
                         }
-                        Err(e) => return Err(EffectError::from_io(operation, rel, &e)),
                     }
+                    #[cfg(not(target_os = "linux"))]
+                    unreachable!()
+                };
+                preserve_direct_file(&output, metadata, rel, postcheck)?;
+                Ok(copied)
+            })();
+            match res {
+                Ok(copied) => copied,
+                Err(e) => {
+                    drop(output);
+                    let _ = fs::remove_file(dst);
+                    return Err(e);
                 }
-                #[cfg(not(target_os = "linux"))]
-                unreachable!()
-            };
-            preserve_direct_file(&output, metadata, rel, postcheck)?;
-            copied
+            }
         }
         policy => {
             let copied = match policy {
@@ -1187,14 +1297,21 @@ fn install_file_direct(
                 CopyPolicy::Copy => unreachable!(),
             }
             .map_err(|e| EffectError::from_io("reflink_file", rel, &e))?;
-            fs::set_permissions(dst, platform::writable(metadata.permissions(), false))
-                .map_err(|e| EffectError::from_io("chmod_file", rel, &e))?;
-            let output = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(dst)
-                .map_err(|e| EffectError::from_io("open_file", rel, &e))?;
-            preserve_direct_file(&output, metadata, rel, postcheck)?;
+            // Strictly AFTER `reflink`/`reflink_or_copy` actually created `dst`:
+            let res: Result<(), EffectError> = (|| {
+                fs::set_permissions(dst, platform::writable(metadata.permissions(), false))
+                    .map_err(|e| EffectError::from_io("chmod_file", rel, &e))?;
+                let output = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(dst)
+                    .map_err(|e| EffectError::from_io("open_file", rel, &e))?;
+                preserve_direct_file(&output, metadata, rel, postcheck)
+            })();
+            if let Err(e) = res {
+                let _ = fs::remove_file(dst);
+                return Err(e);
+            }
             copied
         }
     };
@@ -1254,7 +1371,7 @@ pub(crate) fn make_tree_writable_and_remove(root: &Path) -> io::Result<()> {
         }
         fs::remove_dir(root)?;
     } else {
-        fs::remove_file(root)?;
+        platform::remove_leaf(root, Kind::from_metadata(&meta), Some(&meta))?;
     }
     Ok(())
 }
@@ -1471,7 +1588,7 @@ fn collapse_remove_on_walker(base_rel: &Path, target_dir: &Path, route_validatio
                 }
 
                 for (leaf_abs, leaf_rel, kind) in leaves {
-                    platform::remove_leaf(&leaf_abs, kind, None).map_err(|e| EffectError::from_io("collapse_remove_leaf", &leaf_rel, &e))?;
+                    remove_target_leaf(&leaf_abs, kind, None).map_err(|e| EffectError::from_io("collapse_remove_leaf", &leaf_rel, &e))?;
                     if let Some(route) = visit.target_route(0) {
                         route.note_child_mutation();
                     }
@@ -1525,5 +1642,91 @@ fn join_rel(base: &Path, sub: &Path) -> PathBuf {
         base.to_path_buf()
     } else {
         base.join(sub)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_proc_status_umask_handles_octal_lines() {
+        let sample = "Name:\tdiff-dirs\nUmask:\t0022\nState:\tR (running)\n";
+        assert_eq!(parse_proc_status_umask(sample), Some(0o022));
+        assert_eq!(parse_proc_status_umask("Umask:  0077\n"), Some(0o077));
+        assert_eq!(parse_proc_status_umask("Name:\tonly\n"), None);
+        #[cfg(target_os = "linux")]
+        assert!(read_process_umask().is_some(), "Linux /proc/self/status should report Umask");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_dir_direct_respects_normal_restrictive_and_fallback_umask() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mode_of = |p: &Path| fs::symlink_metadata(p).unwrap().permissions().mode() & 0o7777;
+
+        // 1. Normal umask (0022): 0o755 & 0o022 == 0 -> ZERO chmod!
+        let p_normal = dir.path().join("normal_755");
+        let (did_chmod, deferred) = create_dir_direct(&p_normal, 0o755, Some(0o022)).unwrap();
+        assert!(!did_chmod, "0o755 under umask 0022 needs no chmod");
+        assert!(!deferred);
+
+        // 2. Restrictive umask (0077): 0o755 & 0o077 != 0 -> direct chmod (ZERO lstat!) yields exact 0o755!
+        let p_restrictive = dir.path().join("restrictive_755");
+        let (did_chmod, deferred) = create_dir_direct(&p_restrictive, 0o755, Some(0o077)).unwrap();
+        assert!(did_chmod, "0o755 under umask 0077 must chmod directly");
+        assert!(!deferred);
+        assert_eq!(mode_of(&p_restrictive), 0o755);
+
+        // 3. Restrictive umask (0077) with 0o700: 0o700 & 0o077 == 0 -> ZERO chmod!
+        let p_700 = dir.path().join("restrictive_700");
+        let (did_chmod, deferred) = create_dir_direct(&p_700, 0o700, Some(0o077)).unwrap();
+        assert!(!did_chmod, "0o700 under umask 0077 needs no chmod");
+        assert!(!deferred);
+        assert_eq!(mode_of(&p_700), 0o700);
+
+        // 4. Read-only donor dir (0o550): starts 0o700 and marks deferred finalize!
+        let p_550 = dir.path().join("deferred_550");
+        let (did_chmod, deferred) = create_dir_direct(&p_550, 0o550, Some(0o022)).unwrap();
+        assert!(!did_chmod);
+        assert!(deferred);
+        assert_eq!(mode_of(&p_550), 0o700);
+
+        // 5. Active live umask & fallback (None) both produce exact desired modes.
+        let p_live = dir.path().join("live_755");
+        let (_, deferred) = create_dir_direct(&p_live, 0o755, read_process_umask()).unwrap();
+        assert!(!deferred);
+        assert_eq!(mode_of(&p_live), 0o755);
+
+        let p_fallback = dir.path().join("fallback_750");
+        let (_, deferred) = create_dir_direct(&p_fallback, 0o750, None).unwrap();
+        assert!(!deferred);
+        assert_eq!(mode_of(&p_fallback), 0o750);
+    }
+
+    #[test]
+    fn record_mutation_does_not_double_count_renewed_owned_in_stages() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("old_leaf"), b"old").unwrap();
+
+        let mut parent = StreamScope::visible_root(target.clone(), ScopeOptions::default());
+        let mut expand = parent
+            .open_expand_child(OsStr::new("old_leaf"), PathBuf::from("old_leaf"), 0o755, Kind::File)
+            .unwrap();
+        expand.record_mutation(Progress::default(), 1, 1);
+        assert_eq!(
+            expand.accounting.renewed_owned, 0,
+            "unpublished ExpandStage must not credit renewed_owned into self.accounting prematurely"
+        );
+        expand.finalize(Some(&mut parent)).unwrap();
+        assert_eq!(
+            expand.accounting.renewed_owned, 1,
+            "published ExpandStage must count renewed_owned exactly once"
+        );
+        assert_eq!(parent.accounting.renewed_owned, 1);
     }
 }
