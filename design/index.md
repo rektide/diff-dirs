@@ -96,6 +96,11 @@ The [root specification](../README.md) owns the current public contract.
   witness evidence. Backed by the runnable
   [Slice 1 observation-walk experiment](/experiments/slice1-observation-walk/README.md)
   (pure `std`, compile-time sync isolation, 11/11 real-filesystem witnesses).
+- [Slices 2–3 audit and forward roadmap](architecture/assessment-first-audit0.gem4nh.md):
+  code-grounded audit of Slices 2 (`kllnosom`) and 3 (`zzotsvuv`) against RFC1
+  intents, prioritized code findings (including Priority 1 fixes before Slice 4),
+  exact 8-scheduler retirement inventory, and locked forward intents for Slices
+  4–5, `Frontier` re-attachment, `diffdir-tree-xattr`, and revisitable modes.
 - [RFC review response: one observation-driven engine](architecture/assessment-first-rfc0-response0.gpt62a.md):
   superseded by RFC1; preserves the operator's whole-replacement direction,
   positions on D1–D4, rejection of `PublishThenRestrictRoot`, and the four
