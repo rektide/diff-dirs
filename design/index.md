@@ -91,6 +91,10 @@ The [root specification](../README.md) owns the current public contract.
 
 ## Directory lifetimes in real consumers
 
+- [Slice 5B handoff: cutting `jj-waltz` over to `diff-dirs` `0.13.0`](architecture/assessment-first-handoff1-jw.gem4nh.md):
+  verified `0.13.0` provider API exports (`lmwptmnq` / `3687a7b3`), reading
+  guide, Astra's 4-step native batching sequence, and ready-to-paste kickoff
+  prompt for Slice 5B in `~/src/jj-waltz`.
 - [Cutover performance and observability log (`stream-guard`)](performance/cutover-log0.gem4nh.md):
   living release-timing, allocator-census (`--features alloc-measure`),
   library-counter, and `strace` syscall ledger driven by the built-in
