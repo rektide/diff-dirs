@@ -143,9 +143,34 @@ pub struct SyncStreamConfig {
     /// [`StreamLaneReport::finishes`]. Defaults to `false` so steady-state runs track
     /// [`StreamLaneReport::finished_dirs`] with zero per-directory path retention/cloning.
     pub retain_finished_paths: bool,
+    /// Opt-in escape hatch allowing overlapping source/writer, writer/writer, or
+    /// reader/writer roots at [`SyncStream::bind`]. Defaults to `false` (strictly
+    /// rejecting all writer-root overlaps).
+    pub allow_overlapping_roots: bool,
+    /// Opt-in escape hatch resolving symlinks at the top-level `source_root` and/or
+    /// `target_root` once at [`SyncStream::bind`] (canonicalizing existing symlinked
+    /// directory roots to their real directory referent while still refusing broken
+    /// symlinks and symlinks to non-directories). Interior symlinks inside the tree
+    /// remain strictly no-follow. Defaults to `false`.
+    pub follow_root_symlinks: bool,
     /// Optional bounded parallel sibling `CreateLeaf` execution inside absent / private scopes.
     #[cfg(feature = "parallel")]
     pub parallel_leaf_workers: ParallelLeafWorkers,
+}
+
+impl SyncStreamConfig {
+    /// Opt in to allowing overlapping source/writer, writer/writer, or reader/writer roots.
+    pub fn with_allow_overlapping_roots(mut self, allow: bool) -> Self {
+        self.allow_overlapping_roots = allow;
+        self
+    }
+
+    /// Opt in to resolving symlinks at the top-level `source_root` and/or `target_root`
+    /// once at [`SyncStream::bind`] while keeping interior traversal strictly no-follow.
+    pub fn with_follow_root_symlinks(mut self, follow: bool) -> Self {
+        self.follow_root_symlinks = follow;
+        self
+    }
 }
 
 #[cfg(feature = "parallel")]
@@ -264,16 +289,25 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         lanes: Vec<StreamLaneSpec>,
         config: SyncStreamConfig,
     ) -> Result<Self, WalkerError> {
-        let source_root = source_root.into();
+        let mut source_root = source_root.into();
         let lane_count = lanes.len();
         let cached_umask = scope::read_process_umask();
+        let follow_root_symlinks = config.follow_root_symlinks;
 
-        // 1. Validate donor root whenever any writer lane reads from the donor.
+        // 1. Validate donor root whenever any writer lane reads from the donor (and
+        //    resolve top-level donor symlink once when `follow_root_symlinks == true`).
         let any_donor_writer = lanes.iter().any(|spec| {
             matches!(spec.mode, LaneMode::Writer(_)) && matches!(spec.operation, WriteOperation::Mirror | WriteOperation::CreateOnly)
         });
         let canonical_source = if any_donor_writer {
-            let (canon, _exists) = bind_real_dir_root(&source_root, false)?;
+            let (canon, _exists) = bind_dir_root(&source_root, false, follow_root_symlinks)?;
+            if follow_root_symlinks {
+                source_root = canon.clone();
+            }
+            Some(canon)
+        } else if follow_root_symlinks {
+            let (canon, _exists) = bind_dir_root(&source_root, true, true)?;
+            source_root = canon.clone();
             Some(canon)
         } else {
             resolve_root_best_effort(&source_root)
@@ -288,18 +322,25 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         let mut walker_specs = Vec::with_capacity(lane_count);
 
         for (idx, spec) in lanes.into_iter().enumerate() {
-            let frame = match &spec.mode {
+            let (bound_target_root, frame) = match &spec.mode {
                 LaneMode::ReadOnly => {
-                    if let Some(canon) = resolve_root_best_effort(&spec.target_root) {
-                        bound_readers.push((idx, canon));
-                    }
-                    LaneFrame::ReadOnly
+                    let resolved = if follow_root_symlinks {
+                        let (canon, _exists) = bind_dir_root(&spec.target_root, true, true)?;
+                        bound_readers.push((idx, canon.clone()));
+                        canon
+                    } else {
+                        if let Some(canon) = resolve_root_best_effort(&spec.target_root) {
+                            bound_readers.push((idx, canon));
+                        }
+                        spec.target_root
+                    };
+                    (resolved, LaneFrame::ReadOnly)
                 }
                 LaneMode::Writer(opts) => {
                     let (canon, root_exists) = match spec.operation {
-                        WriteOperation::Mirror => bind_real_dir_root(&spec.target_root, true)?,
+                        WriteOperation::Mirror => bind_dir_root(&spec.target_root, true, follow_root_symlinks)?,
                         WriteOperation::CreateOnly => {
-                            let (canon, exists) = bind_real_dir_root(&spec.target_root, true)?;
+                            let (canon, exists) = bind_dir_root(&spec.target_root, true, follow_root_symlinks)?;
                             if exists {
                                 return Err(WalkerError::Policy(PolicyError::new(format!(
                                     "create-only target root already exists: {:?}",
@@ -308,53 +349,62 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                             }
                             (canon, false)
                         }
-                        WriteOperation::Clear => bind_real_dir_root(&spec.target_root, false)?,
+                        WriteOperation::Clear => bind_dir_root(&spec.target_root, false, follow_root_symlinks)?,
+                    };
+                    let resolved = if follow_root_symlinks {
+                        canon.clone()
+                    } else {
+                        spec.target_root
                     };
                     bound_writers.push((idx, canon, spec.operation, root_exists));
-                    if root_exists {
+                    let frame = if root_exists {
                         LaneFrame::writer(StreamScope::visible_root_with_umask(
-                            spec.target_root.clone(),
+                            resolved.clone(),
                             opts.clone(),
                             cached_umask,
                         ))
                     } else {
                         LaneFrame::writer(StreamScope::absent_root_with_umask(
-                            spec.target_root.clone(),
+                            resolved.clone(),
                             spec.absent_root_mode,
                             opts.clone(),
                             cached_umask,
                         ))
-                    }
+                    };
+                    (resolved, frame)
                 }
             };
             lane_modes.push(spec.mode);
-            target_roots.push(spec.target_root.clone());
-            walker_specs.push(LaneSpec::with_state(spec.target_root, frame, ReadOnlyCounts::default()));
+            target_roots.push(bound_target_root.clone());
+            walker_specs.push(LaneSpec::with_state(bound_target_root, frame, ReadOnlyCounts::default()));
         }
 
         // 3. Reject overlapping writer target roots, source/writer target overlap, and
-        //    read-only/writer target overlap (independent read-only aliases remain allowed).
-        for (pos, (w_idx, w_canon, w_op, _)) in bound_writers.iter().enumerate() {
-            if let Some(src_canon) = &canonical_source
-                && *w_op != WriteOperation::Clear
-                && paths_overlap(src_canon, w_canon)
-            {
-                return Err(WalkerError::Policy(PolicyError::new(format!(
-                    "source root and writer lane {w_idx} target root overlap"
-                ))));
-            }
-            for (other_idx, other_canon, _, _) in &bound_writers[(pos + 1)..] {
-                if paths_overlap(w_canon, other_canon) {
+        //    read-only/writer target overlap (independent read-only aliases remain allowed),
+        //    unless the caller explicitly opted into `allow_overlapping_roots`.
+        if !config.allow_overlapping_roots {
+            for (pos, (w_idx, w_canon, w_op, _)) in bound_writers.iter().enumerate() {
+                if let Some(src_canon) = &canonical_source
+                    && *w_op != WriteOperation::Clear
+                    && paths_overlap(src_canon, w_canon)
+                {
                     return Err(WalkerError::Policy(PolicyError::new(format!(
-                        "writer lanes {w_idx} and {other_idx} have overlapping target roots"
+                        "source root and writer lane {w_idx} target root overlap"
                     ))));
                 }
-            }
-            for (r_idx, r_canon) in &bound_readers {
-                if paths_overlap(w_canon, r_canon) {
-                    return Err(WalkerError::Policy(PolicyError::new(format!(
-                        "read-only lane {r_idx} overlaps writer lane {w_idx} target root"
-                    ))));
+                for (other_idx, other_canon, _, _) in &bound_writers[(pos + 1)..] {
+                    if paths_overlap(w_canon, other_canon) {
+                        return Err(WalkerError::Policy(PolicyError::new(format!(
+                            "writer lanes {w_idx} and {other_idx} have overlapping target roots"
+                        ))));
+                    }
+                }
+                for (r_idx, r_canon) in &bound_readers {
+                    if paths_overlap(w_canon, r_canon) {
+                        return Err(WalkerError::Policy(PolicyError::new(format!(
+                            "read-only lane {r_idx} overlaps writer lane {w_idx} target root"
+                        ))));
+                    }
                 }
             }
         }
@@ -464,6 +514,24 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
     /// relaxed / `desired_mode` `Visible` dir) or any lane is unwinding.
     pub fn is_pinned(&self) -> bool {
         self.walker.has_unwinding_lanes() || self.walker.any_state(LaneFrame::is_pinned)
+    }
+
+    /// Safely suppress all unentered pending child descents for `lane` on the current top
+    /// visited frame.
+    ///
+    /// Because all queued child edges are strictly inert (`LaneFrame::PendingWriter` /
+    /// `LaneFrame::ReadOnly` with zero physical directories or stages created until entry),
+    /// dropping them leaks zero disk resources, emits zero `Step::Cleanup` events, and
+    /// records the pruned count on the top frame so subtree [`Coverage`] folds upward as
+    /// [`Coverage::Partial`].
+    ///
+    /// Returns the number of pending child directories suppressed (`0` if the stream is
+    /// finished, the top frame has not been visited yet, or `lane` is not active).
+    pub fn prune_pending_children(&mut self, lane: usize) -> usize {
+        if !matches!(self.walker.lane_outcome(lane), Some(LaneOutcome::Active)) {
+            return 0;
+        }
+        self.walker.prune_top_children(lane)
     }
 
     /// Abort all active lanes without admitting any fresh work, unwind all started scopes
@@ -1052,6 +1120,122 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             #[cfg(feature = "parallel")]
             leaf_pool: None,
         }
+    }
+}
+
+fn bind_dir_root(path: &Path, allow_missing: bool, follow_root_symlinks: bool) -> Result<(PathBuf, bool), WalkerError> {
+    if follow_root_symlinks {
+        bind_dir_root_following_symlinks(path, allow_missing)
+    } else {
+        bind_real_dir_root(path, allow_missing)
+    }
+}
+
+/// Opt-in root binder when `SyncStreamConfig::follow_root_symlinks == true`:
+/// resolves symlinks at the top-level root (or its existing ancestor for absent targets)
+/// once at bind time, returning `(canonical_real_path, root_exists)`.
+///
+/// Still strictly refuses broken symlinks, symlinks to non-directories, non-directory
+/// roots/ancestors, and missing roots when `allow_missing == false`.
+fn bind_dir_root_following_symlinks(path: &Path, allow_missing: bool) -> Result<(PathBuf, bool), WalkerError> {
+    let absolute = std::path::absolute(path).map_err(|source| {
+        WalkerError::Observe(InspectError::Io {
+            path: path.to_owned(),
+            operation: "resolve root",
+            source,
+        })
+    })?;
+
+    match fs::symlink_metadata(&absolute) {
+        Ok(meta) if meta.is_dir() || meta.is_symlink() => {
+            let canonical = fs::canonicalize(&absolute).map_err(|source| {
+                WalkerError::Observe(InspectError::Io {
+                    path: absolute.clone(),
+                    operation: "canonicalize root",
+                    source,
+                })
+            })?;
+            let resolved_meta = fs::symlink_metadata(&canonical).map_err(|source| {
+                WalkerError::Observe(InspectError::Io {
+                    path: canonical.clone(),
+                    operation: "bind root",
+                    source,
+                })
+            })?;
+            if !resolved_meta.is_dir() {
+                return Err(WalkerError::Observe(InspectError::NotDirectory { path: canonical }));
+            }
+            Ok((canonical, true))
+        }
+        Ok(_) => Err(WalkerError::Observe(InspectError::NotDirectory { path: absolute })),
+        Err(source) if allow_missing && source.kind() == io::ErrorKind::NotFound => {
+            let mut existing = absolute.as_path();
+            let mut suffix = Vec::new();
+            loop {
+                match fs::symlink_metadata(existing) {
+                    Ok(meta) => {
+                        if !meta.is_dir() && !meta.is_symlink() {
+                            return Err(WalkerError::Observe(InspectError::NotDirectory {
+                                path: existing.to_owned(),
+                            }));
+                        }
+                        break;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        let name = existing
+                            .file_name()
+                            .ok_or_else(|| WalkerError::Policy(PolicyError::new("root has no existing ancestor")))?;
+                        suffix.push(name.to_os_string());
+                        existing = existing
+                            .parent()
+                            .ok_or_else(|| WalkerError::Policy(PolicyError::new("root has no existing ancestor")))?;
+                    }
+                    Err(err) => {
+                        return Err(WalkerError::Observe(InspectError::Io {
+                            path: existing.to_owned(),
+                            operation: "bind root",
+                            source: err,
+                        }));
+                    }
+                }
+            }
+
+            let mut canonical = fs::canonicalize(existing).map_err(|err| {
+                WalkerError::Observe(InspectError::Io {
+                    path: existing.to_owned(),
+                    operation: "canonicalize root",
+                    source: err,
+                })
+            })?;
+            let resolved_meta = fs::symlink_metadata(&canonical).map_err(|err| {
+                WalkerError::Observe(InspectError::Io {
+                    path: canonical.clone(),
+                    operation: "bind root",
+                    source: err,
+                })
+            })?;
+            if !resolved_meta.is_dir() {
+                return Err(WalkerError::Observe(InspectError::NotDirectory { path: canonical }));
+            }
+            for name in suffix.into_iter().rev() {
+                canonical.push(name);
+            }
+            match fs::symlink_metadata(&canonical) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((canonical, false)),
+                Ok(meta) if meta.is_dir() => Ok((canonical, true)),
+                Ok(_) => Err(WalkerError::Observe(InspectError::NotDirectory { path: canonical })),
+                Err(err) => Err(WalkerError::Observe(InspectError::Io {
+                    path: canonical,
+                    operation: "bind root",
+                    source: err,
+                })),
+            }
+        }
+        Err(source) => Err(WalkerError::Observe(InspectError::Io {
+            path: absolute,
+            operation: "bind root",
+            source,
+        })),
     }
 }
 

@@ -3682,3 +3682,656 @@ fn slice4_parallel_sibling_leaves_mid_batch_clone_fault_soft_stops_deterministic
         assert_no_stage_artifacts(&target);
     }
 }
+
+// ============================================================================
+// Opt-in Escape Hatches: allow_overlapping_roots, follow_root_symlinks,
+// allow_replace_not_assessed, and safe prune_pending_children
+// ============================================================================
+
+/// Escape Hatch 1: `SyncStreamConfig::allow_overlapping_roots` allows syncing `repo/` ->
+/// `repo/.cache/` (with `.cache` pruned in `ObservationPolicy::names()`) and reader+writer
+/// root overlap when opted in, while keeping default (`false`) strictly fail-closed.
+#[test]
+fn allow_overlapping_roots_permits_pruned_nested_target_and_reader_overlap_while_default_refuses() {
+    struct PruneCachePolicy;
+    impl ObservationPolicy for PruneCachePolicy {
+        type Context = ();
+
+        fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            ObserveAll::including_one_sided().bind_root(root)
+        }
+
+        fn names(&self, _ctx: &(), _parent: &Path, name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+            if name == ".cache" {
+                NameAdmission::Prune
+            } else {
+                NameAdmission::Observe
+            }
+        }
+
+        fn shape(&self, ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            ObserveAll::including_one_sided().shape(ctx, input)
+        }
+    }
+
+    let s = Scratch::new("escape-overlap-roots");
+    let repo = s.path("repo");
+    let cache = repo.join(".cache");
+    write_file(repo.join("src.txt"), b"repo-src");
+    write_file(repo.join("nested/a.txt"), b"nested-a");
+
+    // 1. Default (`allow_overlapping_roots = false`) MUST refuse `repo/` -> `repo/.cache/`.
+    assert!(
+        SyncStream::bind(
+            PruneCachePolicy,
+            MirrorEffectPolicy::default(),
+            &repo,
+            vec![StreamLaneSpec::writer(&cache, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .is_err(),
+        "default config must refuse nested source/writer target overlap"
+    );
+    assert!(!cache.exists(), "refused bind must not create nested target");
+
+    // 2. Opt-in (`allow_overlapping_roots = true`) succeeds cleanly with `.cache` pruned!
+    let report = SyncStream::bind(
+        PruneCachePolicy,
+        MirrorEffectPolicy::default(),
+        &repo,
+        vec![StreamLaneSpec::writer(&cache, ScopeOptions::default())],
+        SyncStreamConfig::default().with_allow_overlapping_roots(true),
+    )
+    .expect("allow_overlapping_roots=true must permit pruned nested target")
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(fs::read(cache.join("src.txt")).unwrap(), b"repo-src");
+    assert_eq!(fs::read(cache.join("nested/a.txt")).unwrap(), b"nested-a");
+    assert!(!cache.join(".cache").exists(), "pruned .cache must never recurse into itself");
+    assert_no_stage_artifacts(&repo);
+
+    // 3. Reader + writer overlap: refused by default, permitted when `allow_overlapping_roots = true`.
+    let donor = s.path("donor");
+    let shared_target = s.path("shared_target");
+    write_file(donor.join("item.txt"), b"from-donor");
+    fs::create_dir(&shared_target).unwrap();
+
+    assert!(
+        SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![
+                StreamLaneSpec::writer(&shared_target, ScopeOptions::default()),
+                StreamLaneSpec::read_only(&shared_target),
+            ],
+            SyncStreamConfig::default(),
+        )
+        .is_err(),
+        "default config must refuse reader/writer overlap"
+    );
+
+    let overlap_report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![
+            StreamLaneSpec::writer(&shared_target, ScopeOptions::default()),
+            StreamLaneSpec::read_only(&shared_target),
+        ],
+        SyncStreamConfig::default().with_allow_overlapping_roots(true),
+    )
+    .expect("allow_overlapping_roots=true must permit reader+writer overlap")
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(overlap_report.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(overlap_report.lanes[1].outcome, LaneOutcome::Completed);
+    assert_eq!(fs::read(shared_target.join("item.txt")).unwrap(), b"from-donor");
+    assert_eq!(overlap_report.lanes[1].read_only_counts.source_only, 1);
+}
+
+/// Escape Hatch 2: `SyncStreamConfig::follow_root_symlinks` resolves top-level symlinked
+/// `source_root` and/or `target_root` once at `bind` (while still refusing broken symlinks
+/// and symlinks to non-directories, and keeping all interior symlinks strictly no-follow!).
+#[cfg(unix)]
+#[test]
+fn follow_root_symlinks_resolves_top_level_only_and_keeps_interior_no_follow() {
+    use std::os::unix::fs::symlink;
+
+    let s = Scratch::new("escape-follow-root-symlinks");
+    let real_src = s.path("real_src");
+    let real_dst = s.path("real_dst");
+    let outside_dir = s.path("outside_dir");
+    let absent_parent_real = s.path("absent_parent_real");
+
+    fs::create_dir(&real_src).unwrap();
+    fs::create_dir(&real_dst).unwrap();
+    fs::create_dir(&outside_dir).unwrap();
+    fs::create_dir(&absent_parent_real).unwrap();
+
+    write_file(outside_dir.join("secret.txt"), b"outside-untouched");
+    write_file(real_src.join("file.txt"), b"hello-real");
+    // Interior symlink to directory inside `real_src` AND inside `real_dst`:
+    // MUST remain strictly no-follow!
+    symlink(&outside_dir, real_src.join("interior_dir_link")).unwrap();
+    symlink(&outside_dir, real_dst.join("stale_interior_link")).unwrap();
+
+    // Top-level root symlinks
+    let source_link = s.path("source_link");
+    let target_link = s.path("target_link");
+    let absent_parent_link = s.path("absent_parent_link");
+    let broken_link = s.path("broken_link");
+    let file_link = s.path("file_link");
+    symlink(&real_src, &source_link).unwrap();
+    symlink(&real_dst, &target_link).unwrap();
+    symlink(&absent_parent_real, &absent_parent_link).unwrap();
+    symlink(s.path("does_not_exist"), &broken_link).unwrap();
+    symlink(real_src.join("file.txt"), &file_link).unwrap();
+
+    // 1. Default (`follow_root_symlinks = false`) MUST refuse top-level symlink source or target.
+    assert!(
+        SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &source_link,
+            vec![StreamLaneSpec::writer(&real_dst, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .is_err(),
+        "default config must refuse top-level symlink source root"
+    );
+    assert!(
+        SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &real_src,
+            vec![StreamLaneSpec::writer(&target_link, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .is_err(),
+        "default config must refuse top-level symlink target root"
+    );
+
+    let follow_cfg = SyncStreamConfig::default().with_follow_root_symlinks(true);
+
+    // 2. Broken symlinks and symlinks to non-directories MUST STILL be refused even when enabled!
+    assert!(
+        SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &broken_link,
+            vec![StreamLaneSpec::writer(&real_dst, ScopeOptions::default())],
+            follow_cfg.clone(),
+        )
+        .is_err(),
+        "broken source symlink must still be refused"
+    );
+    assert!(
+        SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &real_src,
+            vec![StreamLaneSpec::writer(&broken_link, ScopeOptions::default())],
+            follow_cfg.clone(),
+        )
+        .is_err(),
+        "broken target symlink must still be refused even when target may be absent"
+    );
+    assert!(
+        SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &file_link,
+            vec![StreamLaneSpec::writer(&real_dst, ScopeOptions::default())],
+            follow_cfg.clone(),
+        )
+        .is_err(),
+        "symlink to regular file as source root must still be refused"
+    );
+    assert!(
+        SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &real_src,
+            vec![StreamLaneSpec::writer(&file_link, ScopeOptions::default())],
+            follow_cfg.clone(),
+        )
+        .is_err(),
+        "symlink to regular file as target root must still be refused"
+    );
+
+    // 3. Overlap detection still catches symlinked aliases to the same real dir!
+    assert!(
+        SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &source_link,
+            vec![StreamLaneSpec::writer(&real_src, ScopeOptions::default())],
+            follow_cfg.clone(),
+        )
+        .is_err(),
+        "follow_root_symlinks must still detect overlap against resolved real root"
+    );
+
+    // 4. Existing symlinked source_link -> target_link succeeds and keeps interior symlinks no-follow!
+    let report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &source_link,
+        vec![StreamLaneSpec::writer(&target_link, ScopeOptions::default())],
+        follow_cfg.clone(),
+    )
+    .expect("follow_root_symlinks=true must resolve top-level dir symlinks")
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(fs::read(real_dst.join("file.txt")).unwrap(), b"hello-real");
+
+    // Interior symlink in donor MUST be mirrored as a symlink, NEVER followed into a directory!
+    let dst_interior_meta = fs::symlink_metadata(real_dst.join("interior_dir_link")).unwrap();
+    assert!(
+        dst_interior_meta.is_symlink(),
+        "interior symlink must remain a symlink (never followed or copied as a directory)"
+    );
+    assert_eq!(fs::read_link(real_dst.join("interior_dir_link")).unwrap(), outside_dir);
+
+    // Interior stale symlink in target MUST be unlinked without touching `outside_dir/secret.txt`!
+    assert!(fs::symlink_metadata(real_dst.join("stale_interior_link")).is_err());
+    assert_eq!(
+        fs::read(outside_dir.join("secret.txt")).unwrap(),
+        b"outside-untouched",
+        "removing stale interior symlink must never follow into referent"
+    );
+
+    // 5. Absent target under a symlinked parent resolves ancestor cleanly and keeps interior no-follow!
+    let absent_target = absent_parent_link.join("new_dst");
+    let absent_report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &source_link,
+        vec![StreamLaneSpec::writer(&absent_target, ScopeOptions::default())],
+        follow_cfg,
+    )
+    .expect("absent target under symlinked parent must resolve ancestor cleanly")
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(absent_report.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(fs::read(absent_parent_real.join("new_dst/file.txt")).unwrap(), b"hello-real");
+    assert!(
+        fs::symlink_metadata(absent_parent_real.join("new_dst/interior_dir_link"))
+            .unwrap()
+            .is_symlink()
+    );
+}
+
+/// Escape Hatch 3: `MirrorEffectPolicy::allow_replace_not_assessed` + `SelectionBuilder::replace_leaf`
+/// allow unconditional overwrite of paired leaves whose `ObservationPolicy::shape()` returned
+/// `Assessment::Omit` (`Comparison::NotAssessed`), while default `MirrorEffectPolicy` fails closed
+/// and `Comparison::Unsupported` STILL fails closed everywhere even when `allow_replace_not_assessed = true`.
+#[test]
+fn replace_not_assessed_override_allows_omitted_comparison_overwrite_while_unsupported_still_fails_closed() {
+    struct OmitPairedLeafObsPolicy;
+    impl ObservationPolicy for OmitPairedLeafObsPolicy {
+        type Context = ();
+
+        fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            ObserveAll::including_one_sided().bind_root(root)
+        }
+
+        fn shape(&self, ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            let is_paired_leaf = matches!(
+                input.source_kind,
+                SourceObservation::Observed(Available::Present(Kind::File | Kind::Symlink))
+            ) && matches!(input.target_kind, Available::Present(Kind::File | Kind::Symlink));
+            if is_paired_leaf {
+                Ok(ShapeDecision::omit())
+            } else {
+                ObserveAll::including_one_sided().shape(ctx, input)
+            }
+        }
+    }
+
+    let s = Scratch::new("escape-replace-not-assessed");
+    let donor = s.path("donor");
+    let target_default = s.path("target_default");
+    let target_opt_in = s.path("target_opt_in");
+    let target_custom = s.path("target_custom");
+
+    write_file(donor.join("item.bin"), b"fresh-donor-bytes");
+    write_file(target_default.join("item.bin"), b"original-target");
+    write_file(target_opt_in.join("item.bin"), b"original-target");
+    write_file(target_custom.join("item.bin"), b"original-target");
+
+    // 1. Default `MirrorEffectPolicy` (`allow_replace_not_assessed = false`) MUST fail closed on `NotAssessed`!
+    let default_report = SyncStream::bind(
+        OmitPairedLeafObsPolicy,
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(&target_default, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(
+        default_report.lanes[0].primary_effect_error.as_ref().map(|e| &e.kind),
+        Some(&EffectErrorKind::Unsupported)
+    );
+    match &default_report.lanes[0].outcome {
+        LaneOutcome::Failed { primary, .. } => {
+            assert_eq!(primary.stage, "prepare");
+            assert_eq!(primary.relative, Path::new("item.bin"));
+            assert!(primary.message.contains("not assessed"), "unexpected error: {primary}");
+        }
+        other => panic!("default MirrorEffectPolicy must fail closed on NotAssessed, got {other:?}"),
+    }
+    assert_eq!(
+        fs::read(target_default.join("item.bin")).unwrap(),
+        b"original-target",
+        "target file must survive untouched when default MirrorEffectPolicy fails closed"
+    );
+
+    // 2. Opt-in `MirrorEffectPolicy::with_replace_not_assessed(true)` overwrites cleanly with 0 comparisons!
+    let opt_in_report = SyncStream::bind(
+        OmitPairedLeafObsPolicy,
+        MirrorEffectPolicy::default().with_replace_not_assessed(true),
+        &donor,
+        vec![StreamLaneSpec::writer(&target_opt_in, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(opt_in_report.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(opt_in_report.metrics.observation.lanes[0].comparisons_evaluated, 0);
+    assert_eq!(fs::read(target_opt_in.join("item.bin")).unwrap(), b"fresh-donor-bytes");
+
+    // 3. Direct custom `EffectPolicy` calling `SelectionBuilder::replace_leaf` on `NotAssessed` overwrites cleanly!
+    struct DirectReplaceNotAssessed;
+    impl EffectPolicy<()> for DirectReplaceNotAssessed {
+        fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+            for idx in 0..builder.len() {
+                let summary = builder.entry_summary(idx);
+                if summary.comparison == Comparison::NotAssessed
+                    && matches!(
+                        summary.source_kind,
+                        SourceObservation::Observed(Available::Present(Kind::File | Kind::Symlink))
+                    )
+                    && matches!(summary.target_kind, Available::Present(Kind::File | Kind::Symlink))
+                {
+                    builder.replace_leaf(idx, ReplaceMode::DirectReplace)?;
+                } else if !summary.omitted {
+                    builder.keep(idx)?;
+                }
+            }
+            Ok(())
+        }
+    }
+    let custom_report = SyncStream::bind(
+        OmitPairedLeafObsPolicy,
+        DirectReplaceNotAssessed,
+        &donor,
+        vec![StreamLaneSpec::writer(&target_custom, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(custom_report.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(fs::read(target_custom.join("item.bin")).unwrap(), b"fresh-donor-bytes");
+
+    // 4. `Comparison::Unsupported` MUST STILL fail closed even when `allow_replace_not_assessed = true`
+    //    AND when a custom policy calls `SelectionBuilder::replace_leaf` directly!
+    struct ForceReplaceLeafPolicy;
+    impl EffectPolicy<()> for ForceReplaceLeafPolicy {
+        fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+            for idx in 0..builder.len() {
+                builder.replace_leaf(idx, ReplaceMode::DirectReplace)?;
+            }
+            Ok(())
+        }
+    }
+
+    #[cfg(not(feature = "file-comparison"))]
+    {
+        struct ExactBytesObsPolicy;
+        impl ObservationPolicy for ExactBytesObsPolicy {
+            type Context = ();
+
+            fn bind_root(&self, _root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+                Ok(RootAdmission::Enter {
+                    context: (),
+                    sides: Sides::BOTH,
+                })
+            }
+
+            fn shape(&self, _ctx: &(), _input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+                Ok(ShapeDecision::compare(
+                    ComparisonRecipe::exact_bytes(),
+                    SideDemands {
+                        source: Demand {
+                            attributes: true,
+                            literal_link: false,
+                        },
+                        target: Demand {
+                            attributes: true,
+                            literal_link: false,
+                        },
+                    },
+                ))
+            }
+        }
+
+        let unsup_donor = s.path("unsup_donor");
+        let unsup_target = s.path("unsup_target");
+        // Equal size so stat precheck passes and triggers heavy `exact_bytes` -> `Comparison::Unsupported`.
+        write_file(unsup_donor.join("item.bin"), b"donor-payload-16");
+        write_file(unsup_target.join("item.bin"), b"target-untouched");
+
+        let mirror_unsup = SyncStream::bind(
+            ExactBytesObsPolicy,
+            MirrorEffectPolicy::default().with_replace_not_assessed(true),
+            &unsup_donor,
+            vec![StreamLaneSpec::writer(&unsup_target, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(
+            mirror_unsup.lanes[0].primary_effect_error.as_ref().map(|e| &e.kind),
+            Some(&EffectErrorKind::Unsupported)
+        );
+        match &mirror_unsup.lanes[0].outcome {
+            LaneOutcome::Failed { primary, .. } => {
+                assert!(primary.message.contains("unsupported comparison"), "got: {primary}");
+            }
+            other => panic!("Unsupported comparison must fail closed even with allow_replace_not_assessed=true, got {other:?}"),
+        }
+        assert_eq!(fs::read(unsup_target.join("item.bin")).unwrap(), b"target-untouched");
+
+        let builder_unsup = SyncStream::bind(
+            ExactBytesObsPolicy,
+            ForceReplaceLeafPolicy,
+            &unsup_donor,
+            vec![StreamLaneSpec::writer(&unsup_target, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(
+            builder_unsup.lanes[0].primary_effect_error.as_ref().map(|e| &e.kind),
+            Some(&EffectErrorKind::Unsupported)
+        );
+        assert_eq!(fs::read(unsup_target.join("item.bin")).unwrap(), b"target-untouched");
+    }
+
+    #[cfg(all(unix, feature = "file-comparison"))]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        struct DirectLayoutObsPolicy;
+        impl ObservationPolicy for DirectLayoutObsPolicy {
+            type Context = ();
+
+            fn bind_root(&self, _root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+                Ok(RootAdmission::Enter {
+                    context: (),
+                    sides: Sides::BOTH,
+                })
+            }
+
+            fn shape(&self, _ctx: &(), _input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+                Ok(ShapeDecision::compare(
+                    ComparisonRecipe::direct_layout(),
+                    SideDemands {
+                        source: Demand {
+                            attributes: true,
+                            literal_link: false,
+                        },
+                        target: Demand {
+                            attributes: true,
+                            literal_link: false,
+                        },
+                    },
+                ))
+            }
+        }
+
+        let unsup_donor = s.path("unsup_layout_donor");
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let unsup_target = tmp_dir.path().join("unsup_layout_target");
+        write_file(unsup_donor.join("item.bin"), b"donor-payload-16");
+        write_file(unsup_target.join("item.bin"), b"target-untouched");
+
+        // When `/tmp` is on a different device or tmpfs (normal on Linux), `direct_layout()`
+        // yields `Comparison::Unsupported` even with `file-comparison` enabled!
+        let donor_dev = fs::metadata(&unsup_donor).unwrap().dev();
+        let target_dev = fs::metadata(&unsup_target).unwrap().dev();
+        if donor_dev != target_dev {
+            let mirror_unsup = SyncStream::bind(
+                DirectLayoutObsPolicy,
+                MirrorEffectPolicy::default().with_replace_not_assessed(true),
+                &unsup_donor,
+                vec![StreamLaneSpec::writer(&unsup_target, ScopeOptions::default())],
+                SyncStreamConfig::default(),
+            )
+            .unwrap()
+            .run_to_completion()
+            .unwrap();
+            assert_eq!(
+                mirror_unsup.lanes[0].primary_effect_error.as_ref().map(|e| &e.kind),
+                Some(&EffectErrorKind::Unsupported)
+            );
+            assert!(matches!(mirror_unsup.lanes[0].outcome, LaneOutcome::Failed { .. }));
+            assert_eq!(fs::read(unsup_target.join("item.bin")).unwrap(), b"target-untouched");
+
+            let builder_unsup = SyncStream::bind(
+                DirectLayoutObsPolicy,
+                ForceReplaceLeafPolicy,
+                &unsup_donor,
+                vec![StreamLaneSpec::writer(&unsup_target, ScopeOptions::default())],
+                SyncStreamConfig::default(),
+            )
+            .unwrap()
+            .run_to_completion()
+            .unwrap();
+            assert_eq!(
+                builder_unsup.lanes[0].primary_effect_error.as_ref().map(|e| &e.kind),
+                Some(&EffectErrorKind::Unsupported)
+            );
+            assert_eq!(fs::read(unsup_target.join("item.bin")).unwrap(), b"target-untouched");
+        }
+    }
+}
+
+/// Escape Hatch 4: `SyncStream::prune_pending_children` (and `QuiescentSync::prune_pending_children`)
+/// safely drops inert unentered pending child edges (`PrivateStaged` / `CreateDir` / `Expand`)
+/// without creating any child directories or leaking any stages on disk, emits 0 `Step::Cleanup`
+/// events, and marks root `last_coverage == Some(Coverage::Partial { .. })`.
+#[test]
+fn safe_prune_pending_children_skips_inert_private_siblings_without_leaking_stages_and_marks_partial_coverage() {
+    let s = Scratch::new("escape-safe-prune-pending");
+    let donor = s.path("donor");
+    let target = s.path("target");
+
+    write_file(donor.join("root.txt"), b"root-file");
+    write_file(donor.join("sub_a/a.txt"), b"a");
+    write_file(donor.join("sub_b/b.txt"), b"b");
+    write_file(donor.join("sub_c/c.txt"), b"c");
+    write_file(donor.join("expand_me/inner.txt"), b"expanded");
+
+    fs::create_dir(&target).unwrap();
+    write_file(target.join("expand_me"), b"existing-leaf-stays-untouched");
+
+    let mut stream = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default().with_create_mode(CreateMode::PrivateStaged),
+        &donor,
+        vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap();
+
+    // Before first step (top frame unvisited): pruning returns 0.
+    assert_eq!(stream.prune_pending_children(0), 0);
+
+    // Step 1: root `""` executes `root.txt` and queues 4 inert pending child edges
+    // (`sub_a`, `sub_b`, `sub_c` as `PrivateStaged`, plus `expand_me` as `Expand`).
+    assert!(stream.step_once().unwrap());
+    assert_no_stage_artifacts(&target);
+
+    // Prune all 4 pending children safely before entering any of them!
+    let pruned = stream.prune_pending_children(0);
+    assert_eq!(pruned, 4, "expected 3 PrivateStaged dirs + 1 Expand child pruned");
+    assert_eq!(stream.prune_pending_children(0), 0, "second prune must be a no-op");
+
+    let report = stream.run_to_completion().unwrap();
+    assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed);
+    assert!(
+        report.lanes[0].cleanups.is_empty(),
+        "safe prune must emit 0 Step::Cleanup events, got {:?}",
+        report.lanes[0].cleanups
+    );
+    assert_eq!(report.lanes[0].accounting.staging_slots_created, 0);
+    assert_eq!(
+        report.lanes[0].last_coverage,
+        Some(Coverage::Partial { pruned_children: 4 }),
+        "pruning pending children must mark root Coverage::Partial"
+    );
+    assert_eq!(fs::read(target.join("root.txt")).unwrap(), b"root-file");
+    assert!(!target.join("sub_a").exists());
+    assert!(!target.join("sub_b").exists());
+    assert!(!target.join("sub_c").exists());
+    assert_eq!(fs::read(target.join("expand_me")).unwrap(), b"existing-leaf-stays-untouched");
+    assert_no_stage_artifacts(&target);
+
+    // Also verify `QuiescentSync::prune_pending_children` exposes the same safe behavior!
+    let q_target = s.path("q_target");
+    fs::create_dir(&q_target).unwrap();
+    write_file(q_target.join("expand_me"), b"q-existing-leaf");
+
+    let mut qsync = QuiescentSync::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default().with_create_mode(CreateMode::PrivateStaged),
+        &donor,
+        vec![StreamLaneSpec::writer(&q_target, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap();
+
+    assert!(qsync.step_once().unwrap());
+    assert_eq!(qsync.prune_pending_children(0), 4);
+    let q_report = qsync.run_to_completion().unwrap();
+    assert_eq!(q_report.lanes[0].outcome, LaneOutcome::Completed);
+    assert!(q_report.lanes[0].cleanups.is_empty());
+    assert_eq!(q_report.lanes[0].accounting.staging_slots_created, 0);
+    assert_eq!(q_report.lanes[0].last_coverage, Some(Coverage::Partial { pruned_children: 4 }));
+    assert!(!q_target.join("sub_a").exists());
+    assert!(!q_target.join("sub_b").exists());
+    assert!(!q_target.join("sub_c").exists());
+    assert_eq!(fs::read(q_target.join("expand_me")).unwrap(), b"q-existing-leaf");
+    assert_no_stage_artifacts(&q_target);
+}

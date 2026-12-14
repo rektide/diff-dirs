@@ -448,6 +448,11 @@ impl<'a, C> SelectionBuilder<'a, C> {
 
     #[inline]
     fn claim_slot(&mut self, slot_idx: usize) -> Result<EntrySummary, EffectError> {
+        self.claim_slot_inner(slot_idx, false)
+    }
+
+    #[inline]
+    fn claim_slot_inner(&mut self, slot_idx: usize, allow_omitted: bool) -> Result<EntrySummary, EffectError> {
         let len = self.lane.len();
         if slot_idx >= len {
             return Err(EffectError::invalid_choice(
@@ -457,7 +462,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
             ));
         }
         let summary = self.lane.entry_summary(slot_idx);
-        if summary.omitted {
+        if summary.omitted && !allow_omitted {
             return Err(EffectError::invalid_choice(
                 "select",
                 self.lane.entry(slot_idx).rel,
@@ -560,8 +565,13 @@ impl<'a, C> SelectionBuilder<'a, C> {
     }
 
     /// Replace an existing target file or symlink with the observed donor file or symlink.
+    ///
+    /// Accepts paired leaves with `Comparison::Different` or `Comparison::NotAssessed`
+    /// (for knowing callers whose `ObservationPolicy::shape()` deliberately chose
+    /// `Assessment::Omit` to unconditionally overwrite without comparing), while always
+    /// failing closed on `Comparison::Unsupported` and `Comparison::Unresolved`.
     pub fn replace_leaf(&mut self, slot_idx: usize, mode: ReplaceMode) -> Result<(), EffectError> {
-        let summary = self.claim_slot(slot_idx)?;
+        let summary = self.claim_slot_inner(slot_idx, true)?;
         let src_kind = match summary.source_kind {
             SourceObservation::Observed(Available::Present(k @ (Kind::File | Kind::Symlink))) => k,
             _ => {
@@ -582,7 +592,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 ));
             }
         };
-        classify_paired_leaf_comparison(summary.comparison, self.lane.entry(slot_idx).rel)?;
+        classify_paired_leaf_comparison(summary.comparison, self.lane.entry(slot_idx).rel, true)?;
         let payload = self.enrich_donor_leaf_payload(slot_idx, src_kind)?;
         self.ops.push(BoundSlotOp {
             slot_idx,
@@ -935,12 +945,18 @@ impl<C, E: EffectPolicy<C> + ?Sized> EffectPolicy<C> for &E {
 /// - `replace_mode = ReplaceMode::DirectReplace`
 /// - `remove_target_only = true`
 /// - `renew_equal_files = false`
+/// - `allow_replace_not_assessed = false`
 #[derive(Clone, Copy, Debug)]
 pub struct MirrorEffectPolicy {
     pub create_mode: CreateMode,
     pub replace_mode: ReplaceMode,
     pub remove_target_only: bool,
     pub renew_equal_files: bool,
+    /// Opt-in override allowing paired leaves with `Comparison::NotAssessed` (e.g. from
+    /// `ObservationPolicy::shape()` returning `Assessment::Omit`) to lower to `ReplaceLeaf`
+    /// unconditionally. `Comparison::Unsupported` and `Comparison::Unresolved` always remain
+    /// strictly fail-closed. Defaults to `false`.
+    pub allow_replace_not_assessed: bool,
 }
 
 impl Default for MirrorEffectPolicy {
@@ -950,6 +966,7 @@ impl Default for MirrorEffectPolicy {
             replace_mode: ReplaceMode::DirectReplace,
             remove_target_only: true,
             renew_equal_files: false,
+            allow_replace_not_assessed: false,
         }
     }
 }
@@ -983,6 +1000,11 @@ impl MirrorEffectPolicy {
         self.renew_equal_files = renew;
         self
     }
+
+    pub fn with_replace_not_assessed(mut self, allow: bool) -> Self {
+        self.allow_replace_not_assessed = allow;
+        self
+    }
 }
 
 /// Extract Unix permission bits (defaulting cleanly on non-Unix).
@@ -1006,7 +1028,20 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
         for idx in 0..count {
             let summary = builder.entry_summary(idx);
             if summary.omitted {
-                continue;
+                // Paired leaves whose `ObservationPolicy::shape()` returned `Assessment::Omit`
+                // carry `Comparison::NotAssessed` with `omitted == true`. Route them through
+                // paired-leaf classification so default `MirrorEffectPolicy` fails closed while
+                // `allow_replace_not_assessed == true` unconditionally replaces them.
+                let is_paired_leaf = matches!(
+                    summary.source_kind,
+                    SourceObservation::Observed(Available::Present(Kind::File | Kind::Symlink))
+                ) && matches!(
+                    summary.target_kind,
+                    Available::Present(Kind::File | Kind::Symlink)
+                );
+                if !is_paired_leaf {
+                    continue;
+                }
             }
             match summary.source_kind {
                 SourceObservation::NotRequested => {
@@ -1034,7 +1069,11 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
                     Available::Absent => builder.create_leaf(idx)?,
                     Available::NotRequested => builder.keep(idx)?,
                     Available::Present(Kind::File | Kind::Symlink) => {
-                        match classify_paired_leaf_comparison(summary.comparison, builder.entry(idx).rel)? {
+                        match classify_paired_leaf_comparison(
+                            summary.comparison,
+                            builder.entry(idx).rel,
+                            self.allow_replace_not_assessed,
+                        )? {
                             PairedLeafVerdict::Equal => {
                                 if self.renew_equal_files && src_kind == Kind::File {
                                     builder.renew_owned(idx, self.replace_mode, "renew_equal")?;
@@ -1043,7 +1082,7 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
                                     builder.keep(idx)?;
                                 }
                             }
-                            PairedLeafVerdict::Different => {
+                            PairedLeafVerdict::Different | PairedLeafVerdict::NotAssessed => {
                                 builder.replace_leaf(idx, self.replace_mode)?;
                             }
                         }
@@ -1142,12 +1181,18 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
 enum PairedLeafVerdict {
     Equal,
     Different,
+    NotAssessed,
 }
 
-fn classify_paired_leaf_comparison(comparison: Comparison, rel: &Path) -> Result<PairedLeafVerdict, EffectError> {
+fn classify_paired_leaf_comparison(
+    comparison: Comparison,
+    rel: &Path,
+    allow_not_assessed: bool,
+) -> Result<PairedLeafVerdict, EffectError> {
     match comparison {
         Comparison::Equal => Ok(PairedLeafVerdict::Equal),
         Comparison::Different => Ok(PairedLeafVerdict::Different),
+        Comparison::NotAssessed if allow_not_assessed => Ok(PairedLeafVerdict::NotAssessed),
         Comparison::Unsupported { code } => Err(EffectError::unsupported(
             "prepare",
             rel,
@@ -1174,10 +1219,17 @@ mod tests {
     #[test]
     fn mirror_paired_leaf_comparison_fails_closed_on_non_equal_non_different_verdicts() {
         let rel = Path::new("dir/file.bin");
-        assert_eq!(classify_paired_leaf_comparison(Comparison::Equal, rel).unwrap(), PairedLeafVerdict::Equal);
         assert_eq!(
-            classify_paired_leaf_comparison(Comparison::Different, rel).unwrap(),
+            classify_paired_leaf_comparison(Comparison::Equal, rel, false).unwrap(),
+            PairedLeafVerdict::Equal
+        );
+        assert_eq!(
+            classify_paired_leaf_comparison(Comparison::Different, rel, false).unwrap(),
             PairedLeafVerdict::Different
+        );
+        assert_eq!(
+            classify_paired_leaf_comparison(Comparison::NotAssessed, rel, true).unwrap(),
+            PairedLeafVerdict::NotAssessed
         );
 
         for (verdict, needle) in [
@@ -1185,7 +1237,20 @@ mod tests {
             (Comparison::Unresolved { code: 7 }, "unresolved comparison"),
             (Comparison::NotAssessed, "not assessed"),
         ] {
-            let err = classify_paired_leaf_comparison(verdict, rel).expect_err("must fail closed");
+            let err = classify_paired_leaf_comparison(verdict, rel, false).expect_err("must fail closed");
+            assert_eq!(err.kind, EffectErrorKind::Unsupported);
+            assert_eq!(err.stage, "prepare");
+            assert_eq!(err.relative, rel);
+            assert!(err.message.contains(needle), "unexpected message: {}", err.message);
+        }
+
+        // Unsupported and Unresolved MUST remain strictly fail-closed even when allow_not_assessed == true!
+        for (verdict, needle) in [
+            (Comparison::Unsupported { code: 42 }, "unsupported comparison"),
+            (Comparison::Unresolved { code: 7 }, "unresolved comparison"),
+        ] {
+            let err = classify_paired_leaf_comparison(verdict, rel, true)
+                .expect_err("Unsupported/Unresolved must fail closed even when allow_not_assessed is true");
             assert_eq!(err.kind, EffectErrorKind::Unsupported);
             assert_eq!(err.stage, "prepare");
             assert_eq!(err.relative, rel);

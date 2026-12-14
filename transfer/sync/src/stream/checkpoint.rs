@@ -492,6 +492,12 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
         self.stream.step_once()
     }
 
+    /// Safely suppress all unentered pending child descents for `lane` on the current top
+    /// visited frame. Delegates to [`SyncStream::prune_pending_children`].
+    pub fn prune_pending_children(&mut self, lane: usize) -> usize {
+        self.stream.prune_pending_children(lane)
+    }
+
     /// Abort all active lanes without admitting fresh work, unwind started scopes, and
     /// return any secondary cleanup errors encountered during unwinding.
     pub fn abort_and_drain(&mut self, reason: impl Into<String>) -> Result<Vec<LaneError>, WalkerError> {
