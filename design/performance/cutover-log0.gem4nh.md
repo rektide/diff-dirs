@@ -1,0 +1,216 @@
+---
+type: PerformanceEvidence
+title: "Cutover performance and observability log (`stream-guard`)"
+description: "Living release-timing, allocator-census, library-counter, and syscall-audit ledger tracking the `SyncStream` cutover across Bucket A, Slice 4, and Slice 5."
+resource: /design/performance/cutover-log0.gem4nh.md
+status: maintained
+generated: { by: "model:google/gemini-4-neon#high", at: "2026-12-13" }
+sources:
+  - resource: /perf/operation/src/bin/stream-guard.rs
+    title: "Built-in `stream-guard` performance and observability harness."
+  - resource: /design/architecture/assessment-first-annealing0.gpt63a.md
+    revision: 8e3f705e
+    title: "Pre-Slice-4 architectural assessment identifying the Bucket A safety fixes and speed targets."
+  - resource: /perf/results/assessment-first-cb851f62/README.md
+    revision: 13a88110
+    title: "Archived out-of-build probes that `stream-guard` formalizes inside the workspace."
+  - resource: /transfer/sync/src/stream/mod.rs
+    revision: cb851f62
+    title: "Baseline `SyncStream` implementation measured in Entry 0."
+verification:
+  method: "Plain release timing (`stream-guard run`, 8 rotated rounds), separate `--features alloc-measure` allocator census (2 rotated rounds), and separate `strace` syscall audit (`stream-guard trace`)."
+  scope: "Unprivileged Linux sandbox on local Btrfs (`/dev/nvme0n1p6`) via `--root .test-agent/stream-guard`, offline Cargo builds, sequential default execution."
+---
+
+# Cutover performance and observability log (`stream-guard`)
+
+## 1. Purpose and rules of engagement
+
+This is a **living measurement ledger** for the observation-driven `SyncStream` cutover across **Bucket A** (explicit write-operation binding, slot-bound lowering, receiver identity invariance, negative safety witnesses), **Slice 4** (lazy scope opening, cached writable-parent lease, Tier 1/Tier 2 private publication, bounded parallelism), and **Slice 5** (facade/JW cutover and legacy scheduler retirement).
+
+### Rules of engagement
+
+1. **Honesty over flattering numbers.** Safety and correctness regressions (for example, adding a root-binding validation check or a preflight guard) are **completely acceptable** as long as they are measured, explained, and known — never guessed or hidden.
+2. **Never mix build identities.**
+   - **Plain release timing** (`cargo run --release --offline -p diff-dirs-perf-operation --bin stream-guard -- ...`) uses the default system allocator with zero allocator instrumentation.
+   - **Allocator census** (`--features alloc-measure`) installs a counting `#[global_allocator]` (`stream-guard` intentionally suppresses wall-clock timings in this build so instrumented timings are never pasted into timing tables).
+   - **Syscall tracing** (`strace ... stream-guard trace`) is strictly for syscall counts and shapes, never wall time.
+3. **Run on the workspace filesystem, then clean up.**
+   - Always pass `--root .test-agent/stream-guard` so fixtures live on local Btrfs (`/home/rektide/src/diff-dirs`) and exercise real CoW reflinks (`FICLONE`). `/tmp` on this host is `tmpfs` (no reflinks).
+   - Pass `--reflink-required` when you want a hard failure if CoW reflinks are unavailable; default `ReflinkOrCopy` auto-uses reflinks on Btrfs and falls back cleanly on non-CoW filesystems while reporting `Writes (refl/copy)` explicitly.
+   - Always delete `.test-agent/stream-guard` after recording results so scratch directories do not accumulate.
+4. **Guard deterministic counters, not just milliseconds.** Wall-clock median/range varies with host load and sandbox scheduling, whereas library observability counters (`donor_readdir`, `donor_lstat`, `target_readdir`, `target_lstat`, `route_checks`, `peak_route_nodes`, `peak_live_batches`, `peak_queued_prepared`, `writes`, `dirs_created`, `dir_chmod_set`, `visible_completed`, `finished_dirs`), Rust allocator counts (`alloc_requests`, `requested_bytes`, `peak_live_delta`), and `strace` syscall counts are **deterministic regression guards**.
+
+---
+
+## 2. Agent runbook (copy-paste procedures)
+
+All commands are 100% offline and require no external dependencies.
+
+### A. Plain release timing + library observability (8 rotated rounds)
+
+```sh
+cargo run --release --offline -p diff-dirs-perf-operation --bin stream-guard -- \
+  run --root .test-agent/stream-guard --rounds 8 --format md
+```
+
+Quick single-suite iteration (e.g., while tuning pruning or writes):
+
+```sh
+cargo run --release --offline -p diff-dirs-perf-operation --bin stream-guard -- \
+  run --root .test-agent/stream-guard --suite pruned --rounds 4 --format table
+```
+
+Valid `--suite` values: `all`, `clean`, `clean-wide`, `clean-sharded`, `write` (`fresh-absent`), `pruned` (`pruned-search`), `dirty` (`dirty-replace`). Valid `--format` values: `table`, `md`, `json`.
+
+### B. Separate allocator census (`--features alloc-measure`, 2 rotated rounds)
+
+```sh
+cargo run --release --offline -p diff-dirs-perf-operation --features alloc-measure --bin stream-guard -- \
+  run --root .test-agent/stream-guard --rounds 2 --format md
+```
+
+> [!IMPORTANT]
+> Rebuilding with `--features alloc-measure` replaces `target/release/stream-guard`. Always rebuild plain `--release` (without `--features alloc-measure`) before running timing or `strace` measurements again!
+
+### C. Compact syscall audit (`trace` + `strace`)
+
+```sh
+cargo build --release --offline -p diff-dirs-perf-operation --bin stream-guard
+mkdir -p .test-agent/stream-guard
+strace -qq -e trace=%file,ioctl -s 400 -o .test-agent/stream-guard/trace.log \
+  target/release/stream-guard trace --root .test-agent/stream-guard
+
+echo "mkdir /trace/a/payload\": $(grep -cE 'mkdir(at)?\(.*trace/a/payload"' .test-agent/stream-guard/trace.log || true)"
+echo "statx /trace/a/payload\": $(grep -cE 'statx\(.*trace/a/payload"' .test-agent/stream-guard/trace.log || true)"
+echo "openat /trace/a/payload/: $(grep -cE 'openat\(.*trace/a/payload/' .test-agent/stream-guard/trace.log || true)"
+echo "FICLONE ioctl:            $(grep -c 'FICLONE' .test-agent/stream-guard/trace.log || true)"
+echo "chmod /trace/a/payload:   $(grep -cE 'chmod.*trace/a/payload' .test-agent/stream-guard/trace.log || true)"
+```
+
+### D. Mandatory cleanup
+
+```sh
+rm -rf .test-agent/stream-guard
+```
+
+### E. Append template for new entries
+
+Append a new numbered section at the bottom of this file after each milestone or significant commit:
+
+```markdown
+## Entry N — <Short milestone title> (`<commit-short>` / `<change-id>`)
+
+- **Date / Author:** YYYY-MM-DD / `<model or author>`
+- **Compiler / Host:** `<rustc --version>`, `<uname -sr>`, `<filesystem>`
+- **What changed:** 1–3 concise bullets summarizing the code changes since Entry N-1.
+
+### Timing and observability (`release`, 8 rounds, `--root .test-agent/stream-guard`)
+
+<paste `--format md` output from plain release build>
+
+### Allocator census (`--features alloc-measure`, 2 rounds)
+
+<paste `--format md` output from alloc-measure build>
+
+### Syscall trace (`trace` + `strace`, 64-file fresh-absent `payload/f00..f63`)
+
+- `mkdir /trace/a/payload"`: <N>
+- `statx /trace/a/payload"`: <N>
+- `openat /trace/a/payload/`: <N>
+- `FICLONE ioctl`: <N>
+- `chmod /trace/a/payload`: <N>
+
+### Delta analysis vs Entry N-1
+
+- **Improved:** <concrete counter / allocation / timing wins>
+- **Regressed (intentional / investigated):** <explicit safety-induced or structural costs, or "None">
+- **Follow-up targets:** <next bottleneck to watch>
+```
+
+### F. Evolving `stream-guard` as APIs change
+
+Keep [stream-guard.rs](../../perf/operation/src/bin/stream-guard.rs) compiling and representative as the cutover progresses:
+
+- **Bucket A (explicit write-operation binding & slot-bound lowering):** Update `run_stream_once` when `SyncStream::bind` adopts explicit write-operation binding. Keep all 5 suites (`clean-wide`, `clean-sharded`, `fresh-absent`, `pruned-search`, `dirty-replace`) and their exact assertions intact so `alloc_requests` and `peak_live_delta` directly measure the slot-bound `Keep` savings and any root-binding overhead.
+- **Slice 4 (lazy scope opening, cached writable lease, `PrivateStaged` Tier 1/Tier 2, bounded workers):**
+  - Watch `strace` `statx /trace/a/payload"` drop from `64` to `0` (or `1` on pre-existing dirs) once `StreamScope` caches `Unchecked | Writable | Relaxed(original)`.
+  - Add a `stream_private_staged` arm inside `fresh-absent` beside `stream_visible_direct` once Tier 1/Tier 2 private publication lands.
+  - Add a `--threads N` / parallel arm when bounded worker execution lands, keeping the sequential baseline arms intact for same-build comparisons.
+- **Slice 5 (retiring legacy `mirror()` / `Applier`):** Remove or retarget `mod legacy_mirror_control` in `stream-guard.rs` once `diff_dirs_transfer_sync::mirror()` cuts over to `SyncStream` (keeping `stream_a`, `stream_ab`, and `stream_serial_ab` as the ongoing cohort efficiency guards).
+
+---
+
+## Entry 0 — Pre-Bucket-A Baseline (`cb851f62` code / `8e3f705e` `opyrpowo`)
+
+- **Date / Author:** 2026-12-13 / `model:google/gemini-4-neon#high`
+- **Code revision:** `cb851f62` (`ykoktnuv`, post-audit Slices 2–3 code; parent HEAD `8e3f705e` `opyrpowo`, assessment doc only — zero production code changes between `cb851f62` and `8e3f705e`)
+- **Compiler / Host:** `rustc 1.102.0-nightly (bdf712ee8 2026-11-21)`, LLVM 23.1.6, AMD Ryzen 7 5800X (16 threads), Linux `7.3.0-debplus.2` x86_64, local Btrfs (`/dev/nvme0n1p6`), unprivileged sandbox, `--root .test-agent/stream-guard` (`reflink_supported=true`, `CopyPolicy::ReflinkOrCopy`).
+- **Context:** First workspace-native `stream-guard` baseline recorded immediately before Bucket A begins. Note that absolute wall-clock ms inside this sandboxed session are higher and wider-variance than the earlier bare-host [assessment-first-cb851f62](../../perf/results/assessment-first-cb851f62/README.md) run; compare relative arm ratios within a run, and compare deterministic library counters, allocator stats, and syscall counts across commits.
+
+### Timing and observability (`release`, 8 rotated rounds, 1 warmup)
+
+<!-- stream-guard timing | suite=all rounds=8 copy_policy=ReflinkOrCopy reflink_supported=true root=.test-agent/stream-guard -->
+| Suite | Arm | Median ms [min–max] | Donor rd/stat | Target rd/stat | Route chk/pk | Pk batch/q | Writes (refl/copy) | Dirs / chmod | Vis / Fin |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `clean-wide` | `mirror_a (legacy)` | 82.97 [58.70–104.83] | — | — | — | — | — | — | — |
+| `clean-wide` | `stream_a` | 61.26 [50.01–80.32] | 2 / 8193 | 2 / 8193 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `clean-wide` | `stream_ab` | 116.27 [88.05–135.99] | 2 / 8193 | 4 / 16386 | 33 / 6 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 4 |
+| `clean-wide` | `stream_serial_ab` | 124.42 [111.18–177.92] | 4 / 16386 | 4 / 16386 | 44 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 4 |
+| `clean-sharded` | `mirror_a (legacy)` | 159.70 [121.48–250.25] | — | — | — | — | — | — | — |
+| `clean-sharded` | `stream_a` | 118.18 [93.63–249.62] | 1025 / 9216 | 1025 / 9216 | 2068 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 1025 |
+| `clean-sharded` | `stream_ab` | 185.98 [139.05–272.47] | 1025 / 9216 | 2050 / 18432 | 3102 / 6 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2050 |
+| `clean-sharded` | `stream_serial_ab` | 228.34 [186.78–493.06] | 2050 / 18432 | 2050 / 18432 | 4136 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2050 |
+| `fresh-absent` | `stream_visible_direct` | 217.22 [176.91–347.36] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `pruned-search` | `stream_pruned_a` | 1.06 [0.95–2.03] | 2 / 33 | 2 / 33 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `dirty-replace` | `direct_replace` | 40.37 [30.72–59.01] | 2 / 257 | 2 / 257 | 22 / 4 | 1 / 0 | 256 (256/0) | 0 / 0 | 256 / 2 |
+| `dirty-replace` | `atomic_staged_replace` | 42.90 [33.84–59.03] | 2 / 257 | 2 / 257 | 22 / 4 | 1 / 0 | 256 (256/0) | 0 / 0 | 256 / 2 |
+
+### Allocator census (`--features alloc-measure`, 2 rotated rounds, separate build)
+
+<!-- stream-guard alloc-measure | suite=all rounds=2 copy_policy=ReflinkOrCopy reflink_supported=true root=.test-agent/stream-guard -->
+| Suite | Arm | Alloc requests | Requested bytes | Peak live delta (B) | Donor rd/stat | Target rd/stat |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `clean-wide` | `mirror_a (legacy)` | 336,277 | 43,243,390 | 19,406,834 | — | — |
+| `clean-wide` | `stream_a` | 206,352 | 27,180,020 | 14,340,700 | 2 / 8193 | 2 / 8193 |
+| `clean-wide` | `stream_ab` | 296,552 | 41,646,882 | 21,044,612 | 2 / 8193 | 4 / 16386 |
+| `clean-wide` | `stream_serial_ab` | 412,704 | 54,360,040 | 14,340,700 | 4 / 16386 | 4 / 16386 |
+| `clean-sharded` | `mirror_a (legacy)` | 508,117 | 56,949,362 | 2,397,616 | — | — |
+| `clean-sharded` | `stream_a` | 288,210 | 34,555,908 | 2,641,251 | 1025 / 9216 | 1025 / 9216 |
+| `clean-sharded` | `stream_ab` | 420,366 | 53,530,156 | 4,398,191 | 1025 / 9216 | 2050 / 18432 |
+| `clean-sharded` | `stream_serial_ab` | 576,420 | 69,111,816 | 2,641,251 | 2050 / 18432 | 2050 / 18432 |
+| `fresh-absent` | `stream_visible_direct` | 50,895 | 6,270,369 | 520,828 | 258 / 2305 | 1 / 0 |
+| `pruned-search` | `stream_pruned_a` | 8,203 | 1,187,016 | 640,056 | 2 / 33 | 2 / 33 |
+| `dirty-replace` | `direct_replace` | 7,382 | 982,546 | 473,289 | 2 / 257 | 2 / 257 |
+| `dirty-replace` | `atomic_staged_replace` | 8,406 | 1,079,314 | 473,337 | 2 / 257 | 2 / 257 |
+
+### Syscall trace (`trace` + `strace`, 64-file fresh-absent `payload/f00..f63`)
+
+Library observability counters:
+
+- `donor_readdir`: `2`, `donor_lstat`: `65`
+- `target_readdir`: `1`, `target_lstat`: `0`
+- `route_checks`: `21`, `peak_route_nodes`: `3`, `peak_live_batches`: `1`, `peak_queued_prepared`: `0`
+- `writes`: `64` (`reflinked=64`, `copied=0`), `dirs_created`: `1` (`dir_chmod_set=0`), `visible_completed`: `65`, `finished_dirs`: `2`
+
+Exact `strace -qq -e trace=%file,ioctl -s 400` counts on `/trace/a/payload`:
+
+| Filter | Syscall | Count | Notes |
+| --- | --- | ---: | --- |
+| `trace/a/payload"` | `mkdir` | **1** | Creates absent `payload/` once (`0777`, umask-applied) |
+| `trace/a/payload"` | `statx` (`AT_SYMLINK_NOFOLLOW`) | **64** | **Confirmed target bug:** `StreamScope::ensure_writable` re-stats the writable parent on every single leaf write instead of caching `Writable` |
+| `trace/a/payload/` | `openat` (`O_RDWR\|O_CREAT\|O_EXCL`, `0666`) | **64** | 64 exclusive output file opens (note `0666` before donor mode preservation) |
+| `FICLONE` | `ioctl` | **64** | 100% CoW reflinks on local Btrfs |
+| `trace/a/payload` | `chmod` / `fchmodat` | **0** | Zero directory `chmod` churn on normal owner-writable absent creation |
+
+### Baseline observations & tracked targets for Bucket A / Slice 4
+
+1. **Where `SyncStream` already wins:**
+   - `clean-wide` / `clean-sharded`: `stream_a` beats legacy `mirror_a` by **~26%** on both shapes with **39% / 43% fewer allocation requests**, and `stream_ab` beats `stream_serial_ab` while cutting donor `readdir` and `lstat` exactly in **half**.
+   - `fresh-absent`: **0 target `lstat`s**, **1 target `readdir`** (root only), **0 directory `chmod`s**, `peak_route_nodes = 4`, `peak_live_batches = 1`, `peak_queued_prepared = 0`.
+   - `pruned-search`: **0 `lstat`s** on all 512 pruned siblings (`.git`, `.jj`, 255 `src-*` dirs, 255 `unmatched-*` files); only `2` readdirs and `33` lstats per side.
+2. **Concrete pre-Bucket-A hotspots pinned by Entry 0:**
+   - **64 redundant `statx` calls on writable parent** in `trace` (`ensure_writable` caches only relaxed modes, not already-writable checks). Target: `64 → 0` for freshly created writable dirs, `≤ 1` for pre-existing dirs.
+   - **Pre-prune allocation cost in `pruned-search`:** `8,203` alloc requests and `1,187,016` requested bytes (`640,056 B` peak live delta) for only `33` observed entries (~248 allocs per observed entry), reflecting full-path/cell allocations constructed before `names()` pruning.
+   - **Clean `Keep` cloning & sharded peak live bytes:** `clean-wide` `stream_a` allocates `206,352` requests / `14.34 MB` peak live delta (`clean-sharded` `stream_a` peaks at `2.64 MB` vs legacy `mirror_a` `2.40 MB`, and `stream_ab` peaks at `4.40 MB`), in part because `MirrorEffectPolicy` emits a `PreparedEntry` cloning name and relative path for every settled `Keep` leaf. Slot-bound lowering should cut both requests and peak live bytes sharply.
+   - **Dirty replacement staging overhead:** `atomic_staged_replace` adds `+1,024` allocation requests (`+4` allocs/file) and `+2.53 ms` median over `direct_replace` across 256 files while leaving zero `.diff-dirs-stage-*` residue.

@@ -5,7 +5,7 @@ description: Separately generated trees, strictly read-only live comparisons, sa
 resource: /perf/README.md
 status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:openai/gpt-6.2-sol#xhigh", at: 2026-12-05 }
+updated: { by: "model:google/gemini-4-neon#high", at: 2026-12-13 }
 sources:
   - resource: "opencode://ses_dbc7f7a21ffer7aaM4VcjmhaFL"
     title: Linked the disposable JW route-retention experiment and actual sync recorder
@@ -51,6 +51,19 @@ before/after timing with ordinary Criterion, not the trace.
 For route admission during actual fresh `jw add --copy-ignored` and clean
 `jw reseed`, use the [isolated route-retention experiment](experiments/routes/README.md).
 It separates live epoch counters and serial scope events from retention replay.
+
+For the active `SyncStream` cutover (Bucket A, Slice 4, and Slice 5), use the
+built-in [`stream-guard`](/perf/operation/src/bin/stream-guard.rs) guard harness
+and append results to the living
+[cutover performance and observability log](../design/performance/cutover-log0.gem4nh.md).
+Run timing and `--features alloc-measure` in separate builds on the local Btrfs
+workspace filesystem (`--root .test-agent/stream-guard`) and clean up afterward:
+
+```sh
+cargo run --release --offline -p diff-dirs-perf-operation --bin stream-guard -- run --root .test-agent/stream-guard --rounds 8 --format md
+cargo run --release --offline -p diff-dirs-perf-operation --features alloc-measure --bin stream-guard -- run --root .test-agent/stream-guard --rounds 2 --format md
+rm -rf .test-agent/stream-guard
+```
 
 For selected stat/content/layout approaches, substantial seeded required-reflink
 source-to-many fixtures, Criterion and strict native campaigns, use the separate

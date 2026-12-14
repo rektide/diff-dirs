@@ -5,7 +5,7 @@ description: Reading paths through consumer fit, I/O research, implementation de
 resource: /design/index.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-13" }
+updated: { by: "model:google/gemini-4-neon#high", at: "2026-12-13" }
 sources:
   - resource: "opencode://ses_d91e561fcffexje7cNrE7ZXVJa"
     title: Connect the post-fix architectural assessment and its clean-stream measurements and boundary probes.
@@ -91,6 +91,12 @@ The [root specification](../README.md) owns the current public contract.
 
 ## Directory lifetimes in real consumers
 
+- [Cutover performance and observability log (`stream-guard`)](performance/cutover-log0.gem4nh.md):
+  living release-timing, allocator-census (`--features alloc-measure`),
+  library-counter, and `strace` syscall ledger driven by the built-in
+  [`stream-guard`](/perf/operation/src/bin/stream-guard.rs) harness across
+  Bucket A, Slice 4, and Slice 5, starting from the pre-Bucket-A `cb851f62`
+  baseline.
 - [Before Slice 4: keep the walk, bind the writer](architecture/assessment-first-annealing0.gpt63a.md):
   independent assessment at `cb851f62`, **after** the audit fixes. What to
   preserve from the earlier API, which writer and lane boundaries failed on
