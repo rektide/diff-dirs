@@ -13,18 +13,38 @@ pub mod checkpoint;
 pub mod policy;
 pub mod scope;
 
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
 
 use diff_dirs_tree_compare::{
     ChildChoice, CommitPlan, Coverage, LaneCommit, LaneError, LaneOutcome, LaneSpec, Step, Walker, WalkerConfig, WalkerError, WalkerMetrics,
 };
-use diff_dirs_tree_inspect::observation::{Available, ObservationPolicy, SourceObservation};
-use diff_dirs_tree_inspect::{Comparison, RouteValidation};
+use diff_dirs_tree_inspect::observation::{Available, ObservationPolicy, PolicyError, SourceObservation};
+use diff_dirs_tree_inspect::{Comparison, Error as InspectError, RouteValidation};
 use serde::{Deserialize, Serialize};
 
 pub use checkpoint::{CheckpointError, PartsV6, PauseStatus, QuiescentSync};
 pub use policy::{CreateMode, EffectAction, EffectError, EffectPolicy, FailPolicy, LeafPayload, MirrorEffectPolicy, PreparedEntry, PreparedGroup, ReplaceMode};
 pub use scope::{ExpandStageState, LaneFrame, LazyAncestor, PrivateStageLayout, PrivateStageState, ScopeAccounting, ScopeKind, ScopeOptions, StreamFaults, StreamScope};
+
+/// Explicit write operation bound to a writer lane in [`SyncStream`].
+///
+/// Keeps mirror, create-only, and explicit clear distinct at root-bind time so an
+/// unselected or missing side never silently turns into `Absent` deletion/write authority.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WriteOperation {
+    /// Mirror a real donor directory into an existing real target directory or a validated
+    /// absent target placement.
+    #[default]
+    Mirror,
+    /// Create-only: requires a real donor directory and an absent target placement (fails
+    /// bind if the target root already exists).
+    CreateOnly,
+    /// Explicit clear: requires an existing real non-symlink target directory; donor is not
+    /// required and must not be observed on this lane.
+    Clear,
+}
 
 /// Per-lane execution mode in a mixed [`SyncStream`] walk.
 #[derive(Clone, Debug)]
@@ -40,6 +60,8 @@ pub enum LaneMode {
 pub struct StreamLaneSpec {
     pub target_root: PathBuf,
     pub mode: LaneMode,
+    /// Explicit write operation for writer lanes (ignored for [`LaneMode::ReadOnly`]).
+    pub operation: WriteOperation,
     /// Optional donor root mode hint when `target_root` does not exist yet (defaults to `0o755`).
     pub absent_root_mode: u32,
 }
@@ -49,6 +71,25 @@ impl StreamLaneSpec {
         Self {
             target_root: target_root.into(),
             mode: LaneMode::Writer(options),
+            operation: WriteOperation::Mirror,
+            absent_root_mode: 0o755,
+        }
+    }
+
+    pub fn create_only(target_root: impl Into<PathBuf>, options: ScopeOptions) -> Self {
+        Self {
+            target_root: target_root.into(),
+            mode: LaneMode::Writer(options),
+            operation: WriteOperation::CreateOnly,
+            absent_root_mode: 0o755,
+        }
+    }
+
+    pub fn clear(target_root: impl Into<PathBuf>, options: ScopeOptions) -> Self {
+        Self {
+            target_root: target_root.into(),
+            mode: LaneMode::Writer(options),
+            operation: WriteOperation::Clear,
             absent_root_mode: 0o755,
         }
     }
@@ -57,6 +98,7 @@ impl StreamLaneSpec {
         Self {
             target_root: target_root.into(),
             mode: LaneMode::ReadOnly,
+            operation: WriteOperation::Mirror,
             absent_root_mode: 0o755,
         }
     }
@@ -137,6 +179,16 @@ pub struct SyncStream<P: ObservationPolicy, E: EffectPolicy<P::Context>> {
 
 impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
     /// Bind source and target roots and construct a streaming sync driver.
+    ///
+    /// Enforces explicit write-operation root binding for every writer lane BEFORE any
+    /// directory listing:
+    /// - `Mirror` and `CreateOnly` require an existing real non-symlink donor directory root.
+    /// - Writer target roots must be existing real non-symlink directories or validated absent
+    ///   placements (`CreateOnly` rejects existing targets; `Clear` requires an existing real dir).
+    /// - Overlapping writer target roots, overlapping source/writer target roots, and read-only
+    ///   lanes overlapping a writer target root are rejected; independent read-only aliases are allowed.
+    /// - Admitted root sides must agree with the bound [`WriteOperation`] (unselected sides
+    ///   cannot silently masquerade as `Absent`).
     pub fn bind(
         obs_policy: P,
         effect_policy: E,
@@ -144,17 +196,53 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         lanes: Vec<StreamLaneSpec>,
         config: SyncStreamConfig,
     ) -> Result<Self, WalkerError> {
+        let source_root = source_root.into();
         let lane_count = lanes.len();
         let cached_umask = scope::read_process_umask();
+
+        // 1. Validate donor root whenever any writer lane reads from the donor.
+        let any_donor_writer = lanes.iter().any(|spec| {
+            matches!(spec.mode, LaneMode::Writer(_)) && matches!(spec.operation, WriteOperation::Mirror | WriteOperation::CreateOnly)
+        });
+        let canonical_source = if any_donor_writer {
+            let (canon, _exists) = bind_real_dir_root(&source_root, false)?;
+            Some(canon)
+        } else {
+            resolve_root_best_effort(&source_root)
+        };
+
+        // 2. Validate every writer lane's target root and resolve read-only roots for overlap checks.
+        let mut bound_writers: Vec<(usize, PathBuf, WriteOperation, bool)> = Vec::new();
+        let mut bound_readers: Vec<(usize, PathBuf)> = Vec::new();
+
         let mut lane_modes = Vec::with_capacity(lane_count);
         let mut target_roots = Vec::with_capacity(lane_count);
         let mut walker_specs = Vec::with_capacity(lane_count);
 
-        for spec in lanes {
-            let root_exists = std::fs::symlink_metadata(&spec.target_root).is_ok();
+        for (idx, spec) in lanes.into_iter().enumerate() {
             let frame = match &spec.mode {
-                LaneMode::ReadOnly => LaneFrame::ReadOnly,
+                LaneMode::ReadOnly => {
+                    if let Some(canon) = resolve_root_best_effort(&spec.target_root) {
+                        bound_readers.push((idx, canon));
+                    }
+                    LaneFrame::ReadOnly
+                }
                 LaneMode::Writer(opts) => {
+                    let (canon, root_exists) = match spec.operation {
+                        WriteOperation::Mirror => bind_real_dir_root(&spec.target_root, true)?,
+                        WriteOperation::CreateOnly => {
+                            let (canon, exists) = bind_real_dir_root(&spec.target_root, true)?;
+                            if exists {
+                                return Err(WalkerError::Policy(PolicyError::new(format!(
+                                    "create-only target root already exists: {:?}",
+                                    spec.target_root
+                                ))));
+                            }
+                            (canon, false)
+                        }
+                        WriteOperation::Clear => bind_real_dir_root(&spec.target_root, false)?,
+                    };
+                    bound_writers.push((idx, canon, spec.operation, root_exists));
                     if root_exists {
                         LaneFrame::writer(StreamScope::visible_root_with_umask(
                             spec.target_root.clone(),
@@ -176,8 +264,76 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             walker_specs.push(LaneSpec::with_state(spec.target_root, frame, ReadOnlyCounts::default()));
         }
 
+        // 3. Reject overlapping writer target roots, source/writer target overlap, and
+        //    read-only/writer target overlap (independent read-only aliases remain allowed).
+        for (pos, (w_idx, w_canon, w_op, _)) in bound_writers.iter().enumerate() {
+            if let Some(src_canon) = &canonical_source
+                && *w_op != WriteOperation::Clear
+                && paths_overlap(src_canon, w_canon)
+            {
+                return Err(WalkerError::Policy(PolicyError::new(format!(
+                    "source root and writer lane {w_idx} target root overlap"
+                ))));
+            }
+            for (other_idx, other_canon, _, _) in &bound_writers[(pos + 1)..] {
+                if paths_overlap(w_canon, other_canon) {
+                    return Err(WalkerError::Policy(PolicyError::new(format!(
+                        "writer lanes {w_idx} and {other_idx} have overlapping target roots"
+                    ))));
+                }
+            }
+            for (r_idx, r_canon) in &bound_readers {
+                if paths_overlap(w_canon, r_canon) {
+                    return Err(WalkerError::Policy(PolicyError::new(format!(
+                        "read-only lane {r_idx} overlaps writer lane {w_idx} target root"
+                    ))));
+                }
+            }
+        }
+
         let route_validation = config.walker.route_validation;
         let walker = Walker::bind_roots_with_config(obs_policy, source_root, walker_specs, config.walker)?;
+
+        // 4. Verify admitted root sides agree with each writer lane's bound WriteOperation.
+        for (w_idx, _, w_op, root_exists) in &bound_writers {
+            if let Some(sides) = walker.root_lane_sides(*w_idx) {
+                match w_op {
+                    WriteOperation::Mirror => {
+                        if !sides.source {
+                            return Err(WalkerError::Policy(PolicyError::new(format!(
+                                "mirror writer lane {w_idx} was admitted without observing donor root"
+                            ))));
+                        }
+                        if *root_exists && !sides.target {
+                            return Err(WalkerError::Policy(PolicyError::new(format!(
+                                "mirror writer lane {w_idx} has an existing target root but was admitted without observing target"
+                            ))));
+                        }
+                        if !*root_exists && sides.target {
+                            return Err(WalkerError::Policy(PolicyError::new(format!(
+                                "mirror writer lane {w_idx} has an absent target root but was admitted with target side enabled"
+                            ))));
+                        }
+                    }
+                    WriteOperation::CreateOnly => {
+                        if !sides.source || sides.target {
+                            return Err(WalkerError::Policy(PolicyError::new(format!(
+                                "create-only writer lane {w_idx} must observe source-only (got source={}, target={})",
+                                sides.source, sides.target
+                            ))));
+                        }
+                    }
+                    WriteOperation::Clear => {
+                        if sides.source || !sides.target {
+                            return Err(WalkerError::Policy(PolicyError::new(format!(
+                                "clear writer lane {w_idx} must observe target-only (got source={}, target={})",
+                                sides.source, sides.target
+                            ))));
+                        }
+                    }
+                }
+            }
+        }
 
         Ok(Self {
             walker,
@@ -403,6 +559,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                     // `visit.policy()` isn't on `GroupVisit`; wait — we can access `obs_policy`
                                     // only if we pass it through! Let's check below!
                                     let res = scope.apply_leaf_action(
+                                        lane_id,
                                         entry,
                                         visit.policy(),
                                         &self.effect_policy,
@@ -619,4 +776,108 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             lane_last_coverage: vec![None; lane_count],
         }
     }
+}
+
+/// Validate a directory root and every existing ancestor component using `symlink_metadata`,
+/// rejecting symlinks and non-directory leaves before canonicalizing the deepest existing
+/// ancestor. Returns `(canonical_path, root_exists)`.
+fn bind_real_dir_root(path: &Path, allow_missing: bool) -> Result<(PathBuf, bool), WalkerError> {
+    let absolute = std::path::absolute(path).map_err(|source| {
+        WalkerError::Observe(InspectError::Io {
+            path: path.to_owned(),
+            operation: "resolve root",
+            source,
+        })
+    })?;
+    let mut bound = PathBuf::new();
+    let mut root_exists = true;
+    for component in absolute.components() {
+        match component {
+            Component::ParentDir => {
+                bound.pop();
+            }
+            Component::CurDir => {}
+            component => bound.push(component),
+        }
+        match fs::symlink_metadata(&bound) {
+            Ok(meta) if meta.is_dir() => {
+                root_exists = true;
+            }
+            Ok(_) => {
+                return Err(WalkerError::Observe(InspectError::NotDirectory { path: bound }));
+            }
+            Err(source) if allow_missing && source.kind() == io::ErrorKind::NotFound => {
+                root_exists = false;
+            }
+            Err(source) => {
+                return Err(WalkerError::Observe(InspectError::Io {
+                    path: bound,
+                    operation: "bind root",
+                    source,
+                }));
+            }
+        }
+    }
+
+    let mut existing = bound.as_path();
+    let mut suffix = Vec::new();
+    loop {
+        match fs::symlink_metadata(existing) {
+            Ok(_) => break,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let name = existing
+                    .file_name()
+                    .ok_or_else(|| WalkerError::Policy(PolicyError::new("root has no existing ancestor")))?;
+                suffix.push(name.to_os_string());
+                existing = existing
+                    .parent()
+                    .ok_or_else(|| WalkerError::Policy(PolicyError::new("root has no existing ancestor")))?;
+            }
+            Err(source) => {
+                return Err(WalkerError::Observe(InspectError::Io {
+                    path: existing.to_owned(),
+                    operation: "bind root",
+                    source,
+                }));
+            }
+        }
+    }
+
+    let mut canonical = fs::canonicalize(existing).map_err(|source| {
+        WalkerError::Observe(InspectError::Io {
+            path: existing.to_owned(),
+            operation: "canonicalize root",
+            source,
+        })
+    })?;
+    for name in suffix.into_iter().rev() {
+        canonical.push(name);
+    }
+    Ok((canonical, root_exists))
+}
+
+/// Best-effort canonical resolution for read-only lanes (used solely for writer-overlap checks).
+fn resolve_root_best_effort(path: &Path) -> Option<PathBuf> {
+    let absolute = std::path::absolute(path).ok()?;
+    let mut existing = absolute.as_path();
+    let mut suffix = Vec::new();
+    loop {
+        match fs::metadata(existing) {
+            Ok(_) => break,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                suffix.push(existing.file_name()?.to_os_string());
+                existing = existing.parent()?;
+            }
+            Err(_) => return Some(absolute),
+        }
+    }
+    let mut canonical = fs::canonicalize(existing).ok()?;
+    for name in suffix.into_iter().rev() {
+        canonical.push(name);
+    }
+    Some(canonical)
+}
+
+fn paths_overlap(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
 }

@@ -33,7 +33,7 @@ pub use stream::{
     CheckpointError, CleanupEvent, CreateMode, EffectAction, EffectError, EffectPolicy, ExpandStageState, FailPolicy, LaneFrame, LaneMode, LazyAncestor,
     LeafPayload, MirrorEffectPolicy, PartsV6, PauseStatus, PreparedEntry, PreparedGroup, PrivateStageLayout, PrivateStageState, QuiescentSync,
     ReadOnlyCounts, ReplaceMode, ScopeAccounting, ScopeKind, ScopeOptions, StreamFaults, StreamLaneReport, StreamLaneSpec, StreamScope, StreamSyncReport,
-    SyncStream, SyncStreamConfig, checkpoint::PARTS_V6_VERSION,
+    SyncStream, SyncStreamConfig, WriteOperation, checkpoint::PARTS_V6_VERSION,
 };
 pub use visitor::{Prune, Seed, Steering, Update};
 

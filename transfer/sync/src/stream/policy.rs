@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 use std::fs::Metadata;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use diff_dirs_tree_compare::LaneError;
@@ -193,9 +193,17 @@ pub trait EffectPolicy<C> {
     fn prepare(&self, lane: &mut EnrichableLane<'_, C>) -> Result<PreparedGroup<C>, EffectError>;
 
     /// Optional read-only preflight check invoked for every target descendant during
-    /// `EffectAction::Collapse` BEFORE any child is deleted. Return `Err(...)` to
+    /// `EffectAction::Collapse` BEFORE any child is deleted. Receives the original
+    /// receiver `lane` ID, the inherited context `ctx`, the full `logical_rel` path
+    /// from the target root, and the target-only `entry`. Return `Err(...)` to
     /// refuse the collapse non-destructively (zero deletions).
-    fn check_collapse_descendant(&self, _ctx: &C, _entry: EntryView<'_>) -> Result<(), EffectError> {
+    fn check_collapse_descendant(
+        &self,
+        _lane: usize,
+        _ctx: &C,
+        _logical_rel: &Path,
+        _entry: EntryView<'_>,
+    ) -> Result<(), EffectError> {
         Ok(())
     }
 }
@@ -205,8 +213,14 @@ impl<C, E: EffectPolicy<C> + ?Sized> EffectPolicy<C> for &E {
         (**self).prepare(lane)
     }
 
-    fn check_collapse_descendant(&self, ctx: &C, entry: EntryView<'_>) -> Result<(), EffectError> {
-        (**self).check_collapse_descendant(ctx, entry)
+    fn check_collapse_descendant(
+        &self,
+        lane: usize,
+        ctx: &C,
+        logical_rel: &Path,
+        entry: EntryView<'_>,
+    ) -> Result<(), EffectError> {
+        (**self).check_collapse_descendant(lane, ctx, logical_rel, entry)
     }
 }
 
@@ -459,6 +473,30 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
             relative,
             entries,
         })
+    }
+
+    fn check_collapse_descendant(
+        &self,
+        _lane: usize,
+        _ctx: &C,
+        logical_rel: &Path,
+        entry: EntryView<'_>,
+    ) -> Result<(), EffectError> {
+        if !self.remove_target_only {
+            return Err(EffectError::new(
+                "collapse_preflight",
+                logical_rel,
+                "collapse refused: target-only descendant removal is disabled",
+            ));
+        }
+        match entry.target_kind() {
+            Available::Present(Kind::File | Kind::Symlink | Kind::Directory) => Ok(()),
+            _ => Err(EffectError::new(
+                "collapse_preflight",
+                logical_rel,
+                "collapse refused: unsupported target descendant kind",
+            )),
+        }
     }
 }
 

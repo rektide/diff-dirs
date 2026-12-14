@@ -636,9 +636,15 @@ fn collapse_dir_to_leaf_preflight_refuses_before_any_deletion_and_succeeds_when_
             self.inner.prepare(lane)
         }
 
-        fn check_collapse_descendant(&self, _ctx: &(), entry: EntryView<'_>) -> Result<(), EffectError> {
+        fn check_collapse_descendant(
+            &self,
+            _lane: usize,
+            _ctx: &(),
+            logical_rel: &Path,
+            entry: EntryView<'_>,
+        ) -> Result<(), EffectError> {
             if self.protect_keep && entry.name == "keep" {
-                return Err(EffectError::new("preserve_keep", entry.rel, "descendant bar/keep is protected"));
+                return Err(EffectError::new("preserve_keep", logical_rel, "descendant bar/keep is protected"));
             }
             Ok(())
         }
@@ -1382,4 +1388,523 @@ fn mirror_effect_policy_fails_closed_on_unsupported_comparison_without_overwriti
         b"target-untouched",
         "target file MUST survive untouched when comparison is Unsupported"
     );
+}
+
+// ============================================================================
+// Bucket A1: Explicit Write-Operation Root Binding, Collapse Lane-ID/Policy,
+// Negative Boundary Witnesses, and Lane-Permutation Invariant
+// ============================================================================
+
+/// A1 Witness 1: Missing donor root with a real receiver containing `local` MUST fail
+/// `SyncStream::bind` cleanly (never silently treat missing donor as `Absent` and delete `local`!).
+#[test]
+fn negative_witness_missing_donor_root_refuses_bind_and_preserves_receiver() {
+    let s = Scratch::new("a1-missing-donor");
+    let missing_donor = s.path("absent-donor");
+    let target = s.path("target");
+    fs::create_dir(&target).unwrap();
+    write_file(target.join("local"), b"mine");
+
+    let res = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &missing_donor,
+        vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    );
+    assert!(res.is_err(), "binding a writer with a missing donor root MUST fail");
+    assert_eq!(
+        fs::read(target.join("local")).unwrap(),
+        b"mine",
+        "receiver file MUST remain untouched when donor root is missing"
+    );
+}
+
+/// A1 Witness 2: Symlink target root pointing to another real directory MUST fail
+/// `SyncStream::bind` cleanly (never write through the symlink into its referent!).
+#[cfg(unix)]
+#[test]
+fn negative_witness_symlink_target_root_refuses_bind_and_preserves_referent() {
+    use std::os::unix::fs::symlink;
+
+    let s = Scratch::new("a1-symlink-target");
+    let donor = s.path("donor");
+    let holder = s.path("holder");
+    let referent = s.path("referent");
+    fs::create_dir(&donor).unwrap();
+    fs::create_dir(&holder).unwrap();
+    fs::create_dir(&referent).unwrap();
+    write_file(donor.join("new"), b"new");
+    let alias = holder.join("alias");
+    symlink(&referent, &alias).unwrap();
+
+    let res = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(&alias, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    );
+    assert!(res.is_err(), "binding a writer with a symlink target root MUST fail");
+    assert!(
+        !referent.join("new").exists(),
+        "referent directory MUST remain untouched when target root is a symlink"
+    );
+
+    // Also verify symlink donor root is rejected for writers.
+    let donor_alias = holder.join("donor_alias");
+    symlink(&donor, &donor_alias).unwrap();
+    let target_ok = s.path("target_ok");
+    fs::create_dir(&target_ok).unwrap();
+    let res_donor = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor_alias,
+        vec![StreamLaneSpec::writer(&target_ok, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    );
+    assert!(res_donor.is_err(), "binding a writer with a symlink donor root MUST fail");
+}
+
+/// A1 Root-Binding Matrix: overlapping writer roots / source-target overlaps / reader-writer
+/// target overlaps fail bind; independent read-only aliases succeed; explicit `CreateOnly` and
+/// `Clear` stay distinct from `Mirror`.
+#[test]
+fn write_root_binding_rejects_overlaps_and_distinguishes_create_only_and_clear_while_allowing_readonly_aliases() {
+    let s = Scratch::new("a1-root-matrix");
+    let donor = s.path("donor");
+    let target_a = s.path("target_a");
+    let target_b = s.path("target_b");
+    write_file(donor.join("f.txt"), b"donor");
+    fs::create_dir(&target_a).unwrap();
+    fs::create_dir(&target_b).unwrap();
+
+    // 1. Source == writer target -> rejected.
+    assert!(
+        SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![StreamLaneSpec::writer(&donor, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .is_err()
+    );
+
+    // 2. Writer target inside source -> rejected.
+    assert!(
+        SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![StreamLaneSpec::writer(donor.join("sub"), ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .is_err()
+    );
+
+    // 3. Overlapping writer targets (identical and nested) -> rejected.
+    assert!(
+        SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![
+                StreamLaneSpec::writer(&target_a, ScopeOptions::default()),
+                StreamLaneSpec::writer(&target_a, ScopeOptions::default()),
+            ],
+            SyncStreamConfig::default(),
+        )
+        .is_err()
+    );
+    assert!(
+        SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![
+                StreamLaneSpec::writer(&target_a, ScopeOptions::default()),
+                StreamLaneSpec::writer(target_a.join("nested"), ScopeOptions::default()),
+            ],
+            SyncStreamConfig::default(),
+        )
+        .is_err()
+    );
+
+    // 4. Read-only lane overlapping a writer target -> rejected.
+    assert!(
+        SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![
+                StreamLaneSpec::writer(&target_a, ScopeOptions::default()),
+                StreamLaneSpec::read_only(&target_a),
+            ],
+            SyncStreamConfig::default(),
+        )
+        .is_err()
+    );
+
+    // 5. Independent read-only aliases (two readers on same target, or reader on donor alongside disjoint writer) -> ALLOWED!
+    let ro_report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![
+            StreamLaneSpec::read_only(&target_b),
+            StreamLaneSpec::read_only(&target_b),
+            StreamLaneSpec::read_only(&donor),
+            StreamLaneSpec::writer(&target_a, ScopeOptions::default()),
+        ],
+        SyncStreamConfig::default(),
+    )
+    .expect("independent read-only aliases must be allowed")
+    .run_to_completion()
+    .unwrap();
+    assert!(ro_report.lanes.iter().all(|l| l.outcome == LaneOutcome::Completed));
+    assert_eq!(fs::read(target_a.join("f.txt")).unwrap(), b"donor");
+
+    // 6. Explicit `CreateOnly`: rejects existing target root, succeeds on absent target root!
+    assert!(
+        SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![StreamLaneSpec::create_only(&target_b, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .is_err(),
+        "CreateOnly must reject an existing target root"
+    );
+    let fresh = s.path("fresh_create_only");
+    let created = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::create_only(&fresh, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .expect("CreateOnly must accept an absent target root")
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(created.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(fs::read(fresh.join("f.txt")).unwrap(), b"donor");
+
+    // 7. Explicit `Clear`: clears existing target root cleanly even when donor path is absent!
+    let clear_target = s.path("clear_target");
+    write_file(clear_target.join("old.txt"), b"remove-me");
+    write_file(clear_target.join("sub/nested.txt"), b"remove-nested");
+    let cleared = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        s.path("nonexistent-donor-for-clear"),
+        vec![StreamLaneSpec::clear(&clear_target, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .expect("Clear must bind cleanly without a donor root")
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(cleared.lanes[0].outcome, LaneOutcome::Completed);
+    assert!(fs::read_dir(&clear_target).unwrap().next().is_none(), "Clear must remove all target entries");
+}
+
+/// A1 Witness 3: Donor file `d` vs receiver `d/local` with `remove_target_only = false` MUST
+/// refuse `Collapse` BEFORE deleting `d/local` or any sibling like `d/a-removable`!
+#[test]
+fn negative_witness_collapse_honors_remove_target_only_false_before_any_deletion() {
+    let s = Scratch::new("a1-collapse-update");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    write_file(donor.join("d"), b"new");
+    write_file(target.join("d/a-removable"), b"first");
+    write_file(target.join("d/local"), b"mine");
+
+    let report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default().with_remove_target_only(false),
+        &donor,
+        vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    assert!(
+        matches!(report.lanes[0].outcome, LaneOutcome::Failed { .. }),
+        "remove_target_only=false MUST refuse nonempty Collapse, got {:?}",
+        report.lanes[0].outcome
+    );
+    assert!(target.join("d").is_dir());
+    assert_eq!(fs::read(target.join("d/a-removable")).unwrap(), b"first");
+    assert_eq!(fs::read(target.join("d/local")).unwrap(), b"mine");
+    assert_eq!(report.lanes[0].accounting.progress.files_removed, 0);
+}
+
+/// A1 Witness 4: Multi-lane `Collapse` on lane 1 where `shape` refuses `local` ONLY on lane 1
+/// MUST pass original `lane == 1` and shifted `parent_rel == "d"` into preflight, preserving
+/// `b/d/local` and `b/d/a-removable` while lane 0 completes!
+#[test]
+fn negative_witness_multilane_collapse_preflight_preserves_original_lane_id_and_logical_path() {
+    struct Lane1RefuseLocal {
+        seen_lane_for_local: Arc<AtomicUsize>,
+    }
+
+    impl ObservationPolicy for Lane1RefuseLocal {
+        type Context = ();
+
+        fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            ObserveAll::including_one_sided().bind_root(root)
+        }
+
+        fn shape(&self, ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            if input.name == "local" {
+                self.seen_lane_for_local.store(input.lane, Ordering::Relaxed);
+                assert_eq!(input.parent_rel, Path::new("d"), "preflight must shift parent_rel");
+                if input.lane == 1 {
+                    return Err(PolicyError::new("lane 1 refused d/local"));
+                }
+            }
+            ObserveAll::including_one_sided().shape(ctx, input)
+        }
+    }
+
+    let s = Scratch::new("a1-collapse-lane1");
+    let donor = s.path("donor");
+    let target_a = s.path("target_a");
+    let target_b = s.path("target_b");
+    write_file(donor.join("d"), b"new");
+    fs::create_dir(&target_a).unwrap();
+    write_file(target_b.join("d/a-removable"), b"must-not-be-deleted");
+    write_file(target_b.join("d/local"), b"mine");
+
+    let seen_lane = Arc::new(AtomicUsize::new(usize::MAX));
+    let report = SyncStream::bind(
+        Lane1RefuseLocal {
+            seen_lane_for_local: Arc::clone(&seen_lane),
+        },
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![
+            StreamLaneSpec::writer(&target_a, ScopeOptions::default()),
+            StreamLaneSpec::writer(&target_b, ScopeOptions::default()),
+        ],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    assert_eq!(seen_lane.load(Ordering::Relaxed), 1, "preflight MUST report original receiver lane 1");
+    assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(fs::read(target_a.join("d")).unwrap(), b"new");
+    assert!(
+        matches!(report.lanes[1].outcome, LaneOutcome::Failed { .. }),
+        "lane 1 MUST fail collapse preflight, got {:?}",
+        report.lanes[1].outcome
+    );
+    assert!(target_b.join("d").is_dir());
+    assert_eq!(fs::read(target_b.join("d/a-removable")).unwrap(), b"must-not-be-deleted");
+    assert_eq!(fs::read(target_b.join("d/local")).unwrap(), b"mine");
+}
+
+/// A1 Invariant: Cohort projection / lane-permutation invariance.
+/// Running receiver B alone, in `[A, B]`, and in `[B, A]` (remapping policy rules by receiver
+/// identity) MUST give B identical admitted names, decisions, logical error, coverage,
+/// progress, finishes, and installed filesystem tree!
+#[test]
+fn lane_permutation_invariant_for_cohort_projection() {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct TreeSnapshot {
+        dirs: Vec<PathBuf>,
+        files: BTreeMap<PathBuf, Vec<u8>>,
+    }
+
+    fn snapshot_tree(root: &Path) -> TreeSnapshot {
+        let mut dirs = Vec::new();
+        let mut files = BTreeMap::new();
+        fn walk(root: &Path, cur: &Path, dirs: &mut Vec<PathBuf>, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
+            let mut entries: Vec<_> = fs::read_dir(cur).unwrap().map(|e| e.unwrap()).collect();
+            entries.sort_by_key(|e| e.file_name());
+            for e in entries {
+                let p = e.path();
+                let rel = p.strip_prefix(root).unwrap().to_path_buf();
+                if e.file_type().unwrap().is_dir() {
+                    dirs.push(rel);
+                    walk(root, &p, dirs, files);
+                } else {
+                    files.insert(rel, fs::read(&p).unwrap());
+                }
+            }
+        }
+        walk(root, root, &mut dirs, &mut files);
+        TreeSnapshot { dirs, files }
+    }
+
+    struct ReceiverKeyedObs {
+        b_lane: usize,
+        b_admitted_names: Arc<Mutex<Vec<PathBuf>>>,
+    }
+
+    impl ObservationPolicy for ReceiverKeyedObs {
+        type Context = ();
+
+        fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            ObserveAll::including_one_sided().bind_root(root)
+        }
+
+        fn names(&self, _ctx: &(), _parent: &Path, name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+            if name == "skip" {
+                NameAdmission::Prune
+            } else {
+                NameAdmission::Observe
+            }
+        }
+
+        fn shape(&self, ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            let rel = if input.parent_rel.as_os_str().is_empty() {
+                PathBuf::from(input.name)
+            } else {
+                input.parent_rel.join(input.name)
+            };
+            if input.lane == self.b_lane {
+                self.b_admitted_names.lock().unwrap().push(rel);
+            }
+            ObserveAll::including_one_sided().shape(ctx, input)
+        }
+    }
+
+    struct ReceiverKeyedEffect {
+        b_lane: usize,
+        inner: MirrorEffectPolicy,
+    }
+
+    impl EffectPolicy<()> for ReceiverKeyedEffect {
+        fn prepare(&self, lane: &mut EnrichableLane<'_, ()>) -> Result<PreparedGroup<()>, EffectError> {
+            self.inner.prepare(lane)
+        }
+
+        fn check_collapse_descendant(
+            &self,
+            lane: usize,
+            ctx: &(),
+            logical_rel: &Path,
+            entry: EntryView<'_>,
+        ) -> Result<(), EffectError> {
+            if lane == self.b_lane && entry.name == "protected" {
+                return Err(EffectError::new("b_protected", logical_rel, "receiver B protects z/protected"));
+            }
+            self.inner.check_collapse_descendant(lane, ctx, logical_rel, entry)
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct BProjection {
+        admitted_names: Vec<PathBuf>,
+        outcome: LaneOutcome,
+        progress: diff_dirs_transfer_sync::Progress,
+        visible_completed: usize,
+        finishes: Vec<PathBuf>,
+        last_coverage: Option<diff_dirs_tree_compare::Coverage>,
+        tree: TreeSnapshot,
+    }
+
+    let run_case = |tag: &str, mode: &str| -> BProjection {
+        let s = Scratch::new(tag);
+        let donor = s.path("donor");
+        let target_a = s.path("target_a");
+        let target_b = s.path("target_b");
+
+        // Shared donor:
+        // - `a_shared/file.txt` (updated on B, absent on A)
+        // - `c_collapse` file (collapses `c_collapse/` on A cleanly, vetoed on B by `z/protected`!)
+        // - `skip` (pruned)
+        write_file(donor.join("a_shared/file.txt"), b"donor-v2");
+        write_file(donor.join("c_collapse"), b"replacement-leaf");
+        write_file(donor.join("skip"), b"pruned");
+
+        // Receiver A: empty `a_shared` absent, removable `c_collapse/a-removable` & `c_collapse/z/protected` (NOT protected for A!).
+        fs::create_dir(&target_a).unwrap();
+        write_file(target_a.join("c_collapse/a-removable"), b"a-rem");
+        write_file(target_a.join("c_collapse/z/protected"), b"a-can-remove");
+
+        // Receiver B: paired `a_shared/file.txt` (old), `a_shared/extra.txt` (target-only removed),
+        // and `c_collapse/{a-removable, z/protected}` (protected ONLY for B!).
+        write_file(target_b.join("a_shared/file.txt"), b"old-b");
+        write_file(target_b.join("a_shared/extra.txt"), b"remove-me");
+        write_file(target_b.join("c_collapse/a-removable"), b"b-must-survive");
+        write_file(target_b.join("c_collapse/z/protected"), b"b-protected");
+
+        let (lanes, b_lane) = match mode {
+            "B_alone" => (vec![StreamLaneSpec::writer(&target_b, ScopeOptions::default())], 0),
+            "A_B" => (
+                vec![
+                    StreamLaneSpec::writer(&target_a, ScopeOptions::default()),
+                    StreamLaneSpec::writer(&target_b, ScopeOptions::default()),
+                ],
+                1,
+            ),
+            "B_A" => (
+                vec![
+                    StreamLaneSpec::writer(&target_b, ScopeOptions::default()),
+                    StreamLaneSpec::writer(&target_a, ScopeOptions::default()),
+                ],
+                0,
+            ),
+            _ => unreachable!(),
+        };
+
+        let admitted = Arc::new(Mutex::new(Vec::new()));
+        let report = SyncStream::bind(
+            ReceiverKeyedObs {
+                b_lane,
+                b_admitted_names: Arc::clone(&admitted),
+            },
+            ReceiverKeyedEffect {
+                b_lane,
+                inner: MirrorEffectPolicy::default(),
+            },
+            &donor,
+            lanes,
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        // When A is present, verify A succeeded independently (collapsed its `c_collapse` cleanly!).
+        if mode != "B_alone" {
+            let a_lane = 1 - b_lane;
+            assert_eq!(report.lanes[a_lane].outcome, LaneOutcome::Completed);
+            assert_eq!(fs::read(target_a.join("c_collapse")).unwrap(), b"replacement-leaf");
+        }
+
+        let b_rep = &report.lanes[b_lane];
+        assert!(matches!(b_rep.outcome, LaneOutcome::Failed { .. }));
+        assert_eq!(fs::read(target_b.join("c_collapse/a-removable")).unwrap(), b"b-must-survive");
+        assert_eq!(fs::read(target_b.join("c_collapse/z/protected")).unwrap(), b"b-protected");
+
+        let mut names = admitted.lock().unwrap().clone();
+        names.sort();
+        BProjection {
+            admitted_names: names,
+            outcome: b_rep.outcome.clone(),
+            progress: b_rep.accounting.progress.clone(),
+            visible_completed: b_rep.accounting.visible_completed,
+            finishes: b_rep.finishes.clone(),
+            last_coverage: b_rep.last_coverage,
+            tree: snapshot_tree(&target_b),
+        }
+    };
+
+    let b_alone = run_case("a1-perm-b", "B_alone");
+    let b_in_ab = run_case("a1-perm-ab", "A_B");
+    let b_in_ba = run_case("a1-perm-ba", "B_A");
+
+    assert_eq!(b_alone, b_in_ab, "B alone vs B in [A, B] MUST be identical");
+    assert_eq!(b_alone, b_in_ba, "B alone vs B in [B, A] MUST be identical");
 }

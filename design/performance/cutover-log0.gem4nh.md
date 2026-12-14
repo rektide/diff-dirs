@@ -214,3 +214,56 @@ Exact `strace -qq -e trace=%file,ioctl -s 400` counts on `/trace/a/payload`:
    - **Pre-prune allocation cost in `pruned-search`:** `8,203` alloc requests and `1,187,016` requested bytes (`640,056 B` peak live delta) for only `33` observed entries (~248 allocs per observed entry), reflecting full-path/cell allocations constructed before `names()` pruning.
    - **Clean `Keep` cloning & sharded peak live bytes:** `clean-wide` `stream_a` allocates `206,352` requests / `14.34 MB` peak live delta (`clean-sharded` `stream_a` peaks at `2.64 MB` vs legacy `mirror_a` `2.40 MB`, and `stream_ab` peaks at `4.40 MB`), in part because `MirrorEffectPolicy` emits a `PreparedEntry` cloning name and relative path for every settled `Keep` leaf. Slot-bound lowering should cut both requests and peak live bytes sharply.
    - **Dirty replacement staging overhead:** `atomic_staged_replace` adds `+1,024` allocation requests (`+4` allocs/file) and `+2.53 ms` median over `direct_replace` across 256 files while leaving zero `.diff-dirs-stage-*` residue.
+
+---
+
+## Entry 1 — Bucket A1: Write-Operation Root Binding & `Collapse` Preflight Fixes (`knnvxwsv`)
+
+- **Date / Author:** 2026-12-14 / Bucket A Worker
+- **Compiler / Host:** `rustc 1.102.0-nightly (bdf712ee8 2026-11-21)`, Linux `7.3.0-debplus.2` x86_64, local Btrfs (`--root .test-agent/stream-guard`, `reflink_supported=true`, `CopyPolicy::ReflinkOrCopy`).
+- **What changed:**
+  - Added explicit `WriteOperation::{Mirror, CreateOnly, Clear}` root binding in `SyncStream::bind`: requires a real non-symlink donor directory root for `Mirror`/`CreateOnly`, requires a real non-symlink target directory or validated absent placement, rejects source/target and writer/writer/reader-writer overlaps while allowing independent read-only aliases, and validates admitted root `Sides` against the bound operation.
+  - Fixed `Collapse` preflight to preserve original receiver lane ID, shifted logical relative path, and inherited context, and enforced `MirrorEffectPolicy::remove_target_only` inside `check_collapse_descendant`.
+  - Added permanent negative boundary witnesses for all 4 reproduced destructive bugs plus the cohort lane-permutation invariant test (`[B] == [A, B] == [B, A]`).
+
+### Timing and observability (`release`, 8 rounds, `--root .test-agent/stream-guard`)
+
+<!-- stream-guard timing | suite=all rounds=8 copy_policy=ReflinkOrCopy reflink_supported=true root=.test-agent/stream-guard -->
+| Suite | Arm | Median ms [min–max] | Donor rd/stat | Target rd/stat | Route chk/pk | Pk batch/q | Writes (refl/copy) | Dirs / chmod | Vis / Fin |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `clean-wide` | `mirror_a (legacy)` | 36.26 [34.80–38.21] | — | — | — | — | — | — | — |
+| `clean-wide` | `stream_a` | 30.66 [29.18–33.74] | 2 / 8193 | 2 / 8193 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `clean-wide` | `stream_ab` | 47.98 [46.88–51.26] | 2 / 8193 | 4 / 16386 | 33 / 6 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 4 |
+| `clean-wide` | `stream_serial_ab` | 58.66 [57.01–60.55] | 4 / 16386 | 4 / 16386 | 44 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 4 |
+| `clean-sharded` | `mirror_a (legacy)` | 123.90 [117.70–129.97] | — | — | — | — | — | — | — |
+| `clean-sharded` | `stream_a` | 91.88 [89.84–100.11] | 1025 / 9216 | 1025 / 9216 | 2068 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 1025 |
+| `clean-sharded` | `stream_ab` | 141.05 [135.57–197.72] | 1025 / 9216 | 2050 / 18432 | 3102 / 6 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2050 |
+| `clean-sharded` | `stream_serial_ab` | 185.08 [174.13–199.52] | 2050 / 18432 | 2050 / 18432 | 4136 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2050 |
+| `fresh-absent` | `stream_visible_direct` | 167.62 [161.15–182.71] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `pruned-search` | `stream_pruned_a` | 0.96 [0.80–1.19] | 2 / 33 | 2 / 33 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `dirty-replace` | `direct_replace` | 28.44 [26.52–31.98] | 2 / 257 | 2 / 257 | 22 / 4 | 1 / 0 | 256 (256/0) | 0 / 0 | 256 / 2 |
+| `dirty-replace` | `atomic_staged_replace` | 34.10 [31.64–36.93] | 2 / 257 | 2 / 257 | 22 / 4 | 1 / 0 | 256 (256/0) | 0 / 0 | 256 / 2 |
+
+### Allocator census (`--features alloc-measure`, 2 rounds)
+
+<!-- stream-guard alloc-measure | suite=all rounds=2 copy_policy=ReflinkOrCopy reflink_supported=true root=.test-agent/stream-guard -->
+| Suite | Arm | Alloc requests | Requested bytes | Peak live delta (B) | Donor rd/stat | Target rd/stat |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `clean-wide` | `mirror_a (legacy)` | 336,277 | 43,243,390 | 19,406,834 | — | — |
+| `clean-wide` | `stream_a` | 206,375 | 27,181,356 | 14,340,700 | 2 / 8193 | 2 / 8193 |
+| `clean-wide` | `stream_ab` | 296,586 | 41,648,806 | 21,044,612 | 2 / 8193 | 4 / 16386 |
+| `clean-wide` | `stream_serial_ab` | 412,750 | 54,362,712 | 14,340,700 | 4 / 16386 | 4 / 16386 |
+| `clean-sharded` | `mirror_a (legacy)` | 508,115 | 56,938,386 | 2,397,616 | — | — |
+| `clean-sharded` | `stream_a` | 288,233 | 34,557,250 | 2,641,251 | 1025 / 9216 | 1025 / 9216 |
+| `clean-sharded` | `stream_ab` | 420,400 | 53,532,089 | 4,398,191 | 1025 / 9216 | 2050 / 18432 |
+| `clean-sharded` | `stream_serial_ab` | 576,466 | 69,114,500 | 2,641,251 | 2050 / 18432 | 2050 / 18432 |
+| `fresh-absent` | `stream_visible_direct` | 50,918 | 6,271,716 | 520,828 | 258 / 2305 | 1 / 0 |
+| `pruned-search` | `stream_pruned_a` | 8,226 | 1,188,358 | 640,056 | 2 / 33 | 2 / 33 |
+| `dirty-replace` | `direct_replace` | 7,405 | 983,895 | 473,289 | 2 / 257 | 2 / 257 |
+| `dirty-replace` | `atomic_staged_replace` | 8,429 | 1,080,663 | 473,337 | 2 / 257 | 2 / 257 |
+
+### Delta analysis vs Entry 0
+
+- **Improved:** All 4 reproduced destructive safety bugs are now prevented at bind/preflight with permanent regression witnesses, and lane-permutation invariance holds. Same-run relative speed remains strong (`stream_a` beats `mirror_a` by ~15% on `clean-wide` and ~26% on `clean-sharded`; `stream_ab` beats `stream_serial_ab` by ~18% / ~24%).
+- **Regressed (intentional / investigated):** Explicit canonical root validation in `SyncStream::bind` adds a fixed **+23 allocation requests** (+~1.34 KB) per single-lane bind (`+34` for 2 lanes), with **0** change to peak live bytes or observation/route counters.
+- **Follow-up targets:** Commit A2 lazy child scope opening (`O(depth)` active stages, `abort_and_drain`, `Drop` backstop, unified `SoftFailFast`).

@@ -730,6 +730,17 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         &self.outcomes
     }
 
+    /// Returns the root [`Sides`] admitted for `lane`, or `None` if the lane was pruned at root
+    /// or the root frame has already finished.
+    pub fn root_lane_sides(&self, lane: usize) -> Option<Sides> {
+        self.stack
+            .first()?
+            .lanes
+            .iter()
+            .find(|l| l.lane == lane)
+            .map(|l| l.sides)
+    }
+
     /// Returns `true` when no open frames, unwinding lanes, or pending finish failures remain.
     pub fn is_finished(&self) -> bool {
         self.stack.is_empty() && self.unwinding_lanes.is_empty() && self.pending_finish_failure.is_none()

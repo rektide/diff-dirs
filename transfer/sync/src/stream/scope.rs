@@ -693,6 +693,7 @@ impl StreamScope {
     /// Execute one prepared leaf action (including bounded `Collapse`) immediately inside this scope.
     pub fn apply_leaf_action<P, E>(
         &mut self,
+        lane_id: usize,
         entry: &PreparedEntry<P::Context>,
         obs_policy: &P,
         eff_policy: &E,
@@ -789,6 +790,7 @@ impl StreamScope {
                 collapse_preflight_on_walker(
                     obs_policy,
                     eff_policy,
+                    lane_id,
                     &entry.rel,
                     &target_dir,
                     child_context.clone(),
@@ -1379,6 +1381,7 @@ pub(crate) fn make_tree_writable_and_remove(root: &Path) -> io::Result<()> {
 /// Read-only `ObservationPolicy` adapter used by `Collapse` preflight on the exact same `Walker`.
 struct CollapsePreflightPolicy<'a, P: ObservationPolicy> {
     inner: &'a P,
+    original_lane: usize,
     base_rel: PathBuf,
     initial_ctx: P::Context,
 }
@@ -1404,6 +1407,7 @@ impl<P: ObservationPolicy> ObservationPolicy for CollapsePreflightPolicy<'_, P> 
     fn shape(&self, ctx: &Self::Context, input: ShapeInput<'_>) -> Result<ShapeDecision<Self::Context>, PolicyError> {
         let shifted = join_rel(&self.base_rel, input.parent_rel);
         let shifted_input = ShapeInput {
+            lane: self.original_lane,
             parent_rel: &shifted,
             ..input
         };
@@ -1433,6 +1437,7 @@ impl<P: ObservationPolicy> ObservationPolicy for CollapsePreflightPolicy<'_, P> 
 fn collapse_preflight_on_walker<'p, P, E>(
     obs_policy: &'p P,
     eff_policy: &E,
+    original_lane: usize,
     base_rel: &Path,
     target_dir: &Path,
     initial_ctx: P::Context,
@@ -1444,6 +1449,7 @@ where
 {
     let adapter = CollapsePreflightPolicy {
         inner: obs_policy,
+        original_lane,
         base_rel: base_rel.to_path_buf(),
         initial_ctx,
     };
@@ -1476,7 +1482,8 @@ where
                     let ctx = lane.context();
                     for idx in 0..lane.len() {
                         let entry = lane.entry(idx);
-                        eff_policy.check_collapse_descendant(ctx, entry)?;
+                        let logical_rel = join_rel(base_rel, entry.rel);
+                        eff_policy.check_collapse_descendant(original_lane, ctx, &logical_rel, entry)?;
                     }
                 }
                 visit.commit_default();
