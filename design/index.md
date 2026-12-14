@@ -91,6 +91,14 @@ The [root specification](../README.md) owns the current public contract.
 
 ## What the library could enable
 
+- [Acid-testing the 0.13 engine against five paths not taken](architecture/assessment-first-zoomed-out0.gem4ch.md):
+  unsentimental structural shape check of `diff-dirs` `0.13.0` and `jj-waltz`
+  Slice 5B (the remaining two-executor seam, hardcoded `SyncStream` fold,
+  closed evidence structs, and paired pre-prune merge), tested against five
+  alternative worlds (`openat2`/`dirfd`, `fclones`/`io_uring` phase-pipelining,
+  composable folds & lazy auxiliary evidence, `listed` physical-scope sharing,
+  and `DeclaredDirectory::Physical` `O(dirty)` hybrid dirty-set walks) and
+  ranked against measured JJ subprocess bottlenecks.
 - [What can these trees do together?](architecture/assessment-first-zoomed-out0.gpt63ax.md)
   proposes reading across trees at each name, then combining answers at the
   directory where a choice belongs. [Pick Two](architecture/assessment-first-zoomed-out0.gpt63ax.md#pick-two)
