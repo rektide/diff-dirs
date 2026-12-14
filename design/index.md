@@ -5,8 +5,10 @@ description: Reading paths through consumer fit, I/O research, implementation de
 resource: /design/index.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-14" }
+updated: { by: "model:google/gemini-4-carbon#high", at: "2026-12-14" }
 sources:
+  - resource: "agy://3edb1ee5-c520-4893-a0cd-058d4d7fda3c"
+    title: "Connected RFC1, Slice 1 experiment, Slices 2–3 audit, stream-guard cutover log, Slice 5B handoff, zoomed-out paths-not-taken review, JW native-evidence RFC, and post-0.13 RFC2."
   - resource: "opencode://ses_d91e561fcffexje7cNrE7ZXVJa"
     title: Connect both annealing reviews, cutover evidence, the library-first architecture inquiry and the JW proposals' editorial preface.
   - resource: "opencode://ses_dbcc9638affefZGBdTPog9KFRu"
@@ -91,6 +93,13 @@ The [root specification](../README.md) owns the current public contract.
 
 ## What the library could enable
 
+- [RFC2: Correspondence across trees, physical declining, and truthful returns](architecture/correspondence-and-returns-rfc2.gem4ch.md):
+  opinionated post-`0.13` architectural roadmap assessing `gpt63ax` against the
+  hardened `175c9c22` codebase and defining five pillars (`correspondences` +
+  `bind_peers` + `CoordinateFold`, pre-prune k-way sorted merge +
+  `DeclaredDirectory::Physical` `O(dirty)` walks, zero-cost `SyncStream`
+  `ReturnFold`, `recipe_tests` recovery + lazy auxiliary evidence for `xattr`
+  and Btrfs sharing, and shared `PhysicalDirKernel` under `listed`).
 - [Acid-testing the 0.13 engine against five paths not taken](architecture/assessment-first-zoomed-out0.gem4ch.md):
   unsentimental structural shape check of `diff-dirs` `0.13.0` and `jj-waltz`
   Slice 5B (the remaining two-executor seam, hardcoded `SyncStream` fold,
