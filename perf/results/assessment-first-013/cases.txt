@@ -1,0 +1,13 @@
+collapse=false facade=false: ok=false, protected survives=true
+collapse=false facade=true: ok=false, protected survives=true
+collapse=true facade=false: ok=true, protected survives=false
+collapse=true facade=true: ok=true, protected survives=false
+retained parent: Completed, mode=750, chmods=1, kept=true, removed=true
+clear donor alongside mirror: bind accepted=true
+prune within expand=false: suppressed=1, Completed, Some(Partial { pruned_children: 1 }), dir=true, nested=false
+prune within expand=true: suppressed=1, Completed, Some(Partial { pruned_children: 1 }), dir=true, nested=false
+root preserve: yielded diff=true
+inconsistent child accepted=true
+changed settings: Completed, local survives=false
+target-only socket: success=true, still there=true
+listed read: direct=PermissionDenied, primary=finish listed coverage on target root=true, cause=manifest obligations did not all complete

@@ -5,8 +5,14 @@ description: Current library adoption, demonstrated help, sharing limits and arc
 resource: /doc/consumer/jj-waltz.md
 status: maintained-assessment
 generated: { by: "model:openai/gpt-6-astra#xhigh", at: 2026-10-28 }
-updated: { by: "model:openai/gpt-6-astra#xhigh", at: "2026-11-06" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-14" }
 sources:
+  - resource: "opencode://ses_d91e561fcffexje7cNrE7ZXVJa"
+    title: "Traces Slice 5B adoption through add, reseed, native and preview and records matched performance and consumer feedback."
+  - resource: "file:///home/rektide/src/jj-waltz/design/coordinated-refill/cutover-review0.gpt63a.md"
+    title: "Receiver-side assessment of native transitions, reporting and fixed command costs."
+  - resource: /perf/results/assessment-first-013/README.md
+    title: "Matched pre- and post-cutover commands, separate trace counts, projection and failure probes."
   - resource: "opencode://ses_e5021d885ffeDzmu0E0iJllvDi"
     title: Accepts reviewed provider0.12 comparison and benchmark delivery and verified stat-only JW receiving integration
   - resource: "file:///home/rektide/src/jj-waltz/design/coordinated-refill/comparison-provider0.sol61h.md"
@@ -73,12 +79,12 @@ sources:
   - resource: "file:///home/rektide/src/jj-waltz"
     revision: 76fb06564ef7a876de782e012ed2f775a54e85f1
     title: Historical refill/engine/src/engine/replacement.rs at this revision; native tracked materialization followed by ordinary transfer and links, retired during public cutover
-  - resource: /transfer/sync/src/coordinated/mod.rs
+  - resource: /transfer/sync/src
     revision: 10361cf0
-    title: Plan reuse, eager decision projection, application barriers and route checks
-  - resource: /tree/inspect/src/visitor.rs
+    title: "Historical coordinated/mod.rs at this revision: plan reuse, eager decision projection, application barriers and route checks."
+  - resource: /tree/inspect/src
     revision: 10361cf0
-    title: Comparison predicate, explicit action authority and conditional containers
+    title: "Historical visitor.rs at this revision: comparison predicate, explicit action authority and conditional containers."
 ---
 
 # jj-waltz: what the consumer needs from diff-dirs
@@ -96,7 +102,28 @@ commissioned broader scope and actual implementation receipts.
 
 ## Current contextual adoption
 
-**Current implementation: JW0.12 / provider0.12 default seeded stat refresh.**
+**December 14: JW `286a7e63` / provider `361c02b7` (0.13.0).** Creation
+freezes selected roots before creating workspace shells, registers rollback
+ownership, then shares tracked CoW installation and ignored payload work
+across eligible receivers. Reseed establishes receiving children serially,
+rechecks them before one `reconcile_listed` call, gates adoption per lane on
+success and complete coverage, and starts ordinary work only after native
+success. `JwOrdinaryObservation` and slot-based `JwOrdinaryEffect` drive
+ordinary transfers through `SyncStream`; explicit clear uses `clear_with_policy`.
+`--dry-run --inspect` uses the observer with a separate read-only projection.
+JW does not require V6 persistence.
+
+The [receiving review](file:///home/rektide/src/jj-waltz/design/coordinated-refill/cutover-review0.gpt63a.md)
+and [measured controls](/perf/results/assessment-first-013/README.md) show
+successful mixed-shape sharing, faster large-payload commands and a higher
+fixed native cost on smaller reseeds. The [provider follow-up](/design/architecture/assessment-first-annealing1.gpt63a.md)
+proposes one borrowed result for preview and execution accounting, explicit
+error-side provenance and permission handling for conditional creation.
+These are review recommendations.
+
+### Prior 0.12 provider adoption
+
+**November 6: JW0.12 / provider0.12 default seeded stat refresh.**
 Receiving commits `16f88b3b` and `e0ede549` update exact provider dependencies,
 SyncParts v5 and the synthetic native guard candidate against accepted core
 `c2af1055`. Affected all-target/all-feature typecheck, strict Clippy and 21 focused

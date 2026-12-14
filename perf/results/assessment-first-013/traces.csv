@@ -1,0 +1,13 @@
+arm,phase,umask,jj,workspace_list_current,workspace_root,distinct_root_argv,op_log,revision_log,donor_dir_opens,clone_ok,sibling,wrapper
+new,add,0022,39,0,1,1,9,3,257,4165,0,2
+new,add,0077,39,0,1,1,9,3,257,4165,2,0
+new,clean,0022,152,31,31,15,23,34,257,2,0,0
+new,clean,0077,152,31,31,15,23,34,257,2,0,0
+new,mixed,0022,152,31,31,15,23,34,257,2051,0,0
+new,mixed,0077,152,31,31,15,23,34,257,2051,0,0
+old,add,0022,40,0,1,1,8,4,514,4165,0,0
+old,add,0077,40,0,1,1,8,4,514,4165,0,0
+old,clean,0022,126,24,24,11,18,27,257,2,0,0
+old,clean,0077,126,24,24,11,18,27,257,2,0,0
+old,mixed,0022,126,24,24,11,18,27,514,2051,0,0
+old,mixed,0077,126,24,24,11,18,27,514,2051,0,0

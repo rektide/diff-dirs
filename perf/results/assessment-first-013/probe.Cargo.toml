@@ -1,0 +1,11 @@
+[workspace]
+
+[package]
+name = "after-cutover"
+edition = "2024"
+version = "0.0.0"
+
+[dependencies]
+diff-dirs-tree-api = { path = "../../tree/api", features = ["parallel"] }
+diff-dirs-transfer-sync = { path = "../../transfer/sync", features = ["parallel"] }
+tempfile = "3"

@@ -5,10 +5,10 @@ description: Delivered 0.13.0 RFC1 architecture (ObservationPolicy, lending pull
 resource: /doc/architecture/README.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-20 }
-updated: { by: "model:google/gemini-4-neon#high", at: "2026-12-14" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-14" }
 sources:
   - resource: "opencode://ses_d91e561fcffexje7cNrE7ZXVJa"
-    title: "Distinguish the audit baseline from follow-up fixes and link the pre-Slice-4 assessment."
+    title: "Review the pre-Slice-4 and post-Slice-5 implementations and connect measured JW adoption to the provider architecture."
   - resource: /design/architecture/assessment-first-rfc1.gem4nh.md
     title: Canonical RFC1 whole-replacement architecture specification (D1–D4, five-slice workplan, and locked operator decisions)
   - resource: /design/architecture/assessment-first-audit0.gem4nh.md
@@ -143,8 +143,13 @@ serves every provider crate, CLI, benchmark, and fresh-process example. See the
 | `Walker`-backed `reconcile_listed` & `seed_leaves` | Delivered in `transfer/sync` (`listed/`, `seed.rs`): zero dependency on legacy `InspectionEpoch`, `Action`, or `DeclaredSelection`; manifest execution runs on `Walker` via `DirectoryInput::Manifest` (`Exact` + `TargetCensus`), preserving `SourceObservation::NotRequested`, `ManifestCoverage`, `ListedIntent`, `ManifestExecutable`, `ListedGuard`, and typed `Error::Refused` preflight mapping. |
 | Opt-in quiescent continuation (`PartsV6`) | Delivered in `transfer/sync` (`stream/checkpoint.rs`): `QuiescentSync` wrapper adding zero overhead to in-process `SyncStream`, `pause()` → `BusyPinnedRegion` inside pinned scopes (including relaxed/pending-mode paired directories), `drain_and_pause()`, chained `admit_child` route restoration, and strict forward-only `version == 6` resume exercised by `examples/reconcile` (see [continuation guide](/doc/continuation/README.md)). |
 
-**Remaining external consumer cutover (Slice 5B):**
-- **Slice 5B (`~/src/jj-waltz`):** Cut over `jj-waltz` onto `diff-dirs` `0.13.0` (`Walker`, `SyncStream`, `reconcile_listed`, `seed_leaves`, `clear_with_policy`, multi-workspace `jw add`, batched JJ transitions for multi-receiver tracked renewal, and real `PLANNED`) and verify integrated JW workloads.
+**Slice 5B landed in `~/src/jj-waltz` through `286a7e63`.** See the
+[consumer account](/doc/consumer/jj-waltz.md#current-contextual-adoption)
+for the actual ordinary, tracked and preview paths. The
+[post-cutover review](/design/architecture/assessment-first-annealing1.gpt63a.md)
+distinguishes successful integration from remaining gaps in checked collapse,
+permission restoration and reporting. [Measured command costs](/perf/results/assessment-first-013/README.md)
+show different outcomes for small and large ignored trees.
 
 ---
 

@@ -5,10 +5,10 @@ description: Reading paths through consumer fit, I/O research, implementation de
 resource: /design/index.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:google/gemini-4-neon#high", at: "2026-12-13" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-14" }
 sources:
   - resource: "opencode://ses_d91e561fcffexje7cNrE7ZXVJa"
-    title: Connect the post-fix architectural assessment and its clean-stream measurements and boundary probes.
+    title: Connect both annealing reviews, pre-cutover boundary probes, and the post-cutover JW command and projection evidence.
   - resource: "opencode://ses_dbcc9638affefZGBdTPog9KFRu"
     title: Connect the route and transfer experiments to the assessment-first RFC and the whole-engine cutover response.
   - resource: "opencode://ses_dde5907f3ffeNK4ZRxkVESSO8L"
@@ -91,6 +91,11 @@ The [root specification](../README.md) owns the current public contract.
 
 ## Directory lifetimes in real consumers
 
+- [After Slices 4 and 5: one walker, several answers](architecture/assessment-first-annealing1.gpt63a.md):
+  follows the earlier witnesses through 0.13 and finds where checked removal,
+  permission restoration, partial publication and cold continuation diverge.
+  The [JW review](file:///home/rektide/src/jj-waltz/design/coordinated-refill/cutover-review0.gpt63a.md)
+  explains native batching and the [paired command results](/perf/results/assessment-first-013/README.md).
 - [Slice 5B handoff: cutting `jj-waltz` over to `diff-dirs` `0.13.0`](architecture/assessment-first-handoff1-jw.gem4nh.md):
   verified `0.13.0` provider API exports (`lmwptmnq` / `3687a7b3`), reading
   guide, Astra's 4-step native batching sequence, and ready-to-paste kickoff
@@ -452,16 +457,12 @@ implementation completion.
 
 ## Filesystem synchronization — separate optional consumer
 
-- [Early/late visitor API](../README.md#visitor-steered-planning) and
-  [visitor synchronization](../transfer/sync/README.md#visitor-steered-synchronization):
-  implemented mutable premetadata name admission and late typed operation
-  steering, immutable facts, coupled collisions, finalized child admission,
-  recursive presets, logical staged paths, read-only joint preview and public
-  plan validation. [Core tests](../tree/api/tests/visitor.rs) and
-  [sync tests](../transfer/sync/tests/visitor.rs) use tiny semantic fixtures, not a new
-  performance campaign. This extends the earlier gate's metadata boundary and
-  editable-work authority while retaining the frontier's joined DFS guarantees.
-  JW product/configuration/state-protocol integration remains outside this slice.
+- [Unified observation and streaming execution](../README.md#unified-observation--streaming-execution-0130)
+  and [streaming witnesses](../transfer/sync/tests/streaming_sync.rs) supersede
+  the [earlier visitor synchronization](../transfer/sync/README.md#visitor-steered-synchronization).
+  For the retired mutable admission and operation contract, see `README.md`
+  under “Visitor-steered planning” and `tree/api/tests/visitor.rs` and
+  `transfer/sync/tests/visitor.rs` at `8e3f705e`.
 - [Selected sync brief](sync/brief0.gpt6a.md): application direction, copy policy,
   metadata/replacement discipline, and the bounded scope without a runtime refactor.
 - [Maintained sync API](../transfer/sync/README.md): plain, caller-loop, and borrowed-pool
