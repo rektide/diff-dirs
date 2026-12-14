@@ -294,7 +294,7 @@ impl StreamMetricsSnapshot {
             files_copied += lane.accounting.progress.files_copied;
             dirs_created += lane.accounting.progress.directories_created;
             dir_chmod_set += lane.accounting.progress.directory_permissions_set;
-            finished_dirs += lane.finishes.len();
+            finished_dirs += lane.finished_dirs;
             staging_slots_created += lane.accounting.staging_slots_created;
         }
 
@@ -639,12 +639,12 @@ fn verify_clean_report(
                 lane.lane, lane.accounting.progress
             ));
         }
-        if lane.finishes.len() != dirs + 1 {
+        if lane.finished_dirs != dirs + 1 {
             return Err(format!(
                 "lane {} expected {} finishes, got {}",
                 lane.lane,
                 dirs + 1,
-                lane.finishes.len()
+                lane.finished_dirs
             ));
         }
     }

@@ -114,6 +114,10 @@ impl StreamLaneSpec {
 pub struct SyncStreamConfig {
     pub walker: WalkerConfig,
     pub fail_policy: FailPolicy,
+    /// Opt-in trace retention of every finished directory's relative `PathBuf` in
+    /// [`StreamLaneReport::finishes`]. Defaults to `false` so steady-state runs track
+    /// [`StreamLaneReport::finished_dirs`] with zero per-directory path retention/cloning.
+    pub retain_finished_paths: bool,
 }
 
 /// Read-only observation counts folded bottom-up on `Step::Finish` for read-only lanes
@@ -157,6 +161,10 @@ pub struct StreamLaneReport {
     pub primary_effect_error: Option<EffectError>,
     pub accounting: ScopeAccounting,
     pub read_only_counts: ReadOnlyCounts,
+    /// Exact count of directories finalized on `Step::Finish` (always maintained even when
+    /// `SyncStreamConfig::retain_finished_paths` is `false`).
+    pub finished_dirs: usize,
+    /// Retained finished directory paths (populated only when `retain_finished_paths == true`).
     pub finishes: Vec<PathBuf>,
     pub cleanups: Vec<CleanupEvent>,
     pub last_coverage: Option<Coverage>,
@@ -175,11 +183,13 @@ pub struct SyncStream<P: ObservationPolicy, E: EffectPolicy<P::Context>> {
     walker: Walker<P, LaneFrame, ReadOnlyCounts>,
     effect_policy: E,
     fail_policy: FailPolicy,
+    retain_finished_paths: bool,
     route_validation: RouteValidation,
     lane_modes: Vec<LaneMode>,
     target_roots: Vec<PathBuf>,
     lane_accounting: Vec<ScopeAccounting>,
     lane_ro_counts: Vec<ReadOnlyCounts>,
+    lane_finished_dirs: Vec<usize>,
     lane_finishes: Vec<Vec<PathBuf>>,
     lane_cleanups: Vec<Vec<CleanupEvent>>,
     lane_last_coverage: Vec<Option<Coverage>>,
@@ -348,11 +358,13 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             walker,
             effect_policy,
             fail_policy: config.fail_policy,
+            retain_finished_paths: config.retain_finished_paths,
             route_validation,
             lane_modes,
             target_roots,
             lane_accounting: vec![ScopeAccounting::default(); lane_count],
             lane_ro_counts: vec![ReadOnlyCounts::default(); lane_count],
+            lane_finished_dirs: vec![0; lane_count],
             lane_finishes: vec![Vec::new(); lane_count],
             lane_cleanups: vec![Vec::new(); lane_count],
             lane_last_coverage: vec![None; lane_count],
@@ -674,7 +686,6 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
 
             Step::Finish(mut finish) => {
                 let lane_id = finish.lane;
-                let rel = finish.relative.clone();
                 let coverage = finish.coverage;
                 let is_root = finish.parent_state.is_none();
 
@@ -687,7 +698,10 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         } else {
                             self.lane_ro_counts[lane_id].merge_from(&acc);
                         }
-                        self.lane_finishes[lane_id].push(rel);
+                        self.lane_finished_dirs[lane_id] += 1;
+                        if self.retain_finished_paths {
+                            self.lane_finishes[lane_id].push(finish.relative);
+                        }
                         self.lane_last_coverage[lane_id] = Some(coverage);
                     }
                     LaneFrame::PendingWriter(_) => {
@@ -700,7 +714,10 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                 if is_root {
                                     self.lane_accounting[lane_id].merge_from(&scope.accounting);
                                 }
-                                self.lane_finishes[lane_id].push(rel);
+                                self.lane_finished_dirs[lane_id] += 1;
+                                if self.retain_finished_paths {
+                                    self.lane_finishes[lane_id].push(finish.relative);
+                                }
                                 self.lane_last_coverage[lane_id] = Some(coverage);
                             }
                             Err(err) => {
@@ -791,6 +808,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                 primary_effect_error: self.lane_primary_effect_error[lane].clone(),
                 accounting: self.lane_accounting[lane].clone(),
                 read_only_counts: self.lane_ro_counts[lane].clone(),
+                finished_dirs: self.lane_finished_dirs[lane],
                 finishes: self.lane_finishes[lane].clone(),
                 cleanups: self.lane_cleanups[lane].clone(),
                 last_coverage: self.lane_last_coverage[lane],
@@ -824,6 +842,14 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         &self.lane_ro_counts
     }
 
+    pub(crate) fn retain_finished_paths(&self) -> bool {
+        self.retain_finished_paths
+    }
+
+    pub(crate) fn lane_finished_dirs(&self) -> &[usize] {
+        &self.lane_finished_dirs
+    }
+
     pub(crate) fn lane_finishes(&self) -> &[Vec<PathBuf>] {
         &self.lane_finishes
     }
@@ -833,11 +859,13 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         walker: Walker<P, LaneFrame, ReadOnlyCounts>,
         effect_policy: E,
         fail_policy: FailPolicy,
+        retain_finished_paths: bool,
         route_validation: RouteValidation,
         lane_modes: Vec<LaneMode>,
         target_roots: Vec<PathBuf>,
         lane_accounting: Vec<ScopeAccounting>,
         lane_ro_counts: Vec<ReadOnlyCounts>,
+        lane_finished_dirs: Vec<usize>,
         lane_finishes: Vec<Vec<PathBuf>>,
     ) -> Self {
         let lane_count = target_roots.len();
@@ -845,11 +873,13 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             walker,
             effect_policy,
             fail_policy,
+            retain_finished_paths,
             route_validation,
             lane_modes,
             target_roots,
             lane_accounting,
             lane_ro_counts,
+            lane_finished_dirs,
             lane_finishes,
             lane_cleanups: vec![Vec::new(); lane_count],
             lane_last_coverage: vec![None; lane_count],

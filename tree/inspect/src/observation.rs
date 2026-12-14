@@ -1136,6 +1136,11 @@ impl<C> EnrichableLane<'_, C> {
     }
 
     /// Enrich `attributes` on the shared donor `AcquisitionCell` strictly for this lane.
+    ///
+    /// TODO(bucket-c): Harmonize `NotRequested` return consistency across `EnrichableLane`:
+    /// `enrich_donor_link` currently returns `Err(InvalidInput)` on `DonorSlot::NotRequested`,
+    /// whereas `enrich_donor_attributes` returns `Ok(None)`. Consider making both return an
+    /// explicit `NotRequested` error or unified result type once all callers migrate.
     pub fn enrich_donor_attributes(&mut self, entry_idx: usize) -> Result<Option<Arc<Metadata>>, Arc<Error>> {
         let resources = Arc::clone(&self.group.resources);
         let physical = Physical::new(&resources);

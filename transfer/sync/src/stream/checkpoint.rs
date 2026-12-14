@@ -254,6 +254,9 @@ pub struct QuiescentLaneState {
     pub staging_slots_created: usize,
     pub retained_permissions_set: u64,
     pub read_only_counts: ReadOnlyCounts,
+    #[serde(default)]
+    pub finished_dirs: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub finishes: Vec<PathBuf>,
 }
 
@@ -373,12 +376,23 @@ pub struct PartsV6<C> {
     pub version: u32,
     pub source_root: PathBuf,
     pub fail_policy: FailPolicy,
+    #[serde(default)]
+    pub retain_finished_paths: bool,
     pub lanes: Vec<QuiescentLaneState>,
     pub frames: Vec<QuiescentFrame<C>>,
 }
 
 impl<C> PartsV6<C> {
     /// Validate forward-only checkpoint invariants (strictly `version == 6`).
+    ///
+    /// TODO(bucket-c): Keep checkpoints light and migration-free; future cold cross-process
+    /// hardening options to add here when needed:
+    /// 1. Frozen policy/effect/comparator/input descriptor binding (reject resuming a paused
+    ///    stream under a conflicting effect policy such as `remove_target_only` flip).
+    /// 2. Structural pending-edge checks (parent/child relative path consistency, ordered
+    ///    unique memberships, legal terminal vs. active lane states before I/O).
+    /// 3. Lossless raw-byte encoding for non-UTF-8 Unix `OsString` / `PathBuf` names (`0xff`)
+    ///    so JSON serialization never fails on native byte filenames.
     pub fn validate(&self) -> Result<(), CheckpointError> {
         if self.version != PARTS_V6_VERSION {
             return Err(CheckpointError::UnsupportedVersion {
@@ -515,7 +529,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                     LaneMode::Writer(ScopeOptions {
                         copy_policy: l.copy_policy.into(),
                         postcheck: l.postcheck.into(),
-                        faults: StreamFaults::new(),
+                        faults: StreamFaults::none(),
                     })
                 } else {
                     LaneMode::ReadOnly
@@ -534,9 +548,11 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
             })
             .collect();
         let lane_ro_counts: Vec<ReadOnlyCounts> = parts.lanes.iter().map(|l| l.read_only_counts.clone()).collect();
+        let lane_finished_dirs: Vec<usize> = parts.lanes.iter().map(|l| l.finished_dirs.max(l.finishes.len())).collect();
         let lane_finishes: Vec<Vec<PathBuf>> = parts.lanes.iter().map(|l| l.finishes.clone()).collect();
 
-        let pending_intents: Vec<Vec<Vec<(usize, Option<SavedOpenIntent>)>>> = parts
+        type PendingChildIntents = Vec<(usize, Option<SavedOpenIntent>)>;
+        let pending_intents: Vec<Vec<PendingChildIntents>> = parts
             .frames
             .iter()
             .map(|f| {
@@ -631,11 +647,13 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 walker,
                 effect_policy,
                 parts.fail_policy,
+                parts.retain_finished_paths,
                 route_validation,
                 lane_modes,
                 target_roots,
                 lane_accounting,
                 lane_ro_counts,
+                lane_finished_dirs,
                 lane_finishes,
             ),
         })
@@ -651,6 +669,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
         let target_roots = self.stream.target_roots();
         let base_acc = self.stream.lane_accounting();
         let base_ro = self.stream.lane_ro_counts();
+        let base_finished_dirs = self.stream.lane_finished_dirs();
         let base_finishes = self.stream.lane_finishes();
 
         let mut lanes = Vec::with_capacity(target_roots.len());
@@ -683,6 +702,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 staging_slots_created: acc.staging_slots_created,
                 retained_permissions_set: acc.retained_permissions_set,
                 read_only_counts: ro,
+                finished_dirs: base_finished_dirs[lane],
                 finishes: base_finishes[lane].clone(),
             });
         }
@@ -746,6 +766,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
             version: PARTS_V6_VERSION,
             source_root: self.stream.source_root().to_path_buf(),
             fail_policy: self.stream.fail_policy,
+            retain_finished_paths: self.stream.retain_finished_paths(),
             lanes,
             frames,
         }

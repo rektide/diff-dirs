@@ -122,7 +122,10 @@ fn mixed_absent_writer_and_paired_reader_share_one_walk() {
             StreamLaneSpec::writer(&target_a, ScopeOptions::default()),
             StreamLaneSpec::read_only(&target_b),
         ],
-        SyncStreamConfig::default(),
+        SyncStreamConfig {
+            retain_finished_paths: true,
+            ..SyncStreamConfig::default()
+        },
     )
     .unwrap();
 
@@ -203,7 +206,7 @@ fn late_failure_cleanup_separation_continue_and_soft_fail_fast() {
             ..ScopeOptions::default()
         };
 
-        let stream = SyncStream::bind(
+        let report = SyncStream::bind(
             ObserveAll::including_one_sided(),
             MirrorEffectPolicy::default(),
             &donor,
@@ -214,11 +217,12 @@ fn late_failure_cleanup_separation_continue_and_soft_fail_fast() {
             SyncStreamConfig {
                 walker: WalkerConfig::default(),
                 fail_policy,
+                retain_finished_paths: false,
             },
         )
+        .unwrap()
+        .run_to_completion()
         .unwrap();
-
-        let report = stream.run_to_completion().unwrap();
 
         // Restore donor `0550` mode so TempDir drops cleanly.
         set_mode(donor.join("new/0_ro"), 0o755);
@@ -1846,7 +1850,10 @@ fn lane_permutation_invariant_for_cohort_projection() {
             },
             &donor,
             lanes,
-            SyncStreamConfig::default(),
+            SyncStreamConfig {
+                retain_finished_paths: true,
+                ..SyncStreamConfig::default()
+            },
         )
         .unwrap()
         .run_to_completion()
@@ -2409,9 +2416,11 @@ fn typed_effect_errors_preserve_collision_and_refused_kinds() {
 fn declared_exact_not_requested_is_symmetric_on_source_and_target() {
     use std::sync::Mutex;
 
+    type SeenShapeRecord = (String, SourceObservation<Available<Kind>>, Available<Kind>);
+
     struct InspectDeclaredObs {
         seen_names: Arc<Mutex<Vec<(String, EarlySidePresence, EarlySidePresence)>>>,
-        seen_shapes: Arc<Mutex<Vec<(String, SourceObservation<Available<Kind>>, Available<Kind>)>>>,
+        seen_shapes: Arc<Mutex<Vec<SeenShapeRecord>>>,
     }
 
     impl ObservationPolicy for InspectDeclaredObs {
@@ -2521,4 +2530,398 @@ fn declared_exact_not_requested_is_symmetric_on_source_and_target() {
     // Neither file was overwritten or deleted because `NotRequested` never masquerades as `Absent`!
     assert_eq!(fs::read(target.join("src_only_req.txt")).unwrap(), b"target-untouched");
     assert_eq!(fs::read(target.join("tgt_only_req.txt")).unwrap(), b"target-obsolete");
+}
+
+// ============================================================================
+// Bucket A4: Opt-In Finish Trace & Thin Real-JW Selector Test
+// ============================================================================
+
+/// A4 Witness 1: Default `SyncStreamConfig` tracks `finished_dirs` with ZERO `finishes` path
+/// retention; setting `retain_finished_paths: true` opts into full finish-path trace!
+#[test]
+fn opt_in_finish_path_retention_defaults_to_counts_only_and_retains_when_enabled() {
+    let s = Scratch::new("a4-finish-trace");
+    let donor = s.path("donor");
+    let target_default = s.path("target_default");
+    let target_trace = s.path("target_trace");
+    write_file(donor.join("a/b/file.txt"), b"ok");
+    fs::create_dir(&target_default).unwrap();
+    fs::create_dir(&target_trace).unwrap();
+
+    let r_default = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(&target_default, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(r_default.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(r_default.lanes[0].finished_dirs, 3);
+    assert!(
+        r_default.lanes[0].finishes.is_empty(),
+        "default config must not retain Vec<PathBuf> of finished dirs"
+    );
+
+    let r_trace = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(&target_trace, ScopeOptions::default())],
+        SyncStreamConfig {
+            retain_finished_paths: true,
+            ..SyncStreamConfig::default()
+        },
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(r_trace.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(r_trace.lanes[0].finished_dirs, 3);
+    assert_eq!(
+        r_trace.lanes[0].finishes,
+        vec![PathBuf::from("a/b"), PathBuf::from("a"), PathBuf::from("")]
+    );
+}
+
+/// A4 Witness 2: Thin real-JW selector test exercising real JW semantics:
+/// 1. `.jj`/`.git` are PRUNED outside in `Search` (0 child stats), but REFUSED inside `SelectedMirror`!
+/// 2. Unqualified/vanished donor root in `Search` does NOT delete target payload, while inside
+///    a qualified `SelectedMirror` source absence DOES delete stale target payload!
+/// 3. One pure post-fact `st_dev` mount-guard function runs identically for BOTH a read-only
+///    assessor lane (on `Walker`) AND a writer lane (inside `EffectPolicy::select`)!
+#[cfg(unix)]
+#[test]
+fn thin_real_jw_selector_refuses_vcs_inside_selected_preserves_unqualified_search_and_shares_mount_guard() {
+    use diff_dirs_tree_compare::{LaneSpec, Step, Walker};
+    use std::os::unix::fs::MetadataExt;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum RealJwRegion {
+        Search,
+        SelectedMirror,
+    }
+
+    struct RealJwObs;
+    impl ObservationPolicy for RealJwObs {
+        type Context = RealJwRegion;
+
+        fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<RealJwRegion>, PolicyError> {
+            Ok(RootAdmission::Enter {
+                context: RealJwRegion::Search,
+                sides: Sides {
+                    source: root.source_kind == Some(Kind::Directory),
+                    target: root.target_kind == Some(Kind::Directory),
+                },
+            })
+        }
+
+        fn names(&self, ctx: &RealJwRegion, _parent: &Path, name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+            // Outside `SelectedMirror` (in `Search`), `.jj` and `.git` are PRUNED pre-stat (0 child stats!).
+            // Inside `SelectedMirror`, they MUST stay observed so `shape()` REFUSES them!
+            if *ctx == RealJwRegion::Search && (name == ".jj" || name == ".git") {
+                return NameAdmission::Prune;
+            }
+            NameAdmission::Observe
+        }
+
+        fn shape(&self, ctx: &RealJwRegion, input: ShapeInput<'_>) -> Result<ShapeDecision<RealJwRegion>, PolicyError> {
+            // Inside `SelectedMirror`, `.jj` and `.git` are an explicit REFUSAL (never silently pruned!).
+            if *ctx == RealJwRegion::SelectedMirror && (input.name == ".jj" || input.name == ".git") {
+                return Err(PolicyError::new(format!(
+                    "VCS administrative entry {:?} refused inside SelectedMirror",
+                    input.parent_rel.join(input.name)
+                )));
+            }
+
+            let src_dir = matches!(input.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory)));
+            let tgt_dir = input.target_kind == Available::Present(Kind::Directory);
+            let src_present = matches!(input.source_kind, SourceObservation::Observed(Available::Present(_)));
+            let tgt_present = matches!(input.target_kind, Available::Present(_));
+
+            // Request attributes on both present sides so the shared post-fact `st_dev` mount-guard
+            // can inspect every admitted entry for BOTH read-only assessors and writers!
+            let demands = SideDemands {
+                source: Demand {
+                    attributes: src_present,
+                    literal_link: false,
+                },
+                target: Demand {
+                    attributes: tgt_present,
+                    literal_link: false,
+                },
+            };
+
+            let mut decision = ShapeDecision::compare(ComparisonRecipe::stat_key(), demands);
+            match *ctx {
+                RealJwRegion::Search => {
+                    if src_dir {
+                        let next_ctx = if input.name == "node_modules" {
+                            RealJwRegion::SelectedMirror
+                        } else {
+                            RealJwRegion::Search
+                        };
+                        decision = decision.with_descent(
+                            Sides {
+                                source: true,
+                                target: tgt_dir,
+                            },
+                            next_ctx,
+                        );
+                    }
+                }
+                RealJwRegion::SelectedMirror => {
+                    if src_dir || tgt_dir {
+                        decision = decision.with_descent(
+                            Sides {
+                                source: src_dir,
+                                target: tgt_dir,
+                            },
+                            RealJwRegion::SelectedMirror,
+                        );
+                    }
+                }
+            }
+            Ok(decision)
+        }
+    }
+
+    /// Pure post-fact mount-guard check shared by BOTH read-only assessors and streaming writers.
+    fn admit_same_device(expected_source_dev: u64, expected_target_dev: u64, entry: EntryView<'_>) -> Result<(), EffectError> {
+        if let SourceObservation::Observed(Some(src)) = entry.source
+            && let Available::Present(meta) = src.attributes
+            && meta.dev() != expected_source_dev
+        {
+            return Err(EffectError::refused(
+                "mount_guard",
+                entry.rel,
+                format!("donor crossed device boundary ({} != {expected_source_dev})", meta.dev()),
+            ));
+        }
+        if let Some(tgt) = entry.target
+            && let Available::Present(meta) = tgt.attributes
+            && meta.dev() != expected_target_dev
+        {
+            return Err(EffectError::refused(
+                "mount_guard",
+                entry.rel,
+                format!("target crossed device boundary ({} != {expected_target_dev})", meta.dev()),
+            ));
+        }
+        Ok(())
+    }
+
+    struct RealJwEffect {
+        expected_source_dev: u64,
+        expected_target_dev: u64,
+    }
+
+    impl EffectPolicy<RealJwRegion> for RealJwEffect {
+        fn select(&self, builder: &mut SelectionBuilder<'_, RealJwRegion>) -> Result<(), EffectError> {
+            let ctx = *builder.context();
+            for idx in 0..builder.len() {
+                let summary = builder.entry_summary(idx);
+                if summary.omitted {
+                    continue;
+                }
+                // Shared pure post-fact mount-guard runs before any child edge or write!
+                admit_same_device(self.expected_source_dev, self.expected_target_dev, builder.entry(idx))?;
+
+                let child_ctx = builder.default_descent(idx).map(|d| d.context).unwrap_or(ctx);
+                match ctx {
+                    RealJwRegion::Search => {
+                        // In `Search`, an unqualified/vanished donor root MUST NEVER delete target payload!
+                        match (summary.source_kind, summary.target_kind) {
+                            (SourceObservation::Observed(Available::Present(Kind::Directory)), Available::Present(Kind::Directory)) => {
+                                builder.keep_dir(idx, child_ctx, None)?;
+                            }
+                            (SourceObservation::Observed(Available::Present(Kind::Directory)), Available::Absent) => {
+                                if child_ctx == RealJwRegion::SelectedMirror {
+                                    builder.create_dir(idx, CreateMode::VisibleDirect, child_ctx)?;
+                                } else {
+                                    builder.create_if_needed(idx, child_ctx)?;
+                                }
+                            }
+                            _ => builder.keep(idx)?,
+                        }
+                    }
+                    RealJwRegion::SelectedMirror => {
+                        // Inside qualified `SelectedMirror`, source absence DOES authorize removing target-only payload!
+                        match (summary.source_kind, summary.target_kind) {
+                            (SourceObservation::Observed(Available::Absent), Available::Present(Kind::File | Kind::Symlink)) => {
+                                builder.remove_leaf(idx)?;
+                            }
+                            (SourceObservation::Observed(Available::Absent), Available::Present(Kind::Directory)) => {
+                                builder.remove_dir(idx, RealJwRegion::SelectedMirror)?;
+                            }
+                            (SourceObservation::Observed(Available::Present(Kind::File)), Available::Absent) => {
+                                builder.create_leaf(idx)?;
+                            }
+                            (SourceObservation::Observed(Available::Present(Kind::File)), Available::Present(Kind::File)) => {
+                                if summary.comparison == Comparison::Equal {
+                                    builder.keep(idx)?;
+                                } else {
+                                    builder.replace_leaf(idx, ReplaceMode::DirectReplace)?;
+                                }
+                            }
+                            (SourceObservation::Observed(Available::Present(Kind::Directory)), Available::Absent) => {
+                                builder.create_dir(idx, CreateMode::VisibleDirect, RealJwRegion::SelectedMirror)?;
+                            }
+                            (SourceObservation::Observed(Available::Present(Kind::Directory)), Available::Present(Kind::Directory)) => {
+                                builder.keep_dir(idx, RealJwRegion::SelectedMirror, None)?;
+                            }
+                            _ => builder.keep(idx)?,
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+
+    // --- Part A: Search prunes top-level `.jj`/`.git` (0 child stats), preserves vanished donor root
+    // in Search, deletes stale payload inside SelectedMirror, and passes shared st_dev guard on
+    // BOTH read-only assessor and writer! ---
+    let s1 = Scratch::new("a4-real-jw-ok");
+    let donor1 = s1.path("donor");
+    let target1 = s1.path("target");
+    write_file(donor1.join(".jj/repo/store/secret"), b"pruned-vcs");
+    write_file(donor1.join(".git/HEAD"), b"pruned-git");
+    write_file(donor1.join("packages/app/node_modules/pkg/index.js"), b"v2");
+    // Target has:
+    // 1. `vanished_pkg/node_modules/keep.js` (donor root `vanished_pkg` does not exist in Search -> MUST SURVIVE!)
+    // 2. `packages/app/node_modules/stale.js` (inside qualified SelectedMirror -> MUST BE DELETED!)
+    write_file(target1.join("vanished_pkg/node_modules/keep.js"), b"survive-search");
+    write_file(target1.join("packages/app/node_modules/stale.js"), b"delete-inside-mirror");
+
+    let donor_dev = fs::symlink_metadata(&donor1).unwrap().dev();
+    let target_dev = fs::symlink_metadata(&target1).unwrap().dev();
+
+    // 1. Run shared mount-guard through a pure read-only `Walker` assessor lane:
+    let mut ro_walker: Walker<RealJwObs, (), ()> = Walker::bind_roots(RealJwObs, &donor1, vec![LaneSpec::new(&target1)]).unwrap();
+    let mut ro_checked_entries = 0usize;
+    while let Some(step) = ro_walker.next_step().unwrap() {
+        if let Step::Group(visit) = step {
+            if let Some(obs) = visit.lane(0) {
+                for idx in 0..obs.len() {
+                    admit_same_device(donor_dev, target_dev, obs.entry(idx)).unwrap();
+                    ro_checked_entries += 1;
+                }
+            }
+            visit.commit_default();
+        }
+    }
+    assert!(ro_checked_entries >= 4, "read-only assessor must check admitted entries with shared mount-guard");
+
+    // 2. Verify mismatched expected_dev trips the EXACT same shared mount-guard on BOTH read-only assessor AND writer!
+    let wrong_dev = donor_dev.wrapping_add(1);
+    let mut ro_bad_walker: Walker<RealJwObs, (), ()> = Walker::bind_roots(RealJwObs, &donor1, vec![LaneSpec::new(&target1)]).unwrap();
+    let mut ro_saw_mount_refusal = false;
+    while let Some(step) = ro_bad_walker.next_step().unwrap() {
+        if let Step::Group(visit) = step {
+            if let Some(obs) = visit.lane(0) {
+                for idx in 0..obs.len() {
+                    if let Err(err) = admit_same_device(wrong_dev, target_dev, obs.entry(idx)) {
+                        assert_eq!(err.kind, EffectErrorKind::Refused);
+                        assert_eq!(err.stage, "mount_guard");
+                        ro_saw_mount_refusal = true;
+                        break;
+                    }
+                }
+            }
+            if ro_saw_mount_refusal {
+                break;
+            }
+            visit.commit_default();
+        }
+    }
+    assert!(ro_saw_mount_refusal, "read-only assessor must refuse on shared mount-guard mismatch");
+
+    let bad_writer_report = SyncStream::bind(
+        RealJwObs,
+        RealJwEffect {
+            expected_source_dev: wrong_dev,
+            expected_target_dev: target_dev,
+        },
+        &donor1,
+        vec![StreamLaneSpec::writer(&target1, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(
+        bad_writer_report.lanes[0].primary_effect_error.as_ref().map(|e| (&e.kind, e.stage)),
+        Some((&EffectErrorKind::Refused, "mount_guard")),
+        "writer must refuse on shared mount-guard mismatch BEFORE any writes"
+    );
+    assert!(target1.join("packages/app/node_modules/stale.js").exists(), "0 writes on mount-guard refusal");
+
+    // 3. Run writer with real device IDs alongside a read-only lane in ONE walk!
+    let target1_ro = s1.path("target_ro");
+    fs::create_dir(&target1_ro).unwrap();
+    let ok_report = SyncStream::bind(
+        RealJwObs,
+        RealJwEffect {
+            expected_source_dev: donor_dev,
+            expected_target_dev: target_dev,
+        },
+        &donor1,
+        vec![
+            StreamLaneSpec::writer(&target1, ScopeOptions::default()),
+            StreamLaneSpec::read_only(&target1_ro),
+        ],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(ok_report.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(ok_report.lanes[1].outcome, LaneOutcome::Completed);
+    // `.jj` and `.git` at root were pruned pre-stat -> never listed!
+    // Donor listings: `""`, `packages`, `packages/app`, `packages/app/node_modules`, `packages/app/node_modules/pkg` = 5.
+    assert_eq!(ok_report.metrics.observation.donor_listings, 5);
+    assert_eq!(
+        fs::read(target1.join("vanished_pkg/node_modules/keep.js")).unwrap(),
+        b"survive-search",
+        "vanished donor root in Search MUST NOT delete target payload"
+    );
+    assert!(
+        !target1.join("packages/app/node_modules/stale.js").exists(),
+        "source absence inside qualified SelectedMirror MUST delete stale target payload"
+    );
+    assert_eq!(fs::read(target1.join("packages/app/node_modules/pkg/index.js")).unwrap(), b"v2");
+
+    // --- Part B: `.git` or `.jj` INSIDE `SelectedMirror` MUST be REFUSED (NOT silently pruned!) ---
+    let s2 = Scratch::new("a4-real-jw-refuse-vcs");
+    let donor2 = s2.path("donor");
+    let target2 = s2.path("target");
+    write_file(donor2.join("node_modules/.git/config"), b"forbidden-inside-mirror");
+    fs::create_dir(&target2).unwrap();
+    let d2 = fs::symlink_metadata(&donor2).unwrap().dev();
+    let t2 = fs::symlink_metadata(&target2).unwrap().dev();
+
+    let refuse_report = SyncStream::bind(
+        RealJwObs,
+        RealJwEffect {
+            expected_source_dev: d2,
+            expected_target_dev: t2,
+        },
+        &donor2,
+        vec![StreamLaneSpec::writer(&target2, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    match &refuse_report.lanes[0].outcome {
+        LaneOutcome::Failed { primary, .. } => {
+            assert_eq!(primary.stage, "shape");
+            assert!(primary.message.contains("refused inside SelectedMirror"), "primary: {primary}");
+        }
+        other => panic!("expected Failed refusing .git inside SelectedMirror, got {other:?}"),
+    }
+    assert!(!target2.join("node_modules/.git").exists());
 }

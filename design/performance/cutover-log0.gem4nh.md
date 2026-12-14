@@ -381,3 +381,75 @@ Exact `strace -qq -e trace=%file,ioctl -s 400` counts on `/trace/a/payload`:
   - `dirty-replace`: `-507` requests (`-6.8%`), peak live delta `473 KB → 454 KB`.
 - **Regressed (intentional / investigated):** None.
 - **Follow-up targets:** Commit A4 `ensure_writable` caching (`64 → 0` `statx` on `trace/a/payload`), inert default fault injector, opt-in finish-path retention, `0600` initial regular-file open, real-JW policy witness, and deferred `TODO` comments.
+
+---
+
+## Entry 4 — Bucket A Complete: `ensure_writable` Caching, Inert Faults, Opt-In Finish Trace & Real-JW Witness (`mvmxnksp`)
+
+- **Date / Author:** 2026-12-14 / Bucket A Worker
+- **Compiler / Host:** `rustc 1.102.0-nightly (bdf712ee8 2026-11-21)`, Linux `7.3.0-debplus.2` x86_64, local Btrfs (`--root .test-agent/stream-guard`, `reflink_supported=true`, `CopyPolicy::ReflinkOrCopy`).
+- **What changed:**
+  - Replaced `relaxed_permissions: Option<Permissions>` with `WriteAccess::{Unchecked, Writable, Relaxed(Permissions)}` in `StreamScope` (newly created writable directories start `Writable`; only `Relaxed` pins/restores), eliminating 64/64 redundant `statx` syscalls on `trace/a/payload`.
+  - Made default `StreamFaults::none()` completely inert (`Option<Arc<Mutex<...>>>` = `None`: zero heap allocs, zero atomic refcount ops, zero mutex locks on hot write/clone/finalize/cleanup paths).
+  - Made `StreamLaneReport::finishes` path retention opt-in via `SyncStreamConfig::retain_finished_paths` (default `false`), tracking `finished_dirs: usize` with zero per-directory `PathBuf` cloning/retention by default.
+  - Opened new Unix regular files with initial owner-only mode `0o600` before `fchmod` to donor mode (0 extra syscalls).
+  - Added thin real-JW selector witness (`.jj`/`.git` pruned in `Search` vs refused inside `SelectedMirror`, vanished donor root in `Search` preserves target payload, shared pure post-fact `st_dev` mount-guard on both read-only assessor and writer) plus crisp `TODO` comments for intentionally deferred Bucket C items.
+
+### Timing and observability (`release`, 8 rounds, `--root .test-agent/stream-guard`)
+
+<!-- stream-guard timing | suite=all rounds=8 copy_policy=ReflinkOrCopy reflink_supported=true root=.test-agent/stream-guard -->
+| Suite | Arm | Median ms [min–max] | Donor rd/stat | Target rd/stat | Route chk/pk | Pk batch/q | Writes (refl/copy) | Dirs / chmod | Vis / Fin |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `clean-wide` | `mirror_a (legacy)` | 39.30 [38.56–42.07] | — | — | — | — | — | — | — |
+| `clean-wide` | `stream_a` | 32.07 [30.47–36.95] | 2 / 8193 | 2 / 8193 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `clean-wide` | `stream_ab` | 49.72 [47.41–57.45] | 2 / 8193 | 4 / 16386 | 33 / 6 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 4 |
+| `clean-wide` | `stream_serial_ab` | 63.78 [61.10–67.45] | 4 / 16386 | 4 / 16386 | 44 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 4 |
+| `clean-sharded` | `mirror_a (legacy)` | 128.46 [114.62–166.64] | — | — | — | — | — | — | — |
+| `clean-sharded` | `stream_a` | 93.88 [88.01–118.81] | 1025 / 9216 | 1025 / 9216 | 2068 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 1025 |
+| `clean-sharded` | `stream_ab` | 141.59 [137.24–161.47] | 1025 / 9216 | 2050 / 18432 | 3102 / 6 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2050 |
+| `clean-sharded` | `stream_serial_ab` | 196.05 [179.88–232.96] | 2050 / 18432 | 2050 / 18432 | 4136 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2050 |
+| `fresh-absent` | `stream_visible_direct` | 176.87 [171.45–241.46] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `pruned-search` | `stream_pruned_a` | 0.82 [0.79–1.05] | 2 / 33 | 2 / 33 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `dirty-replace` | `direct_replace` | 28.89 [27.30–31.20] | 2 / 257 | 2 / 257 | 22 / 4 | 1 / 0 | 256 (256/0) | 0 / 0 | 256 / 2 |
+| `dirty-replace` | `atomic_staged_replace` | 34.24 [32.64–35.78] | 2 / 257 | 2 / 257 | 22 / 4 | 1 / 0 | 256 (256/0) | 0 / 0 | 256 / 2 |
+
+### Allocator census (`--features alloc-measure`, 2 rounds)
+
+<!-- stream-guard alloc-measure | suite=all rounds=2 copy_policy=ReflinkOrCopy reflink_supported=true root=.test-agent/stream-guard -->
+| Suite | Arm | Alloc requests | Requested bytes | Peak live delta (B) | Donor rd/stat | Target rd/stat |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `clean-wide` | `mirror_a (legacy)` | 336,277 | 43,243,390 | 19,406,834 | — | — |
+| `clean-wide` | `stream_a` | 189,984 | 25,912,532 | 14,339,908 | 2 / 8193 | 2 / 8193 |
+| `clean-wide` | `stream_ab` | 263,802 | 39,111,094 | 21,042,996 | 2 / 8193 | 4 / 16386 |
+| `clean-wide` | `stream_serial_ab` | 379,968 | 51,825,064 | 14,339,908 | 4 / 16386 | 4 / 16386 |
+| `clean-sharded` | `mirror_a (legacy)` | 508,116 | 56,943,874 | 2,397,616 | — | — |
+| `clean-sharded` | `stream_a` | 265,703 | 33,082,546 | 1,744,739 | 1025 / 9216 | 1025 / 9216 |
+| `clean-sharded` | `stream_ab` | 375,338 | 50,549,881 | 2,677,719 | 1025 / 9216 | 2050 / 18432 |
+| `clean-sharded` | `stream_serial_ab` | 531,406 | 66,165,092 | 1,744,739 | 2050 / 18432 | 2050 / 18432 |
+| `fresh-absent` | `stream_visible_direct` | 46,048 | 6,132,535 | 280,325 | 258 / 2305 | 1 / 0 |
+| `pruned-search` | `stream_pruned_a` | 8,154 | 1,183,666 | 640,056 | 2 / 33 | 2 / 33 |
+| `dirty-replace` | `direct_replace` | 6,893 | 983,043 | 454,226 | 2 / 257 | 2 / 257 |
+| `dirty-replace` | `atomic_staged_replace` | 7,917 | 1,079,811 | 454,274 | 2 / 257 | 2 / 257 |
+
+### Syscall trace (`trace` + `strace`, 64-file fresh-absent `payload/f00..f63`)
+
+- `mkdir /trace/a/payload"`: **1**
+- `statx /trace/a/payload"`: **0** (down from **64** in Entry 0!)
+- `openat /trace/a/payload/`: **64** (**64/64** opened with initial owner-only mode `0600` before `fchmod`)
+- `FICLONE ioctl`: **64**
+- `chmod /trace/a/payload`: **0**
+
+### Delta analysis vs Entry 3 (and Entry 0 Bucket A summary)
+
+- **Improved (vs Entry 3):**
+  - `strace` `statx /trace/a/payload"`: **64 → 0** (`-100%` redundant parent stats on created writable dirs).
+  - `clean-sharded` `stream_a` / `stream_ab`: `-3,084` / `-6,169` alloc requests (`-262 KB` / `-525 KB` requested bytes) from opt-in finish-path retention + inert fault injector.
+  - `fresh-absent`: `-781` alloc requests (`-68 KB` requested bytes).
+- **Cumulative Bucket A win (Entry 0 → Entry 4) while adding full write-root binding, Collapse fixes, lazy opening, slot-bound lowering, subtree coverage, and typed errors:**
+  - `clean-wide` `stream_a`: alloc requests `206,352 → 189,984` (**-7.9%**); `stream_ab`: `296,552 → 263,802` (**-11.0%**).
+  - `clean-sharded` `stream_a`: alloc requests `288,210 → 265,703` (**-7.8%**), peak live delta `2.64 MB → 1.74 MB` (**-33.9%**, now **27.2% lower** than legacy `mirror_a`!).
+  - `clean-sharded` `stream_ab`: alloc requests `420,366 → 375,338` (**-10.7%**), peak live delta `4.40 MB → 2.68 MB` (**-39.1%**).
+  - `fresh-absent`: alloc requests `50,895 → 46,048` (**-9.5%**), peak live delta `521 KB → 280 KB` (**-46.2%**), parent `statx` on `trace`: **64 → 0**.
+  - `dirty-replace` `direct_replace`: alloc requests `7,382 → 6,893` (**-6.6%**), peak live delta `473 KB → 454 KB` (**-4.0%**).
+- **Regressed (intentional / investigated):** None.
+- **Follow-up targets (Slice 4 / Bucket B):** Tier 1 / Tier 2 `PrivateStaged` with verified `atomic_noreplace_rename`, parallel absent-subtree writes, and pre-prune cell/path deferral in `tree/inspect` for `pruned-search`.

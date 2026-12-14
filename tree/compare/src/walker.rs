@@ -884,11 +884,6 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         make_acc: impl FnMut(usize, &Path) -> A,
         config: WalkerConfig,
     ) -> Result<Self, WalkerError> {
-        let mut make_pending = |_: usize, _: usize, lane: usize, rel: &Path, sides: Sides, ctx: &P::Context| {
-            make_state(lane, rel, sides, ctx)
-        };
-        // Re-borrow `make_state` via two-phase wrapper by calling inner directly when identical:
-        let _ = &mut make_pending;
         Self::resume_from_snapshot_inner(
             policy,
             source_root,
@@ -896,7 +891,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             outcomes,
             frames,
             None::<fn(usize, usize, usize, &Path, Sides, &P::Context) -> S>,
-            Some(&mut make_state),
+            &mut make_state,
             make_acc,
             config,
         )
@@ -923,7 +918,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             outcomes,
             frames,
             Some(make_pending_state),
-            Some(&mut make_open_state),
+            &mut make_open_state,
             make_acc,
             config,
         )
@@ -937,7 +932,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         outcomes: Vec<LaneOutcome>,
         frames: Vec<SnapshotFrame<P::Context>>,
         mut make_pending_state: Option<impl FnMut(usize, usize, usize, &Path, Sides, &P::Context) -> S>,
-        mut make_open_state: Option<&mut dyn FnMut(usize, &Path, Sides, &P::Context) -> S>,
+        make_open_state: &mut impl FnMut(usize, &Path, Sides, &P::Context) -> S,
         mut make_acc: impl FnMut(usize, &Path) -> A,
         config: WalkerConfig,
     ) -> Result<Self, WalkerError> {
@@ -991,12 +986,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                 } else {
                     None
                 };
-                let state = (make_open_state.as_deref_mut().expect("open state builder"))(
-                    sl.lane,
-                    &snap.relative,
-                    sl.sides,
-                    &sl.context,
-                );
+                let state = make_open_state(sl.lane, &snap.relative, sl.sides, &sl.context);
                 let acc = make_acc(sl.lane, &snap.relative);
                 lanes.push(OpenLaneFrame {
                     lane: sl.lane,
@@ -1022,12 +1012,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                         .map(|pl| {
                             let state = match &mut make_pending_state {
                                 Some(f) => f(frame_idx, child_idx, pl.lane, &rel, pl.sides, &pl.context),
-                                None => (make_open_state.as_deref_mut().expect("open state builder"))(
-                                    pl.lane,
-                                    &rel,
-                                    pl.sides,
-                                    &pl.context,
-                                ),
+                                None => make_open_state(pl.lane, &rel, pl.sides, &pl.context),
                             };
                             let acc = make_acc(pl.lane, &rel);
                             PendingLane {

@@ -28,9 +28,13 @@ use crate::{Postcheck, kernel, platform};
 use super::policy::{BoundAction, CreateMode, EffectError, EffectPolicy, LeafPayload, ReplaceMode};
 
 /// Optional deterministic fault-injection hooks for streaming tests.
+///
+/// Default (`StreamFaults::none()` / `Default::default()`) is completely inert:
+/// zero heap allocation, zero atomic refcount churn on clone, and zero mutex locks
+/// on the hot write/clone/finalize/cleanup paths.
 #[derive(Clone, Debug, Default)]
 pub struct StreamFaults {
-    inner: Arc<Mutex<StreamFaultState>>,
+    inner: Option<Arc<Mutex<StreamFaultState>>>,
 }
 
 #[derive(Debug, Default)]
@@ -42,49 +46,79 @@ struct StreamFaultState {
 }
 
 impl StreamFaults {
+    /// Inert zero-cost fault injector (no `Arc`, no `Mutex`, no allocations).
+    pub const fn none() -> Self {
+        Self { inner: None }
+    }
+
+    /// Active fault injector handle for deterministic test fault injection.
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            inner: Some(Arc::new(Mutex::new(StreamFaultState::default()))),
+        }
+    }
+
+    fn active_inner(&self) -> &Arc<Mutex<StreamFaultState>> {
+        self.inner
+            .as_ref()
+            .expect("cannot inject faults into StreamFaults::none(); construct with StreamFaults::new()")
     }
 
     pub fn inject_write_error(&self, rel: impl Into<PathBuf>, msg: impl Into<String>) {
-        self.inner.lock().expect("fault lock").fail_write.insert(rel.into(), msg.into());
+        self.active_inner().lock().expect("fault lock").fail_write.insert(rel.into(), msg.into());
     }
 
     pub fn inject_clone_error(&self, rel: impl Into<PathBuf>, msg: impl Into<String>) {
-        self.inner.lock().expect("fault lock").fail_clone.insert(rel.into(), msg.into());
+        self.active_inner().lock().expect("fault lock").fail_clone.insert(rel.into(), msg.into());
     }
 
     pub fn inject_finalize_error(&self, rel: impl Into<PathBuf>, msg: impl Into<String>) {
-        self.inner.lock().expect("fault lock").fail_finalize.insert(rel.into(), msg.into());
+        self.active_inner().lock().expect("fault lock").fail_finalize.insert(rel.into(), msg.into());
     }
 
     pub fn inject_cleanup_error(&self, rel: impl Into<PathBuf>, msg: impl Into<String>) {
-        self.inner.lock().expect("fault lock").fail_cleanup.insert(rel.into(), msg.into());
+        self.active_inner().lock().expect("fault lock").fail_cleanup.insert(rel.into(), msg.into());
     }
 
+    #[inline]
     fn check_write(&self, rel: &Path) -> Result<(), EffectError> {
-        if let Some(msg) = self.inner.lock().expect("fault lock").fail_write.get(rel).cloned() {
+        let Some(inner) = &self.inner else {
+            return Ok(());
+        };
+        if let Some(msg) = inner.lock().expect("fault lock").fail_write.get(rel).cloned() {
             return Err(EffectError::injected("write", rel, msg));
         }
         Ok(())
     }
 
+    #[inline]
     fn check_clone(&self, rel: &Path) -> Result<(), EffectError> {
-        if let Some(msg) = self.inner.lock().expect("fault lock").fail_clone.get(rel).cloned() {
+        let Some(inner) = &self.inner else {
+            return Ok(());
+        };
+        if let Some(msg) = inner.lock().expect("fault lock").fail_clone.get(rel).cloned() {
             return Err(EffectError::injected("clone", rel, msg));
         }
         Ok(())
     }
 
+    #[inline]
     fn check_finalize(&self, rel: &Path) -> Result<(), EffectError> {
-        if let Some(msg) = self.inner.lock().expect("fault lock").fail_finalize.get(rel).cloned() {
+        let Some(inner) = &self.inner else {
+            return Ok(());
+        };
+        if let Some(msg) = inner.lock().expect("fault lock").fail_finalize.get(rel).cloned() {
             return Err(EffectError::injected("finalize", rel, msg));
         }
         Ok(())
     }
 
+    #[inline]
     fn check_cleanup(&self, rel: &Path) -> Result<(), EffectError> {
-        if let Some(msg) = self.inner.lock().expect("fault lock").fail_cleanup.get(rel).cloned() {
+        let Some(inner) = &self.inner else {
+            return Ok(());
+        };
+        if let Some(msg) = inner.lock().expect("fault lock").fail_cleanup.get(rel).cloned() {
             return Err(EffectError::injected("cleanup", rel, msg));
         }
         Ok(())
@@ -104,7 +138,7 @@ impl Default for ScopeOptions {
         Self {
             copy_policy: CopyPolicy::Copy,
             postcheck: Postcheck::None,
-            faults: StreamFaults::new(),
+            faults: StreamFaults::none(),
         }
     }
 }
@@ -306,6 +340,31 @@ pub enum ChildOpenIntent {
     RemoveDir,
 }
 
+/// Cached write-access lease state for a [`StreamScope`]'s physical directory.
+///
+/// Remembers BOTH already-writable checks (`Writable`, which does NOT pin checkpoints)
+/// and temporarily relaxed read-only directories (`Relaxed(original)`, which pins until
+/// restored on `Step::Finish` / `Step::Cleanup`), eliminating redundant per-leaf `statx` calls.
+#[derive(Clone, Debug)]
+enum WriteAccess {
+    Unchecked,
+    Writable,
+    Relaxed(Permissions),
+}
+
+impl WriteAccess {
+    fn take_relaxed(&mut self) -> Option<Permissions> {
+        if matches!(self, Self::Relaxed(_)) {
+            match std::mem::replace(self, Self::Unchecked) {
+                Self::Relaxed(orig) => Some(orig),
+                _ => unreachable!(),
+            }
+        } else {
+            None
+        }
+    }
+}
+
 /// Streaming writer scope owned directly inside `Walker`'s `S` frame state.
 #[derive(Debug)]
 pub struct StreamScope {
@@ -315,8 +374,8 @@ pub struct StreamScope {
     pub kind: ScopeKind,
     pub inside_private: bool,
     pub target_route: Option<Arc<AdmittedRoute>>,
-    /// Saved original permissions if we temporarily relaxed a read-only target dir for mutation.
-    relaxed_permissions: Option<Permissions>,
+    /// Cached write-access lease for `physical_path` (only `Relaxed` pins & restores).
+    write_access: WriteAccess,
     /// Per-run cached Linux process umask (from `/proc/self/status`) to avoid post-mkdir `lstat`.
     cached_umask: Option<u32>,
     pub accounting: ScopeAccounting,
@@ -366,7 +425,7 @@ impl Drop for StreamScope {
                 }
             }
             ScopeKind::Visible { .. } | ScopeKind::RemoveDir => {
-                if let Some(orig) = self.relaxed_permissions.take()
+                if let Some(orig) = self.write_access.take_relaxed()
                     && self.physical_path.exists()
                 {
                     let _ = fs::set_permissions(&self.physical_path, orig);
@@ -447,7 +506,7 @@ impl StreamScope {
             kind: ScopeKind::Visible { desired_mode: None },
             inside_private: false,
             target_route: None,
-            relaxed_permissions: None,
+            write_access: WriteAccess::Unchecked,
             cached_umask,
             accounting: ScopeAccounting::default(),
             options,
@@ -479,7 +538,7 @@ impl StreamScope {
             },
             inside_private: false,
             target_route: None,
-            relaxed_permissions: None,
+            write_access: WriteAccess::Unchecked,
             cached_umask,
             accounting: ScopeAccounting::default(),
             options,
@@ -501,7 +560,7 @@ impl StreamScope {
             kind: ScopeKind::Visible { desired_mode: None },
             inside_private: false,
             target_route: None,
-            relaxed_permissions: None,
+            write_access: WriteAccess::Unchecked,
             cached_umask,
             accounting: ScopeAccounting::default(),
             options,
@@ -527,8 +586,10 @@ impl StreamScope {
     /// Returns `true` if this scope is inside a pinned region (`ExpandStage`, `LazyConditional`,
     /// `RemoveDir`, `PrivateStage`, unfinalized `VisibleDirect` `CreateDir`, or a `Visible`
     /// paired directory with temporarily relaxed permissions or a pending `desired_mode`).
+    ///
+    /// Note: `WriteAccess::Writable` (confirmed already-writable without chmod) does NOT pin!
     pub fn is_pinned(&self) -> bool {
-        self.relaxed_permissions.is_some() || !matches!(self.kind, ScopeKind::Visible { desired_mode: None })
+        matches!(self.write_access, WriteAccess::Relaxed(_)) || !matches!(self.kind, ScopeKind::Visible { desired_mode: None })
     }
 
     /// Materialize the root directory if this scope started as an absent root and hasn't been created yet.
@@ -542,6 +603,7 @@ impl StreamScope {
         {
             let (used_chmod, deferred) = create_dir_direct(&self.physical_path, *desired_mode, self.cached_umask)?;
             *needs_deferred_finalize = deferred;
+            self.write_access = WriteAccess::Writable;
             self.accounting.progress.directories_created += 1;
             self.accounting.progress.directory_permissions_set += u64::from(used_chmod);
             self.accounting.visible_completed += 1;
@@ -554,6 +616,7 @@ impl StreamScope {
         self.ensure_root_exists()?;
         if let ScopeKind::LazyConditional { lazy, .. } = &self.kind {
             let (dirs, chmods, visible) = LazyAncestor::ensure_materialized(lazy)?;
+            self.write_access = WriteAccess::Writable;
             self.accounting.progress.directories_created += dirs;
             self.accounting.progress.directory_permissions_set += chmods;
             self.accounting.visible_completed += visible;
@@ -561,11 +624,17 @@ impl StreamScope {
         Ok(())
     }
 
-    /// Ensure this existing target directory is owner-writable before mutating children.
+    /// Ensure this target directory is owner-writable before mutating children.
+    ///
+    /// Caches BOTH `WriteAccess::Writable` (already writable, zero pinning) and
+    /// `WriteAccess::Relaxed(orig)` (temporarily relaxed, restored on Finish/Cleanup),
+    /// so freshly created directories issue 0 `statx` calls and existing directories
+    /// issue at most 1 `statx` across all children!
     pub fn ensure_writable(&mut self) -> Result<(), EffectError> {
         self.ensure_materialized()?;
-        if self.relaxed_permissions.is_some() {
-            return Ok(());
+        match self.write_access {
+            WriteAccess::Writable | WriteAccess::Relaxed(_) => return Ok(()),
+            WriteAccess::Unchecked => {}
         }
         let meta = fs::symlink_metadata(&self.physical_path)
             .map_err(|e| EffectError::from_io("stat_dir", &self.relative, &e))?;
@@ -575,7 +644,9 @@ impl StreamScope {
             fs::set_permissions(&self.physical_path, writable)
                 .map_err(|e| EffectError::from_io("relax_dir", &self.relative, &e))?;
             self.accounting.progress.directory_permissions_set += 1;
-            self.relaxed_permissions = Some(orig);
+            self.write_access = WriteAccess::Relaxed(orig);
+        } else {
+            self.write_access = WriteAccess::Writable;
         }
         Ok(())
     }
@@ -639,7 +710,7 @@ impl StreamScope {
             kind: ScopeKind::Visible { desired_mode },
             inside_private: self.inside_private,
             target_route: None,
-            relaxed_permissions: None,
+            write_access: WriteAccess::Unchecked,
             cached_umask: self.cached_umask,
             accounting: ScopeAccounting::default(),
             options: self.options.clone(),
@@ -673,7 +744,7 @@ impl StreamScope {
                 }),
                 inside_private: true,
                 target_route: None,
-                relaxed_permissions: None,
+                write_access: WriteAccess::Writable,
                 cached_umask: self.cached_umask,
                 accounting: ScopeAccounting::default(),
                 options: self.options.clone(),
@@ -700,7 +771,7 @@ impl StreamScope {
                 },
                 inside_private: self.inside_private,
                 target_route: None,
-                relaxed_permissions: None,
+                write_access: WriteAccess::Writable,
                 cached_umask: self.cached_umask,
                 accounting: ScopeAccounting::default(),
                 options: self.options.clone(),
@@ -733,7 +804,7 @@ impl StreamScope {
             kind: ScopeKind::LazyConditional { lazy, desired_mode },
             inside_private: self.inside_private,
             target_route: None,
-            relaxed_permissions: None,
+            write_access: WriteAccess::Unchecked,
             cached_umask: self.cached_umask,
             accounting: ScopeAccounting::default(),
             options: self.options.clone(),
@@ -765,7 +836,7 @@ impl StreamScope {
             }),
             inside_private: true,
             target_route: None,
-            relaxed_permissions: None,
+            write_access: WriteAccess::Writable,
             cached_umask: self.cached_umask,
             accounting: ScopeAccounting::default(),
             options: self.options.clone(),
@@ -783,7 +854,7 @@ impl StreamScope {
             kind: ScopeKind::RemoveDir,
             inside_private: self.inside_private,
             target_route: None,
-            relaxed_permissions: None,
+            write_access: WriteAccess::Unchecked,
             cached_umask: self.cached_umask,
             accounting: ScopeAccounting::default(),
             options: self.options.clone(),
@@ -928,6 +999,9 @@ impl StreamScope {
         match mode {
             ReplaceMode::DirectReplace => {
                 // Lean happy path: unlink old leaf and recreate directly (0 staging slots/renames).
+                // TODO(bucket-c): On `DirectReplace` failure after unlink, consider opening the
+                // donor source file BEFORE unlinking the old leaf and distinguishing
+                // "old name retired, new install failed" in structured failure reporting.
                 remove_target_leaf(dst, old_kind, None).map_err(|e| EffectError::from_io("replace_unlink", rel, &e))?;
                 install_leaf_direct(dst, rel, payload, &self.options)
             }
@@ -954,7 +1028,7 @@ impl StreamScope {
         self.options.faults.check_finalize(&self.relative)?;
 
         // Restore any temporarily relaxed permissions on a kept directory first.
-        if let Some(orig) = self.relaxed_permissions.take()
+        if let Some(orig) = self.write_access.take_relaxed()
             && matches!(self.kind, ScopeKind::Visible { .. })
             && self.physical_path.exists()
         {
@@ -1125,7 +1199,7 @@ impl StreamScope {
                 }
             }
             ScopeKind::Visible { .. } | ScopeKind::RemoveDir => {
-                if let Some(orig) = self.relaxed_permissions.take()
+                if let Some(orig) = self.write_access.take_relaxed()
                     && self.physical_path.exists()
                 {
                     fs::set_permissions(&self.physical_path, orig)
@@ -1216,6 +1290,13 @@ fn parse_proc_status_umask(status: &str) -> Option<u32> {
 ///   marked `needs_deferred_finalize = true` for postorder `Step::Finish`.
 ///
 /// Returns `(did_chmod, needs_deferred_finalize)`.
+///
+/// TODO(bucket-c): Under a `2755` (setgid) parent on Unix, `mkdir(2)` inherits the setgid bit
+/// even when `desired_mode` is `0755`, and the zero-`lstat` umask shortcut below skips `chmod`
+/// when `(expected_now & (umask | 0o7000)) == 0`. Documented mode contract: we intentionally
+/// avoid an unconditional post-`mkdir` `lstat` on the fast path; if strict setgid stripping is
+/// required in the future, propagate a parent-has-setgid bit from parent metadata instead of
+/// statting every created child.
 fn create_dir_direct(path: &Path, desired_mode: u32, cached_umask: Option<u32>) -> Result<(bool, bool), EffectError> {
     #[cfg(unix)]
     {
@@ -1348,10 +1429,16 @@ fn install_file_direct(
         policy if policy == CopyPolicy::Copy || cfg!(target_os = "linux") => {
             let operation = if policy == CopyPolicy::Copy { "copy_file" } else { "reflink_file" };
             let mut source = File::open(from).map_err(|e| EffectError::from_io(operation, rel, &e))?;
-            let mut output = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true)
+            let mut open = OpenOptions::new();
+            open.read(true).write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                // Owner-only initial creation mode (`0600`) before `preserve_direct_file` applies
+                // exact donor permissions via `fchmod` (0 extra syscalls!).
+                open.mode(0o600);
+            }
+            let mut output = open
                 .open(dst)
                 .map_err(|e| EffectError::from_io("create_file_excl", rel, &e))?;
             // Strictly AFTER `create_new(true)` succeeded, we exclusively created `dst`.
@@ -1641,6 +1728,8 @@ impl ObservationPolicy for TargetOnlyRemovalPolicy {
 }
 
 /// Bottom-up target subtree removal driven by the exact same `Walker` (`Sides::TARGET_ONLY`).
+// TODO(bucket-c): Track relaxed read-only permissions per frame inside `collapse_remove_on_walker`
+// and restore surviving directories' original permissions if a mid-subtree unlink fails.
 fn collapse_remove_on_walker(base_rel: &Path, target_dir: &Path, route_validation: RouteValidation) -> Result<(Progress, usize), EffectError> {
     let mut walker: Walker<TargetOnlyRemovalPolicy, PathBuf, ()> = Walker::bind_roots_with_config(
         TargetOnlyRemovalPolicy,
