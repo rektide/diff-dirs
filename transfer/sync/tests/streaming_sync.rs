@@ -926,11 +926,18 @@ fn quiescent_pause_busy_inside_create_dir_and_create_if_needed() {
     )
     .unwrap();
 
-    // After root `GroupVisit`, `a_create` (`CreateDir` `VisibleDirect`) is opened in pending children -> pinned!
+    // After root `GroupVisit`, `a_create` is queued lazily as an inert `PendingWriter(CreateDir)`:
+    // 0 directories created on disk yet, and quiescent!
     assert!(qsync.step_once().unwrap());
-    assert!(qsync.is_pinned(), "unfinalized CreateDir must be a pinned region");
+    assert!(!qsync.is_pinned(), "inert unentered CreateDir must not pin before entry");
+    assert!(!target.join("a_create").exists(), "lazy child opening must not mkdir before entry");
+
+    // Step 2: entering `a_create` materializes `VisibleDirect` (`a_create` + `file.txt`),
+    // awaiting its postorder `Step::Finish` -> NOW pinned!
+    assert!(qsync.step_once().unwrap());
+    assert!(qsync.is_pinned(), "entered unfinalized CreateDir must be a pinned region");
     assert_eq!(qsync.pause(), PauseStatus::BusyPinnedRegion);
-    assert!(!target.join("a_create/file.txt").exists(), "hard pause must do 0 extra writes");
+    assert!(!target.join("b_paired/keep.txt").exists(), "hard pause must do 0 extra writes");
 
     // `drain_and_pause()` settles `a_create` through its `Step::Finish`, leaving only paired `b_paired`!
     let drained = qsync.drain_and_pause().unwrap();
@@ -1195,9 +1202,14 @@ fn quiescent_pause_pins_relaxed_and_desired_mode_paired_dirs_and_restores_on_dra
     )
     .unwrap();
 
-    // After root GroupVisit, pending child `a_mode` has `desired_mode: Some(0o750)` -> pinned!
+    // Step 1: root commits inert `PendingWriter(Visible { desired_mode: Some(0o750) })` for `a_mode` (not yet entered).
     assert!(qsync2.step_once().unwrap());
-    assert!(qsync2.is_pinned(), "paired directory with desired_mode MUST be pinned");
+    assert!(!qsync2.is_pinned(), "unentered pending child is inert before entry");
+    assert_eq!(get_mode(target2.join("a_mode")), 0o755);
+
+    // Step 2: entering `a_mode` materializes `Visible { desired_mode: Some(0o750) }` -> NOW pinned!
+    assert!(qsync2.step_once().unwrap());
+    assert!(qsync2.is_pinned(), "entered paired directory with desired_mode MUST be pinned");
     assert_eq!(qsync2.pause(), PauseStatus::BusyPinnedRegion);
     assert_eq!(get_mode(target2.join("a_mode")), 0o755);
 
@@ -1223,18 +1235,17 @@ fn quiescent_pause_pins_relaxed_and_desired_mode_paired_dirs_and_restores_on_dra
 ///     (uncommitted sibling scopes) AND root `Step::Finish` finalization failure!
 #[test]
 fn secondary_cleanup_errors_preserved_on_intra_group_and_root_finish_failures() {
-    // Case A: intra-group failure after opening sibling child scope `a_dir`, where cleaning
-    // up `a_dir` returns a secondary cleanup error (previously dropped!).
-    let s1 = Scratch::new("sec-err-intra-group");
+    // Case A: failure inside an entered child scope `a_dir` where cleaning up `a_dir`
+    // returns a secondary cleanup error (must survive in `LaneOutcome::Failed`!).
+    let s1 = Scratch::new("sec-err-entered-child");
     let donor1 = s1.path("donor");
     let target1 = s1.path("target");
-    write_file(donor1.join("a_dir/inner.txt"), b"inner");
-    write_file(donor1.join("b_boom.txt"), b"boom");
+    write_file(donor1.join("a_dir/b_boom.txt"), b"boom");
     fs::create_dir(&target1).unwrap();
 
     let faults1 = StreamFaults::new();
-    faults1.inject_write_error("b_boom.txt", "primary intra-group write error");
-    faults1.inject_cleanup_error("a_dir", "secondary intra-group child cleanup error");
+    faults1.inject_write_error("a_dir/b_boom.txt", "primary child write error");
+    faults1.inject_cleanup_error("a_dir", "secondary child cleanup error");
 
     let report1 = SyncStream::bind(
         ObserveAll::including_one_sided(),
@@ -1259,15 +1270,15 @@ fn secondary_cleanup_errors_preserved_on_intra_group_and_root_finish_failures() 
             secondary_cleanup,
             ..
         } => {
-            assert!(primary.message.contains("primary intra-group write error"), "primary: {primary}");
+            assert!(primary.message.contains("primary child write error"), "primary: {primary}");
             assert!(
                 secondary_cleanup
                     .iter()
-                    .any(|e| e.relative == Path::new("a_dir") && e.message.contains("secondary intra-group child cleanup error")),
-                "intra-group secondary cleanup error must survive in LaneOutcome::Failed, got {secondary_cleanup:?}"
+                    .any(|e| e.relative == Path::new("a_dir") && e.message.contains("secondary child cleanup error")),
+                "child secondary cleanup error must survive in LaneOutcome::Failed, got {secondary_cleanup:?}"
             );
         }
-        other => panic!("expected Failed on intra-group error, got {other:?}"),
+        other => panic!("expected Failed on child error, got {other:?}"),
     }
 
     // Case B: root `Step::Finish` finalization failure where root `cleanup_on_failure`
@@ -1907,4 +1918,242 @@ fn lane_permutation_invariant_for_cohort_projection() {
 
     assert_eq!(b_alone, b_in_ab, "B alone vs B in [A, B] MUST be identical");
     assert_eq!(b_alone, b_in_ba, "B alone vs B in [B, A] MUST be identical");
+}
+
+// ============================================================================
+// Bucket A2: Lazy Child Scope Opening, Safe Lifecycle Controls & Drop Backstop,
+// and Unified `SoftFailFast` on Observation/Route Failures
+// ============================================================================
+
+/// A2 Witness 1: After 1 `step_once()` over 64 absent `PrivateStaged` sibling directories,
+/// 0 physical stages exist on disk, `is_pinned() == false`, and `drain_and_pause()` publishes
+/// 0 unentered siblings! Resuming `PartsV6` then materializes and publishes all 64 cleanly.
+#[test]
+fn lazy_child_opening_creates_zero_stages_over_64_absent_private_siblings_and_drain_publishes_zero() {
+    let s = Scratch::new("a2-lazy-64-siblings");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    fs::create_dir(&donor).unwrap();
+    fs::create_dir(&target).unwrap();
+    for i in 0..64 {
+        fs::create_dir(donor.join(format!("d{i:02}"))).unwrap();
+    }
+
+    let mut q = QuiescentSync::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default().with_create_mode(CreateMode::PrivateStaged),
+        &donor,
+        vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap();
+
+    assert!(q.step_once().unwrap());
+    assert!(!q.is_pinned(), "64 unentered inert pending siblings must NOT pin");
+    assert_eq!(
+        fs::read_dir(&target).unwrap().count(),
+        0,
+        "lazy child opening MUST create 0 physical stages on disk after root step"
+    );
+    assert_eq!(q.stream().metrics().active_live_batches, 0);
+    assert_eq!(q.stream().metrics().active_route_nodes, 2);
+
+    let parts = q.drain_and_pause().unwrap();
+    assert_eq!(
+        fs::read_dir(&target).unwrap().count(),
+        0,
+        "drain_and_pause MUST publish 0 unentered siblings"
+    );
+    assert_eq!(parts.lanes[0].visible_completed, 0);
+    assert!(parts.lanes[0].finishes.is_empty());
+
+    // Round-trip through JSON and resume: all 64 directories are created and published via PrivateStaged!
+    let json = serde_json::to_string(&parts).unwrap();
+    let decoded: PartsV6<()> = serde_json::from_str(&json).unwrap();
+    let report = QuiescentSync::resume(
+        decoded,
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default().with_create_mode(CreateMode::PrivateStaged),
+        WalkerConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 64);
+    assert_no_stage_artifacts(&target);
+}
+
+/// A2 Witness 2: `SyncStream::abort_and_drain()` admits no fresh work, unwinds started scopes
+/// cleanly (deleting unpublished stages), and returns any secondary cleanup errors.
+#[test]
+fn abort_and_drain_admits_no_fresh_work_unwinds_started_scopes_and_returns_cleanup_errors() {
+    let s = Scratch::new("a2-abort-and-drain");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    write_file(donor.join("a_started/nested/file.txt"), b"nested");
+    write_file(donor.join("b_never_entered/file.txt"), b"never");
+    fs::create_dir(&target).unwrap();
+
+    let faults = StreamFaults::new();
+    faults.inject_cleanup_error("a_started", "injected abort cleanup error");
+
+    let mut stream = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default().with_create_mode(CreateMode::PrivateStaged),
+        &donor,
+        vec![StreamLaneSpec::writer(
+            &target,
+            ScopeOptions {
+                faults,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap();
+
+    // Step 1: root commits inert pending `[a_started, b_never_entered]`.
+    assert!(stream.step_once().unwrap());
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+    // Step 2: enters `a_started`, materializing its PrivateStage on disk!
+    assert!(stream.step_once().unwrap());
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 1, "a_started PrivateStage should exist");
+
+    // Abort & drain: must unwind `a_started` (deleting its stage + returning cleanup error)
+    // and NEVER enter or create `b_never_entered`!
+    let cleanup_errors = stream.abort_and_drain("caller cancelled").unwrap();
+    assert_eq!(cleanup_errors.len(), 1);
+    assert!(cleanup_errors[0].message.contains("injected abort cleanup error"));
+    assert!(!target.join("a_started").exists());
+    assert!(!target.join("b_never_entered").exists());
+    assert_no_stage_artifacts(&target);
+
+    let report = stream.into_report();
+    match &report.lanes[0].outcome {
+        LaneOutcome::Failed {
+            primary,
+            secondary_cleanup,
+            visible_completed,
+        } => {
+            assert!(primary.message.contains("caller cancelled"));
+            assert_eq!(secondary_cleanup.len(), 1);
+            assert_eq!(*visible_completed, 0);
+        }
+        other => panic!("expected Failed after abort_and_drain, got {other:?}"),
+    }
+}
+
+/// A2 Witness 3: Best-effort `Drop` backstop restores relaxed `0550` permissions AND cleans
+/// unpublished stages (in child-before-parent order) when a stepped writer is abandoned early.
+#[cfg(unix)]
+#[test]
+fn drop_backstop_restores_relaxed_0550_dir_and_cleans_unpublished_stage_on_early_abandonment() {
+    // Subcase A: root `0550` relaxed during step 1, then abandoned by `drop(stream)`.
+    let s1 = Scratch::new("a2-drop-0550");
+    let donor1 = s1.path("donor");
+    let target1 = s1.path("target");
+    write_file(donor1.join("x"), b"new");
+    fs::create_dir(&target1).unwrap();
+    set_mode(&target1, 0o550);
+
+    {
+        let mut st = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &donor1,
+            vec![StreamLaneSpec::writer(&target1, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap();
+        assert!(st.step_once().unwrap());
+        assert_eq!(get_mode(&target1), 0o750, "relaxed while active");
+        // Drop without finishing!
+    }
+    let mode_after_drop = get_mode(&target1);
+    set_mode(&target1, 0o755);
+    assert_eq!(mode_after_drop, 0o550, "Drop backstop MUST restore relaxed 0550 directory");
+
+    // Subcase B: `0550` parent relaxed to create child `PrivateStage`, then dropped ->
+    // child stage MUST be removed BEFORE parent restores `0550`!
+    let s2 = Scratch::new("a2-drop-nested-stage");
+    let donor2 = s2.path("donor");
+    let target2 = s2.path("target");
+    write_file(donor2.join("sub/nested/f"), b"data");
+    fs::create_dir(&target2).unwrap();
+    set_mode(&target2, 0o550);
+
+    {
+        let mut st = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default().with_create_mode(CreateMode::PrivateStaged),
+            &donor2,
+            vec![StreamLaneSpec::writer(&target2, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap();
+        assert!(st.step_once().unwrap()); // root
+        assert!(st.step_once().unwrap()); // enters `sub`, relaxing `target2` and creating stage
+        assert_eq!(get_mode(&target2), 0o750);
+        // Abandon early!
+    }
+    let mode2 = get_mode(&target2);
+    set_mode(&target2, 0o755);
+    assert_eq!(mode2, 0o550, "parent 0550 MUST be restored after child stage drops");
+    assert_no_stage_artifacts(&target2);
+}
+
+/// A2 Witness 4: Unified `SoftFailFast` stops peer lane B when lane A fails in
+/// `ObservationPolicy::shape()` (observation failure, NOT only effect failure)!
+#[test]
+fn unified_soft_fail_fast_stops_peer_on_observation_shape_failure() {
+    struct DenyInShape;
+    impl ObservationPolicy for DenyInShape {
+        type Context = ();
+        fn bind_root(&self, r: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            ObserveAll::including_one_sided().bind_root(r)
+        }
+        fn shape(&self, ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            if input.name == "deny" {
+                return Err(PolicyError::new("refused in shape"));
+            }
+            ObserveAll::including_one_sided().shape(ctx, input)
+        }
+    }
+
+    let s = Scratch::new("a2-soft-fail-fast-obs");
+    let donor = s.path("donor");
+    let target_a = s.path("target_a");
+    let target_b = s.path("target_b");
+    write_file(donor.join("later/x"), b"new");
+    write_file(target_a.join("deny"), b"deny");
+    fs::create_dir(&target_b).unwrap();
+
+    let report = SyncStream::bind(
+        DenyInShape,
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![
+            StreamLaneSpec::writer(&target_a, ScopeOptions::default()),
+            StreamLaneSpec::writer(&target_b, ScopeOptions::default()),
+        ],
+        SyncStreamConfig {
+            fail_policy: FailPolicy::SoftFailFast,
+            ..SyncStreamConfig::default()
+        },
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    assert!(matches!(report.lanes[0].outcome, LaneOutcome::Failed { .. }));
+    assert!(
+        matches!(report.lanes[1].outcome, LaneOutcome::Failed { .. }),
+        "SoftFailFast MUST abort peer lane B on observation failure, got {:?}",
+        report.lanes[1].outcome
+    );
+    assert!(
+        !target_b.join("later/x").exists(),
+        "SoftFailFast MUST stop peer lane B from copying later/x after lane A failed in shape"
+    );
 }

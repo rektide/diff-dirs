@@ -26,7 +26,10 @@ use serde::{Deserialize, Serialize};
 
 pub use checkpoint::{CheckpointError, PartsV6, PauseStatus, QuiescentSync};
 pub use policy::{CreateMode, EffectAction, EffectError, EffectPolicy, FailPolicy, LeafPayload, MirrorEffectPolicy, PreparedEntry, PreparedGroup, ReplaceMode};
-pub use scope::{ExpandStageState, LaneFrame, LazyAncestor, PrivateStageLayout, PrivateStageState, ScopeAccounting, ScopeKind, ScopeOptions, StreamFaults, StreamScope};
+pub use scope::{
+    ChildOpenIntent, ExpandStageState, LaneFrame, LazyAncestor, PrivateStageLayout, PrivateStageState, ScopeAccounting, ScopeKind, ScopeOptions,
+    StreamFaults, StreamScope,
+};
 
 /// Explicit write operation bound to a writer lane in [`SyncStream`].
 ///
@@ -354,10 +357,6 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         &self.walker
     }
 
-    pub fn walker_mut(&mut self) -> &mut Walker<P, LaneFrame, ReadOnlyCounts> {
-        &mut self.walker
-    }
-
     pub fn metrics(&self) -> WalkerMetrics {
         self.walker.metrics()
     }
@@ -366,10 +365,25 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         self.walker.is_finished()
     }
 
-    /// Returns `true` if any active frame or unentered pending child is inside a pinned
-    /// region (`ExpandStage`, `LazyConditional`, `RemoveDir`, `PrivateStage`, or unfinalized `CreateDir`).
+    /// Returns `true` if any active frame is inside a pinned region (`ExpandStage`,
+    /// `LazyConditional`, `RemoveDir`, `PrivateStage`, unfinalized `CreateDir`, or a
+    /// relaxed / `desired_mode` `Visible` dir) or any lane is unwinding.
     pub fn is_pinned(&self) -> bool {
         self.walker.has_unwinding_lanes() || self.walker.any_state(LaneFrame::is_pinned)
+    }
+
+    /// Abort all active lanes without admitting any fresh work, unwind all started scopes
+    /// through `Step::Cleanup`, and return any secondary cleanup errors encountered.
+    pub fn abort_and_drain(&mut self, reason: impl Into<String>) -> Result<Vec<LaneError>, WalkerError> {
+        self.walker.abort_all(reason);
+        while self.step_once()? {}
+        let mut cleanup_errors = Vec::new();
+        for outcome in self.walker.outcomes() {
+            if let LaneOutcome::Failed { secondary_cleanup, .. } = outcome {
+                cleanup_errors.extend(secondary_cleanup.iter().cloned());
+            }
+        }
+        Ok(cleanup_errors)
     }
 
     /// Execute exactly one `Walker::next_step()` iteration.
@@ -383,6 +397,15 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
 
             match step {
             Step::Group(mut visit) => {
+                // Unified `SoftFailFast`: if a peer lane failed during observation or route
+                // admission on this step, stop BEFORE mutating or committing any peer lane!
+                if self.fail_policy == FailPolicy::SoftFailFast && visit.has_unwinding_lanes() {
+                    let reason = visit
+                        .first_unwinding_error_message()
+                        .unwrap_or_else(|| "observation or route failure".to_owned());
+                    drop(visit);
+                    trigger_soft_abort = Some(reason);
+                } else {
                 let participating = visit.participating_lanes();
                 let mut plan = CommitPlan::default();
 
@@ -433,6 +456,45 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         continue;
                     }
 
+                    // Lazy child scope materialization: if this writer frame was queued as an
+                    // inert `PendingWriter(ChildOpenIntent)`, materialize its physical scope
+                    // NOW on entry (keeping active stages strictly `O(depth)`!).
+                    let pending_intent = visit
+                        .lane_state(lane_id)
+                        .and_then(LaneFrame::as_pending_intent)
+                        .cloned();
+                    if let Some(intent) = pending_intent {
+                        let rel = visit.relative().to_path_buf();
+                        let name = rel
+                            .file_name()
+                            .expect("non-root pending child frame must have a basename")
+                            .to_os_string();
+                        let open_res = {
+                            let (cur_state, parent_state) = visit
+                                .lane_and_parent_state_mut(lane_id)
+                                .expect("participating child lane");
+                            let parent_scope = parent_state
+                                .and_then(LaneFrame::as_writer_mut)
+                                .expect("pending writer child must have materialized writer parent");
+                            match parent_scope.open_child_from_intent(&name, rel, intent) {
+                                Ok(child_scope) => {
+                                    *cur_state = LaneFrame::writer(child_scope);
+                                    Ok(())
+                                }
+                                Err(err) => Err(err),
+                            }
+                        };
+                        if let Err(err) = open_res {
+                            let msg = err.to_string();
+                            visit.fail_lane(lane_id, err.into_lane_error(), 0);
+                            if self.fail_policy == FailPolicy::SoftFailFast {
+                                trigger_soft_abort.get_or_insert(msg);
+                                break;
+                            }
+                            continue;
+                        }
+                    }
+
                     // Writer lane: attach live active-ancestry `AdmittedRoute` to scope.
                     let target_route = visit.target_route(lane_id).cloned();
                     if let Some(LaneFrame::Writer(scope)) = visit.lane_state_mut(lane_id) {
@@ -453,6 +515,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                             visit.fail_lane(lane_id, err.into_lane_error(), 0);
                             if self.fail_policy == FailPolicy::SoftFailFast {
                                 trigger_soft_abort.get_or_insert(msg);
+                                break;
                             }
                             continue;
                         }
@@ -466,7 +529,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                     // `&P` (`visit.policy()`) for `Collapse` preflight without a borrow conflict.
                     let mut scope = match visit.lane_state_mut(lane_id).expect("writer state") {
                         LaneFrame::Writer(s) => std::mem::replace(s.as_mut(), StreamScope::empty_placeholder()),
-                        LaneFrame::ReadOnly => unreachable!(),
+                        LaneFrame::ReadOnly | LaneFrame::PendingWriter(_) => unreachable!(),
                     };
 
                     if let Err(err) = scope.ensure_root_exists() {
@@ -481,12 +544,13 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                     child_context,
                                     desired_mode,
                                 } => {
-                                    let child_scope = scope.open_paired_child(&entry.name, entry.rel.clone(), *desired_mode);
                                     child_descents.push(ChildChoice {
                                         name: entry.name.clone(),
                                         sides: *sides,
                                         context: child_context.clone(),
-                                        state: LaneFrame::writer(child_scope),
+                                        state: LaneFrame::pending_writer(ChildOpenIntent::Visible {
+                                            desired_mode: *desired_mode,
+                                        }),
                                         acc: ReadOnlyCounts::default(),
                                     });
                                 }
@@ -495,42 +559,39 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                     desired_mode,
                                     sides,
                                     child_context,
-                                } => match scope.open_created_child(&entry.name, entry.rel.clone(), *mode, *desired_mode) {
-                                    Ok(child_scope) => {
-                                        child_descents.push(ChildChoice {
-                                            name: entry.name.clone(),
-                                            sides: *sides,
-                                            context: child_context.clone(),
-                                            state: LaneFrame::writer(child_scope),
-                                            acc: ReadOnlyCounts::default(),
-                                        });
-                                    }
-                                    Err(err) => {
-                                        lane_error = Some(err);
-                                        break;
-                                    }
-                                },
+                                } => {
+                                    child_descents.push(ChildChoice {
+                                        name: entry.name.clone(),
+                                        sides: *sides,
+                                        context: child_context.clone(),
+                                        state: LaneFrame::pending_writer(ChildOpenIntent::CreateDir {
+                                            create_mode: *mode,
+                                            desired_mode: *desired_mode,
+                                        }),
+                                        acc: ReadOnlyCounts::default(),
+                                    });
+                                }
                                 EffectAction::CreateIfNeeded {
                                     desired_mode,
                                     sides,
                                     child_context,
                                 } => {
-                                    let child_scope = scope.open_conditional_child(&entry.name, entry.rel.clone(), *desired_mode);
                                     child_descents.push(ChildChoice {
                                         name: entry.name.clone(),
                                         sides: *sides,
                                         context: child_context.clone(),
-                                        state: LaneFrame::writer(child_scope),
+                                        state: LaneFrame::pending_writer(ChildOpenIntent::CreateIfNeeded {
+                                            desired_mode: *desired_mode,
+                                        }),
                                         acc: ReadOnlyCounts::default(),
                                     });
                                 }
                                 EffectAction::RemoveDir { sides, child_context } => {
-                                    let child_scope = scope.open_remove_dir_child(&entry.name, entry.rel.clone());
                                     child_descents.push(ChildChoice {
                                         name: entry.name.clone(),
                                         sides: *sides,
                                         context: child_context.clone(),
-                                        state: LaneFrame::writer(child_scope),
+                                        state: LaneFrame::pending_writer(ChildOpenIntent::RemoveDir),
                                         acc: ReadOnlyCounts::default(),
                                     });
                                 }
@@ -539,25 +600,19 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                     sides,
                                     child_context,
                                     old_kind,
-                                } => match scope.open_expand_child(&entry.name, entry.rel.clone(), *desired_mode, *old_kind) {
-                                    Ok(child_scope) => {
-                                        child_descents.push(ChildChoice {
-                                            name: entry.name.clone(),
-                                            sides: *sides,
-                                            context: child_context.clone(),
-                                            state: LaneFrame::writer(child_scope),
-                                            acc: ReadOnlyCounts::default(),
-                                        });
-                                    }
-                                    Err(err) => {
-                                        lane_error = Some(err);
-                                        break;
-                                    }
-                                },
+                                } => {
+                                    child_descents.push(ChildChoice {
+                                        name: entry.name.clone(),
+                                        sides: *sides,
+                                        context: child_context.clone(),
+                                        state: LaneFrame::pending_writer(ChildOpenIntent::Expand {
+                                            desired_mode: *desired_mode,
+                                            old_kind: *old_kind,
+                                        }),
+                                        acc: ReadOnlyCounts::default(),
+                                    });
+                                }
                                 _ => {
-                                    // Leaf effect (or bounded `Collapse` preflight + removal on `Walker`).
-                                    // `visit.policy()` isn't on `GroupVisit`; wait — we can access `obs_policy`
-                                    // only if we pass it through! Let's check below!
                                     let res = scope.apply_leaf_action(
                                         lane_id,
                                         entry,
@@ -574,23 +629,15 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         }
                     }
 
-                    // If this lane failed mid-group after opening some sibling child scopes,
-                    // clean up those not-yet-committed child scopes immediately so zero stages leak!
+                    // All queued `child_descents` are inert `PendingWriter` intents (0 disk resources),
+                    // so failure mid-group has zero unentered sibling stages to clean up!
                     if let Some(err) = lane_error {
-                        let mut sec_errs = Vec::new();
-                        for mut child in child_descents.into_iter().rev() {
-                            if let LaneFrame::Writer(mut cs) = child.state
-                                && let Err(ce) = cs.cleanup_on_failure(Some(&mut scope))
-                            {
-                                sec_errs.push(ce);
-                            }
-                            child.state = LaneFrame::ReadOnly;
-                        }
                         *visit.lane_state_mut(lane_id).expect("writer state") = LaneFrame::writer(scope);
                         let msg = err.to_string();
-                        visit.fail_lane_with_secondary(lane_id, err.into_lane_error(), sec_errs, 0);
+                        visit.fail_lane(lane_id, err.into_lane_error(), 0);
                         if self.fail_policy == FailPolicy::SoftFailFast {
                             trigger_soft_abort.get_or_insert(msg);
+                            break;
                         }
                     } else {
                         *visit.lane_state_mut(lane_id).expect("writer state") = LaneFrame::writer(scope);
@@ -605,6 +652,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
 
                 // Commit drops the live observation slab immediately (`active_live_batches -> 0`).
                 visit.commit(plan);
+                }
             }
 
             Step::Finish(mut finish) => {
@@ -624,6 +672,9 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         }
                         self.lane_finishes[lane_id].push(rel);
                         self.lane_last_coverage[lane_id] = Some(coverage);
+                    }
+                    LaneFrame::PendingWriter(_) => {
+                        // Inert unmaterialized frame cannot legitimately reach `Step::Finish`.
                     }
                     LaneFrame::Writer(scope) => {
                         let parent_writer = finish.parent_state.as_deref_mut().and_then(LaneFrame::as_writer_mut);
@@ -662,6 +713,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                 let rel = cleanup.relative.clone();
                 let was_visited = cleanup.was_visited;
                 let is_root = cleanup.parent_state.is_none();
+                let primary_msg = cleanup.primary_error.to_string();
                 self.lane_cleanups[lane_id].push(CleanupEvent {
                     relative: rel,
                     was_visited,
@@ -681,12 +733,20 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                     }
                 }
                 cleanup.finish(secondary, visible_override);
+
+                // Unified `SoftFailFast`: also catch observation/route failures that went
+                // directly to `Step::Cleanup` while peer lanes remain active elsewhere.
+                if self.fail_policy == FailPolicy::SoftFailFast {
+                    trigger_soft_abort.get_or_insert(primary_msg);
+                }
             }
         }
         true
         };
 
-        if let Some(reason) = trigger_soft_abort {
+        if let Some(reason) = trigger_soft_abort
+            && self.walker.has_active_lanes()
+        {
             self.walker.abort_all(format!("soft fail-fast: {reason}"));
         }
 

@@ -200,6 +200,10 @@ impl LazyAncestor {
         }
         let mut guard = node.lock().expect("lazy lock");
         if !guard.materialized {
+            // TODO(bucket-a): `CreateIfNeeded` under an existing read-only (`0550`) parent
+            // directory currently relies on the parent being writable; supporting `0550`
+            // parents lazily without adding mutex overhead to normal `Visible` scopes needs
+            // a lazy parent-relaxation hook back to the enclosing `StreamScope`.
             let (used_chmod, deferred) = create_dir_direct(&guard.physical_path, guard.desired_mode, guard.cached_umask)?;
             guard.needs_deferred_finalize = deferred;
             guard.materialized = true;
@@ -284,8 +288,26 @@ pub enum ScopeKind {
     PrivateStage(PrivateStageState),
 }
 
+/// Compact inert opening intent stored on unentered pending child edges.
+///
+/// Holds ZERO physical directories, stages, permission leases, or `StreamScope`s until
+/// `Walker` actually enters the child directory, keeping active stages strictly `O(depth)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChildOpenIntent {
+    /// Existing paired directory (`KeepDir`).
+    Visible { desired_mode: Option<u32> },
+    /// Absent source-only directory to create on entry (`CreateDir`).
+    CreateDir { create_mode: CreateMode, desired_mode: u32 },
+    /// Lazy conditional ancestor to open on entry (`CreateIfNeeded`).
+    CreateIfNeeded { desired_mode: u32 },
+    /// Non-destructive leaf -> directory replacement (`Expand`), opening an `ExpandStage` on entry.
+    Expand { desired_mode: u32, old_kind: Kind },
+    /// Target-only directory to remove bottom-up (`RemoveDir`).
+    RemoveDir,
+}
+
 /// Streaming writer scope owned directly inside `Walker`'s `S` frame state.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct StreamScope {
     pub relative: PathBuf,
     pub physical_path: PathBuf,
@@ -303,10 +325,64 @@ pub struct StreamScope {
     pub cleaned_up: bool,
 }
 
+impl Drop for StreamScope {
+    fn drop(&mut self) {
+        if self.finalized || self.cleaned_up || self.physical_path.as_os_str().is_empty() {
+            return;
+        }
+        // Best-effort abandonment backstop: restore relaxed permissions or remove unpublished
+        // stages if a stepped writer is dropped early without running to completion or calling
+        // `abort_and_drain()`. Structured exits set `finalized`/`cleaned_up` first so this
+        // never runs on normal paths or alters structured cleanup error reporting.
+        match &mut self.kind {
+            ScopeKind::ExpandStage(stage) => {
+                if stage.stage_path.exists() {
+                    let _ = make_tree_writable_and_remove(&stage.stage_path);
+                }
+            }
+            ScopeKind::PrivateStage(stage) => {
+                let root = stage.cleanup_root();
+                if root.exists() {
+                    let _ = make_tree_writable_and_remove(root);
+                }
+            }
+            ScopeKind::VisibleDirect {
+                desired_mode,
+                needs_deferred_finalize,
+            } => {
+                if !self.inside_private && *needs_deferred_finalize && self.physical_path.exists() {
+                    let _ = set_unix_mode(&self.physical_path, *desired_mode, &self.relative);
+                }
+            }
+            ScopeKind::LazyConditional { lazy, desired_mode } => {
+                if !self.inside_private {
+                    let (materialized, needs_finalize) = lazy
+                        .lock()
+                        .map(|g| (g.materialized, g.needs_deferred_finalize))
+                        .unwrap_or((false, false));
+                    if materialized && needs_finalize && self.physical_path.exists() {
+                        let _ = set_unix_mode(&self.physical_path, *desired_mode, &self.relative);
+                    }
+                }
+            }
+            ScopeKind::Visible { .. } | ScopeKind::RemoveDir => {
+                if let Some(orig) = self.relaxed_permissions.take()
+                    && self.physical_path.exists()
+                {
+                    let _ = fs::set_permissions(&self.physical_path, orig);
+                }
+            }
+        }
+    }
+}
+
 /// Polymorphic per-lane frame state allowing mixed read-only and writer lanes in ONE `Walker`.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum LaneFrame {
     ReadOnly,
+    /// Inert opening intent on an unentered pending child edge (0 disk I/O until entry).
+    PendingWriter(ChildOpenIntent),
+    /// Materialized active writer scope on an entered frame.
     Writer(Box<StreamScope>),
 }
 
@@ -315,29 +391,43 @@ impl LaneFrame {
         Self::Writer(Box::new(scope))
     }
 
+    pub fn pending_writer(intent: ChildOpenIntent) -> Self {
+        Self::PendingWriter(intent)
+    }
+
     pub fn as_writer(&self) -> Option<&StreamScope> {
         match self {
             Self::Writer(s) => Some(s),
-            Self::ReadOnly => None,
+            Self::ReadOnly | Self::PendingWriter(_) => None,
         }
     }
 
     pub fn as_writer_mut(&mut self) -> Option<&mut StreamScope> {
         match self {
             Self::Writer(s) => Some(s),
-            Self::ReadOnly => None,
+            Self::ReadOnly | Self::PendingWriter(_) => None,
+        }
+    }
+
+    pub fn as_pending_intent(&self) -> Option<&ChildOpenIntent> {
+        match self {
+            Self::PendingWriter(intent) => Some(intent),
+            Self::ReadOnly | Self::Writer(_) => None,
         }
     }
 
     pub fn is_writer(&self) -> bool {
-        matches!(self, Self::Writer(_))
+        matches!(self, Self::Writer(_) | Self::PendingWriter(_))
     }
 
-    /// Returns `true` if this frame represents a pinned (non-quiescent) scope that cannot
-    /// cross a `PartsV6` checkpoint boundary without draining first.
+    /// Returns `true` if this frame represents a pinned (non-quiescent) active scope that
+    /// cannot cross a `PartsV6` checkpoint boundary without draining first.
+    ///
+    /// Inert unentered `PendingWriter` edges hold zero disk resources and are NOT pinned;
+    /// their [`ChildOpenIntent`] is serialized directly into `PartsV6`.
     pub fn is_pinned(&self) -> bool {
         match self {
-            Self::ReadOnly => false,
+            Self::ReadOnly | Self::PendingWriter(_) => false,
             Self::Writer(scope) => scope.is_pinned(),
         }
     }
@@ -368,7 +458,9 @@ impl StreamScope {
 
     /// Zero-syscall placeholder used during temporary `std::mem::replace` borrows.
     pub(crate) fn empty_placeholder() -> Self {
-        Self::visible_root_with_umask(PathBuf::new(), ScopeOptions::default(), None)
+        let mut s = Self::visible_root_with_umask(PathBuf::new(), ScopeOptions::default(), None);
+        s.cleaned_up = true;
+        s
     }
 
     /// Root scope for an absent target root that will be created directly (`VisibleDirect`).
@@ -525,6 +617,18 @@ impl StreamScope {
             _ => {
                 self.accounting.merge_from(child_accounting);
             }
+        }
+    }
+
+    /// Materialize a child `StreamScope` lazily from its inert [`ChildOpenIntent`] when
+    /// `Walker` actually enters that child directory.
+    pub fn open_child_from_intent(&mut self, name: &OsStr, rel: PathBuf, intent: ChildOpenIntent) -> Result<Self, EffectError> {
+        match intent {
+            ChildOpenIntent::Visible { desired_mode } => Ok(self.open_paired_child(name, rel, desired_mode)),
+            ChildOpenIntent::CreateDir { create_mode, desired_mode } => self.open_created_child(name, rel, create_mode, desired_mode),
+            ChildOpenIntent::CreateIfNeeded { desired_mode } => Ok(self.open_conditional_child(name, rel, desired_mode)),
+            ChildOpenIntent::Expand { desired_mode, old_kind } => self.open_expand_child(name, rel, desired_mode, old_kind),
+            ChildOpenIntent::RemoveDir => Ok(self.open_remove_dir_child(name, rel)),
         }
     }
 

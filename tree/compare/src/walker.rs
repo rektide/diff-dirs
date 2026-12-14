@@ -364,6 +364,42 @@ impl<P: ObservationPolicy, S, A> GroupVisit<'_, P, S, A> {
             .map(|l| &mut l.state)
     }
 
+    /// Simultaneously borrow the current frame's `S` state and (if non-root) the
+    /// enclosing parent frame's `S` state for `lane`.
+    pub fn lane_and_parent_state_mut(&mut self, lane: usize) -> Option<(&mut S, Option<&mut S>)> {
+        let len = self.walker.stack.len();
+        if len == 0 {
+            return None;
+        }
+        let (parents, current_slice) = self.walker.stack.split_at_mut(len - 1);
+        let current = current_slice[0]
+            .lanes
+            .iter_mut()
+            .find(|l| l.lane == lane)
+            .map(|l| &mut l.state)?;
+        let parent = parents
+            .iter_mut()
+            .rev()
+            .find_map(|f| f.lanes.iter_mut().find(|l| l.lane == lane))
+            .map(|l| &mut l.state);
+        Some((current, parent))
+    }
+
+    /// Returns `true` if any lane is currently unwinding (for example after an
+    /// observation or route failure during the current step).
+    pub fn has_unwinding_lanes(&self) -> bool {
+        self.walker.has_unwinding_lanes()
+    }
+
+    /// Returns the primary error message of the first unwinding lane, if any.
+    pub fn first_unwinding_error_message(&self) -> Option<String> {
+        let &lane = self.walker.unwinding_lanes.iter().next()?;
+        match self.walker.outcomes.get(lane)? {
+            LaneOutcome::Failed { primary, .. } => Some(primary.to_string()),
+            _ => None,
+        }
+    }
+
     pub fn lane_acc(&self, lane: usize) -> Option<&A> {
         self.walker
             .stack
@@ -603,6 +639,14 @@ impl<P: ObservationPolicy, S, A> std::fmt::Debug for Walker<P, S, A> {
     }
 }
 
+impl<P: ObservationPolicy, S, A> Drop for Walker<P, S, A> {
+    fn drop(&mut self) {
+        // Drop active frames in reverse (innermost child before enclosing parent) so
+        // best-effort child scope guards clean up before parent permission leases restore.
+        while self.stack.pop().is_some() {}
+    }
+}
+
 impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
     /// Explicit root binding before the first directory listing using default [`WalkerConfig`].
     pub fn bind_roots(policy: P, source_root: impl Into<PathBuf>, lanes: Vec<LaneSpec<S, A>>) -> Result<Self, WalkerError> {
@@ -752,6 +796,23 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         !self.unwinding_lanes.is_empty() || self.pending_finish_failure.is_some()
     }
 
+    /// Returns `true` if at least one lane is still [`LaneOutcome::Active`].
+    pub fn has_active_lanes(&self) -> bool {
+        self.outcomes.iter().any(|o| matches!(o, LaneOutcome::Active))
+    }
+
+    /// Inspect a pending unentered child's state at `(frame_idx, child_idx, lane)` without I/O.
+    pub fn pending_child_state(&self, frame_idx: usize, child_idx: usize, lane: usize) -> Option<&S> {
+        self.stack
+            .get(frame_idx)?
+            .pending_children
+            .get(child_idx)?
+            .lanes
+            .iter()
+            .find(|l| l.lane == lane)
+            .map(|l| &l.state)
+    }
+
     /// Returns `true` if `pred` holds for ANY open frame's `S` state OR any unentered
     /// pending child's `S` state on the walker stack.
     pub fn any_state(&self, mut pred: impl FnMut(&S) -> bool) -> bool {
@@ -820,6 +881,63 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         outcomes: Vec<LaneOutcome>,
         frames: Vec<SnapshotFrame<P::Context>>,
         mut make_state: impl FnMut(usize, &Path, Sides, &P::Context) -> S,
+        make_acc: impl FnMut(usize, &Path) -> A,
+        config: WalkerConfig,
+    ) -> Result<Self, WalkerError> {
+        let mut make_pending = |_: usize, _: usize, lane: usize, rel: &Path, sides: Sides, ctx: &P::Context| {
+            make_state(lane, rel, sides, ctx)
+        };
+        // Re-borrow `make_state` via two-phase wrapper by calling inner directly when identical:
+        let _ = &mut make_pending;
+        Self::resume_from_snapshot_inner(
+            policy,
+            source_root,
+            target_roots,
+            outcomes,
+            frames,
+            None::<fn(usize, usize, usize, &Path, Sides, &P::Context) -> S>,
+            Some(&mut make_state),
+            make_acc,
+            config,
+        )
+    }
+
+    /// Resume a walker from a pure quiescent frame snapshot with distinct constructors for
+    /// open active frames vs. inert unentered pending child edges.
+    #[allow(clippy::too_many_arguments)]
+    pub fn resume_from_snapshot_with_pending(
+        policy: P,
+        source_root: impl Into<PathBuf>,
+        target_roots: Vec<PathBuf>,
+        outcomes: Vec<LaneOutcome>,
+        frames: Vec<SnapshotFrame<P::Context>>,
+        mut make_open_state: impl FnMut(usize, &Path, Sides, &P::Context) -> S,
+        make_pending_state: impl FnMut(usize, usize, usize, &Path, Sides, &P::Context) -> S,
+        make_acc: impl FnMut(usize, &Path) -> A,
+        config: WalkerConfig,
+    ) -> Result<Self, WalkerError> {
+        Self::resume_from_snapshot_inner(
+            policy,
+            source_root,
+            target_roots,
+            outcomes,
+            frames,
+            Some(make_pending_state),
+            Some(&mut make_open_state),
+            make_acc,
+            config,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resume_from_snapshot_inner(
+        policy: P,
+        source_root: impl Into<PathBuf>,
+        target_roots: Vec<PathBuf>,
+        outcomes: Vec<LaneOutcome>,
+        frames: Vec<SnapshotFrame<P::Context>>,
+        mut make_pending_state: Option<impl FnMut(usize, usize, usize, &Path, Sides, &P::Context) -> S>,
+        mut make_open_state: Option<&mut dyn FnMut(usize, &Path, Sides, &P::Context) -> S>,
         mut make_acc: impl FnMut(usize, &Path) -> A,
         config: WalkerConfig,
     ) -> Result<Self, WalkerError> {
@@ -832,7 +950,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         let route_validator = RouteValidator::new();
 
         let mut stack: Vec<ActiveFrame<P::Context, S, A>> = Vec::with_capacity(frames.len());
-        for snap in frames {
+        for (frame_idx, snap) in frames.into_iter().enumerate() {
             let any_source = snap
                 .lanes
                 .iter()
@@ -873,7 +991,12 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                 } else {
                     None
                 };
-                let state = make_state(sl.lane, &snap.relative, sl.sides, &sl.context);
+                let state = (make_open_state.as_deref_mut().expect("open state builder"))(
+                    sl.lane,
+                    &snap.relative,
+                    sl.sides,
+                    &sl.context,
+                );
                 let acc = make_acc(sl.lane, &snap.relative);
                 lanes.push(OpenLaneFrame {
                     lane: sl.lane,
@@ -890,13 +1013,22 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             let pending_children = snap
                 .pending_children
                 .into_iter()
-                .map(|pc| {
+                .enumerate()
+                .map(|(child_idx, pc)| {
                     let rel = pc.relative;
                     let p_lanes = pc
                         .lanes
                         .into_iter()
                         .map(|pl| {
-                            let state = make_state(pl.lane, &rel, pl.sides, &pl.context);
+                            let state = match &mut make_pending_state {
+                                Some(f) => f(frame_idx, child_idx, pl.lane, &rel, pl.sides, &pl.context),
+                                None => (make_open_state.as_deref_mut().expect("open state builder"))(
+                                    pl.lane,
+                                    &rel,
+                                    pl.sides,
+                                    &pl.context,
+                                ),
+                            };
                             let acc = make_acc(pl.lane, &rel);
                             PendingLane {
                                 lane: pl.lane,

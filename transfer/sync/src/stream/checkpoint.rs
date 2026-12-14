@@ -16,14 +16,15 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use diff_dirs_tree_compare::{LaneError, LaneOutcome, SnapshotFrame, SnapshotLane, SnapshotPendingChild, Walker, WalkerConfig, WalkerError};
+use diff_dirs_tree_inspect::Kind;
 use diff_dirs_tree_inspect::observation::{ObservationPolicy, Sides};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{CopyPolicy, Progress};
 use crate::Postcheck;
 
-use super::policy::{EffectPolicy, FailPolicy};
-use super::scope::{LaneFrame, ScopeAccounting, ScopeOptions, StreamFaults, StreamScope};
+use super::policy::{CreateMode, EffectPolicy, FailPolicy};
+use super::scope::{ChildOpenIntent, LaneFrame, ScopeAccounting, ScopeOptions, StreamFaults, StreamScope};
 use super::{LaneMode, ReadOnlyCounts, StreamLaneSpec, StreamSyncReport, SyncStream, SyncStreamConfig};
 
 /// Canonical forward-only checkpoint format version (RFC1 Section 5.4).
@@ -256,6 +257,82 @@ pub struct QuiescentLaneState {
     pub finishes: Vec<PathBuf>,
 }
 
+/// Serializable kind tag for `SavedOpenIntent::Expand`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SavedLeafKind {
+    File,
+    Symlink,
+    Directory,
+    Other,
+}
+
+impl From<Kind> for SavedLeafKind {
+    fn from(k: Kind) -> Self {
+        match k {
+            Kind::File => Self::File,
+            Kind::Symlink => Self::Symlink,
+            Kind::Directory => Self::Directory,
+            Kind::Other => Self::Other,
+        }
+    }
+}
+
+impl From<SavedLeafKind> for Kind {
+    fn from(k: SavedLeafKind) -> Self {
+        match k {
+            SavedLeafKind::File => Self::File,
+            SavedLeafKind::Symlink => Self::Symlink,
+            SavedLeafKind::Directory => Self::Directory,
+            SavedLeafKind::Other => Self::Other,
+        }
+    }
+}
+
+/// Serializable mirror of inert [`ChildOpenIntent`] stored on pending child edges in [`PartsV6`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SavedOpenIntent {
+    Visible { desired_mode: Option<u32> },
+    CreateDir { create_mode: CreateMode, desired_mode: u32 },
+    CreateIfNeeded { desired_mode: u32 },
+    Expand { desired_mode: u32, old_kind: SavedLeafKind },
+    RemoveDir,
+}
+
+impl From<&ChildOpenIntent> for SavedOpenIntent {
+    fn from(intent: &ChildOpenIntent) -> Self {
+        match intent {
+            ChildOpenIntent::Visible { desired_mode } => Self::Visible { desired_mode: *desired_mode },
+            ChildOpenIntent::CreateDir { create_mode, desired_mode } => Self::CreateDir {
+                create_mode: *create_mode,
+                desired_mode: *desired_mode,
+            },
+            ChildOpenIntent::CreateIfNeeded { desired_mode } => Self::CreateIfNeeded {
+                desired_mode: *desired_mode,
+            },
+            ChildOpenIntent::Expand { desired_mode, old_kind } => Self::Expand {
+                desired_mode: *desired_mode,
+                old_kind: (*old_kind).into(),
+            },
+            ChildOpenIntent::RemoveDir => Self::RemoveDir,
+        }
+    }
+}
+
+impl From<SavedOpenIntent> for ChildOpenIntent {
+    fn from(intent: SavedOpenIntent) -> Self {
+        match intent {
+            SavedOpenIntent::Visible { desired_mode } => Self::Visible { desired_mode },
+            SavedOpenIntent::CreateDir { create_mode, desired_mode } => Self::CreateDir { create_mode, desired_mode },
+            SavedOpenIntent::CreateIfNeeded { desired_mode } => Self::CreateIfNeeded { desired_mode },
+            SavedOpenIntent::Expand { desired_mode, old_kind } => Self::Expand {
+                desired_mode,
+                old_kind: old_kind.into(),
+            },
+            SavedOpenIntent::RemoveDir => Self::RemoveDir,
+        }
+    }
+}
+
 /// Serializable lane entry inside a [`QuiescentFrame`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuiescentFrameLane<C> {
@@ -265,6 +342,9 @@ pub struct QuiescentFrameLane<C> {
     pub context: C,
     pub pruned_children: usize,
     pub visited: bool,
+    /// Inert opening obligation for unentered pending writer child edges (`None` on active frames and readers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_intent: Option<SavedOpenIntent>,
 }
 
 /// Serializable unentered paired child coordinate inside a [`QuiescentFrame`].
@@ -319,6 +399,11 @@ impl<C> PartsV6<C> {
                 for pl in &child.lanes {
                     if pl.lane >= self.lanes.len() {
                         return Err(CheckpointError::InvalidState("pending child references out-of-range lane"));
+                    }
+                    if self.lanes[pl.lane].is_writer && pl.open_intent.is_none() && !(pl.source_side && pl.target_side) {
+                        return Err(CheckpointError::InvalidState(
+                            "writer pending child missing open_intent for one-sided edge",
+                        ));
                     }
                 }
             }
@@ -383,6 +468,12 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
         self.stream.step_once()
     }
 
+    /// Abort all active lanes without admitting fresh work, unwind started scopes, and
+    /// return any secondary cleanup errors encountered during unwinding.
+    pub fn abort_and_drain(&mut self, reason: impl Into<String>) -> Result<Vec<LaneError>, WalkerError> {
+        self.stream.abort_and_drain(reason)
+    }
+
     /// Hard pause: succeeds ONLY at a quiescent paired boundary (or completion).
     /// Inside a pinned region, returns [`PauseStatus::BusyPinnedRegion`] with ZERO extra writes.
     pub fn pause(&self) -> PauseStatus<P::Context> {
@@ -445,6 +536,17 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
         let lane_ro_counts: Vec<ReadOnlyCounts> = parts.lanes.iter().map(|l| l.read_only_counts.clone()).collect();
         let lane_finishes: Vec<Vec<PathBuf>> = parts.lanes.iter().map(|l| l.finishes.clone()).collect();
 
+        let pending_intents: Vec<Vec<Vec<(usize, Option<SavedOpenIntent>)>>> = parts
+            .frames
+            .iter()
+            .map(|f| {
+                f.pending_children
+                    .iter()
+                    .map(|c| c.lanes.iter().map(|l| (l.lane, l.open_intent.clone())).collect())
+                    .collect()
+            })
+            .collect();
+
         let snap_frames: Vec<SnapshotFrame<P::Context>> = parts
             .frames
             .into_iter()
@@ -494,7 +596,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
         let cached_umask = super::scope::read_process_umask();
         let modes_ref = &lane_modes;
         let roots_ref = &target_roots;
-        let walker = Walker::resume_from_snapshot(
+        let walker = Walker::resume_from_snapshot_with_pending(
             obs_policy,
             parts.source_root,
             target_roots.clone(),
@@ -505,6 +607,19 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 LaneMode::Writer(opts) => {
                     let abs = join_rel(&roots_ref[lane], rel);
                     LaneFrame::writer(StreamScope::visible_at_with_umask(rel.to_path_buf(), abs, opts.clone(), cached_umask))
+                }
+            },
+            |frame_idx, child_idx, lane, _rel, _sides, _ctx| match &modes_ref[lane] {
+                LaneMode::ReadOnly => LaneFrame::ReadOnly,
+                LaneMode::Writer(_) => {
+                    let intent = pending_intents
+                        .get(frame_idx)
+                        .and_then(|fc| fc.get(child_idx))
+                        .and_then(|lanes| lanes.iter().find(|(id, _)| *id == lane))
+                        .and_then(|(_, intent)| intent.clone())
+                        .map(ChildOpenIntent::from)
+                        .unwrap_or(ChildOpenIntent::Visible { desired_mode: None });
+                    LaneFrame::pending_writer(intent)
                 }
             },
             |_lane, _rel| ReadOnlyCounts::default(),
@@ -577,7 +692,8 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
             .walker()
             .snapshot_frames()
             .into_iter()
-            .map(|f| QuiescentFrame {
+            .enumerate()
+            .map(|(frame_idx, f)| QuiescentFrame {
                 relative: f.relative,
                 unvisited: f.unvisited,
                 lanes: f
@@ -590,24 +706,35 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                         context: l.context,
                         pruned_children: l.pruned_children,
                         visited: l.visited,
+                        open_intent: None,
                     })
                     .collect(),
                 pending_children: f
                     .pending_children
                     .into_iter()
-                    .map(|c| QuiescentPendingChild {
+                    .enumerate()
+                    .map(|(child_idx, c)| QuiescentPendingChild {
                         name: c.name,
                         relative: c.relative,
                         lanes: c
                             .lanes
                             .into_iter()
-                            .map(|l| QuiescentFrameLane {
-                                lane: l.lane,
-                                source_side: l.sides.source,
-                                target_side: l.sides.target,
-                                context: l.context,
-                                pruned_children: l.pruned_children,
-                                visited: l.visited,
+                            .map(|l| {
+                                let open_intent = self
+                                    .stream
+                                    .walker()
+                                    .pending_child_state(frame_idx, child_idx, l.lane)
+                                    .and_then(LaneFrame::as_pending_intent)
+                                    .map(SavedOpenIntent::from);
+                                QuiescentFrameLane {
+                                    lane: l.lane,
+                                    source_side: l.sides.source,
+                                    target_side: l.sides.target,
+                                    context: l.context,
+                                    pruned_children: l.pruned_children,
+                                    visited: l.visited,
+                                    open_intent,
+                                }
                             })
                             .collect(),
                     })

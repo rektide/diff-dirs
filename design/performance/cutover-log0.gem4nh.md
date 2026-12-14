@@ -267,3 +267,59 @@ Exact `strace -qq -e trace=%file,ioctl -s 400` counts on `/trace/a/payload`:
 - **Improved:** All 4 reproduced destructive safety bugs are now prevented at bind/preflight with permanent regression witnesses, and lane-permutation invariance holds. Same-run relative speed remains strong (`stream_a` beats `mirror_a` by ~15% on `clean-wide` and ~26% on `clean-sharded`; `stream_ab` beats `stream_serial_ab` by ~18% / ~24%).
 - **Regressed (intentional / investigated):** Explicit canonical root validation in `SyncStream::bind` adds a fixed **+23 allocation requests** (+~1.34 KB) per single-lane bind (`+34` for 2 lanes), with **0** change to peak live bytes or observation/route counters.
 - **Follow-up targets:** Commit A2 lazy child scope opening (`O(depth)` active stages, `abort_and_drain`, `Drop` backstop, unified `SoftFailFast`).
+
+---
+
+## Entry 2 — Bucket A2: Lazy Child Scope Opening, Safe Lifecycle & Unified `SoftFailFast` (`ltxrxyou`)
+
+- **Date / Author:** 2026-12-14 / Bucket A Worker
+- **Compiler / Host:** `rustc 1.102.0-nightly (bdf712ee8 2026-11-21)`, Linux `7.3.0-debplus.2` x86_64, local Btrfs (`--root .test-agent/stream-guard`, `reflink_supported=true`, `CopyPolicy::ReflinkOrCopy`).
+- **What changed:**
+  - Replaced eager child `StreamScope` opening at parent `commit()` with inert `LaneFrame::PendingWriter(ChildOpenIntent)` edges materialized lazily only when `Walker` enters each child; serialized `ChildOpenIntent` on pending edges in `PartsV6` so unentered siblings stay unpinned with 0 physical stages on disk.
+  - Added `SyncStream::abort_and_drain()` / `QuiescentSync::abort_and_drain()`, removed raw `SyncStream::walker_mut()`, and added a best-effort `Drop` backstop on `StreamScope` (with reverse/postorder stack drop in `Walker::drop`).
+  - Unified `FailPolicy::SoftFailFast` so observation (`shape`/`read_dir`) and route admission failures stop peer lanes before any later writes/directories.
+
+### Timing and observability (`release`, 8 rounds, `--root .test-agent/stream-guard`)
+
+<!-- stream-guard timing | suite=all rounds=8 copy_policy=ReflinkOrCopy reflink_supported=true root=.test-agent/stream-guard -->
+| Suite | Arm | Median ms [min–max] | Donor rd/stat | Target rd/stat | Route chk/pk | Pk batch/q | Writes (refl/copy) | Dirs / chmod | Vis / Fin |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `clean-wide` | `mirror_a (legacy)` | 37.28 [35.66–38.94] | — | — | — | — | — | — | — |
+| `clean-wide` | `stream_a` | 29.52 [29.14–29.72] | 2 / 8193 | 2 / 8193 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `clean-wide` | `stream_ab` | 48.81 [47.18–50.14] | 2 / 8193 | 4 / 16386 | 33 / 6 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 4 |
+| `clean-wide` | `stream_serial_ab` | 60.30 [57.33–62.68] | 4 / 16386 | 4 / 16386 | 44 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 4 |
+| `clean-sharded` | `mirror_a (legacy)` | 118.10 [111.35–122.56] | — | — | — | — | — | — | — |
+| `clean-sharded` | `stream_a` | 90.85 [85.38–96.74] | 1025 / 9216 | 1025 / 9216 | 2068 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 1025 |
+| `clean-sharded` | `stream_ab` | 134.90 [129.33–140.31] | 1025 / 9216 | 2050 / 18432 | 3102 / 6 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2050 |
+| `clean-sharded` | `stream_serial_ab` | 180.06 [170.89–191.22] | 2050 / 18432 | 2050 / 18432 | 4136 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2050 |
+| `fresh-absent` | `stream_visible_direct` | 169.78 [162.34–383.01] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `pruned-search` | `stream_pruned_a` | 0.84 [0.81–0.86] | 2 / 33 | 2 / 33 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `dirty-replace` | `direct_replace` | 33.50 [30.41–55.81] | 2 / 257 | 2 / 257 | 22 / 4 | 1 / 0 | 256 (256/0) | 0 / 0 | 256 / 2 |
+| `dirty-replace` | `atomic_staged_replace` | 37.08 [35.24–57.13] | 2 / 257 | 2 / 257 | 22 / 4 | 1 / 0 | 256 (256/0) | 0 / 0 | 256 / 2 |
+
+### Allocator census (`--features alloc-measure`, 2 rounds)
+
+<!-- stream-guard alloc-measure | suite=all rounds=2 copy_policy=ReflinkOrCopy reflink_supported=true root=.test-agent/stream-guard -->
+| Suite | Arm | Alloc requests | Requested bytes | Peak live delta (B) | Donor rd/stat | Target rd/stat |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `clean-wide` | `mirror_a (legacy)` | 336,277 | 43,243,390 | 19,406,834 | — | — |
+| `clean-wide` | `stream_a` | 206,376 | 27,181,476 | 14,339,940 | 2 / 8193 | 2 / 8193 |
+| `clean-wide` | `stream_ab` | 296,588 | 41,648,982 | 21,043,060 | 2 / 8193 | 4 / 16386 |
+| `clean-wide` | `stream_serial_ab` | 412,752 | 54,362,952 | 14,339,940 | 4 / 16386 | 4 / 16386 |
+| `clean-sharded` | `mirror_a (legacy)` | 508,115 | 56,938,386 | 2,397,616 | — | — |
+| `clean-sharded` | `stream_a` | 289,257 | 34,622,794 | 1,817,987 | 1025 / 9216 | 1025 / 9216 |
+| `clean-sharded` | `stream_ab` | 422,448 | 53,630,377 | 2,751,631 | 1025 / 9216 | 2050 / 18432 |
+| `clean-sharded` | `stream_serial_ab` | 578,514 | 69,245,588 | 1,817,987 | 2050 / 18432 | 2050 / 18432 |
+| `fresh-absent` | `stream_visible_direct` | 51,175 | 6,287,419 | 299,428 | 258 / 2305 | 1 / 0 |
+| `pruned-search` | `stream_pruned_a` | 8,227 | 1,188,477 | 640,088 | 2 / 33 | 2 / 33 |
+| `dirty-replace` | `direct_replace` | 7,406 | 984,014 | 473,329 | 2 / 257 | 2 / 257 |
+| `dirty-replace` | `atomic_staged_replace` | 8,430 | 1,080,782 | 473,377 | 2 / 257 | 2 / 257 |
+
+### Delta analysis vs Entry 1
+
+- **Improved:** Dramatic peak live memory reductions across every directory-heavy workload because pending siblings now store compact `ChildOpenIntent` instead of pre-opened `Box<StreamScope>`s:
+  - `clean-sharded` `stream_a` peak live delta: **2.64 MB → 1.82 MB (-31.2%)**, now **24% lower** than legacy `mirror_a` (`2.40 MB`)!
+  - `clean-sharded` `stream_ab` peak live delta: **4.40 MB → 2.75 MB (-37.4%)**.
+  - `fresh-absent` peak live delta: **521 KB → 299 KB (-42.5%)**.
+- **Regressed (intentional / investigated):** `+1` small `OsString` allocation per entered child directory (`+1,024` requests / `+65 KB` total requested bytes on `clean-sharded` `stream_a`, `+257` on `fresh-absent`) from `rel.file_name().to_os_string()` during lazy child materialization.
+- **Follow-up targets:** Commit A3 slot-bound lowering (`SelectionBuilder` with zero-alloc `Keep`), subtree `Coverage` folding, nested `visible_completed` credit fix, typed `EffectError`, and symmetric `DeclaredExact` `NotRequested`.

@@ -30,8 +30,8 @@ pub use listed::{
 pub use model::{CopyPolicy, Failure, Issue, Policy, Progress, Report};
 pub use seed::seed_leaves;
 pub use stream::{
-    CheckpointError, CleanupEvent, CreateMode, EffectAction, EffectError, EffectPolicy, ExpandStageState, FailPolicy, LaneFrame, LaneMode, LazyAncestor,
-    LeafPayload, MirrorEffectPolicy, PartsV6, PauseStatus, PreparedEntry, PreparedGroup, PrivateStageLayout, PrivateStageState, QuiescentSync,
+    CheckpointError, ChildOpenIntent, CleanupEvent, CreateMode, EffectAction, EffectError, EffectPolicy, ExpandStageState, FailPolicy, LaneFrame, LaneMode,
+    LazyAncestor, LeafPayload, MirrorEffectPolicy, PartsV6, PauseStatus, PreparedEntry, PreparedGroup, PrivateStageLayout, PrivateStageState, QuiescentSync,
     ReadOnlyCounts, ReplaceMode, ScopeAccounting, ScopeKind, ScopeOptions, StreamFaults, StreamLaneReport, StreamLaneSpec, StreamScope, StreamSyncReport,
     SyncStream, SyncStreamConfig, WriteOperation, checkpoint::PARTS_V6_VERSION,
 };
