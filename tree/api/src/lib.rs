@@ -54,10 +54,10 @@ pub use diff_dirs_tree_compare::{
 };
 pub use diff_dirs_tree_inspect::observation;
 pub use diff_dirs_tree_inspect::{
-    AdmittedRoute, ChildDescent, DeclaredDirectory, DeclaredEntry, DirectoryInput, EarlyHints, EnrichableLane, EntrySummary, EntryView, GroupLaneFailure,
-    GroupLaneRequest, GroupObservation, LaneCountersSnapshot, NameAdmission, ObservationCounters, ObservationCountersSnapshot, ObservationPolicy, ObserveAll,
-    ObservedGroup, ObservedLane, PolicyError, RootAdmission, RootBinding, RouteValidation, RouteValidator, ShapeDecision, ShapeInput, SidePresence, SideView,
-    Sides, observe_group,
+    AdmittedRoute, ChildDescent, DeclaredDirectory, DeclaredEntry, DirectoryInput, EarlyHints, EarlySidePresence, EnrichableLane, EntrySummary, EntryView,
+    GroupLaneFailure, GroupLaneRequest, GroupObservation, LaneCountersSnapshot, NameAdmission, ObservationCounters, ObservationCountersSnapshot,
+    ObservationPolicy, ObserveAll, ObservedGroup, ObservedLane, PolicyError, RootAdmission, RootBinding, RouteValidation, RouteValidator, ShapeDecision,
+    ShapeInput, SidePresence, SideView, Sides, observe_group,
 };
 pub use diff_dirs_tree_inspect::{
     Action, AddedRemoved, Admission, ChangedAddedRemoved, Check, CheckError, CheckRef, CheckedScope, Container, DirDiff, DirectoryPlan, EarlyFacts, Entry,

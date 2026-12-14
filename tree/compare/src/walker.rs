@@ -1389,7 +1389,12 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                     .rev()
                     .find_map(|f| f.lanes.iter_mut().find(|l| l.lane == lane))
                 {
-                    Some(parent) => (Some(&mut parent.acc), Some(&mut parent.state)),
+                    Some(parent) => {
+                        // Fold subtree pruning upward so ancestor `Coverage` accurately reflects
+                        // any pruned descendants rather than reporting a false `Complete`.
+                        parent.pruned_children = parent.pruned_children.saturating_add(open.pruned_children);
+                        (Some(&mut parent.acc), Some(&mut parent.state))
+                    }
                     None => (None, None),
                 }
             } else {

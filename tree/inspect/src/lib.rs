@@ -54,9 +54,9 @@ pub use epoch::{AdmittedRoute, RouteValidation, RouteValidator};
 pub use error::Error;
 pub use model::{AddedRemoved, ChangedAddedRemoved, DirDiff, EntryCounts, Execution};
 pub use observation::{
-    ChildDescent, DeclaredDirectory, DeclaredEntry, DirectoryInput, EarlyHints, EnrichableLane, EntrySummary, EntryView, GroupLaneFailure, GroupObservation,
-    GroupLaneRequest, LaneCountersSnapshot, NameAdmission, ObservationCounters, ObservationCountersSnapshot, ObservationPolicy, ObserveAll, ObservedGroup,
-    ObservedLane, PolicyError, RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, SideView, Sides, observe_group,
+    ChildDescent, DeclaredDirectory, DeclaredEntry, DirectoryInput, EarlyHints, EarlySidePresence, EnrichableLane, EntrySummary, EntryView, GroupLaneFailure,
+    GroupLaneRequest, GroupObservation, LaneCountersSnapshot, NameAdmission, ObservationCounters, ObservationCountersSnapshot, ObservationPolicy, ObserveAll,
+    ObservedGroup, ObservedLane, PolicyError, RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, SideView, Sides, observe_group,
 };
 pub use policy::{
     Assessment, BatchInfo, Choices, ContextSite, Coordinate, ExecutionDemand, FullVisitor, Mirror, NoExecutionDemand, ObservationProfile, Policy,

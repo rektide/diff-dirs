@@ -1,13 +1,16 @@
-//! Pure `EffectPolicy` lowering from live borrowed `EnrichableLane`s into
-//! immediate, validated `PreparedGroup`s (0 queued future batches).
+//! Slot-bound `EffectPolicy` lowering from live borrowed `EnrichableLane`s into
+//! sealed, validated immediate actions (0 queued future batches, 0 allocations for
+//! settled `Keep` leaves).
 
-use std::ffi::OsString;
 use std::fs::Metadata;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use diff_dirs_tree_compare::LaneError;
-use diff_dirs_tree_inspect::observation::{Available, EnrichableLane, EntryView, Sides, SourceObservation};
+use diff_dirs_tree_inspect::observation::{
+    Available, ChildDescent, EnrichableLane, EntrySummary, EntryView, Sides, SourceObservation,
+};
 use diff_dirs_tree_inspect::{Comparison, Error as InspectError, Kind};
 use serde::{Deserialize, Serialize};
 
@@ -18,7 +21,8 @@ pub enum FailPolicy {
     /// healthy peer lanes finish normally.
     #[default]
     ContinueOtherLanes,
-    /// Soft fail-fast: calls `walker.abort_all()` at group/finish boundaries on error;
+    /// Soft fail-fast: calls `walker.abort_all()` at group/finish/cleanup boundaries on
+    /// any observation, route, preparation, application, or finalization error;
     /// zero cross-thread cancellation machinery.
     SoftFailFast,
 }
@@ -48,9 +52,34 @@ pub enum CreateMode {
     PrivateStaged,
 }
 
-/// Error raised while lowering or executing streaming effects for one lane.
+/// Structured cause category carried by [`EffectError`] across the live execution path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EffectErrorKind {
+    /// Filesystem I/O failure with typed [`io::ErrorKind`] and optional raw OS code.
+    Io {
+        kind: io::ErrorKind,
+        raw_os_error: Option<i32>,
+    },
+    /// Policy explicitly refused the entry or transition (e.g. `Collapse` veto or guard refusal).
+    Refused,
+    /// Unsupported entry kind, comparison verdict (`Unsupported` / `Unresolved` / `NotAssessed`),
+    /// or unsupported platform primitive.
+    Unsupported,
+    /// Exclusive creation or publication destination already exists (`EEXIST` collider).
+    Collision,
+    /// Policy selected an illegal action for an observed slot (e.g. wrong kind, duplicate slot,
+    /// `NotRequested` deletion, or missing slot selection).
+    InvalidChoice,
+    /// Deterministic injected test fault.
+    InjectedFault,
+    /// Uncategorized failure.
+    Other,
+}
+
+/// Typed error raised while lowering or executing streaming effects for one lane.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EffectError {
+    pub kind: EffectErrorKind,
     pub stage: &'static str,
     pub relative: PathBuf,
     pub message: String,
@@ -58,27 +87,62 @@ pub struct EffectError {
 
 impl EffectError {
     pub fn new(stage: &'static str, relative: impl Into<PathBuf>, message: impl Into<String>) -> Self {
+        Self::with_kind(EffectErrorKind::Other, stage, relative, message)
+    }
+
+    pub fn with_kind(kind: EffectErrorKind, stage: &'static str, relative: impl Into<PathBuf>, message: impl Into<String>) -> Self {
         Self {
+            kind,
             stage,
             relative: relative.into(),
             message: message.into(),
         }
     }
 
-    pub fn from_inspect(stage: &'static str, relative: impl Into<PathBuf>, err: &InspectError) -> Self {
-        Self {
-            stage,
-            relative: relative.into(),
-            message: err.to_string(),
-        }
+    pub fn refused(stage: &'static str, relative: impl Into<PathBuf>, message: impl Into<String>) -> Self {
+        Self::with_kind(EffectErrorKind::Refused, stage, relative, message)
     }
 
-    pub fn from_io(stage: &'static str, relative: impl Into<PathBuf>, err: &std::io::Error) -> Self {
-        Self {
-            stage,
-            relative: relative.into(),
-            message: err.to_string(),
-        }
+    pub fn unsupported(stage: &'static str, relative: impl Into<PathBuf>, message: impl Into<String>) -> Self {
+        Self::with_kind(EffectErrorKind::Unsupported, stage, relative, message)
+    }
+
+    pub fn collision(stage: &'static str, relative: impl Into<PathBuf>, message: impl Into<String>) -> Self {
+        Self::with_kind(EffectErrorKind::Collision, stage, relative, message)
+    }
+
+    pub fn invalid_choice(stage: &'static str, relative: impl Into<PathBuf>, message: impl Into<String>) -> Self {
+        Self::with_kind(EffectErrorKind::InvalidChoice, stage, relative, message)
+    }
+
+    pub fn injected(stage: &'static str, relative: impl Into<PathBuf>, message: impl Into<String>) -> Self {
+        Self::with_kind(EffectErrorKind::InjectedFault, stage, relative, message)
+    }
+
+    pub fn from_inspect(stage: &'static str, relative: impl Into<PathBuf>, err: &InspectError) -> Self {
+        let kind = match err {
+            InspectError::Io { source, .. } => EffectErrorKind::Io {
+                kind: source.kind(),
+                raw_os_error: source.raw_os_error(),
+            },
+            InspectError::Refused { .. } => EffectErrorKind::Refused,
+            InspectError::UnsupportedEntry { .. } | InspectError::NotDirectory { .. } => EffectErrorKind::Unsupported,
+        };
+        Self::with_kind(kind, stage, relative, err.to_string())
+    }
+
+    pub fn from_io(stage: &'static str, relative: impl Into<PathBuf>, err: &io::Error) -> Self {
+        let kind = if err.kind() == io::ErrorKind::AlreadyExists
+            && matches!(stage, "create_file_excl" | "mkdir" | "create_symlink" | "publish_private_noreplace")
+        {
+            EffectErrorKind::Collision
+        } else {
+            EffectErrorKind::Io {
+                kind: err.kind(),
+                raw_os_error: err.raw_os_error(),
+            }
+        };
+        Self::with_kind(kind, stage, relative, err.to_string())
     }
 
     pub fn into_lane_error(self) -> LaneError {
@@ -95,8 +159,9 @@ impl std::fmt::Display for EffectError {
 impl std::error::Error for EffectError {}
 
 /// Execution payload for installing or replacing a regular file or symlink leaf.
+/// Derived strictly from the live observed donor slot inside [`SelectionBuilder`].
 #[derive(Clone, Debug)]
-pub enum LeafPayload {
+pub(crate) enum LeafPayload {
     File {
         source_abs: PathBuf,
         metadata: Arc<Metadata>,
@@ -107,96 +172,684 @@ pub enum LeafPayload {
     },
 }
 
-/// Finite action vocabulary lowered from an observed entry for immediate streaming execution.
+/// Private crate-only bound action produced strictly by [`SelectionBuilder`] after
+/// validating slot shapes, legal sides, and required facts against the live observation.
 #[derive(Clone, Debug)]
-pub enum EffectAction<C> {
-    /// Leave target untouched.
-    Keep,
-    /// Create an absent leaf directly (`O_CREAT | O_EXCL` or symlink).
-    CreateLeaf { payload: LeafPayload },
-    /// Replace an existing changed leaf using the selected [`ReplaceMode`].
+pub(crate) enum BoundAction<C> {
+    CreateLeaf {
+        payload: LeafPayload,
+    },
     ReplaceLeaf {
         mode: ReplaceMode,
         payload: LeafPayload,
         old_kind: Kind,
     },
-    /// Explicitly renew a `Comparison::Equal` owned leaf without falsifying `Comparison::Equal`.
     RenewOwned {
         mode: ReplaceMode,
         payload: LeafPayload,
         old_kind: Kind,
+        #[allow(dead_code)]
         reason: &'static str,
     },
-    /// In-place metadata conformance on a retained regular file (e.g. Unix executable bits).
     ConformMetadata {
         executable: bool,
         target_metadata: Arc<Metadata>,
     },
-    /// Remove an existing target leaf.
-    RemoveLeaf { old_kind: Kind },
-    /// Enter an existing paired target directory.
+    RemoveLeaf {
+        old_kind: Kind,
+    },
     KeepDir {
         sides: Sides,
         child_context: C,
         desired_mode: Option<u32>,
     },
-    /// Create an absent source-only directory subtree (`VisibleDirect` or `PrivateStaged` hook).
     CreateDir {
         mode: CreateMode,
         desired_mode: u32,
         sides: Sides,
         child_context: C,
     },
-    /// Lazy parent-linked ancestor directory materialized top-down only on first actual child write.
     CreateIfNeeded {
         desired_mode: u32,
         sides: Sides,
         child_context: C,
     },
-    /// Remove a target-only directory subtree bottom-up.
-    RemoveDir { sides: Sides, child_context: C },
-    /// Non-destructive leaf -> directory replacement via private `ExpandStage`.
+    RemoveDir {
+        sides: Sides,
+        child_context: C,
+    },
     Expand {
         desired_mode: u32,
         sides: Sides,
         child_context: C,
         old_kind: Kind,
     },
+    Collapse {
+        payload: LeafPayload,
+        child_context: C,
+    },
+}
+
+/// One validated non-`Keep` slot operation referencing the live `ObservedLane` by `slot_idx`
+/// (zero basename / relative-path clones!).
+#[derive(Clone, Debug)]
+pub(crate) struct BoundSlotOp<C> {
+    pub(crate) slot_idx: usize,
+    pub(crate) action: BoundAction<C>,
+}
+
+/// Private single-use sealed batch emitted by [`SelectionBuilder::seal`] BEFORE the first
+/// filesystem write of the lane executes.
+#[derive(Clone, Debug)]
+pub(crate) struct SealedLaneSelection<C> {
+    pub(crate) ops: Vec<BoundSlotOp<C>>,
+    #[allow(dead_code)]
+    pub(crate) kept_leaves: usize,
+}
+
+enum SlotSeen {
+    Inline(u64),
+    Heap(Vec<u64>),
+}
+
+impl SlotSeen {
+    fn new(len: usize) -> Self {
+        if len <= 64 {
+            Self::Inline(0)
+        } else {
+            Self::Heap(vec![0u64; len.div_ceil(64)])
+        }
+    }
+
+    #[inline]
+    fn is_set(&self, idx: usize) -> bool {
+        match self {
+            Self::Inline(bits) => (*bits & (1u64 << idx)) != 0,
+            Self::Heap(words) => (words[idx / 64] & (1u64 << (idx % 64))) != 0,
+        }
+    }
+
+    #[inline]
+    fn mark(&mut self, idx: usize) -> bool {
+        match self {
+            Self::Inline(bits) => {
+                let mask = 1u64 << idx;
+                if (*bits & mask) != 0 {
+                    return false;
+                }
+                *bits |= mask;
+                true
+            }
+            Self::Heap(words) => {
+                let word = &mut words[idx / 64];
+                let mask = 1u64 << (idx % 64);
+                if (*word & mask) != 0 {
+                    return false;
+                }
+                *word |= mask;
+                true
+            }
+        }
+    }
+}
+
+/// Borrowed slot-indexed builder scoped to ONE live [`EnrichableLane`].
+///
+/// Policies inspect observed slots through `SelectionBuilder` and select legal actions by
+/// `slot_idx`. Names, relative paths, physical donor sources, old target shapes, comparisons,
+/// and legal traversal sides are derived strictly from the live slot. Settled `keep()` leaves
+/// incur ZERO heap allocations.
+pub struct SelectionBuilder<'a, C> {
+    lane: EnrichableLane<'a, C>,
+    seen: SlotSeen,
+    selected_count: usize,
+    kept_leaves: usize,
+    ops: Vec<BoundSlotOp<C>>,
+}
+
+impl<'a, C> SelectionBuilder<'a, C> {
+    pub(crate) fn new(lane: EnrichableLane<'a, C>) -> Self {
+        let len = lane.len();
+        Self {
+            lane,
+            seen: SlotSeen::new(len),
+            selected_count: 0,
+            kept_leaves: 0,
+            ops: Vec::new(),
+        }
+    }
+
+    pub fn lane(&self) -> usize {
+        self.lane.lane()
+    }
+
+    pub fn relative(&self) -> &Path {
+        self.lane.relative()
+    }
+
+    pub fn sides(&self) -> Sides {
+        self.lane.sides()
+    }
+
+    pub fn context(&self) -> &C {
+        self.lane.context()
+    }
+
+    pub fn len(&self) -> usize {
+        self.lane.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lane.is_empty()
+    }
+
+    pub fn entry_summary(&self, slot_idx: usize) -> EntrySummary {
+        self.lane.entry_summary(slot_idx)
+    }
+
+    pub fn entry(&self, slot_idx: usize) -> EntryView<'_> {
+        self.lane.entry(slot_idx)
+    }
+
+    pub fn default_descent(&self, slot_idx: usize) -> Option<&ChildDescent<C>> {
+        self.lane.default_descent(slot_idx)
+    }
+
+    pub fn enrich_donor_attributes(&mut self, slot_idx: usize) -> Result<Option<Arc<Metadata>>, EffectError> {
+        let rel = self.slot_rel(slot_idx)?;
+        self.lane
+            .enrich_donor_attributes(slot_idx)
+            .map_err(|e| EffectError::from_inspect("enrich_donor_attributes", rel, &e))
+    }
+
+    pub fn enrich_donor_link(&mut self, slot_idx: usize) -> Result<PathBuf, EffectError> {
+        let rel = self.slot_rel(slot_idx)?;
+        self.lane
+            .enrich_donor_link(slot_idx)
+            .map_err(|e| EffectError::from_inspect("enrich_donor_link", rel, &e))
+    }
+
+    pub fn enrich_target_attributes(&mut self, slot_idx: usize) -> Result<Option<Arc<Metadata>>, EffectError> {
+        let rel = self.slot_rel(slot_idx)?;
+        self.lane
+            .enrich_target_attributes(slot_idx)
+            .map_err(|e| EffectError::from_inspect("enrich_target_attributes", rel, &e))
+    }
+
+    pub fn enrich_target_link(&mut self, slot_idx: usize) -> Result<PathBuf, EffectError> {
+        let rel = self.slot_rel(slot_idx)?;
+        self.lane
+            .enrich_target_link(slot_idx)
+            .map_err(|e| EffectError::from_inspect("enrich_target_link", rel, &e))
+    }
+
+    #[inline]
+    fn slot_rel(&self, slot_idx: usize) -> Result<PathBuf, EffectError> {
+        if slot_idx >= self.lane.len() {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.relative(),
+                format!("slot index {slot_idx} out of bounds (len={})", self.lane.len()),
+            ));
+        }
+        Ok(self.lane.entry(slot_idx).rel.to_path_buf())
+    }
+
+    #[inline]
+    fn claim_slot(&mut self, slot_idx: usize) -> Result<EntrySummary, EffectError> {
+        let len = self.lane.len();
+        if slot_idx >= len {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.relative(),
+                format!("slot index {slot_idx} out of bounds (len={len})"),
+            ));
+        }
+        let summary = self.lane.entry_summary(slot_idx);
+        if summary.omitted {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.entry(slot_idx).rel,
+                "cannot select an effect on an omitted slot",
+            ));
+        }
+        if !self.seen.mark(slot_idx) {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.entry(slot_idx).rel,
+                "slot already has a selected action",
+            ));
+        }
+        self.selected_count += 1;
+        Ok(summary)
+    }
+
+    fn enrich_donor_leaf_payload(&mut self, slot_idx: usize, kind: Kind) -> Result<LeafPayload, EffectError> {
+        let (rel, source_abs) = {
+            let view = self.lane.entry(slot_idx);
+            let abs = match view.source {
+                SourceObservation::Observed(Some(s)) => s.abs.to_path_buf(),
+                _ => {
+                    return Err(EffectError::invalid_choice(
+                        "prepare_leaf",
+                        view.rel,
+                        "donor leaf missing during payload enrichment",
+                    ));
+                }
+            };
+            (view.rel.to_path_buf(), abs)
+        };
+
+        match kind {
+            Kind::File => {
+                let meta = self
+                    .lane
+                    .enrich_donor_attributes(slot_idx)
+                    .map_err(|e| EffectError::from_inspect("enrich_donor_attributes", &rel, &e))?
+                    .ok_or_else(|| EffectError::invalid_choice("enrich_donor_attributes", &rel, "donor file metadata absent"))?;
+                Ok(LeafPayload::File { source_abs, metadata: meta })
+            }
+            Kind::Symlink => {
+                let link_target = self
+                    .lane
+                    .enrich_donor_link(slot_idx)
+                    .map_err(|e| EffectError::from_inspect("enrich_donor_link", &rel, &e))?;
+                let metadata = if cfg!(windows) {
+                    self.lane
+                        .enrich_donor_attributes(slot_idx)
+                        .map_err(|e| EffectError::from_inspect("enrich_donor_attributes", &rel, &e))?
+                } else {
+                    None
+                };
+                Ok(LeafPayload::Symlink { link_target, metadata })
+            }
+            _ => Err(EffectError::unsupported("prepare_leaf", rel, "unsupported donor leaf kind")),
+        }
+    }
+
+    fn enrich_donor_dir_mode(&mut self, slot_idx: usize) -> Result<u32, EffectError> {
+        let meta = self.enrich_donor_attributes(slot_idx)?;
+        Ok(meta.as_deref().map_or(0o755, |m| mode_bits(m, 0o755)))
+    }
+
+    /// Leave this slot untouched. Zero heap allocations!
+    #[inline]
+    pub fn keep(&mut self, slot_idx: usize) -> Result<(), EffectError> {
+        let _summary = self.claim_slot(slot_idx)?;
+        self.kept_leaves += 1;
+        Ok(())
+    }
+
+    /// Create an absent donor file or symlink directly (`O_CREAT | O_EXCL` or symlink).
+    pub fn create_leaf(&mut self, slot_idx: usize) -> Result<(), EffectError> {
+        let summary = self.claim_slot(slot_idx)?;
+        let src_kind = match summary.source_kind {
+            SourceObservation::Observed(Available::Present(k @ (Kind::File | Kind::Symlink))) => k,
+            _ => {
+                return Err(EffectError::invalid_choice(
+                    "select",
+                    self.lane.entry(slot_idx).rel,
+                    "create_leaf requires an observed donor file or symlink",
+                ));
+            }
+        };
+        if summary.target_kind != Available::Absent {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.entry(slot_idx).rel,
+                "create_leaf requires target to be observed Absent",
+            ));
+        }
+        let payload = self.enrich_donor_leaf_payload(slot_idx, src_kind)?;
+        self.ops.push(BoundSlotOp {
+            slot_idx,
+            action: BoundAction::CreateLeaf { payload },
+        });
+        Ok(())
+    }
+
+    /// Replace an existing target file or symlink with the observed donor file or symlink.
+    pub fn replace_leaf(&mut self, slot_idx: usize, mode: ReplaceMode) -> Result<(), EffectError> {
+        let summary = self.claim_slot(slot_idx)?;
+        let src_kind = match summary.source_kind {
+            SourceObservation::Observed(Available::Present(k @ (Kind::File | Kind::Symlink))) => k,
+            _ => {
+                return Err(EffectError::invalid_choice(
+                    "select",
+                    self.lane.entry(slot_idx).rel,
+                    "replace_leaf requires an observed donor file or symlink",
+                ));
+            }
+        };
+        let old_kind = match summary.target_kind {
+            Available::Present(k @ (Kind::File | Kind::Symlink)) => k,
+            _ => {
+                return Err(EffectError::invalid_choice(
+                    "select",
+                    self.lane.entry(slot_idx).rel,
+                    "replace_leaf requires an observed target file or symlink",
+                ));
+            }
+        };
+        classify_paired_leaf_comparison(summary.comparison, self.lane.entry(slot_idx).rel)?;
+        let payload = self.enrich_donor_leaf_payload(slot_idx, src_kind)?;
+        self.ops.push(BoundSlotOp {
+            slot_idx,
+            action: BoundAction::ReplaceLeaf { mode, payload, old_kind },
+        });
+        Ok(())
+    }
+
+    /// Explicitly renew a `Comparison::Equal` owned leaf without falsifying `Comparison::Equal`.
+    pub fn renew_owned(&mut self, slot_idx: usize, mode: ReplaceMode, reason: &'static str) -> Result<(), EffectError> {
+        let summary = self.claim_slot(slot_idx)?;
+        let src_kind = match summary.source_kind {
+            SourceObservation::Observed(Available::Present(k @ (Kind::File | Kind::Symlink))) => k,
+            _ => {
+                return Err(EffectError::invalid_choice(
+                    "select",
+                    self.lane.entry(slot_idx).rel,
+                    "renew_owned requires an observed donor file or symlink",
+                ));
+            }
+        };
+        let old_kind = match summary.target_kind {
+            Available::Present(k @ (Kind::File | Kind::Symlink)) => k,
+            _ => {
+                return Err(EffectError::invalid_choice(
+                    "select",
+                    self.lane.entry(slot_idx).rel,
+                    "renew_owned requires an observed target file or symlink",
+                ));
+            }
+        };
+        if summary.comparison != Comparison::Equal {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.entry(slot_idx).rel,
+                "renew_owned requires Comparison::Equal",
+            ));
+        }
+        let payload = self.enrich_donor_leaf_payload(slot_idx, src_kind)?;
+        self.ops.push(BoundSlotOp {
+            slot_idx,
+            action: BoundAction::RenewOwned {
+                mode,
+                payload,
+                old_kind,
+                reason,
+            },
+        });
+        Ok(())
+    }
+
+    /// Conform in-place executable metadata on a retained target regular file.
+    pub fn conform_metadata(&mut self, slot_idx: usize, executable: bool) -> Result<(), EffectError> {
+        let summary = self.claim_slot(slot_idx)?;
+        if summary.target_kind != Available::Present(Kind::File) {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.entry(slot_idx).rel,
+                "conform_metadata requires an observed target regular file",
+            ));
+        }
+        let target_metadata = self.enrich_target_attributes(slot_idx)?.ok_or_else(|| {
+            EffectError::invalid_choice(
+                "conform_metadata",
+                self.lane.entry(slot_idx).rel,
+                "target file metadata absent",
+            )
+        })?;
+        self.ops.push(BoundSlotOp {
+            slot_idx,
+            action: BoundAction::ConformMetadata {
+                executable,
+                target_metadata,
+            },
+        });
+        Ok(())
+    }
+
+    /// Remove a target-only file or symlink. Refuses `SourceObservation::NotRequested` or present donor.
+    pub fn remove_leaf(&mut self, slot_idx: usize) -> Result<(), EffectError> {
+        let summary = self.claim_slot(slot_idx)?;
+        if !matches!(summary.source_kind, SourceObservation::Observed(Available::Absent)) {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.entry(slot_idx).rel,
+                "remove_leaf requires source to be observed Absent (never NotRequested or Present)",
+            ));
+        }
+        let old_kind = match summary.target_kind {
+            Available::Present(k @ (Kind::File | Kind::Symlink)) => k,
+            _ => {
+                return Err(EffectError::invalid_choice(
+                    "select",
+                    self.lane.entry(slot_idx).rel,
+                    "remove_leaf requires an observed target file or symlink",
+                ));
+            }
+        };
+        self.ops.push(BoundSlotOp {
+            slot_idx,
+            action: BoundAction::RemoveLeaf { old_kind },
+        });
+        Ok(())
+    }
+
+    /// Descend into an existing target directory (deriving legal `Sides` from the live slot).
+    pub fn keep_dir(&mut self, slot_idx: usize, child_context: C, desired_mode: Option<u32>) -> Result<(), EffectError> {
+        let summary = self.claim_slot(slot_idx)?;
+        if summary.target_kind != Available::Present(Kind::Directory) {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.entry(slot_idx).rel,
+                "keep_dir requires an observed target directory",
+            ));
+        }
+        let sides = match summary.source_kind {
+            SourceObservation::Observed(Available::Present(Kind::Directory)) => Sides::BOTH,
+            SourceObservation::Observed(Available::Absent) | SourceObservation::NotRequested => Sides::TARGET_ONLY,
+            _ => {
+                return Err(EffectError::invalid_choice(
+                    "select",
+                    self.lane.entry(slot_idx).rel,
+                    "keep_dir is invalid when donor is a non-directory",
+                ));
+            }
+        };
+        self.ops.push(BoundSlotOp {
+            slot_idx,
+            action: BoundAction::KeepDir {
+                sides,
+                child_context,
+                desired_mode,
+            },
+        });
+        Ok(())
+    }
+
+    /// Create an absent donor directory subtree (`VisibleDirect` or `PrivateStaged`).
+    pub fn create_dir(&mut self, slot_idx: usize, mode: CreateMode, child_context: C) -> Result<(), EffectError> {
+        let summary = self.claim_slot(slot_idx)?;
+        if !matches!(summary.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory))) {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.entry(slot_idx).rel,
+                "create_dir requires an observed donor directory",
+            ));
+        }
+        if summary.target_kind != Available::Absent {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.entry(slot_idx).rel,
+                "create_dir requires target to be observed Absent",
+            ));
+        }
+        let desired_mode = self.enrich_donor_dir_mode(slot_idx)?;
+        self.ops.push(BoundSlotOp {
+            slot_idx,
+            action: BoundAction::CreateDir {
+                mode,
+                desired_mode,
+                sides: Sides::SOURCE_ONLY,
+                child_context,
+            },
+        });
+        Ok(())
+    }
+
+    /// Queue a lazy `CreateIfNeeded` ancestor directory (materialized only on first descendant write).
+    pub fn create_if_needed(&mut self, slot_idx: usize, child_context: C) -> Result<(), EffectError> {
+        let summary = self.claim_slot(slot_idx)?;
+        if !matches!(summary.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory))) {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.entry(slot_idx).rel,
+                "create_if_needed requires an observed donor directory",
+            ));
+        }
+        if summary.target_kind != Available::Absent {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.entry(slot_idx).rel,
+                "create_if_needed requires target to be observed Absent",
+            ));
+        }
+        let desired_mode = self.enrich_donor_dir_mode(slot_idx)?;
+        self.ops.push(BoundSlotOp {
+            slot_idx,
+            action: BoundAction::CreateIfNeeded {
+                desired_mode,
+                sides: Sides::SOURCE_ONLY,
+                child_context,
+            },
+        });
+        Ok(())
+    }
+
+    /// Remove a target-only directory subtree bottom-up. Refuses `NotRequested` or present donor.
+    pub fn remove_dir(&mut self, slot_idx: usize, child_context: C) -> Result<(), EffectError> {
+        let summary = self.claim_slot(slot_idx)?;
+        if !matches!(summary.source_kind, SourceObservation::Observed(Available::Absent)) {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.entry(slot_idx).rel,
+                "remove_dir requires source to be observed Absent (never NotRequested or Present)",
+            ));
+        }
+        if summary.target_kind != Available::Present(Kind::Directory) {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.entry(slot_idx).rel,
+                "remove_dir requires an observed target directory",
+            ));
+        }
+        self.ops.push(BoundSlotOp {
+            slot_idx,
+            action: BoundAction::RemoveDir {
+                sides: Sides::TARGET_ONLY,
+                child_context,
+            },
+        });
+        Ok(())
+    }
+
+    /// Non-destructive leaf -> directory replacement via private `ExpandStage`.
+    pub fn expand(&mut self, slot_idx: usize, child_context: C) -> Result<(), EffectError> {
+        let summary = self.claim_slot(slot_idx)?;
+        if !matches!(summary.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory))) {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.entry(slot_idx).rel,
+                "expand requires an observed donor directory",
+            ));
+        }
+        let old_kind = match summary.target_kind {
+            Available::Present(k @ (Kind::File | Kind::Symlink)) => k,
+            _ => {
+                return Err(EffectError::invalid_choice(
+                    "select",
+                    self.lane.entry(slot_idx).rel,
+                    "expand requires an observed target file or symlink",
+                ));
+            }
+        };
+        let desired_mode = self.enrich_donor_dir_mode(slot_idx)?;
+        self.ops.push(BoundSlotOp {
+            slot_idx,
+            action: BoundAction::Expand {
+                desired_mode,
+                sides: Sides::SOURCE_ONLY,
+                child_context,
+                old_kind,
+            },
+        });
+        Ok(())
+    }
+
     /// Directory -> leaf replacement guarded by a bounded read-only preflight on `Walker`.
-    Collapse { payload: LeafPayload, child_context: C },
-}
+    pub fn collapse(&mut self, slot_idx: usize, child_context: C) -> Result<(), EffectError> {
+        let summary = self.claim_slot(slot_idx)?;
+        let src_kind = match summary.source_kind {
+            SourceObservation::Observed(Available::Present(k @ (Kind::File | Kind::Symlink))) => k,
+            _ => {
+                return Err(EffectError::invalid_choice(
+                    "select",
+                    self.lane.entry(slot_idx).rel,
+                    "collapse requires an observed donor file or symlink",
+                ));
+            }
+        };
+        if summary.target_kind != Available::Present(Kind::Directory) {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.entry(slot_idx).rel,
+                "collapse requires an observed target directory",
+            ));
+        }
+        let payload = self.enrich_donor_leaf_payload(slot_idx, src_kind)?;
+        self.ops.push(BoundSlotOp {
+            slot_idx,
+            action: BoundAction::Collapse { payload, child_context },
+        });
+        Ok(())
+    }
 
-/// One prepared entry ready for immediate streaming execution inside the active [`super::StreamScope`].
-#[derive(Clone, Debug)]
-pub struct PreparedEntry<C> {
-    pub index: usize,
-    pub name: OsString,
-    pub rel: PathBuf,
-    pub comparison: Comparison,
-    pub action: EffectAction<C>,
-}
-
-/// Immediately consumed prepared group for one lane (never queued across groups).
-#[derive(Clone, Debug)]
-pub struct PreparedGroup<C> {
-    pub lane: usize,
-    pub relative: PathBuf,
-    pub entries: Vec<PreparedEntry<C>>,
+    /// Seal and validate the immediate lane batch BEFORE the first filesystem write.
+    pub(crate) fn seal(self) -> Result<SealedLaneSelection<C>, EffectError> {
+        let len = self.lane.len();
+        if self.selected_count < len {
+            for idx in 0..len {
+                if !self.seen.is_set(idx) && !self.lane.entry_summary(idx).omitted {
+                    return Err(EffectError::invalid_choice(
+                        "seal",
+                        self.lane.entry(idx).rel,
+                        "observed slot did not receive a selection before sealing",
+                    ));
+                }
+            }
+        }
+        Ok(SealedLaneSelection {
+            ops: self.ops,
+            kept_leaves: self.kept_leaves,
+        })
+    }
 }
 
 /// Pure effect-lowering policy living strictly in `transfer/sync`.
 ///
-/// Lowers a live borrowed [`EnrichableLane`] into an immediate [`PreparedGroup`],
-/// enriching execution-only demands (`literal_link`, `attributes`) on the same live
-/// `AcquisitionCell`s without mutating the filesystem or poisoning peer lanes.
+/// Selects legal actions on observed slots through a borrowed [`SelectionBuilder`]
+/// without mutating the filesystem or poisoning peer lanes. All choices are checked and
+/// sealed BEFORE the first filesystem write of the batch executes.
 pub trait EffectPolicy<C> {
-    fn prepare(&self, lane: &mut EnrichableLane<'_, C>) -> Result<PreparedGroup<C>, EffectError>;
+    fn select(&self, builder: &mut SelectionBuilder<'_, C>) -> Result<(), EffectError>;
 
     /// Optional read-only preflight check invoked for every target descendant during
-    /// `EffectAction::Collapse` BEFORE any child is deleted. Receives the original
-    /// receiver `lane` ID, the inherited context `ctx`, the full `logical_rel` path
-    /// from the target root, and the target-only `entry`. Return `Err(...)` to
-    /// refuse the collapse non-destructively (zero deletions).
+    /// `Collapse` BEFORE any child is deleted. Receives the original receiver `lane` ID,
+    /// the inherited context `ctx`, the full `logical_rel` path from the target root, and
+    /// the target-only `entry`. Return `Err(...)` to refuse the collapse non-destructively
+    /// (zero deletions).
     fn check_collapse_descendant(
         &self,
         _lane: usize,
@@ -209,8 +862,8 @@ pub trait EffectPolicy<C> {
 }
 
 impl<C, E: EffectPolicy<C> + ?Sized> EffectPolicy<C> for &E {
-    fn prepare(&self, lane: &mut EnrichableLane<'_, C>) -> Result<PreparedGroup<C>, EffectError> {
-        (**self).prepare(lane)
+    fn select(&self, builder: &mut SelectionBuilder<'_, C>) -> Result<(), EffectError> {
+        (**self).select(builder)
     }
 
     fn check_collapse_descendant(
@@ -291,188 +944,117 @@ pub fn mode_bits(meta: &Metadata, default_mode: u32) -> u32 {
     }
 }
 
-/// Enrich and build a [`LeafPayload`] for a donor file or symlink on `lane` at `idx`.
-pub fn enrich_leaf_payload<C>(lane: &mut EnrichableLane<'_, C>, idx: usize, kind: Kind) -> Result<LeafPayload, EffectError> {
-    let (rel, source_abs) = {
-        let view = lane.entry(idx);
-        let abs = match view.source {
-            SourceObservation::Observed(Some(s)) => s.abs.to_path_buf(),
-            _ => {
-                return Err(EffectError::new(
-                    "prepare_leaf",
-                    view.rel,
-                    "donor leaf missing during payload enrichment",
-                ));
-            }
-        };
-        (view.rel.to_path_buf(), abs)
-    };
-
-    match kind {
-        Kind::File => {
-            let meta = lane
-                .enrich_donor_attributes(idx)
-                .map_err(|e| EffectError::from_inspect("enrich_donor_attributes", &rel, &e))?
-                .ok_or_else(|| EffectError::new("enrich_donor_attributes", &rel, "donor file metadata absent"))?;
-            Ok(LeafPayload::File { source_abs, metadata: meta })
-        }
-        Kind::Symlink => {
-            let link_target = lane
-                .enrich_donor_link(idx)
-                .map_err(|e| EffectError::from_inspect("enrich_donor_link", &rel, &e))?;
-            let metadata = if cfg!(windows) {
-                lane.enrich_donor_attributes(idx)
-                    .map_err(|e| EffectError::from_inspect("enrich_donor_attributes", &rel, &e))?
-            } else {
-                None
-            };
-            Ok(LeafPayload::Symlink { link_target, metadata })
-        }
-        _ => Err(EffectError::new("prepare_leaf", rel, "unsupported donor leaf kind")),
-    }
-}
-
 impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
-    fn prepare(&self, lane: &mut EnrichableLane<'_, C>) -> Result<PreparedGroup<C>, EffectError> {
-        let lane_id = lane.lane();
-        let relative = lane.relative().to_path_buf();
-        let count = lane.len();
-        let mut entries = Vec::with_capacity(count);
-
+    fn select(&self, builder: &mut SelectionBuilder<'_, C>) -> Result<(), EffectError> {
+        let count = builder.len();
         for idx in 0..count {
-            let summary = lane.entry_summary(idx);
+            let summary = builder.entry_summary(idx);
             if summary.omitted {
                 continue;
             }
-            let (name, rel) = {
-                let view = lane.entry(idx);
-                (view.name.to_os_string(), view.rel.to_path_buf())
-            };
-            let child_context = lane
-                .default_descent(idx)
-                .map(|d| d.context.clone())
-                .unwrap_or_else(|| lane.context().clone());
-
-            let action = match summary.source_kind {
+            match summary.source_kind {
                 SourceObservation::NotRequested => {
                     // CRITICAL INVARIANT: `NotRequested` NEVER grants creation or deletion authority.
-                    EffectAction::Keep
+                    builder.keep(idx)?;
                 }
                 SourceObservation::Observed(Available::Absent) => {
                     if !self.remove_target_only {
-                        EffectAction::Keep
+                        builder.keep(idx)?;
                     } else {
                         match summary.target_kind {
-                            Available::Present(Kind::File) => EffectAction::RemoveLeaf { old_kind: Kind::File },
-                            Available::Present(Kind::Symlink) => EffectAction::RemoveLeaf { old_kind: Kind::Symlink },
-                            Available::Present(Kind::Directory) => EffectAction::RemoveDir {
-                                sides: Sides::TARGET_ONLY,
-                                child_context,
-                            },
-                            _ => EffectAction::Keep,
+                            Available::Present(Kind::File | Kind::Symlink) => builder.remove_leaf(idx)?,
+                            Available::Present(Kind::Directory) => {
+                                let child_context = builder
+                                    .default_descent(idx)
+                                    .map(|d| d.context.clone())
+                                    .unwrap_or_else(|| builder.context().clone());
+                                builder.remove_dir(idx, child_context)?;
+                            }
+                            _ => builder.keep(idx)?,
                         }
                     }
                 }
                 SourceObservation::Observed(Available::Present(src_kind @ (Kind::File | Kind::Symlink))) => match summary.target_kind {
-                    Available::Absent => {
-                        let payload = enrich_leaf_payload(lane, idx, src_kind)?;
-                        EffectAction::CreateLeaf { payload }
-                    }
-                    Available::Present(old_kind @ (Kind::File | Kind::Symlink)) => match classify_paired_leaf_comparison(summary.comparison, &rel)? {
-                        PairedLeafVerdict::Equal => {
-                            if self.renew_equal_files && src_kind == Kind::File {
-                                let payload = enrich_leaf_payload(lane, idx, src_kind)?;
-                                EffectAction::RenewOwned {
-                                    mode: self.replace_mode,
-                                    payload,
-                                    old_kind,
-                                    reason: "renew_equal",
+                    Available::Absent => builder.create_leaf(idx)?,
+                    Available::NotRequested => builder.keep(idx)?,
+                    Available::Present(Kind::File | Kind::Symlink) => {
+                        match classify_paired_leaf_comparison(summary.comparison, builder.entry(idx).rel)? {
+                            PairedLeafVerdict::Equal => {
+                                if self.renew_equal_files && src_kind == Kind::File {
+                                    builder.renew_owned(idx, self.replace_mode, "renew_equal")?;
+                                } else {
+                                    // ZERO allocations for settled `Keep` leaves!
+                                    builder.keep(idx)?;
                                 }
-                            } else {
-                                EffectAction::Keep
+                            }
+                            PairedLeafVerdict::Different => {
+                                builder.replace_leaf(idx, self.replace_mode)?;
                             }
                         }
-                        PairedLeafVerdict::Different => {
-                            let payload = enrich_leaf_payload(lane, idx, src_kind)?;
-                            EffectAction::ReplaceLeaf {
-                                mode: self.replace_mode,
-                                payload,
-                                old_kind,
-                            }
-                        }
-                    },
+                    }
                     Available::Present(Kind::Directory) => {
-                        let payload = enrich_leaf_payload(lane, idx, src_kind)?;
-                        EffectAction::Collapse { payload, child_context }
+                        let child_context = builder
+                            .default_descent(idx)
+                            .map(|d| d.context.clone())
+                            .unwrap_or_else(|| builder.context().clone());
+                        builder.collapse(idx, child_context)?;
                     }
                     _ => {
-                        return Err(EffectError::new(
+                        return Err(EffectError::unsupported(
                             "prepare",
-                            rel,
+                            builder.entry(idx).rel,
                             "unsupported target kind during mirror lowering",
                         ));
                     }
                 },
                 SourceObservation::Observed(Available::Present(Kind::Directory)) => match summary.target_kind {
                     Available::Absent => {
-                        let meta = lane
-                            .enrich_donor_attributes(idx)
-                            .map_err(|e| EffectError::from_inspect("enrich_donor_attributes", &rel, &e))?;
-                        let desired_mode = meta.as_deref().map_or(0o755, |m| mode_bits(m, 0o755));
-                        EffectAction::CreateDir {
-                            mode: self.create_mode,
-                            desired_mode,
-                            sides: Sides::SOURCE_ONLY,
-                            child_context,
-                        }
+                        let child_context = builder
+                            .default_descent(idx)
+                            .map(|d| d.context.clone())
+                            .unwrap_or_else(|| builder.context().clone());
+                        builder.create_dir(idx, self.create_mode, child_context)?;
                     }
-                    Available::Present(Kind::Directory) => EffectAction::KeepDir {
-                        sides: Sides::BOTH,
-                        child_context,
-                        desired_mode: None,
-                    },
-                    Available::Present(old_kind @ (Kind::File | Kind::Symlink)) => {
-                        let meta = lane
-                            .enrich_donor_attributes(idx)
-                            .map_err(|e| EffectError::from_inspect("enrich_donor_attributes", &rel, &e))?;
-                        let desired_mode = meta.as_deref().map_or(0o755, |m| mode_bits(m, 0o755));
-                        EffectAction::Expand {
-                            desired_mode,
-                            sides: Sides::SOURCE_ONLY,
-                            child_context,
-                            old_kind,
-                        }
+                    Available::NotRequested => builder.keep(idx)?,
+                    Available::Present(Kind::Directory) => {
+                        let child_context = builder
+                            .default_descent(idx)
+                            .map(|d| d.context.clone())
+                            .unwrap_or_else(|| builder.context().clone());
+                        builder.keep_dir(idx, child_context, None)?;
+                    }
+                    Available::Present(Kind::File | Kind::Symlink) => {
+                        let child_context = builder
+                            .default_descent(idx)
+                            .map(|d| d.context.clone())
+                            .unwrap_or_else(|| builder.context().clone());
+                        builder.expand(idx, child_context)?;
                     }
                     _ => {
-                        return Err(EffectError::new(
+                        return Err(EffectError::unsupported(
                             "prepare",
-                            rel,
+                            builder.entry(idx).rel,
                             "unsupported target kind for donor directory",
                         ));
                     }
                 },
                 SourceObservation::Observed(Available::Present(Kind::Other)) => {
-                    return Err(EffectError::new("prepare", rel, "unsupported donor physical kind"));
+                    return Err(EffectError::unsupported(
+                        "prepare",
+                        builder.entry(idx).rel,
+                        "unsupported donor physical kind",
+                    ));
                 }
                 SourceObservation::Observed(Available::NotRequested | Available::Failed(_)) => {
-                    return Err(EffectError::new("prepare", rel, "donor kind unavailable"));
+                    return Err(EffectError::unsupported(
+                        "prepare",
+                        builder.entry(idx).rel,
+                        "donor kind unavailable",
+                    ));
                 }
-            };
-
-            entries.push(PreparedEntry {
-                index: idx,
-                name,
-                rel,
-                comparison: summary.comparison,
-                action,
-            });
+            }
         }
-
-        Ok(PreparedGroup {
-            lane: lane_id,
-            relative,
-            entries,
-        })
+        Ok(())
     }
 
     fn check_collapse_descendant(
@@ -483,7 +1065,7 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
         entry: EntryView<'_>,
     ) -> Result<(), EffectError> {
         if !self.remove_target_only {
-            return Err(EffectError::new(
+            return Err(EffectError::refused(
                 "collapse_preflight",
                 logical_rel,
                 "collapse refused: target-only descendant removal is disabled",
@@ -491,7 +1073,7 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
         }
         match entry.target_kind() {
             Available::Present(Kind::File | Kind::Symlink | Kind::Directory) => Ok(()),
-            _ => Err(EffectError::new(
+            _ => Err(EffectError::unsupported(
                 "collapse_preflight",
                 logical_rel,
                 "collapse refused: unsupported target descendant kind",
@@ -506,21 +1088,21 @@ enum PairedLeafVerdict {
     Different,
 }
 
-fn classify_paired_leaf_comparison(comparison: Comparison, rel: &std::path::Path) -> Result<PairedLeafVerdict, EffectError> {
+fn classify_paired_leaf_comparison(comparison: Comparison, rel: &Path) -> Result<PairedLeafVerdict, EffectError> {
     match comparison {
         Comparison::Equal => Ok(PairedLeafVerdict::Equal),
         Comparison::Different => Ok(PairedLeafVerdict::Different),
-        Comparison::Unsupported { code } => Err(EffectError::new(
+        Comparison::Unsupported { code } => Err(EffectError::unsupported(
             "prepare",
             rel,
             format!("unsupported comparison verdict ({code}); refusing to overwrite target"),
         )),
-        Comparison::Unresolved { code } => Err(EffectError::new(
+        Comparison::Unresolved { code } => Err(EffectError::unsupported(
             "prepare",
             rel,
             format!("unresolved comparison verdict ({code}); refusing to overwrite target"),
         )),
-        Comparison::NotAssessed => Err(EffectError::new(
+        Comparison::NotAssessed => Err(EffectError::unsupported(
             "prepare",
             rel,
             "leaf comparison was not assessed; refusing to overwrite target",
@@ -548,6 +1130,7 @@ mod tests {
             (Comparison::NotAssessed, "not assessed"),
         ] {
             let err = classify_paired_leaf_comparison(verdict, rel).expect_err("must fail closed");
+            assert_eq!(err.kind, EffectErrorKind::Unsupported);
             assert_eq!(err.stage, "prepare");
             assert_eq!(err.relative, rel);
             assert!(err.message.contains(needle), "unexpected message: {}", err.message);

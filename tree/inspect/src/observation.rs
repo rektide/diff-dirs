@@ -102,12 +102,31 @@ impl Sides {
     }
 }
 
+/// Early pre-lookup presence state for one side before `lstat` resolution.
+///
+/// Distinctly separates physically listed presence/absence from declared-exact
+/// unlooked-up (`Requested`) and unrequested (`NotRequested`) entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EarlySidePresence {
+    /// Physically observed in the directory listing.
+    Present,
+    /// Physically absent from the directory listing (or side not active on this lane).
+    Absent,
+    /// Declared exact name requested for lookup; physical presence is not yet known.
+    Requested,
+    /// Explicitly NOT requested (0 syscalls will be issued; never masquerades as `Absent`).
+    NotRequested,
+}
+
 /// Per-side presence before metadata acquisition (known from directory listing or manifest).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SidePresence {
     pub source: bool,
     pub target: bool,
     pub source_requested: bool,
+    pub target_requested: bool,
+    pub source_state: EarlySidePresence,
+    pub target_state: EarlySidePresence,
 }
 
 /// Already-available enumeration hints for both sides, passed by value (`Copy`, zero allocations).
@@ -631,6 +650,7 @@ pub struct EntryView<'a> {
     pub rel: &'a Path,
     pub source: SourceObservation<Option<SideView<'a>>>,
     pub target: Option<SideView<'a>>,
+    pub target_requested: bool,
     pub comparison: Comparison,
     pub paired_comparison: Available<&'a PairComparisonFacts>,
     pub terminal_comparison: Available<&'a RecipeTerminal>,
@@ -657,6 +677,9 @@ impl EntryView<'_> {
     }
 
     pub fn target_kind(&self) -> Available<Kind> {
+        if !self.target_requested {
+            return Available::NotRequested;
+        }
         match self.target {
             Some(t) => t.kind,
             None => Available::Absent,
@@ -927,7 +950,7 @@ impl<'a, C> ObservedLane<'a, C> {
         };
 
         let target = match le.target_kind {
-            Available::Absent => None,
+            Available::Absent | Available::NotRequested => None,
             kind => {
                 let cell = slot.target(lane_data.lane).and_then(|t| match t {
                     TargetSlot::Cell(c) => Some(c),
@@ -975,6 +998,7 @@ impl<'a, C> ObservedLane<'a, C> {
             rel: &slot.rel,
             source,
             target,
+            target_requested: le.target_kind != Available::NotRequested,
             comparison: le.comparison,
             paired_comparison: le
                 .paired_comparison
@@ -1308,8 +1332,10 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
         }
     }
 
-    const SLOT_SOURCE_PRESENT: u8 = 0b01;
-    const SLOT_SOURCE_REQUESTED: u8 = 0b10;
+    const SLOT_SOURCE_PRESENT: u8 = 0b0001;
+    const SLOT_SOURCE_REQUESTED: u8 = 0b0010;
+    const SLOT_TARGET_REQUESTED: u8 = 0b0100;
+    const SLOT_IS_DECLARED_EXACT: u8 = 0b1000;
 
     let mut slots: Vec<LiveEntrySlot> = Vec::new();
     let mut slot_flags: Vec<u8> = Vec::new();
@@ -1362,7 +1388,7 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                         donor: DonorSlot::Cell(cell),
                         targets: Vec::new(),
                     });
-                    slot_flags.push(SLOT_SOURCE_PRESENT | SLOT_SOURCE_REQUESTED);
+                    slot_flags.push(SLOT_SOURCE_PRESENT | SLOT_SOURCE_REQUESTED | SLOT_TARGET_REQUESTED);
                 }
             } else {
                 struct PhysicalBuild {
@@ -1451,7 +1477,9 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                 slots.reserve(union_map.len());
                 slot_flags.reserve(union_map.len());
                 for (NativeName(name), build) in union_map {
-                    let flags = SLOT_SOURCE_REQUESTED | if build.donor.is_some() { SLOT_SOURCE_PRESENT } else { 0 };
+                    let flags = SLOT_SOURCE_REQUESTED
+                        | SLOT_TARGET_REQUESTED
+                        | if build.donor.is_some() { SLOT_SOURCE_PRESENT } else { 0 };
                     let targets = build
                         .targets
                         .into_iter()
@@ -1519,11 +1547,13 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                 } else {
                     Vec::new()
                 };
-                let flags = if source_requested {
-                    SLOT_SOURCE_PRESENT | SLOT_SOURCE_REQUESTED
-                } else {
-                    0
-                };
+                let mut flags = SLOT_IS_DECLARED_EXACT;
+                if source_requested {
+                    flags |= SLOT_SOURCE_REQUESTED;
+                }
+                if target_requested {
+                    flags |= SLOT_TARGET_REQUESTED;
+                }
                 slot_flags.push(flags);
                 slots.push(LiveEntrySlot {
                     name,
@@ -1552,7 +1582,7 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                         slots.reserve(items.len());
                         slot_flags.reserve(items.len());
                         for (name, cell) in items {
-                            slot_flags.push(0);
+                            slot_flags.push(SLOT_TARGET_REQUESTED);
                             slots.push(LiveEntrySlot {
                                 name,
                                 rel: PathBuf::new(),
@@ -1615,7 +1645,7 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                         .into_iter()
                         .map(|(lane_id, cell)| (lane_id, TargetSlot::Cell(cell)))
                         .collect();
-                    slot_flags.push(0);
+                    slot_flags.push(SLOT_TARGET_REQUESTED);
                     slots.push(LiveEntrySlot {
                         name,
                         rel: PathBuf::new(),
@@ -1652,19 +1682,54 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
 
         for (slot_idx, slot) in slots.iter().enumerate() {
             let flags = slot_flags[slot_idx];
+            let is_declared = (flags & SLOT_IS_DECLARED_EXACT) != 0;
             let src_req = sides.source && (flags & SLOT_SOURCE_REQUESTED) != 0;
+            let tgt_req = sides.target && (flags & SLOT_TARGET_REQUESTED) != 0;
             let src_present = sides.source && (flags & SLOT_SOURCE_PRESENT) != 0;
             let target_slot = if sides.target { slot.target(lane) } else { None };
-            let tgt_present = target_slot.is_some();
+            let tgt_present = !is_declared && target_slot.is_some();
 
-            if !src_present && !tgt_present {
+            if is_declared {
+                if !src_req && !tgt_req {
+                    continue;
+                }
+            } else if !src_present && !tgt_present {
                 continue;
             }
+
+            let source_state = if is_declared {
+                if src_req {
+                    EarlySidePresence::Requested
+                } else {
+                    EarlySidePresence::NotRequested
+                }
+            } else if (flags & SLOT_SOURCE_REQUESTED) == 0 {
+                EarlySidePresence::NotRequested
+            } else if src_present {
+                EarlySidePresence::Present
+            } else {
+                EarlySidePresence::Absent
+            };
+
+            let target_state = if is_declared {
+                if tgt_req {
+                    EarlySidePresence::Requested
+                } else {
+                    EarlySidePresence::NotRequested
+                }
+            } else if tgt_present {
+                EarlySidePresence::Present
+            } else {
+                EarlySidePresence::Absent
+            };
 
             let presence = SidePresence {
                 source: src_present,
                 target: tgt_present,
                 source_requested: src_req,
+                target_requested: tgt_req,
+                source_state,
+                target_state,
             };
             let early = EarlyHints {
                 source: if sides.source {
@@ -1741,6 +1806,8 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
         let results: Vec<Result<LiveLaneEntry<P::Context>, GroupLaneFailure>> =
             crate::visitor::shared::indexed_map(&admitted_slots, execution, |&slot_idx| {
                 let slot = &slots[slot_idx];
+                let flags = slot_flags[slot_idx];
+                let target_not_requested = (flags & SLOT_IS_DECLARED_EXACT) != 0 && (flags & SLOT_TARGET_REQUESTED) == 0;
                 evaluate_lane_slot(
                     policy,
                     &ctx,
@@ -1749,6 +1816,7 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                     relative,
                     slot_idx,
                     slot,
+                    target_not_requested,
                     &donor_acq,
                     &target_acq,
                     &counters,
@@ -1804,6 +1872,7 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
     relative: &Path,
     slot_idx: usize,
     slot: &LiveEntrySlot,
+    target_not_requested: bool,
     donor_acq: &CountingAcquire<'_, A>,
     target_acq: &CountingAcquire<'_, A>,
     counters: &ObservationCounters,
@@ -1860,7 +1929,9 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
         }
     };
 
-    let target_kind: Available<Kind> = if !sides.target {
+    let target_kind: Available<Kind> = if target_not_requested {
+        Available::NotRequested
+    } else if !sides.target {
         Available::Absent
     } else {
         match target_cell {

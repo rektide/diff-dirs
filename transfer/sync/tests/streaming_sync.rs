@@ -16,15 +16,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use diff_dirs_transfer_sync::stream::policy::{enrich_leaf_payload, mode_bits};
 use diff_dirs_transfer_sync::{
-    CheckpointError, CopyPolicy, CreateMode, EffectAction, EffectError, EffectPolicy, FailPolicy, MirrorEffectPolicy, PARTS_V6_VERSION, PartsV6,
-    PauseStatus, PreparedEntry, PreparedGroup, QuiescentSync, ReplaceMode, ScopeOptions, StreamFaults, StreamLaneSpec, SyncStream, SyncStreamConfig,
+    CheckpointError, CopyPolicy, CreateMode, EffectError, EffectErrorKind, EffectPolicy, FailPolicy, MirrorEffectPolicy, PARTS_V6_VERSION, PartsV6,
+    PauseStatus, QuiescentSync, ReplaceMode, ScopeOptions, SelectionBuilder, StreamFaults, StreamLaneSpec, SyncStream, SyncStreamConfig,
 };
-use diff_dirs_tree_compare::{LaneOutcome, WalkerConfig};
+use diff_dirs_tree_compare::{Coverage, LaneOutcome, WalkerConfig};
 use diff_dirs_tree_inspect::observation::{
-    Available, EarlyHints, EnrichableLane, EntryView, NameAdmission, ObservationPolicy, ObserveAll, PolicyError, RootAdmission, RootBinding, ShapeDecision,
-    ShapeInput, SidePresence, Sides, SourceObservation,
+    Available, DeclaredEntry, DirectoryInput, EarlyHints, EarlySidePresence, EntryView, NameAdmission, ObservationPolicy, ObserveAll, PolicyError,
+    RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides, SourceObservation,
 };
 use diff_dirs_tree_inspect::{Comparison, ComparisonRecipe, Demand, Kind, SideDemands};
 
@@ -375,94 +374,46 @@ fn future_jw_monorepo_streaming_sync() {
     }
 
     impl EffectPolicy<JwRegion> for JwEffectPolicy {
-        fn prepare(&self, lane: &mut EnrichableLane<'_, JwRegion>) -> Result<PreparedGroup<JwRegion>, EffectError> {
-            let lane_id = lane.lane();
-            let relative = lane.relative().to_path_buf();
-            let ctx = *lane.context();
-            let mut entries = Vec::with_capacity(lane.len());
-
-            for idx in 0..lane.len() {
-                let summary = lane.entry_summary(idx);
+        fn select(&self, builder: &mut SelectionBuilder<'_, JwRegion>) -> Result<(), EffectError> {
+            let ctx = *builder.context();
+            for idx in 0..builder.len() {
+                let summary = builder.entry_summary(idx);
                 if summary.omitted {
                     continue;
                 }
-                let (name, rel) = {
-                    let v = lane.entry(idx);
-                    (v.name.to_os_string(), v.rel.to_path_buf())
-                };
-                let child_ctx = lane.default_descent(idx).map(|d| d.context).unwrap_or(ctx);
+                let child_ctx = builder.default_descent(idx).map(|d| d.context).unwrap_or(ctx);
 
-                let action = match (ctx, summary.source_kind, summary.target_kind) {
+                match (ctx, summary.source_kind, summary.target_kind) {
                     (JwRegion::Search, SourceObservation::Observed(Available::Present(Kind::Directory)), Available::Absent)
                         if child_ctx == JwRegion::Search =>
                     {
-                        let meta = lane.enrich_donor_attributes(idx).unwrap();
-                        let desired_mode = meta.as_deref().map_or(0o755, |m| mode_bits(m, 0o755));
-                        EffectAction::CreateIfNeeded {
-                            desired_mode,
-                            sides: Sides::SOURCE_ONLY,
-                            child_context: child_ctx,
-                        }
+                        builder.create_if_needed(idx, child_ctx)?;
                     }
                     (_, SourceObservation::Observed(Available::Present(Kind::Directory)), Available::Absent) => {
-                        let meta = lane.enrich_donor_attributes(idx).unwrap();
-                        let desired_mode = meta.as_deref().map_or(0o755, |m| mode_bits(m, 0o755));
-                        EffectAction::CreateDir {
-                            mode: CreateMode::VisibleDirect,
-                            desired_mode,
-                            sides: Sides::SOURCE_ONLY,
-                            child_context: child_ctx,
-                        }
+                        builder.create_dir(idx, CreateMode::VisibleDirect, child_ctx)?;
                     }
-                    (_, SourceObservation::Observed(Available::Present(Kind::Directory)), Available::Present(Kind::Directory)) => EffectAction::KeepDir {
-                        sides: Sides::BOTH,
-                        child_context: child_ctx,
-                        desired_mode: None,
-                    },
+                    (_, SourceObservation::Observed(Available::Present(Kind::Directory)), Available::Present(Kind::Directory)) => {
+                        builder.keep_dir(idx, child_ctx, None)?;
+                    }
                     (JwRegion::SelectedMirror, SourceObservation::Observed(Available::Present(Kind::File)), Available::Absent) => {
-                        let payload = enrich_leaf_payload(lane, idx, Kind::File)?;
-                        EffectAction::CreateLeaf { payload }
+                        builder.create_leaf(idx)?;
                     }
                     (JwRegion::SelectedMirror, SourceObservation::Observed(Available::Present(Kind::File)), Available::Present(Kind::File)) => {
                         if summary.comparison == Comparison::Equal {
                             // Explicitly verify neutral `Comparison::Equal` is NOT falsified,
                             // yet lowered to `RenewOwned`!
-                            if rel == Path::new("cache/unchanged.bin") {
+                            if builder.entry(idx).rel == Path::new("cache/unchanged.bin") {
                                 self.observed_equal_on_cache.fetch_add(1, Ordering::Relaxed);
                             }
-                            let payload = enrich_leaf_payload(lane, idx, Kind::File)?;
-                            EffectAction::RenewOwned {
-                                mode: ReplaceMode::DirectReplace,
-                                payload,
-                                old_kind: Kind::File,
-                                reason: "extent_not_shared",
-                            }
+                            builder.renew_owned(idx, ReplaceMode::DirectReplace, "extent_not_shared")?;
                         } else {
-                            let payload = enrich_leaf_payload(lane, idx, Kind::File)?;
-                            EffectAction::ReplaceLeaf {
-                                mode: ReplaceMode::DirectReplace,
-                                payload,
-                                old_kind: Kind::File,
-                            }
+                            builder.replace_leaf(idx, ReplaceMode::DirectReplace)?;
                         }
                     }
-                    _ => EffectAction::Keep,
-                };
-
-                entries.push(PreparedEntry {
-                    index: idx,
-                    name,
-                    rel,
-                    comparison: summary.comparison,
-                    action,
-                });
+                    _ => builder.keep(idx)?,
+                }
             }
-
-            Ok(PreparedGroup {
-                lane: lane_id,
-                relative,
-                entries,
-            })
+            Ok(())
         }
     }
 
@@ -632,8 +583,8 @@ fn collapse_dir_to_leaf_preflight_refuses_before_any_deletion_and_succeeds_when_
     }
 
     impl EffectPolicy<()> for PreserveKeepEffect {
-        fn prepare(&self, lane: &mut EnrichableLane<'_, ()>) -> Result<PreparedGroup<()>, EffectError> {
-            self.inner.prepare(lane)
+        fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+            self.inner.select(builder)
         }
 
         fn check_collapse_descendant(
@@ -644,7 +595,7 @@ fn collapse_dir_to_leaf_preflight_refuses_before_any_deletion_and_succeeds_when_
             entry: EntryView<'_>,
         ) -> Result<(), EffectError> {
             if self.protect_keep && entry.name == "keep" {
-                return Err(EffectError::new("preserve_keep", logical_rel, "descendant bar/keep is protected"));
+                return Err(EffectError::refused("preserve_keep", logical_rel, "descendant bar/keep is protected"));
             }
             Ok(())
         }
@@ -1064,11 +1015,11 @@ fn direct_create_preserves_preexisting_collider_on_already_exists() {
     }
 
     impl EffectPolicy<()> for RacingColliderEffect {
-        fn prepare(&self, lane: &mut EnrichableLane<'_, ()>) -> Result<PreparedGroup<()>, EffectError> {
-            let group = self.inner.prepare(lane)?;
+        fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+            self.inner.select(builder)?;
             // Simulate a concurrent external creation racing between observation and `create_new(true)`.
             write_file(self.target_root.join("collide.txt"), b"pre-existing-collider-must-survive");
-            Ok(group)
+            Ok(())
         }
     }
 
@@ -1169,18 +1120,32 @@ fn quiescent_pause_pins_relaxed_and_desired_mode_paired_dirs_and_restores_on_dra
     assert_eq!(fs::read(target.join("b_paired/two.txt")).unwrap(), b"two");
 
     // Subcase B: paired directory opened with `ScopeKind::Visible { desired_mode: Some(0o750) }`.
-    struct DesiredModeKeepDirEffect(MirrorEffectPolicy);
+    struct DesiredModeKeepDirEffect;
     impl EffectPolicy<()> for DesiredModeKeepDirEffect {
-        fn prepare(&self, lane: &mut EnrichableLane<'_, ()>) -> Result<PreparedGroup<()>, EffectError> {
-            let mut group = self.0.prepare(lane)?;
-            for entry in &mut group.entries {
-                if entry.rel == Path::new("a_mode")
-                    && let EffectAction::KeepDir { desired_mode, .. } = &mut entry.action
+        fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+            for idx in 0..builder.len() {
+                let summary = builder.entry_summary(idx);
+                if summary.omitted {
+                    continue;
+                }
+                if builder.entry(idx).rel == Path::new("a_mode")
+                    && matches!(summary.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory)))
+                    && summary.target_kind == Available::Present(Kind::Directory)
                 {
-                    *desired_mode = Some(0o750);
+                    builder.keep_dir(idx, (), Some(0o750))?;
+                } else {
+                    match (summary.source_kind, summary.target_kind) {
+                        (SourceObservation::Observed(Available::Present(Kind::Directory)), Available::Present(Kind::Directory)) => {
+                            builder.keep_dir(idx, (), None)?;
+                        }
+                        (SourceObservation::Observed(Available::Present(Kind::File)), Available::Absent) => {
+                            builder.create_leaf(idx)?;
+                        }
+                        _ => builder.keep(idx)?,
+                    }
                 }
             }
-            Ok(group)
+            Ok(())
         }
     }
 
@@ -1195,7 +1160,7 @@ fn quiescent_pause_pins_relaxed_and_desired_mode_paired_dirs_and_restores_on_dra
 
     let mut qsync2 = QuiescentSync::bind(
         ObserveAll::including_one_sided(),
-        DesiredModeKeepDirEffect(MirrorEffectPolicy::default()),
+        DesiredModeKeepDirEffect,
         &donor2,
         vec![StreamLaneSpec::writer(&target2, ScopeOptions::default())],
         SyncStreamConfig::default(),
@@ -1220,7 +1185,7 @@ fn quiescent_pause_pins_relaxed_and_desired_mode_paired_dirs_and_restores_on_dra
     let resumed2 = QuiescentSync::resume(
         drained2,
         ObserveAll::including_one_sided(),
-        DesiredModeKeepDirEffect(MirrorEffectPolicy::default()),
+        DesiredModeKeepDirEffect,
         WalkerConfig::default(),
     )
     .unwrap()
@@ -1795,8 +1760,8 @@ fn lane_permutation_invariant_for_cohort_projection() {
     }
 
     impl EffectPolicy<()> for ReceiverKeyedEffect {
-        fn prepare(&self, lane: &mut EnrichableLane<'_, ()>) -> Result<PreparedGroup<()>, EffectError> {
-            self.inner.prepare(lane)
+        fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+            self.inner.select(builder)
         }
 
         fn check_collapse_descendant(
@@ -1807,7 +1772,7 @@ fn lane_permutation_invariant_for_cohort_projection() {
             entry: EntryView<'_>,
         ) -> Result<(), EffectError> {
             if lane == self.b_lane && entry.name == "protected" {
-                return Err(EffectError::new("b_protected", logical_rel, "receiver B protects z/protected"));
+                return Err(EffectError::refused("b_protected", logical_rel, "receiver B protects z/protected"));
             }
             self.inner.check_collapse_descendant(lane, ctx, logical_rel, entry)
         }
@@ -2156,4 +2121,404 @@ fn unified_soft_fail_fast_stops_peer_on_observation_shape_failure() {
         !target_b.join("later/x").exists(),
         "SoftFailFast MUST stop peer lane B from copying later/x after lane A failed in shape"
     );
+}
+
+// ============================================================================
+// Bucket A3: Slot-Bound Lowering, Zero-Alloc Keep, Subtree Coverage Folding,
+// Nearest-Unpublished-Owner Credit Rule, Typed EffectError & Symmetric NotRequested
+// ============================================================================
+
+/// A3 Witness 1: Slot-bound lowering validates and seals the entire immediate lane batch
+/// BEFORE its first filesystem write — an invalid late choice stops the batch with ZERO
+/// earlier writes and a typed `EffectErrorKind::InvalidChoice`!
+#[test]
+fn slot_bound_selection_stops_batch_before_first_write_on_invalid_late_choice() {
+    struct InvalidLateChoice;
+    impl EffectPolicy<()> for InvalidLateChoice {
+        fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+            assert_eq!(builder.len(), 2);
+            // Slot 0 (`a_first.txt`) is a valid absent donor file -> selected first.
+            builder.create_leaf(0)?;
+            // Slot 1 (`z_second.txt`) is ALSO a donor-only file, but we attempt an illegal
+            // `remove_leaf` on it (absent target / present source)!
+            builder.remove_leaf(1)?;
+            Ok(())
+        }
+    }
+
+    let s = Scratch::new("a3-invalid-late-choice");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    write_file(donor.join("a_first.txt"), b"first");
+    write_file(donor.join("z_second.txt"), b"second");
+    fs::create_dir(&target).unwrap();
+
+    let report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        InvalidLateChoice,
+        &donor,
+        vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    assert!(matches!(report.lanes[0].outcome, LaneOutcome::Failed { .. }));
+    assert_eq!(
+        report.lanes[0].primary_effect_error.as_ref().map(|e| &e.kind),
+        Some(&EffectErrorKind::InvalidChoice)
+    );
+    assert!(
+        !target.join("a_first.txt").exists(),
+        "invalid late choice MUST stop the batch BEFORE slot 0 is written to disk"
+    );
+    assert_eq!(report.lanes[0].accounting.visible_completed, 0);
+
+    // Also verify missing slot selection fails at `seal()` before any earlier write!
+    struct MissingSlotSelection;
+    impl EffectPolicy<()> for MissingSlotSelection {
+        fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+            // Select only slot 0, omitting slot 1!
+            builder.create_leaf(0)?;
+            Ok(())
+        }
+    }
+    let report2 = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MissingSlotSelection,
+        &donor,
+        vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(
+        report2.lanes[0].primary_effect_error.as_ref().map(|e| &e.kind),
+        Some(&EffectErrorKind::InvalidChoice)
+    );
+    assert!(!target.join("a_first.txt").exists());
+}
+
+/// A3 Witness 2: Subtree `Coverage` folding — pruning `p/skip` folds upward on `Step::Finish`
+/// so root's `last_coverage` is `Coverage::Partial { pruned_children: 1 }`, never `Complete`!
+#[test]
+fn subtree_coverage_folds_nested_prunes_upward_to_root() {
+    struct PruneSkip;
+    impl ObservationPolicy for PruneSkip {
+        type Context = ();
+        fn bind_root(&self, r: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            ObserveAll::including_one_sided().bind_root(r)
+        }
+        fn names(&self, _: &(), _: &Path, name: &OsStr, _: SidePresence, _: EarlyHints) -> NameAdmission {
+            if name == "skip" {
+                NameAdmission::Prune
+            } else {
+                NameAdmission::Observe
+            }
+        }
+        fn shape(&self, c: &(), i: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            ObserveAll::including_one_sided().shape(c, i)
+        }
+    }
+
+    let s = Scratch::new("a3-subtree-coverage");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    fs::create_dir_all(donor.join("p")).unwrap();
+    write_file(target.join("p/skip"), b"skip");
+
+    let report = SyncStream::bind(
+        PruneSkip,
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(
+        report.lanes[0].last_coverage,
+        Some(Coverage::Partial { pruned_children: 1 }),
+        "pruning p/skip MUST fold upward to mark root coverage Partial"
+    );
+    assert!(target.join("p/skip").exists());
+}
+
+/// A3 Witness 3: Nearest-unpublished-owner credit rule — nested `d/sub/file` reports
+/// `visible_completed == 3` and `d/sub/deep/file` reports `4` in BOTH `VisibleDirect` and
+/// `PrivateStaged`, while unpublished failure inside `PrivateStaged` still reports `0`!
+#[test]
+fn nearest_unpublished_owner_credit_rule_matches_across_visible_direct_and_private_staged() {
+    // 2-level nesting: `d/sub/file` => 3 visible operations in BOTH modes.
+    let s1 = Scratch::new("a3-credit-3");
+    let donor1 = s1.path("donor");
+    write_file(donor1.join("d/sub/file"), b"data");
+
+    for mode in [CreateMode::VisibleDirect, CreateMode::PrivateStaged] {
+        let tgt = s1.path(&format!("tgt_{mode:?}"));
+        fs::create_dir(&tgt).unwrap();
+        let report = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default().with_create_mode(mode),
+            &donor1,
+            vec![StreamLaneSpec::writer(&tgt, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(
+            report.lanes[0].accounting.visible_completed, 3,
+            "d/sub/file must report visible_completed==3 in {mode:?}"
+        );
+    }
+
+    // 3-level nesting: `d/sub/deep/file` => 4 visible operations in BOTH modes,
+    // and 0 visible operations on failure inside `d/sub/deep` under `PrivateStaged`!
+    let s2 = Scratch::new("a3-credit-4");
+    let donor2 = s2.path("donor");
+    write_file(donor2.join("d/sub/deep/file"), b"deep-data");
+
+    for mode in [CreateMode::VisibleDirect, CreateMode::PrivateStaged] {
+        let tgt = s2.path(&format!("tgt_{mode:?}"));
+        fs::create_dir(&tgt).unwrap();
+        let report = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default().with_create_mode(mode),
+            &donor2,
+            vec![StreamLaneSpec::writer(&tgt, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(
+            report.lanes[0].accounting.visible_completed, 4,
+            "d/sub/deep/file must report visible_completed==4 in {mode:?}"
+        );
+    }
+
+    let tgt_fail = s2.path("tgt_private_fail");
+    fs::create_dir(&tgt_fail).unwrap();
+    let faults = StreamFaults::new();
+    faults.inject_write_error("d/sub/deep/file", "boom deep inside private stage");
+    let fail_report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default().with_create_mode(CreateMode::PrivateStaged),
+        &donor2,
+        vec![StreamLaneSpec::writer(
+            &tgt_fail,
+            ScopeOptions {
+                faults,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    match &fail_report.lanes[0].outcome {
+        LaneOutcome::Failed { visible_completed, .. } => {
+            assert_eq!(*visible_completed, 0, "unpublished PrivateStage failure MUST report 0 visible_completed");
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+    assert_eq!(
+        fail_report.lanes[0].primary_effect_error.as_ref().map(|e| &e.kind),
+        Some(&EffectErrorKind::InjectedFault)
+    );
+    assert_no_stage_artifacts(&tgt_fail);
+}
+
+/// A3 Witness 4: Typed `EffectError` preserves structured `Collision` and `Refused` kinds
+/// through `StreamLaneReport::primary_effect_error`.
+#[test]
+fn typed_effect_errors_preserve_collision_and_refused_kinds() {
+    // 1. Refused (Collapse with remove_target_only = false)
+    let s1 = Scratch::new("a3-typed-refused");
+    let donor1 = s1.path("donor");
+    let target1 = s1.path("target");
+    write_file(donor1.join("d"), b"file");
+    write_file(target1.join("d/local"), b"keep");
+    let r1 = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default().with_remove_target_only(false),
+        &donor1,
+        vec![StreamLaneSpec::writer(&target1, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(
+        r1.lanes[0].primary_effect_error.as_ref().map(|e| &e.kind),
+        Some(&EffectErrorKind::Refused)
+    );
+
+    // 2. Collision (PrivateStaged publish hitting pre-existing destination)
+    struct RaceCreateDir {
+        target: PathBuf,
+        inner: MirrorEffectPolicy,
+    }
+    impl EffectPolicy<()> for RaceCreateDir {
+        fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+            self.inner.select(builder)?;
+            if builder.relative() == Path::new("pkg") {
+                fs::create_dir_all(self.target.join("pkg")).unwrap();
+            }
+            Ok(())
+        }
+    }
+    let s2 = Scratch::new("a3-typed-collision");
+    let donor2 = s2.path("donor");
+    let target2 = s2.path("target");
+    write_file(donor2.join("pkg/f.txt"), b"x");
+    fs::create_dir(&target2).unwrap();
+    let r2 = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        RaceCreateDir {
+            target: target2.clone(),
+            inner: MirrorEffectPolicy::default().with_create_mode(CreateMode::PrivateStaged),
+        },
+        &donor2,
+        vec![StreamLaneSpec::writer(&target2, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(
+        r2.lanes[0].primary_effect_error.as_ref().map(|e| &e.kind),
+        Some(&EffectErrorKind::Collision)
+    );
+    assert_no_stage_artifacts(&target2);
+}
+
+/// A3 Witness 5: Symmetric `DeclaredExact` `NotRequested` — early `SidePresence` distinguishes
+/// `Requested` from `NotRequested` symmetrically on source and target, and unrequested target
+/// entries surface as `Available::NotRequested` (0 target lstats, NEVER masquerading as `Absent`)!
+#[test]
+fn declared_exact_not_requested_is_symmetric_on_source_and_target() {
+    use std::sync::Mutex;
+
+    struct InspectDeclaredObs {
+        seen_names: Arc<Mutex<Vec<(String, EarlySidePresence, EarlySidePresence)>>>,
+        seen_shapes: Arc<Mutex<Vec<(String, SourceObservation<Available<Kind>>, Available<Kind>)>>>,
+    }
+
+    impl ObservationPolicy for InspectDeclaredObs {
+        type Context = ();
+        fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            ObserveAll::including_one_sided().bind_root(root)
+        }
+        fn names(&self, _: &(), _: &Path, name: &OsStr, presence: SidePresence, _: EarlyHints) -> NameAdmission {
+            self.seen_names.lock().unwrap().push((
+                name.to_string_lossy().into_owned(),
+                presence.source_state,
+                presence.target_state,
+            ));
+            NameAdmission::Observe
+        }
+        fn shape(&self, ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            self.seen_shapes.lock().unwrap().push((
+                input.name.to_string_lossy().into_owned(),
+                input.source_kind,
+                input.target_kind,
+            ));
+            ObserveAll::including_one_sided().shape(ctx, input)
+        }
+    }
+
+    let s = Scratch::new("a3-declared-symmetric");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    write_file(donor.join("src_only_req.txt"), b"donor-new");
+    // Target ALSO has `src_only_req.txt`, but target was NOT requested!
+    // It MUST NOT masquerade as Absent and get overwritten!
+    write_file(target.join("src_only_req.txt"), b"target-untouched");
+    write_file(target.join("tgt_only_req.txt"), b"target-obsolete");
+
+    let mut declared = std::collections::BTreeMap::new();
+    declared.insert(
+        PathBuf::new(),
+        vec![
+            DeclaredEntry {
+                name: "src_only_req.txt".into(),
+                source_requested: true,
+                target_requested: false,
+            },
+            DeclaredEntry {
+                name: "tgt_only_req.txt".into(),
+                source_requested: false,
+                target_requested: true,
+            },
+        ],
+    );
+    let input = DirectoryInput::DeclaredExact(declared);
+
+    let seen_names = Arc::new(Mutex::new(Vec::new()));
+    let seen_shapes = Arc::new(Mutex::new(Vec::new()));
+
+    let report = SyncStream::bind(
+        InspectDeclaredObs {
+            seen_names: Arc::clone(&seen_names),
+            seen_shapes: Arc::clone(&seen_shapes),
+        },
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+        SyncStreamConfig {
+            walker: WalkerConfig {
+                input,
+                ..WalkerConfig::default()
+            },
+            ..SyncStreamConfig::default()
+        },
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed);
+    // Exact 1 donor lstat (`src_only_req.txt`) and 1 target lstat (`tgt_only_req.txt`)!
+    assert_eq!(report.metrics.observation.donor_listings, 0);
+    assert_eq!(report.metrics.observation.target_listings, 0);
+    assert_eq!(report.metrics.observation.donor_metadata_acquisitions, 1);
+    assert_eq!(report.metrics.observation.target_metadata_acquisitions, 1);
+
+    let names = seen_names.lock().unwrap();
+    assert!(names.contains(&(
+        "src_only_req.txt".to_owned(),
+        EarlySidePresence::Requested,
+        EarlySidePresence::NotRequested,
+    )));
+    assert!(names.contains(&(
+        "tgt_only_req.txt".to_owned(),
+        EarlySidePresence::NotRequested,
+        EarlySidePresence::Requested,
+    )));
+
+    let shapes = seen_shapes.lock().unwrap();
+    assert!(shapes.contains(&(
+        "src_only_req.txt".to_owned(),
+        SourceObservation::Observed(Available::Present(Kind::File)),
+        Available::NotRequested,
+    )));
+    assert!(shapes.contains(&(
+        "tgt_only_req.txt".to_owned(),
+        SourceObservation::NotRequested,
+        Available::Present(Kind::File),
+    )));
+
+    // Neither file was overwritten or deleted because `NotRequested` never masquerades as `Absent`!
+    assert_eq!(fs::read(target.join("src_only_req.txt")).unwrap(), b"target-untouched");
+    assert_eq!(fs::read(target.join("tgt_only_req.txt")).unwrap(), b"target-obsolete");
 }

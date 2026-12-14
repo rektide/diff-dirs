@@ -323,3 +323,61 @@ Exact `strace -qq -e trace=%file,ioctl -s 400` counts on `/trace/a/payload`:
   - `fresh-absent` peak live delta: **521 KB → 299 KB (-42.5%)**.
 - **Regressed (intentional / investigated):** `+1` small `OsString` allocation per entered child directory (`+1,024` requests / `+65 KB` total requested bytes on `clean-sharded` `stream_a`, `+257` on `fresh-absent`) from `rel.file_name().to_os_string()` during lazy child materialization.
 - **Follow-up targets:** Commit A3 slot-bound lowering (`SelectionBuilder` with zero-alloc `Keep`), subtree `Coverage` folding, nested `visible_completed` credit fix, typed `EffectError`, and symmetric `DeclaredExact` `NotRequested`.
+
+---
+
+## Entry 3 — Bucket A3: Slot-Bound Lowering, Subtree Coverage, Credit Rule & Typed Errors (`ztosrnrx`)
+
+- **Date / Author:** 2026-12-14 / Bucket A Worker
+- **Compiler / Host:** `rustc 1.102.0-nightly (bdf712ee8 2026-11-21)`, Linux `7.3.0-debplus.2` x86_64, local Btrfs (`--root .test-agent/stream-guard`, `reflink_supported=true`, `CopyPolicy::ReflinkOrCopy`).
+- **What changed:**
+  - Replaced free-form `EffectPolicy::prepare() -> PreparedGroup` with borrowed slot-indexed `SelectionBuilder<'_, C>` + private sealed `SealedLaneSelection<C>` validated BEFORE the first filesystem write; eliminated all heap allocations for settled `Keep` leaves and eliminated basename/relative-path clones on leaf execution.
+  - Folded child `pruned_children` upward on `Walker` `Step::Finish` so subtree pruning marks root `Coverage` as `Partial`.
+  - Fixed nearest-unpublished-owner `visible_completed` credit rule (`d/sub/file` now reports `3` in both `VisibleDirect` and `PrivateStaged`, while unpublished failure still reports `0`).
+  - Added typed `EffectErrorKind` (`Io`, `Refused`, `Unsupported`, `Collision`, `InvalidChoice`, `InjectedFault`, `Other`) surfaced on `StreamLaneReport::primary_effect_error`, and made `DeclaredExact` `NotRequested` symmetric on source & target (`EarlySidePresence` + `Available::NotRequested`).
+
+### Timing and observability (`release`, 8 rounds, `--root .test-agent/stream-guard`)
+
+<!-- stream-guard timing | suite=all rounds=8 copy_policy=ReflinkOrCopy reflink_supported=true root=.test-agent/stream-guard -->
+| Suite | Arm | Median ms [min–max] | Donor rd/stat | Target rd/stat | Route chk/pk | Pk batch/q | Writes (refl/copy) | Dirs / chmod | Vis / Fin |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `clean-wide` | `mirror_a (legacy)` | 35.61 [34.88–37.06] | — | — | — | — | — | — | — |
+| `clean-wide` | `stream_a` | 28.89 [28.49–29.44] | 2 / 8193 | 2 / 8193 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `clean-wide` | `stream_ab` | 46.50 [45.56–47.97] | 2 / 8193 | 4 / 16386 | 33 / 6 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 4 |
+| `clean-wide` | `stream_serial_ab` | 57.08 [56.45–60.66] | 4 / 16386 | 4 / 16386 | 44 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 4 |
+| `clean-sharded` | `mirror_a (legacy)` | 123.39 [116.30–148.81] | — | — | — | — | — | — | — |
+| `clean-sharded` | `stream_a` | 94.54 [88.54–113.57] | 1025 / 9216 | 1025 / 9216 | 2068 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 1025 |
+| `clean-sharded` | `stream_ab` | 139.71 [126.46–186.84] | 1025 / 9216 | 2050 / 18432 | 3102 / 6 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2050 |
+| `clean-sharded` | `stream_serial_ab` | 191.98 [176.00–222.92] | 2050 / 18432 | 2050 / 18432 | 4136 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2050 |
+| `fresh-absent` | `stream_visible_direct` | 167.82 [164.37–188.06] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `pruned-search` | `stream_pruned_a` | 0.93 [0.87–1.00] | 2 / 33 | 2 / 33 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `dirty-replace` | `direct_replace` | 30.59 [27.93–34.43] | 2 / 257 | 2 / 257 | 22 / 4 | 1 / 0 | 256 (256/0) | 0 / 0 | 256 / 2 |
+| `dirty-replace` | `atomic_staged_replace` | 35.78 [34.18–49.84] | 2 / 257 | 2 / 257 | 22 / 4 | 1 / 0 | 256 (256/0) | 0 / 0 | 256 / 2 |
+
+### Allocator census (`--features alloc-measure`, 2 rounds)
+
+<!-- stream-guard alloc-measure | suite=all rounds=2 copy_policy=ReflinkOrCopy reflink_supported=true root=.test-agent/stream-guard -->
+| Suite | Arm | Alloc requests | Requested bytes | Peak live delta (B) | Donor rd/stat | Target rd/stat |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `clean-wide` | `mirror_a (legacy)` | 336,277 | 43,243,390 | 19,406,834 | — | — |
+| `clean-wide` | `stream_a` | 189,990 | 25,913,036 | 14,340,020 | 2 / 8193 | 2 / 8193 |
+| `clean-wide` | `stream_ab` | 263,815 | 39,112,102 | 21,043,220 | 2 / 8193 | 4 / 16386 |
+| `clean-wide` | `stream_serial_ab` | 379,980 | 51,826,072 | 14,340,020 | 4 / 16386 | 4 / 16386 |
+| `clean-sharded` | `mirror_a (legacy)` | 508,116 | 56,943,874 | 2,397,616 | — | — |
+| `clean-sharded` | `stream_a` | 268,787 | 33,344,842 | 1,744,851 | 1025 / 9216 | 1025 / 9216 |
+| `clean-sharded` | `stream_ab` | 381,507 | 51,074,473 | 2,678,063 | 1025 / 9216 | 2050 / 18432 |
+| `clean-sharded` | `stream_serial_ab` | 537,574 | 66,689,684 | 1,744,851 | 2050 / 18432 | 2050 / 18432 |
+| `fresh-absent` | `stream_visible_direct` | 46,829 | 6,200,941 | 280,557 | 258 / 2305 | 1 / 0 |
+| `pruned-search` | `stream_pruned_a` | 8,160 | 1,184,168 | 640,168 | 2 / 33 | 2 / 33 |
+| `dirty-replace` | `direct_replace` | 6,899 | 983,545 | 454,458 | 2 / 257 | 2 / 257 |
+| `dirty-replace` | `atomic_staged_replace` | 7,923 | 1,080,313 | 454,506 | 2 / 257 | 2 / 257 |
+
+### Delta analysis vs Entry 2
+
+- **Improved:** Large deterministic allocation reductions across **every single suite** from slot-bound zero-alloc `Keep` + eliminating leaf `name`/`rel` clones:
+  - `clean-wide` `stream_a`: `-16,386` requests (`-7.9%`), `-1.27 MB` requested bytes; `stream_ab`: `-32,773` requests (`-11.1%`), `-2.54 MB` requested bytes.
+  - `clean-sharded` `stream_a`: `-20,470` requests (`-7.1%`), peak live delta `1.82 MB → 1.74 MB` (`-33.9%` vs Entry 0, `-27.2%` vs legacy `mirror_a`); `stream_ab`: `-40,941` requests (`-9.7%`), peak live delta `2.75 MB → 2.68 MB` (`-39.1%` vs Entry 0).
+  - `fresh-absent`: `-4,346` requests (`-8.5%`), peak live delta `299 KB → 281 KB` (`-46.1%` vs Entry 0).
+  - `dirty-replace`: `-507` requests (`-6.8%`), peak live delta `473 KB → 454 KB`.
+- **Regressed (intentional / investigated):** None.
+- **Follow-up targets:** Commit A4 `ensure_writable` caching (`64 → 0` `statx` on `trace/a/payload`), inert default fault injector, opt-in finish-path retention, `0600` initial regular-file open, real-JW policy witness, and deferred `TODO` comments.

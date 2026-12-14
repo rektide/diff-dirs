@@ -25,7 +25,7 @@ use diff_dirs_tree_inspect::{AdmittedRoute, Kind, RouteValidation};
 use crate::model::{CopyPolicy, Progress};
 use crate::{Postcheck, kernel, platform};
 
-use super::policy::{CreateMode, EffectAction, EffectError, EffectPolicy, LeafPayload, PreparedEntry, ReplaceMode};
+use super::policy::{BoundAction, CreateMode, EffectError, EffectPolicy, LeafPayload, ReplaceMode};
 
 /// Optional deterministic fault-injection hooks for streaming tests.
 #[derive(Clone, Debug, Default)]
@@ -64,28 +64,28 @@ impl StreamFaults {
 
     fn check_write(&self, rel: &Path) -> Result<(), EffectError> {
         if let Some(msg) = self.inner.lock().expect("fault lock").fail_write.get(rel).cloned() {
-            return Err(EffectError::new("write", rel, msg));
+            return Err(EffectError::injected("write", rel, msg));
         }
         Ok(())
     }
 
     fn check_clone(&self, rel: &Path) -> Result<(), EffectError> {
         if let Some(msg) = self.inner.lock().expect("fault lock").fail_clone.get(rel).cloned() {
-            return Err(EffectError::new("clone", rel, msg));
+            return Err(EffectError::injected("clone", rel, msg));
         }
         Ok(())
     }
 
     fn check_finalize(&self, rel: &Path) -> Result<(), EffectError> {
         if let Some(msg) = self.inner.lock().expect("fault lock").fail_finalize.get(rel).cloned() {
-            return Err(EffectError::new("finalize", rel, msg));
+            return Err(EffectError::injected("finalize", rel, msg));
         }
         Ok(())
     }
 
     fn check_cleanup(&self, rel: &Path) -> Result<(), EffectError> {
         if let Some(msg) = self.inner.lock().expect("fault lock").fail_cleanup.get(rel).cloned() {
-            return Err(EffectError::new("cleanup", rel, msg));
+            return Err(EffectError::injected("cleanup", rel, msg));
         }
         Ok(())
     }
@@ -212,9 +212,9 @@ impl LazyAncestor {
             }
             dirs += 1;
             chmods += u64::from(used_chmod);
-            if !guard.inside_private {
-                visible += 1;
-            }
+            // Nearest-unpublished-owner credit rule: always credit this scope's completed
+            // operation; an enclosing PrivateStage/ExpandStage holds it staged until publication.
+            visible += 1;
         }
         Ok((dirs, chmods, visible))
     }
@@ -544,9 +544,7 @@ impl StreamScope {
             *needs_deferred_finalize = deferred;
             self.accounting.progress.directories_created += 1;
             self.accounting.progress.directory_permissions_set += u64::from(used_chmod);
-            if !self.inside_private {
-                self.accounting.visible_completed += 1;
-            }
+            self.accounting.visible_completed += 1;
         }
         Ok(())
     }
@@ -582,7 +580,9 @@ impl StreamScope {
         Ok(())
     }
 
-    /// Credit a leaf or directory mutation into either visible progress or an enclosing private stage.
+    /// Credit a leaf or directory mutation into either this scope's accounting or the
+    /// nearest unpublished owner (`ExpandStage` / `PrivateStage`), transferring visible
+    /// credit upward once at publication.
     fn record_mutation(&mut self, delta: Progress, visible_items: usize, renewed: usize) {
         match &mut self.kind {
             ScopeKind::ExpandStage(stage) => {
@@ -598,9 +598,7 @@ impl StreamScope {
             _ => {
                 self.accounting.progress += delta;
                 self.accounting.renewed_owned += renewed;
-                if !self.inside_private {
-                    self.accounting.visible_completed += visible_items;
-                }
+                self.accounting.visible_completed += visible_items;
             }
         }
     }
@@ -794,11 +792,15 @@ impl StreamScope {
         }
     }
 
-    /// Execute one prepared leaf action (including bounded `Collapse`) immediately inside this scope.
-    pub fn apply_leaf_action<P, E>(
+    /// Execute one sealed bound leaf action (including bounded `Collapse`) immediately inside
+    /// this scope, borrowing `name` and `rel` directly from the live `ObservedLane` slot.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply_bound_leaf_action<P, E>(
         &mut self,
         lane_id: usize,
-        entry: &PreparedEntry<P::Context>,
+        name: &OsStr,
+        rel: &Path,
+        action: &BoundAction<P::Context>,
         obs_policy: &P,
         eff_policy: &E,
         route_validation: RouteValidation,
@@ -807,68 +809,67 @@ impl StreamScope {
         P: ObservationPolicy,
         E: EffectPolicy<P::Context>,
     {
-        match &entry.action {
-            EffectAction::Keep
-            | EffectAction::KeepDir { .. }
-            | EffectAction::CreateDir { .. }
-            | EffectAction::CreateIfNeeded { .. }
-            | EffectAction::RemoveDir { .. }
-            | EffectAction::Expand { .. } => Ok(()),
+        match action {
+            BoundAction::KeepDir { .. }
+            | BoundAction::CreateDir { .. }
+            | BoundAction::CreateIfNeeded { .. }
+            | BoundAction::RemoveDir { .. }
+            | BoundAction::Expand { .. } => Ok(()),
 
-            EffectAction::CreateLeaf { payload } => {
-                self.options.faults.check_write(&entry.rel)?;
+            BoundAction::CreateLeaf { payload } => {
+                self.options.faults.check_write(rel)?;
                 self.ensure_writable()?;
-                let dst = self.physical_path.join(&entry.name);
-                let progress = install_leaf_direct(&dst, &entry.rel, payload, &self.options)?;
+                let dst = self.physical_path.join(name);
+                let progress = install_leaf_direct(&dst, rel, payload, &self.options)?;
                 self.note_child_mutation();
                 self.record_mutation(progress, 1, 0);
                 Ok(())
             }
 
-            EffectAction::ReplaceLeaf { mode, payload, old_kind } => {
-                self.options.faults.check_write(&entry.rel)?;
+            BoundAction::ReplaceLeaf { mode, payload, old_kind } => {
+                self.options.faults.check_write(rel)?;
                 self.ensure_writable()?;
-                let dst = self.physical_path.join(&entry.name);
-                let progress = self.install_replacement_leaf(&dst, &entry.rel, *mode, payload, *old_kind)?;
+                let dst = self.physical_path.join(name);
+                let progress = self.install_replacement_leaf(&dst, rel, *mode, payload, *old_kind)?;
                 self.note_child_mutation();
                 self.record_mutation(progress, 1, 0);
                 Ok(())
             }
 
-            EffectAction::RenewOwned {
+            BoundAction::RenewOwned {
                 mode,
                 payload,
                 old_kind,
                 ..
             } => {
-                self.options.faults.check_write(&entry.rel)?;
+                self.options.faults.check_write(rel)?;
                 self.ensure_writable()?;
-                let dst = self.physical_path.join(&entry.name);
-                let progress = self.install_replacement_leaf(&dst, &entry.rel, *mode, payload, *old_kind)?;
+                let dst = self.physical_path.join(name);
+                let progress = self.install_replacement_leaf(&dst, rel, *mode, payload, *old_kind)?;
                 self.note_child_mutation();
                 self.record_mutation(progress, 1, 1);
                 Ok(())
             }
 
-            EffectAction::ConformMetadata {
+            BoundAction::ConformMetadata {
                 executable,
                 target_metadata,
             } => {
-                self.options.faults.check_write(&entry.rel)?;
-                let dst = self.physical_path.join(&entry.name);
+                self.options.faults.check_write(rel)?;
+                let dst = self.physical_path.join(name);
                 let changed = kernel::conform_retained_executable(&dst, target_metadata, *executable, kernel::Phases::NONE)
-                    .map_err(|f| EffectError::new("conform_metadata", &entry.rel, f.to_string()))?;
+                    .map_err(|f| EffectError::new("conform_metadata", rel, f.to_string()))?;
                 if changed {
                     self.accounting.retained_permissions_set += 1;
                 }
                 Ok(())
             }
 
-            EffectAction::RemoveLeaf { old_kind } => {
-                self.options.faults.check_write(&entry.rel)?;
+            BoundAction::RemoveLeaf { old_kind } => {
+                self.options.faults.check_write(rel)?;
                 self.ensure_writable()?;
-                let dst = self.physical_path.join(&entry.name);
-                remove_target_leaf(&dst, *old_kind, None).map_err(|e| EffectError::from_io("remove_leaf", &entry.rel, &e))?;
+                let dst = self.physical_path.join(name);
+                remove_target_leaf(&dst, *old_kind, None).map_err(|e| EffectError::from_io("remove_leaf", rel, &e))?;
                 self.note_child_mutation();
                 let progress = if *old_kind == Kind::Symlink {
                     Progress {
@@ -885,9 +886,9 @@ impl StreamScope {
                 Ok(())
             }
 
-            EffectAction::Collapse { payload, child_context } => {
-                self.options.faults.check_write(&entry.rel)?;
-                let target_dir = self.physical_path.join(&entry.name);
+            BoundAction::Collapse { payload, child_context } => {
+                self.options.faults.check_write(rel)?;
+                let target_dir = self.physical_path.join(name);
 
                 // Phase 1: Bounded READ-ONLY preflight pass on the exact same `Walker`!
                 // Refuses cleanly BEFORE touching permissions or deleting ANY descendant.
@@ -895,7 +896,7 @@ impl StreamScope {
                     obs_policy,
                     eff_policy,
                     lane_id,
-                    &entry.rel,
+                    rel,
                     &target_dir,
                     child_context.clone(),
                     route_validation,
@@ -904,11 +905,11 @@ impl StreamScope {
                 // Phase 2: Preflight passed — now remove the target subtree bottom-up on `Walker`,
                 // then install the replacement leaf directly into the cleared slot!
                 self.ensure_writable()?;
-                let (removed_progress, removed_count) = collapse_remove_on_walker(&entry.rel, &target_dir, route_validation)?;
+                let (removed_progress, removed_count) = collapse_remove_on_walker(rel, &target_dir, route_validation)?;
                 self.note_child_mutation();
                 self.record_mutation(removed_progress, removed_count, 0);
 
-                let installed = install_leaf_direct(&target_dir, &entry.rel, payload, &self.options)?;
+                let installed = install_leaf_direct(&target_dir, rel, payload, &self.options)?;
                 self.note_child_mutation();
                 self.record_mutation(installed, 1, 0);
                 Ok(())
@@ -1022,7 +1023,7 @@ impl StreamScope {
                 set_unix_mode(&active_dir, stage.desired_mode, &self.relative)?;
                 stage.staged.progress.directory_permissions_set += 1;
                 if stage.final_path.exists() {
-                    return Err(EffectError::new(
+                    return Err(EffectError::collision(
                         "publish_private_noreplace",
                         &self.relative,
                         "destination already exists",
@@ -1046,9 +1047,7 @@ impl StreamScope {
                     p.note_child_mutation();
                 }
                 self.accounting.progress.directories_removed += 1;
-                if !self.inside_private {
-                    self.accounting.visible_completed += 1;
-                }
+                self.accounting.visible_completed += 1;
             }
         }
 
@@ -1577,7 +1576,7 @@ where
                 if let Some(lane) = visit.lane(0) {
                     if lane.pruned_names() > 0 {
                         let sub = join_rel(base_rel, visit.relative());
-                        return Err(EffectError::new(
+                        return Err(EffectError::refused(
                             "collapse_preflight",
                             sub,
                             "collapse refused: target directory contains policy-preserved descendant",
@@ -1594,7 +1593,7 @@ where
             }
             Step::Finish(_) => {}
             Step::Cleanup(cleanup) => {
-                return Err(EffectError::new(
+                return Err(EffectError::refused(
                     "collapse_preflight",
                     join_rel(base_rel, &cleanup.relative),
                     cleanup.primary_error.message,
@@ -1604,7 +1603,7 @@ where
     }
 
     if let Some(LaneOutcome::Failed { primary, .. }) = walker.lane_outcome(0) {
-        return Err(EffectError::new(
+        return Err(EffectError::refused(
             "collapse_preflight",
             join_rel(base_rel, &primary.relative),
             primary.message.clone(),
