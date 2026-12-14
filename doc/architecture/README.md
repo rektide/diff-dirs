@@ -1,11 +1,11 @@
 ---
 type: ArchitectureStatement
 title: Composable tree reconciliation
-description: Current Slices 2–3 production RFC1 architecture (ObservationPolicy, lending pull Walker, active-ancestry AdmittedRoute, streaming SyncStream/EffectPolicy, Walker-backed reconcile_listed, and quiescent PartsV6) alongside the deprecated transitional legacy surface scheduled for Slice 5 deletion.
+description: Delivered 0.13.0 RFC1 architecture (ObservationPolicy, lending pull Walker with Frontier prefetch, active-ancestry AdmittedRoute, streaming SyncStream/EffectPolicy, two-tier PublicationPolicy, Walker-backed reconcile_listed, and quiescent PartsV6) after retiring all 8 legacy traversal and sync schedulers.
 resource: /doc/architecture/README.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-20 }
-updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-13" }
+updated: { by: "model:google/gemini-4-neon#high", at: "2026-12-14" }
 sources:
   - resource: "opencode://ses_d91e561fcffexje7cNrE7ZXVJa"
     title: "Distinguish the audit baseline from follow-up fixes and link the pre-Slice-4 assessment."
@@ -120,49 +120,41 @@ verification:
 Tree reconciliation composes **neutral physical observation, pure decisions, one
 lending pull traversal engine and optional streaming filesystem effects**.
 
-## Current architecture (Slices 2–3 production engine)
+## Current architecture (`0.13.0` unified RFC1 engine)
 
 Following [RFC1](/design/architecture/assessment-first-rfc1.gem4nh.md), **Slices 2
-(`kllnosom`) and 3 (`zzotsvuv`)** establish the unified whole-replacement engine in
-production crates while retiring the first two legacy schedulers (`opaque/cohort.rs`
-and `listed/runner.rs`). See the
-[Slices 2–3 audit and forward roadmap](/design/architecture/assessment-first-audit0.gem4nh.md)
-for the initial Slice 3 findings and the remaining Slice 4–5 delivery plan.
-The [pre-Slice-4 assessment](/design/architecture/assessment-first-annealing0.gpt63a.md)
-reviews the later fixes at `cb851f62`, reproduces writer-binding and
-receiver-identity failures, and proposes changes to the sequence below.
-Its [measurements](/perf/results/assessment-first-cb851f62/README.md) compare
-provider APIs on clean trees; the integrated JW verdict is still ahead.
+through 5A** are complete across `diff-dirs` (`0.13.0`). **All 8 legacy traversal
+and sync schedulers have been retired and deleted** (`PolicyWalk`, `PlanWalk`,
+`Coordinated`/`Parts` v3, `audit_with_visitor`, `SyncCursor`/`SyncParts` v5,
+`Applier`/`RunScope`, `opaque.rs::LaneCall` / `opaque/cohort.rs`, and
+`listed/runner.rs`), along with `Policy`, `Visitor`/`Action`,
+`ObservationProfile::LegacyFull`, `DirectoryAdmission::RootGated`, and flat
+`InspectionEpoch`. One unified observation, traversal, and streaming-sync engine
+serves every provider crate, CLI, benchmark, and fresh-process example. See the
+[cutover performance ledger](/design/performance/cutover-log0.gem4nh.md) (Entries
+0–8) for release timing, allocator census, and `strace` evidence.
 
-| Production RFC1 component | Owner & current standing |
+| Delivered `0.13.0` RFC1 component | Owner & current standing |
 | --- | --- |
-| Neutral `ObservationPolicy` & `observe_group` | Delivered in `tree/inspect` (`observation.rs`): zero dependency on `transfer/sync` or `Action`; explicit `bind_root`, borrowed `&OsStr` pre-stat `names()`, post-kind `shape()` (`ComparisonRecipe` + `SideDemands` + `default_descent`), isolated `AcquisitionCell`s, and `DirectoryInput::{Physical, DeclaredExact, TargetCensus, Manifest}`. |
-| Unified lending pull `Walker` | Delivered in `tree/compare` (`walker.rs`): single source-to-many DFS engine yielding 3-variant `Step::{Group, Finish, Cleanup}`, walker-owned generic `S`/`A` frame state, uncommitted `GroupVisit` drop (`peak_live_batches <= 1`, `peak_queued_prepared == 0`), and zero-target-I/O `Sides::SOURCE_ONLY` creation descent. Public `Walk` (`walk()`/`walk_checked()`/`walk_scoped()`) and `audit()`/`audit_scoped()` now run on `Walker`. |
-| Active-ancestry `AdmittedRoute` stack | Delivered in `tree/inspect` (`epoch.rs`): parent-linked `AdmittedRoute` (`O(depth)` live routes, 1-component entry check), `RouteValidation::{ScopeStable, RevalidateOnChildMutation}` separating route-kind from volatile attributes, stateless `RouteValidator`, and eager unentered-child seeding deleted from `shared.rs`. |
-| Streaming `SyncStream`, `EffectPolicy` & `StreamScope` | Delivered in `transfer/sync` (`stream/`): pure `EffectPolicy` lowering from `EnrichableLane` into immediately consumed `PreparedGroup`s (zero queued future batches, zero `Arc<DirectorySelection>`), low-overhead `VisibleDirect` + `DirectReplace` defaults (opt-in `AtomicStagedReplace`), `CreateIfNeeded`, non-destructive `Expand`, read-only `Walker`-preflight `Collapse`, `FailPolicy::{ContinueOtherLanes, SoftFailFast}`, and mandatory postorder `Cleanup`. |
-| `Walker`-backed `reconcile_listed` | Delivered in `transfer/sync` (`listed/walker.rs`): `listed/runner.rs` deleted; manifest execution runs on `Walker` via `DirectoryInput::Manifest` (`Exact` + `TargetCensus`), preserving `SourceObservation::NotRequested`, `ManifestCoverage`, `ListedIntent`, `ManifestExecutable`, and `ListedGuard` (legacy `InspectionEpoch`/`Action` bridge scheduled for Slice 5 cleanup). |
-| Opt-in quiescent continuation (`PartsV6`) | Delivered in `transfer/sync` (`stream/checkpoint.rs`): `QuiescentSync` wrapper adding zero overhead to in-process `SyncStream`, `pause()` → `BusyPinnedRegion` inside pinned regions, `drain_and_pause()`, and strict forward-only `version == 6` resume (see [continuation guide](/doc/continuation/README.md)). |
+| Neutral `ObservationPolicy` & `observe_group` | Delivered in `tree/inspect` (`observation.rs`): zero dependency on `transfer/sync` or mutation types; explicit `bind_root`, borrowed `&OsStr` pre-stat `names()`, post-kind `shape()` (`ComparisonRecipe` + `SideDemands` + `default_descent`), post-observation `validate_lane()` hook (for parallel read-only checks), isolated `AcquisitionCell`s, top-level `Available`/`SourceObservation`/`Assessment` (zero shadowed names), and `DirectoryInput::{Physical, DeclaredExact, TargetCensus, Manifest}`. |
+| Unified lending pull `Walker` + `Frontier` prefetch | Delivered in `tree/compare` (`walker.rs`, `walker_prefetch.rs`): single source-to-many DFS engine yielding 3-variant `Step::{Group, Finish, Cleanup}`, walker-owned generic `S`/`A` frame state, uncommitted `GroupVisit` drop (`peak_live_batches <= 1`, `peak_queued_prepared == 0`), zero-target-I/O `Sides::SOURCE_ONLY` descent, optional bounded `J`/`K` + demand-reserve read-only directory prefetch with divergence & target-mutation sealing, and optional `phase-diagnostics` attribution. Public `Walk`, `PoolWalk`, and `audit()`/`audit_scoped()` all run directly on `Walker`. |
+| Active-ancestry `AdmittedRoute` stack | Delivered in `tree/inspect` (`epoch.rs`): parent-linked `AdmittedRoute` (`O(depth)` live routes, 1-component entry check), `RouteValidation::{ScopeStable, RevalidateOnChildMutation}`, and stateless `RouteValidator`. |
+| Streaming `SyncStream`, `EffectPolicy` & `PublicationPolicy` | Delivered in `transfer/sync` (`stream/`, `facade.rs`): pure slot-bound `EffectPolicy` lowering (`SelectionBuilder` → `SealedLaneSelection`) with zero-alloc `Keep`, explicit `WriteRootBinding` + receiver identity checks, lazy child scope opening, cached `WriteAccess`, `PublicationPolicy::{VisibleDirect, PreferPrivate, RequirePrivate}` (Tier 1 `0700` sibling + Tier 2 `0700` wrapper + verified `renameat2(RENAME_NOREPLACE)` / `EEXIST`-safe staging), bounded parallel absent/private sibling leaf writes, `DirectReplace`/`AtomicStagedReplace`, `CreateIfNeeded`, non-destructive `Expand`, read-only `Walker`-preflight `Collapse`, `FailPolicy::{ContinueOtherLanes, SoftFailFast}`, and mandatory postorder `Cleanup`. Public `mirror()`, `mirror_checked()`, `mirror_in_pool()`, `update()`, `clear()`, and `clear_with_policy()` all run directly on `SyncStream`. |
+| `Walker`-backed `reconcile_listed` & `seed_leaves` | Delivered in `transfer/sync` (`listed/`, `seed.rs`): zero dependency on legacy `InspectionEpoch`, `Action`, or `DeclaredSelection`; manifest execution runs on `Walker` via `DirectoryInput::Manifest` (`Exact` + `TargetCensus`), preserving `SourceObservation::NotRequested`, `ManifestCoverage`, `ListedIntent`, `ManifestExecutable`, `ListedGuard`, and typed `Error::Refused` preflight mapping. |
+| Opt-in quiescent continuation (`PartsV6`) | Delivered in `transfer/sync` (`stream/checkpoint.rs`): `QuiescentSync` wrapper adding zero overhead to in-process `SyncStream`, `pause()` → `BusyPinnedRegion` inside pinned scopes (including relaxed/pending-mode paired directories), `drain_and_pause()`, chained `admit_child` route restoration, and strict forward-only `version == 6` resume exercised by `examples/reconcile` (see [continuation guide](/doc/continuation/README.md)). |
 
-**Scheduled for Slices 4–5 (not yet complete):**
-- **Slice 4:** Remaining audit work, `PublicationPolicy::{VisibleDirect, PreferPrivate, RequirePrivate}` with Tier 1 (`0700` sibling) / Tier 2 (`0700` wrapper) private publication (`PublishThenRestrictRoot` rejected) + verified `atomic_noreplace_rename`, parallel absent/private subtrees on caller-supplied pools, and re-attaching `Frontier` bounded `J`/`K` prefetch directly onto read-only/sealed-target `Walker`.
-- **Slice 5:** Full `~/src/jj-waltz` cutover (multi-workspace `jw add`, batched JJ transitions for multi-receiver `reconcile_listed`, unified `JwOrdinaryObservation` + `JwOrdinaryEffect`, real `PLANNED`), `examples/` + `perf/*` migration, and deletion of all remaining deprecated legacy code.
-
-### Deprecated transitional legacy surface (scheduled for Slice 5 deletion)
-
-The following older surfaces remain temporarily compiled in the workspace solely
-to keep existing tests, `examples/reconcile`, `perf/*`, and `~/src/jj-waltz`
-building until Slice 5 deletes them (with zero legacy fallback or migration shims):
-- `tree/inspect`: monolithic `Policy`, `ObservationProfile::LegacyFull`, `DirectoryAdmission::RootGated`, flat `InspectionEpoch`, `Visitor`/`Action`.
-- `tree/compare`: `PolicyWalk`, `PlanWalk`, `Coordinated<C>` (`Parts` v3), `audit_with_visitor`, and legacy `ParallelWalk` wrappers over `Frontier`.
-- `transfer/sync`: `Applier`, `SyncCursor<C>` (`SyncParts` v5), and `opaque.rs::LaneCall` (`opaque/cohort.rs` is already deleted).
+**Remaining external consumer cutover (Slice 5B):**
+- **Slice 5B (`~/src/jj-waltz`):** Cut over `jj-waltz` onto `diff-dirs` `0.13.0` (`Walker`, `SyncStream`, `reconcile_listed`, `seed_leaves`, `clear_with_policy`, multi-workspace `jw add`, batched JJ transitions for multi-receiver tracked renewal, and real `PLANNED`) and verify integrated JW workloads.
 
 ---
 
-## Earlier coordinated architecture & historical implementation record
+## Historical design archive (`diffdir-tree-coordinated`, retired in `0.13.0`)
 
-The sections below document the earlier `diffdir-tree-coordinated` architecture
-(`Coordinated<C>`, `SyncCursor<C>`, `Policy`, and `InspectionEpoch`), preserved
-for historical traceability until Slice 5 completes their deletion.
+The sections below preserve the historical `diffdir-tree-coordinated` design
+context and research lineage (`Coordinated<C>`, `SyncCursor<C>`, `Policy`,
+`Visitor`, and `InspectionEpoch`). All of those legacy runtime types were
+**deleted in `0.13.0`** (Slice 5A); consult the `0.13.0` table above and
+[RFC1](/design/architecture/assessment-first-rfc1.gem4nh.md) for current APIs.
 
 Coordinated comparison shared one immediate source observation across destination
 lanes while retaining each lane's decisions, traversal membership, errors and

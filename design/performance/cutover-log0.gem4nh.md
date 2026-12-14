@@ -654,3 +654,79 @@ Exact `strace -qq -e trace=%file,ioctl -s 400` counts on `/trace/a/payload`:
   - **Unified `Walker` `Frontier` prefetch:** cuts `clean-sharded` by **-53.0%** vs sequential `stream_a` and **-64.9%** vs legacy `mirror_a` while preserving deterministic DFS delivery, strict `J`/`K`/`K+1` bounds, divergence seals, and target-mutation sealing.
 - **Regressed (intentional / investigated):** None.
 - **Follow-up targets (Slice 5):** Cut over `app/cli`, `examples/`, `diff_dirs_transfer_sync::mirror()`, and `~/src/jj-waltz` (`jw add`, `jw reseed`, `PLANNED`, batched JJ transitions for multi-receiver tracked `reconcile_listed`), retire all legacy schedulers (`PolicyWalk`, `Coordinated`, `audit_with_visitor`, `SyncCursor`, `LaneCall`, `opaque::cohort`, `listed::runner`), and pass all 4 Integrated Acceptance Witnesses.
+
+---
+
+## Entry 8 — Slice 5A: `diff-dirs` `0.13.0` Whole-Engine Cutover & Complete Legacy Retirement (`2e2ec856`)
+
+- **Date / Author:** 2026-12-14 / Slice 5A Worker
+- **Commits:**
+  - `vkzqmmrk` (`a80d5179`): Slice 5.1 — decoupled `transfer/sync/src/listed/` from legacy `InspectionEpoch`, `Action`/`Container`, `DeclaredSelection`, and `kernel::DirectoryScope`, and fixed Audit Finding #12 refusal mapping (`Failure::checked(Error::Refused)`).
+  - `qntnrnzk` (`cf5dadf5`): Slice 5.2 — re-wired `mirror()`/`mirror_checked()`/`mirror_in_pool()`/`update()`/`clear()`/`clear_with_policy()` onto `SyncStream`/`Walker`; migrated `perf/comparison/src/inspect.rs`, `perf/operation/src/main.rs`, `stream-guard.rs` (`mirror_a` facade check), `examples/reconcile` (`QuiescentSync` + `PartsV6` fresh-process transport), and sync semantic test suites.
+  - `wqmkqmql` (`2e2ec856`): Slice 5.3 — deleted all remaining legacy schedulers (`PolicyWalk`, `PlanWalk`, `Coordinated`/`Parts` v3, `audit_with_visitor`, `SyncCursor`/`SyncParts` v5, `Applier`/`RunScope`, `opaque.rs::LaneCall`, `policy.rs`, `visitor.rs`, `shared.rs`, `declared.rs`, `prepared.rs`, `roots.rs`, `frontier.rs`, `pair.rs`, `InspectionEpoch`, `route-experiment`), promoted `observation::{Available, SourceObservation, Assessment}` to top-level with zero shadowed names, wired `ObservationPolicy::validate_lane` for parallel `Walk` checks + `WalkerConfig::phases` for `phase-diagnostics`, and bumped provider crates from `0.12.0` → `0.13.0` (`-20,874` lines deleted in S5.3 alone).
+- **Compiler / Host:** `rustc 1.102.0-nightly (bdf712ee8 2026-11-21)`, Linux `7.3.0-debplus.2` x86_64, local Btrfs (`--root .test-agent/stream-guard`, `reflink_supported=true`, `CopyPolicy::ReflinkOrCopy`).
+- **Witness 4 (Actual Retirement) Audit:** `rg -n "PolicyWalk|PlanWalk|\bCoordinated\b|SyncCursor|ObservationProfile::LegacyFull|DirectoryAdmission::RootGated|InspectionEpoch|opaque::cohort|listed::runner|LaneCall|\bApplier\b|\bRunScope\b|audit_with_visitor" tree/ transfer/ app/ perf/operation/ perf/comparison/ examples/reconcile/ --glob '*.rs'` → **0 hits**.
+
+### Timing and observability (`release`, 8 rounds, `--root .test-agent/stream-guard`)
+
+<!-- stream-guard timing | suite=all rounds=8 copy_policy=ReflinkOrCopy reflink_supported=true root=.test-agent/stream-guard -->
+| Suite | Arm | Median ms [min–max] | Donor rd/stat | Target rd/stat | Route chk/pk | Pk batch/q | Writes (refl/copy) | Dirs / chmod | Vis / Fin |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `clean-wide` | `mirror_a` | 29.29 [28.11–30.04] | — | — | — | — | — | — | — |
+| `clean-wide` | `stream_a` | 29.64 [28.42–30.93] | 2 / 8193 | 2 / 8193 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `clean-wide` | `stream_ab` | 47.05 [46.12–48.35] | 2 / 8193 | 4 / 16386 | 33 / 6 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 4 |
+| `clean-wide` | `stream_serial_ab` | 58.77 [56.71–60.13] | 4 / 16386 | 4 / 16386 | 44 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 4 |
+| `clean-sharded` | `mirror_a` | 87.97 [84.57–96.36] | — | — | — | — | — | — | — |
+| `clean-sharded` | `stream_a` | 88.38 [84.51–94.19] | 1025 / 9216 | 1025 / 9216 | 2068 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 1025 |
+| `clean-sharded` | `stream_ab` | 134.24 [129.80–137.37] | 1025 / 9216 | 2050 / 18432 | 3102 / 6 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2050 |
+| `clean-sharded` | `stream_serial_ab` | 179.94 [173.43–223.56] | 2050 / 18432 | 2050 / 18432 | 4136 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2050 |
+| `clean-sharded` | `clean-sharded-parallel` | 42.42 [40.25–50.00] | 1025 / 9216 | 1025 / 9216 | 2068 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 1025 |
+| `fresh-absent` | `stream_visible_direct` | 162.51 [157.43–169.07] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `fresh-absent` | `stream_private_tier2` | 164.99 [157.22–175.61] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `fresh-absent` | `stream_private_tier1` | 165.55 [150.60–211.99] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 1 | 2305 / 258 |
+| `fresh-absent` | `fresh-absent-parallel` | 109.04 [107.60–117.06] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `fresh-absent` | `fresh-private-parallel` | 113.43 [108.64–118.08] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `pruned-search` | `stream_pruned_a` | 0.87 [0.82–0.97] | 2 / 33 | 2 / 33 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `dirty-replace` | `direct_replace` | 27.70 [26.33–28.83] | 2 / 257 | 2 / 257 | 22 / 4 | 1 / 0 | 256 (256/0) | 0 / 0 | 256 / 2 |
+| `dirty-replace` | `atomic_staged_replace` | 32.08 [31.71–33.36] | 2 / 257 | 2 / 257 | 22 / 4 | 1 / 0 | 256 (256/0) | 0 / 0 | 256 / 2 |
+
+### Allocator census (`--features alloc-measure`, 2 rounds)
+
+<!-- stream-guard alloc-measure | suite=all rounds=2 copy_policy=ReflinkOrCopy reflink_supported=true root=.test-agent/stream-guard -->
+| Suite | Arm | Alloc requests | Requested bytes | Peak live delta (B) | Donor rd/stat | Target rd/stat |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `clean-wide` | `mirror_a` | 189,984 | 25,650,468 | 14,077,804 | — | — |
+| `clean-wide` | `stream_a` | 189,984 | 25,650,468 | 14,077,804 | 2 / 8193 | 2 / 8193 |
+| `clean-wide` | `stream_ab` | 263,802 | 38,717,990 | 20,649,828 | 2 / 8193 | 4 / 16386 |
+| `clean-wide` | `stream_serial_ab` | 379,968 | 51,300,936 | 14,077,804 | 4 / 16386 | 4 / 16386 |
+| `clean-sharded` | `mirror_a` | 265,703 | 32,844,986 | 1,719,563 | — | — |
+| `clean-sharded` | `stream_a` | 265,703 | 32,844,986 | 1,719,563 | 1025 / 9216 | 1025 / 9216 |
+| `clean-sharded` | `stream_ab` | 375,338 | 50,189,417 | 2,644,983 | 1025 / 9216 | 2050 / 18432 |
+| `clean-sharded` | `stream_serial_ab` | 531,406 | 65,689,972 | 1,719,563 | 2050 / 18432 | 2050 / 18432 |
+| `clean-sharded` | `clean-sharded-parallel` | 275,497 | 32,638,048 | 1,986,846 | 1025 / 9216 | 1025 / 9216 |
+| `fresh-absent` | `stream_visible_direct` | 46,048 | 6,113,919 | 278,325 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `stream_private_tier2` | 46,055 | 6,246,035 | 278,812 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `stream_private_tier1` | 46,053 | 6,211,094 | 278,559 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `fresh-absent-parallel` | 46,564 | 6,382,143 | 278,325 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `fresh-private-parallel` | 46,571 | 6,514,259 | 278,812 | 258 / 2305 | 1 / 0 |
+| `pruned-search` | `stream_pruned_a` | 8,154 | 1,166,338 | 623,672 | 2 / 33 | 2 / 33 |
+| `dirty-replace` | `direct_replace` | 6,893 | 974,931 | 446,074 | 2 / 257 | 2 / 257 |
+| `dirty-replace` | `atomic_staged_replace` | 7,917 | 1,071,699 | 446,122 | 2 / 257 | 2 / 257 |
+
+### Syscall trace (`trace` + `strace`, 64-file fresh-absent `payload/f00..f63`)
+
+- `mkdir /trace/a/payload"`: **1**
+- `statx /trace/a/payload"`: **0**
+- `openat /trace/a/payload/`: **64**
+- `FICLONE ioctl`: **64**
+- `chmod /trace/a/payload`: **0**
+
+### Delta analysis vs Entry 7
+
+- **Public `mirror()` facade cutover win (vs Entry 7's retired legacy `mirror_a (legacy)`):**
+  - `clean-wide` `mirror_a`: median wall time **37.27 → 29.29 ms (-21.4%)**, alloc requests **336,277 → 189,984 (-43.5%)**, requested bytes **43.24 → 25.65 MB (-40.7%)**, peak live delta **19.41 → 14.08 MB (-27.5%)** — now **bit-for-bit identical** to `stream_a`!
+  - `clean-sharded` `mirror_a`: median wall time **124.02 → 87.97 ms (-29.1%)**, alloc requests **508,114 → 265,703 (-47.7%)**, requested bytes **56.93 → 32.84 MB (-42.3%)**, peak live delta **2.40 → 1.72 MB (-28.3%)** — now **bit-for-bit identical** to `stream_a`!
+- **Secondary struct-shrink win from retiring legacy fields:**
+  - Every `stream_*` arm dropped requested bytes and peak live delta vs Entry 7 with **zero** extra alloc requests (`clean-wide` `stream_a`: `-262 KB` requested / `-262 KB` peak live; `clean-sharded` `stream_a`: `-295 KB` requested / `-32.8 KB` peak live; `clean-sharded-parallel`: `-295 KB` requested / `-36.9 KB` peak live; `pruned-search`: `-17.4 KB` requested / `-16.4 KB` peak live).
+- **Regressed (intentional / investigated):** None. All deterministic syscall, route-check, and library observability counters match Entry 7 exactly.
+- **Follow-up target (Slice 5B):** Cut over `~/src/jj-waltz` onto `diff-dirs` `0.13.0` (`Walker`, `SyncStream`, `reconcile_listed`, `seed_leaves`, `clear_with_policy`, `ObservationPolicy`, `EffectPolicy`) and verify integrated JW workloads.

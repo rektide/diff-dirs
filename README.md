@@ -5,7 +5,7 @@ description: Deterministic paired and coordinated directory comparison, resumabl
 resource: /README.md
 status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:openai/gpt-6.1-sol#high", at: 2026-11-06 }
+updated: { by: "model:google/gemini-4-neon#high", at: 2026-12-14 }
 sources:
   - resource: "opencode://ses_e5009bd83ffehhoGoyVjYkbBmu"
     title: Implements opt-in selected content/layout recipes while preserving default stat semantics and documents their ownership and observation contracts
@@ -71,10 +71,15 @@ The accepted [crate decomposition](design/architecture/draft2.gpt6a.md) separate
 physical observation, immediate inspection, comparison traversal and effects into
 domain-owned crates, with package names derived from their paths. The root is a
 virtual workspace; the convenient public facade is
-[`diff-dirs-tree-api`](tree/api/README.md). Its additive
-[`coordinated` module](tree/compare/README.md#coordinated-comparison) compares one
-source against several destinations and preserves partial traversal state across
-pauses.
+[`diff-dirs-tree-api`](tree/api/README.md). As of **`0.13.0`** (RFC1 Slices 2–5A),
+all 8 legacy traversal and sync schedulers (`PolicyWalk`, `PlanWalk`, `Coordinated`,
+`audit_with_visitor`, `SyncCursor`, `Applier`, `opaque.rs::LaneCall`, and
+`listed/runner.rs`) are retired and replaced by one unified engine:
+neutral [`ObservationPolicy`](tree/inspect/src/observation.rs) + lending pull
+[`Walker`](tree/compare/src/walker.rs) (with optional bounded `J`/`K` `Frontier`
+prefetch) + streaming [`SyncStream`](transfer/sync/src/stream/mod.rs) and
+opt-in quiescent [`QuiescentSync` / `PartsV6`](doc/continuation/README.md).
+`~/src/jj-waltz` cutover onto `0.13.0` is tracked as Slice 5B.
 
 A general tree-reconciliation library: compare an **original** tree (source of
 truth) against a **target** tree (a copy of some earlier generation of it) and
@@ -110,10 +115,10 @@ real byte-copy and generated-finish work, with separate assessment/effect budget
 and fresh-process continuation. Its library is codec-free by default; optional
 Snapshot transport remains example-local.
 
-The [production reconciliation example](examples/reconcile/README.md) now drives
-the coordinated frontier and real sync kernels across fresh processes. It saves
-partial traversal heads and selected decisions through an application-owned JSON
-transport, including a pause after one destination applies but before another does.
+The [production reconciliation example](examples/reconcile/README.md) drives
+`SyncStream` and `QuiescentSync` (`PartsV6`) across fresh processes through an
+application-owned JSON transport, including hard vs. draining pauses inside
+pinned directory scopes and multi-receiver refusal isolation.
 
 ## Positioning
 
@@ -289,163 +294,48 @@ Ok(walk.into_summary())             // topmost divergent subtrees, counts
 Both consumption styles below run over this same walk — the library makes no
 distinction between them. See [Use cases](#use-cases).
 
-## Visitor-steered planning
+## Unified observation & streaming execution (`0.13.0`)
 
-The **0.3 inspection foundation** also exposes typed contextual `Policy`, explicit
-comparators and `PreparedDirectory<C>` through the
-[immediate inspection API](tree/inspect/README.md#contextual-inspection-and-shared-selections).
-Selected semantics and runtime facts now have separate owners; full visitors below
-use that same engine. Typed paired traversal, work-only publication and contextual
-contextual data are delivered, with generic effects and fresh-process application
-continuation. Grouped opaque execution, bounded source reuse and schema3 reporting
-are delivered, with complete desired/owned manifest renewal at 0.7. Native adoption
-and public-command integration continue in the
-[active delivery](design/architecture/delivery0.gpt6ax.md). The following section
-describes the full-visitor compatibility contract.
+In **`0.13.0`**, the earlier monolithic `Policy`, `Visitor`/`Action`, `PolicyWalk`,
+`PlanWalk`, `Coordinated` (`Parts` v3), `SyncCursor` (`SyncParts` v5), `Applier`,
+and `InspectionEpoch` surfaces were retired in favor of the clean RFC1 separation:
 
-`Visitor: Sync` has **one early name batch and one late operation batch per
-directory**. It is statically dispatched Rust, not an interpreted rule list or a
-shared mutable scheduler. Every name initially participates; supported entries
-initially propose normal mirror work. Equal leaves remain no-ops.
-
-* `early(&mut Names)` sees the native-byte-sorted union of immediate basenames
-  and immutable per-side [`EarlyFacts`](tree/observe/src/facts.rs), plus
-  `Presence::{SourceOnly,Both,TargetOnly}` from listings. Available cached kind
-  and inode facts require no additional child observation I/O. It can
-  `preserve_tree()` pair-wide or return a refusal, **before child metadata,
-  readlink, checks, or entry into that subtree**. Presence is not erased to make
-  a hidden source look absent. The containing listing and structural root checks
-  are still necessary. A structural-root singleton is explicitly marked and its
-  metadata necessarily precedes steering.
-* `late(&mut Operations)` sees actual no-follow metadata, already-needed literal
-  links, immutable baseline comparison and **all** admitted proposals, including
-  clean leaves and matched-directory descent. It edits existing `Action` slots,
-  not names, facts, types, or injected paths. `retain()` keeps an existing target
-  directory while allowing child work; `preserve_tree()` also stops descent.
-  Named `refuse(cause)` methods attach an actual slot's final logical coordinate.
-* A whole immediate batch is validated before application or child publication.
-  `Directory { container: Keep/Create/CreateIfNeeded/Remove, descend }` separates container work
-  from descent. Keeping an absent source-only container while admitting child
-  writes is invalid. Directory↔leaf replacements are **coupled actions**, never
-  independently editable delete/create halves. Equal-leaf force installation is
-  deliberately not supported. The exact authority table and staging contract
-  are in [`Action`'s Rustdoc](tree/inspect/src/visitor.rs).
-
-  `CreateIfNeeded` is restricted to source-only real directories with descent.
-  Sync can inspect through absent routing ancestors, creating them only when an
-  admitted descendant effect needs them. No match leaves no empty skeleton.
-  Eager `Create` still creates an explicitly selected empty directory. This does
-  not split coupled collisions or add paired-frontier membership; see
-  [conditional routing containers](transfer/sync/README.md#conditional-routing-containers).
-
-```rust,no_run
-use diff_dirs_tree_api::{CheckError, Names, Operations, Presence, Visitor};
-struct SeedExceptAdministrative;
-impl Visitor for SeedExceptAdministrative {
-    fn early(&self, names: &mut Names) -> Result<(), CheckError> {
-        for name in names.entries_mut() {
-            if name.name() == ".jj" { name.preserve_tree(); }
-        }
-        Ok(())
-    }
-    fn late(&self, batch: &mut Operations) -> Result<(), CheckError> {
-        for entry in batch.entries_mut() {
-            if entry.presence() != Presence::SourceOnly {
-                let paired_dirs = entry.source().is_some_and(|f| f.metadata().is_dir())
-                    && entry.target().is_some_and(|f| f.metadata().is_dir());
-                if paired_dirs { entry.retain(); } else { entry.preserve_tree(); }
-            }
-        }
-        Ok(())
-    }
-}
-# fn main() -> Result<(), diff_dirs_tree_api::Error> {
-let mut walk = diff_dirs_tree_api::walk_with_visitor("source", "target", SeedExceptAdministrative)?;
-for batch in walk.by_ref() {
-    let batch = batch?; // immutable DirectoryPlan; core never applies it
-    println!("{:?}: {} planned actions", batch.operations().dir(), batch.work());
-}
-let observed = walk.into_summary();
-assert!(!observed.is_clean()); // selected coverage is not full-root equality
-# Ok(()) }
-```
-
-`walk_with_options_visitor` and `walk_in_pool_visitor` share the existing DFS,
-joined epochs, J/K demand reservation and divergence seals. The **finalized**
-batch determines child admission; a clean directory whose descent was stopped
-cannot expose descendant jobs. Callbacks run outside frontier locks. A rich walk
-still yields only observed divergent directory batches and leaves one-sided
-interiors opaque; clean batches nevertheless run late and contribute steering
-coverage. [`diff-dirs-transfer-sync`](transfer/sync/README.md#visitor-steered-synchronization)
-recursively inspects those interiors through the same contexts and consumes
-finalized actions, not a filtered report.
-
-Phase failure order is explicit: listing, early steering, admitted metadata in
-native-name/source-before-target order, late steering, then action validation.
-Late never receives an incomplete metadata batch. This deliberately changes old
-per-entry Check/metadata interleaving while retaining deterministic committed DFS
-errors and zero counts for a failed directory. Only early can avoid an unwanted
-metadata/readlink failure; late preservation is not a premetadata filter.
-
-Listings retain private shared-parent handles through union/admission instead
-of reconstructing child metadata lookups from full paths. Default admitted entries
-use `DirEntry::metadata()` (no-follow); native Linux uses
-`Dir::symlink_metadata(basename)`. Excluded entries are dropped uninspected.
-Handles are released after needed metadata/literal links are collected, before
-late/publication, and never enter frontier plans. This preserves std's existing
-[Linux directory-relative metadata path](design/performance/inspection0.sol61x.md#e1),
-also in the [opt-in native backend](#optional-cached-linux-dirents), without a
-measured speedup claim. Enumeration-cached full metadata (Windows) is reused;
-otherwise admitted sides obtain full metadata once, even when kind was Unknown.
-Readlink remains literal and path-based; stable caller-owned trees are required.
-
-`DirectoryPlan.diff()` and `Summary.counts` retain baseline observed comparison;
-`DirectoryPlan.work()` and `Summary.planned` count immediate proposed namespace
-actions, with a collision counted once. Conditional directory creation/removal may later
-retain a necessary ancestor. `deviated` counts action choices differing from their
-baseline; `retained` separately counts intentional preserved/kept boundaries,
-including stopped clean descent. Renewal is not retention. These are neither recursive payload catalogs nor actual
-completed operations. Exclusions/retention never certify full-root cleanliness.
-
-An unsupported observed kind (socket, FIFO, etc.) has `comparison() == None`,
-`baseline() == None`, and initially `action() == None`: no normal file comparison
-or mutation is invented. Late can inspect its real metadata and explicitly
-`preserve_tree()` for the **whole pair**. Other actions/defaults still refuse;
-structural root requirements remain mandatory. Such names are omitted from
-`DirDiff` categories, contribute one retained slot and zero planned work, and
-prevent a full-root complete/clean claim even if `has_differences()` is false.
-`is_different()` means a known supported difference, not proof of equality when
-false. Successfully finalized entries always have `Some(action)`; `action()` and
-`baseline()` are optional in this revised rich-batch API. No special contents are
-opened or read. Explicit audit separately counts them as `retained_specials`,
-never as regular files. Early preservation still avoids their metadata entirely.
-
-Visitors must use frozen caller facts and supplied observations: no filesystem
-I/O/mutation, processes, printing or order/count-dependent decisions. Parallel
-calls may be speculative, repeated or uncommitted, not ordered notifications.
-Refusal prevents this batch's writes/admission; prior work or started siblings
-can remain. There is no snapshot, rollback, or finite stalled-call latency bound.
-`NoVisitor::ENABLED == false` skips hook dispatch/error mapping and callback-only
-root construction, not ordinary observations or directory-plan construction.
-Declaring false promises both callbacks are semantic no-ops and may never run;
-no measured performance improvement is claimed.
-
-`audit_with_visitor(root, side, &visitor)` provides explicit read-only one-sided
-coverage, using the same final descent decisions and literal links. Its counts
-describe successfully finalized directory batches, not deletion predictions.
-Use sync's joint `preview()` when collision and create/delete decisions matter.
-
-This extends the earlier [constrained inspection-gate proposal](design/fit/policy0.gpt6a.md#3-the-gate-a-constrained-prefilter):
-that proposal deliberately deferred zero-stat exclusion and limited edits to
-preservation/refusal. The revised human-directed interface adds the early phase
-and actual typed work steering without accepting its independent JW policies.
-The [frontier design](design/concurrency/design0.gpt6am.md) remains the ordering,
-joining and admission precedent, not a reason to expose children before late.
+- **Neutral observation (`diff-dirs-tree-inspect`):** [`ObservationPolicy`](tree/inspect/src/observation.rs)
+  has zero dependency on `transfer/sync` or mutation types. It provides explicit
+  per-lane `bind_root()`, zero-allocation borrowed `&OsStr` pre-stat `names()`
+  pruning, post-kind `shape()` (`ComparisonRecipe` + `SideDemands` + optional
+  `default_descent`), and an optional `validate_lane()` hook (used by `Walk` to
+  run read-only `Check` callbacks in parallel outside the prefetch lock).
+  `DirectoryInput::{Physical, DeclaredExact, TargetCensus, Manifest}` unifies
+  physical enumeration, declared exact lookups, target censuses, and manifest
+  execution over isolated `AcquisitionCell`s and an `O(depth)` active-ancestry
+  [`AdmittedRoute`](tree/inspect/src/epoch.rs) stack.
+- **One lending pull traversal (`diff-dirs-tree-compare`):** [`Walker`](tree/compare/src/walker.rs)
+  drives single- and multi-receiver source-to-many DFS with 3-variant
+  `Step::{Group, Finish, Cleanup}`, walker-owned generic `S`/`A` frame state,
+  uncommitted `GroupVisit` drop (`peak_live_batches <= 1`, `peak_queued_prepared == 0`),
+  and optional bounded `J`/`K` + demand-reserve `Frontier` prefetch
+  (`WalkerConfig::with_prefetch`) with divergence and target-mutation sealing.
+  Public `walk()`, `walk_checked()`, `walk_scoped()`, `walk_in_pool*()`, and
+  `audit()`/`audit_scoped()` all run directly on `Walker`.
+- **Streaming synchronization (`diff-dirs-transfer-sync`):** [`SyncStream`](transfer/sync/src/stream/mod.rs)
+  lowers each live observed group through a pure slot-bound `EffectPolicy`
+  (`SelectionBuilder` → `SealedLaneSelection`) into immediately executed effects
+  with zero queued future batches. It supports orthogonal `CopyPolicy` and
+  `PublicationPolicy::{VisibleDirect, PreferPrivate, RequirePrivate}` (Tier 1
+  `0700` sibling + Tier 2 `0700` wrapper + verified `renameat2(RENAME_NOREPLACE)`),
+  bounded parallel absent/private sibling leaf writes, `CreateIfNeeded`,
+  non-destructive `Expand`, read-only `Walker`-preflight `Collapse`, `Walker`-backed
+  `reconcile_listed` / `seed_leaves`, and opt-in forward-only quiescent continuation
+  via [`QuiescentSync` (`PartsV6`)](doc/continuation/README.md).
+- **Compatibility read-only facade (`diff-dirs-tree-api`):** `Walk`, `PoolWalk`,
+  `Check`, `Scope`, and `audit()`/`audit_scoped()` remain available as thin
+  projections over `Walker` and `ObservationPolicy`.
 
 ## Checked inspection and read-only audit
 
-Compatibility surface: `Check` and `Scope` project into the visitor batches
-below; they are not separate decision or filesystem engines.
+`Check` and `Scope` project directly onto `Walker` + `ObservationPolicy`; they
+are not separate traversal engines.
 
 ```rust,no_run
 use diff_dirs_tree_api::{CheckError, Entry};
@@ -690,9 +580,13 @@ metadata and borrowed-pool effects; the standalone diff-dirs CLI remains read-on
 ### Optional filesystem synchronization
 
 ```rust,ignore
-let report = diff_dirs_transfer_sync::mirror(original, target,
-                                    diff_dirs_transfer_sync::CopyPolicy::ReflinkRequired)?;
-// Or bind Applier once and apply each DirDiff in the caller's existing loop.
+let report = diff_dirs_transfer_sync::mirror(
+    original,
+    target,
+    diff_dirs_transfer_sync::CopyPolicy::ReflinkRequired,
+)?;
+// Or drive multi-receiver streaming synchronization directly with
+// `diff_dirs_transfer_sync::stream::SyncStream` and `EffectPolicy`.
 ```
 
 [`transfer/sync/README.md`](transfer/sync/README.md) owns the API and safety contract, including

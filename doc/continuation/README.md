@@ -1,11 +1,11 @@
 ---
 type: Guide
 title: Reading production semantic continuations
-description: Current forward-only quiescent continuation (QuiescentSync / PartsV6) over SyncStream and Walker, plus the deprecated transitional Coordinated / SyncCursor continuation guide scheduled for Slice 5 deletion.
+description: Delivered 0.13.0 forward-only quiescent continuation (QuiescentSync / PartsV6) over SyncStream and Walker, plus fresh-process transport via examples/reconcile. Legacy Coordinated / SyncCursor v3-v5 continuations were retired in 0.13.0.
 resource: /doc/continuation/README.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#medium", at: 2026-11-02 }
-updated: { by: "model:google/gemini-4-neon#high", at: "2026-12-12" }
+updated: { by: "model:google/gemini-4-neon#high", at: "2026-12-14" }
 sources:
   - resource: /design/architecture/assessment-first-rfc1.gem4nh.md
     title: RFC1 quiescent-only continuation design and forward-only zero-migration decision
@@ -60,15 +60,19 @@ verification:
 A continuation says **what has been accepted and what remains owed**, not merely
 which pathname to visit next.
 
-## Current quiescent continuation (`QuiescentSync` / `PartsV6`)
+## Current quiescent continuation (`QuiescentSync` / `PartsV6`, `0.13.0`)
 
-Delivered in **Slice 3 (`zzotsvuv`)**, [`QuiescentSync`](/transfer/sync/src/stream/checkpoint.rs)
-is an **opt-in, forward-only** continuation wrapper over [`SyncStream`](/transfer/sync/src/stream/mod.rs)
-and [`Walker`](/tree/compare/src/walker.rs):
+Delivered in **Slices 3–5A** (`0.13.0`), [`QuiescentSync`](/transfer/sync/src/stream/checkpoint.rs)
+is the **only** production continuation surface — an **opt-in, forward-only**
+wrapper over [`SyncStream`](/transfer/sync/src/stream/mod.rs) and
+[`Walker`](/tree/compare/src/walker.rs). All legacy `Coordinated` (`Parts` v3)
+and `SyncCursor` (`SyncParts` v4–v5) schedulers and checkpoints were **deleted in
+`0.13.0`** with zero compatibility or migration shims.
 
 - **Zero overhead for in-process callers:** Consumers that do not pause/resume
-  (such as `jj-waltz`) run `SyncStream` directly with zero checkpoint state, zero
-  `Arc<DirectorySelection>` allocation, and zero context hashing.
+  (such as `jj-waltz` or `mirror()`) run `SyncStream` directly with zero
+  checkpoint state, zero `Arc<DirectorySelection>` allocation, and zero context
+  hashing.
 - **No live resources cross a checkpoint:** `PartsV6<C>` stores only `version = 6`,
   roots, `FailPolicy`, per-lane quiescent accounting/outcomes, and handle-free
   `QuiescentFrame<C>` stacks (`relative`, `unvisited`, lane contexts, and unentered
@@ -77,34 +81,34 @@ and [`Walker`](/tree/compare/src/walker.rs):
   `PrivateStage`s, and unfinalized `CreateDir`s never cross a checkpoint boundary.
 - **Hard pause vs. draining pause:**
   - `QuiescentSync::pause()` checks `is_pinned()`: at a quiescent paired boundary
-    (or completion) it returns `PauseStatus::Paused(PartsV6)`; inside a pinned
+    (or completion) it returns `PauseStatus::Paused(PartsV6)`; inside any pinned
     region (`CreateDir`, `CreateIfNeeded`, `Expand`, `RemoveDir`, `PrivateStage`,
-    or any unwinding lane) it returns `PauseStatus::BusyPinnedRegion` with **zero
-    extra filesystem writes**.
+    relaxed-permission or pending-mode paired directories, or any unwinding lane)
+    it returns `PauseStatus::BusyPinnedRegion` with **zero extra filesystem writes**.
   - `QuiescentSync::drain_and_pause()` steps through the pinned region until its
-    closing `Step::Finish` (or `Step::Cleanup`) settles, then emits `PartsV6`.
+    closing `Step::Finish` (or `Step::Cleanup`) settles, restoring any relaxed
+    permissions and finalizing modes, then emits `PartsV6`.
 - **Strict forward-only `resume()` (zero migration):** `QuiescentSync::resume()`
   validates `parts.version == 6` (`PARTS_V6_VERSION`), rejecting legacy `v3`/`v5`
   checkpoints with `CheckpointError::UnsupportedVersion`, and re-admits all active
-  routes afresh from disk in a new `Walker`.
-- **Audited Slice 3 caveats (scheduled for Slice 4–5):** The
-  [Slices 2–3 audit](/design/architecture/assessment-first-audit0.gem4nh.md) identifies
-  two concrete follow-ups before Slice 5 fresh-process CLI cutover: (1)
-  `StreamScope::is_pinned()` must also pin paired `Visible` frames with
-  `relaxed_permissions.is_some()` or `desired_mode.is_some()` so permission
-  restoration cannot be dropped across pause/resume, and (2)
-  `Walker::resume_from_snapshot()` should chain `admit_child` across nested frames
-  so parent-route invalidation propagates under `RouteValidation::RevalidateOnChildMutation`.
+  routes afresh from disk via chained `RouteValidator::admit_child` across nested
+  frames so parent-route invalidation propagates under
+  `RouteValidation::RevalidateOnChildMutation`.
+- **Fresh-process consumer (`examples/reconcile`):** Migrated onto `QuiescentSync`
+  and `PartsV6` (`examples/reconcile/src/transport.rs`, `examples/reconcile/tests/process.rs`),
+  verifying fresh-process pause/resume across multi-receiver cohorts, hard
+  `BusyPinnedRegion` vs. `drain_and_pause()` inside pinned scopes, preserve/refusal
+  lane isolation, and rejection of legacy v5 checkpoints.
 
 ---
 
-## Deprecated transitional continuation surface (`Coordinated` / `SyncCursor`, Slice 5 deletion)
+## Retired legacy continuation archive (`Coordinated` / `SyncCursor`, deleted in `0.13.0`)
 
-The sections below document the legacy `coordinated::Coordinated<C>` (`Parts` v3)
-and `coordinated::SyncCursor<C>` (`SyncParts` v4–v5) production APIs and the
-`examples/reconcile` process fixture. These remain temporarily compiled until
-**Slice 5** migrates `examples/reconcile` onto `QuiescentSync` (`PartsV6`) and
-deletes `Coordinated` / `SyncCursor` completely (with zero v3/v5 migration code).
+> [!NOTE]
+> The sections below are retained solely as historical provenance for the retired
+> `Coordinated<C>` (`Parts` v3) and `SyncCursor<C>` (`SyncParts` v4–v5) model,
+> which was completely removed in `0.13.0`. Do not code against `Parts`/`SyncParts`
+> or `SyncCursor`; use `QuiescentSync` and `PartsV6` above.
 
 An accepted immediate assessment can coexist with
 an unfinished directory, an unstarted application and a lane waiting at an ancestor.
