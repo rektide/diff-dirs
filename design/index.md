@@ -8,7 +8,7 @@ generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
 updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-14" }
 sources:
   - resource: "opencode://ses_d91e561fcffexje7cNrE7ZXVJa"
-    title: Connect both annealing reviews, pre-cutover boundary probes, and the post-cutover JW command and projection evidence.
+    title: Connect both annealing reviews, cutover evidence, the library-first architecture inquiry and the JW proposals' editorial preface.
   - resource: "opencode://ses_dbcc9638affefZGBdTPog9KFRu"
     title: Connect the route and transfer experiments to the assessment-first RFC and the whole-engine cutover response.
   - resource: "opencode://ses_dde5907f3ffeNK4ZRxkVESSO8L"
@@ -88,6 +88,18 @@ sources:
 # Design and implementation evidence
 
 The [root specification](../README.md) owns the current public contract.
+
+## What the library could enable
+
+- [What can these trees do together?](architecture/assessment-first-zoomed-out0.gpt63ax.md)
+  proposes reading across trees at each name, then combining answers at the
+  directory where a choice belongs. [Pick Two](architecture/assessment-first-zoomed-out0.gpt63ax.md#pick-two)
+  shows why changing that boundary changes which drives to take. The
+  [proposed first demonstration](architecture/assessment-first-zoomed-out0.gpt63ax.md#the-first-demonstration-that-could-change-my-vote)
+  tries the existing public API before adding a new one.
+- [Reading the post-cutover JW proposals from diff-dirs](file:///home/rektide/src/jj-waltz/design/coordinated-refill/post-cutover-preface0.gpt62sol.md)
+  explains what the workspace consumer demonstrates about shared observation
+  and independent decisions, and which choices belong to JW itself.
 
 ## Directory lifetimes in real consumers
 
