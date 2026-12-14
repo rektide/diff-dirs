@@ -19,6 +19,8 @@ pub const PROFILE_ZONES: bool = cfg!(feature = "profile-zones");
 mod frontier;
 #[cfg(feature = "parallel")]
 mod parallel;
+#[cfg(feature = "parallel")]
+mod walker_prefetch;
 
 // Re-export the same inspection type identities for convenient composition.
 pub use audit::{Audit, AuditFailure, audit, audit_scoped, audit_with_visitor};
@@ -39,8 +41,8 @@ pub use walk::{
     walk_with_options_visitor, walk_with_policy, walk_with_source, walk_with_visitor,
 };
 pub use walker::{
-    ChildChoice, CleanupFrame, CommitPlan, Coverage, DirFinish, GroupVisit, LaneCommit, LaneError, LaneOutcome, LaneSpec, SnapshotFrame, SnapshotLane,
-    SnapshotPendingChild, Step, Walker, WalkerConfig, WalkerError, WalkerMetrics,
+    ChildChoice, CleanupFrame, CommitPlan, Coverage, DirFinish, GroupVisit, LaneCommit, LaneError, LaneOutcome, LaneSpec, PrefetchMetrics, SnapshotFrame,
+    SnapshotLane, SnapshotPendingChild, Step, Walker, WalkerConfig, WalkerError, WalkerMetrics,
 };
 
 #[cfg(test)]

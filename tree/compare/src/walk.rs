@@ -55,10 +55,15 @@ pub fn walk_with_options_scoped<C: Check, S: Scope>(
         scope,
         check_enabled: C::ENABLED,
     };
-    let config = WalkerConfig {
+    #[allow(unused_mut)]
+    let mut config = WalkerConfig {
         execution: options.execution,
         ..WalkerConfig::default()
     };
+    #[cfg(feature = "parallel")]
+    if options.execution == crate::Execution::Parallel {
+        config.prefetch = Some(crate::ParallelLimits::for_threads(rayon::current_num_threads()));
+    }
     let walker = Walker::bind_roots_with_config(policy, &original, vec![LaneSpec::with_state(&target, (), WalkAcc::default())], config)
         .map_err(walker_error_to_inspect)?;
 

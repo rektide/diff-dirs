@@ -28,7 +28,9 @@ use diff_dirs_tree_api::observation::{
     Available, EarlyHints, NameAdmission, ObservationPolicy, ObserveAll, PolicyError,
     RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides, SourceObservation,
 };
-use diff_dirs_tree_api::{ComparisonRecipe, Demand, Kind, LaneOutcome, SideDemands};
+use diff_dirs_tree_api::{
+    Comparison, ComparisonRecipe, Demand, Kind, LaneOutcome, LaneSpec, ParallelLimits, SideDemands, Step, Walker, WalkerConfig,
+};
 use serde::Serialize;
 
 const FIXED_MTIME_BASE: u64 = 1_750_000_000;
@@ -697,18 +699,24 @@ fn run_clean_suite(
         }
     }
 
-    let arm_names = [
-        legacy_mirror_control::LABEL,
-        "stream_a",
-        "stream_ab",
-        "stream_serial_ab",
+    let prefetch_pool = std::sync::Arc::new(
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .map_err(|e| format!("{suite_name} rayon pool: {e}"))?,
+    );
+    let include_walker_parallel = dirs > 1;
+
+    let mut accs = vec![
+        ArmAccumulator::new(suite_name, legacy_mirror_control::LABEL, rounds),
+        ArmAccumulator::new(suite_name, "stream_a", rounds),
+        ArmAccumulator::new(suite_name, "stream_ab", rounds),
+        ArmAccumulator::new(suite_name, "stream_serial_ab", rounds),
     ];
-    let mut accs = [
-        ArmAccumulator::new(suite_name, arm_names[0], rounds),
-        ArmAccumulator::new(suite_name, arm_names[1], rounds),
-        ArmAccumulator::new(suite_name, arm_names[2], rounds),
-        ArmAccumulator::new(suite_name, arm_names[3], rounds),
-    ];
+    if include_walker_parallel {
+        accs.push(ArmAccumulator::new(suite_name, "clean-sharded-parallel", rounds));
+    }
+    let arm_count = accs.len();
 
     let invoke_arm = |arm_idx: usize| -> Result<Option<StreamMetricsSnapshot>, String> {
         match arm_idx {
@@ -740,7 +748,7 @@ fn run_clean_suite(
                 black_box(report);
                 Ok(Some(snap))
             }
-            _ => {
+            3 => {
                 let (r1, s1) = run_stream_once(
                     ObserveAll::including_one_sided(),
                     MirrorEffectPolicy::default(),
@@ -761,18 +769,117 @@ fn run_clean_suite(
                 black_box(r2);
                 Ok(Some(s1.combine_serial(s2)))
             }
+            _ => {
+                let limits = ParallelLimits::for_pool(&prefetch_pool);
+                let mut walker: Walker<ObserveAll, (), ()> = Walker::bind_roots_with_config(
+                    ObserveAll::including_one_sided(),
+                    &s,
+                    vec![LaneSpec::new(&a)],
+                    WalkerConfig::default().with_prefetch_in_pool(limits, std::sync::Arc::clone(&prefetch_pool)),
+                )
+                .map_err(|e| format!("clean-sharded-parallel bind failed: {e}"))?;
+                let mut finished_dirs = 0usize;
+                while let Some(step) = walker
+                    .next_step()
+                    .map_err(|e| format!("clean-sharded-parallel step failed: {e}"))?
+                {
+                    match step {
+                        Step::Group(visit) => {
+                            if let Some(obs) = visit.lane(0) {
+                                for idx in 0..obs.len() {
+                                    let summary = obs.entry_summary(idx);
+                                    if !summary.omitted && summary.comparison != Comparison::Equal {
+                                        return Err(format!(
+                                            "clean-sharded-parallel observed unexpected non-equal entry: {:?}",
+                                            summary.comparison
+                                        ));
+                                    }
+                                }
+                            }
+                            visit.commit_default();
+                        }
+                        Step::Finish(_) => {
+                            finished_dirs += 1;
+                        }
+                        Step::Cleanup(c) => {
+                            return Err(format!(
+                                "clean-sharded-parallel unexpected cleanup: {}",
+                                c.primary_error
+                            ));
+                        }
+                    }
+                }
+                if walker.lane_outcome(0) != Some(&LaneOutcome::Completed) {
+                    return Err(format!(
+                        "clean-sharded-parallel did not complete: {:?}",
+                        walker.lane_outcome(0)
+                    ));
+                }
+                let m = walker.metrics();
+                let expected_listings = (dirs + 1) as u64;
+                let expected_stats = (dirs + total_files) as u64;
+                if m.observation.donor_listings != expected_listings
+                    || m.observation.target_listings != expected_listings
+                    || m.observation.donor_metadata_acquisitions != expected_stats
+                    || m.observation.target_metadata_acquisitions != expected_stats
+                {
+                    return Err(format!(
+                        "clean-sharded-parallel counter mismatch: donor={}/{} target={}/{}",
+                        m.observation.donor_listings,
+                        m.observation.donor_metadata_acquisitions,
+                        m.observation.target_listings,
+                        m.observation.target_metadata_acquisitions
+                    ));
+                }
+                if finished_dirs != dirs + 1 {
+                    return Err(format!(
+                        "clean-sharded-parallel expected {} finishes, got {finished_dirs}",
+                        dirs + 1
+                    ));
+                }
+                if m.prefetch.peak_outstanding > limits.max_directory_jobs.get()
+                    || m.prefetch.peak_speculative > limits.max_speculative_directories
+                    || m.prefetch.peak_buffered > limits.max_speculative_directories + 1
+                    || m.prefetch.cache_hits == 0
+                {
+                    return Err(format!(
+                        "clean-sharded-parallel prefetch bounds violation: {:?}",
+                        m.prefetch
+                    ));
+                }
+                let snap = StreamMetricsSnapshot {
+                    donor_readdir: m.observation.donor_listings,
+                    donor_lstat: m.observation.donor_metadata_acquisitions,
+                    target_readdir: m.observation.target_listings,
+                    target_lstat: m.observation.target_metadata_acquisitions,
+                    route_checks: m.route_checks,
+                    peak_route_nodes: m.peak_route_nodes,
+                    peak_live_batches: m.peak_live_batches,
+                    peak_queued_prepared: m.peak_queued_prepared_batches,
+                    visible_completed: 0,
+                    files_written: 0,
+                    files_reflinked: 0,
+                    files_copied: 0,
+                    dirs_created: 0,
+                    dir_chmod_set: 0,
+                    finished_dirs,
+                    staging_slots_created: 0,
+                };
+                black_box(walker);
+                Ok(Some(snap))
+            }
         }
     };
 
     // 1 untimed warmup per arm.
-    for arm_idx in 0..4 {
+    for arm_idx in 0..arm_count {
         let _ = invoke_arm(arm_idx)?;
     }
 
     // Cyclically rotated timed rounds.
     for r in 0..rounds {
-        for pos in 0..4 {
-            let arm_idx = (r + pos) % 4;
+        for pos in 0..arm_count {
+            let arm_idx = (r + pos) % arm_count;
             let (obs, wall_us, alloc) = measure_invocation(|| invoke_arm(arm_idx))?;
             accs[arm_idx].record(wall_us, obs, alloc);
         }

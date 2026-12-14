@@ -360,7 +360,17 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         }
 
         let route_validation = config.walker.route_validation;
-        let walker = Walker::bind_roots_with_config(obs_policy, source_root, walker_specs, config.walker)?;
+        #[cfg(feature = "parallel")]
+        let mut walker_config = config.walker;
+        #[cfg(not(feature = "parallel"))]
+        let walker_config = config.walker;
+        #[cfg(feature = "parallel")]
+        if !bound_writers.is_empty() {
+            // Sealed against target mutations: whenever any lane is mutating the target tree,
+            // target-side prefetch stays strictly sealed.
+            walker_config.seal_target_prefetch = true;
+        }
+        let walker = Walker::bind_roots_with_config(obs_policy, source_root, walker_specs, walker_config)?;
 
         // 4. Verify admitted root sides agree with each writer lane's bound WriteOperation.
         for (w_idx, _, w_op, root_exists) in &bound_writers {

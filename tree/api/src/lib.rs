@@ -48,9 +48,9 @@ pub use diff_dirs_tree_compare::coordinated;
 pub use diff_dirs_tree_compare::walk_per_frame;
 pub use diff_dirs_tree_compare::{Audit, AuditFailure, ScanState, Summary, WalkOptions, audit, audit_scoped, audit_with_visitor};
 pub use diff_dirs_tree_compare::{
-    ChildChoice, CleanupFrame, CommitPlan, Coverage, DirFinish, GroupVisit, LaneCommit, LaneError, LaneOutcome, LaneSpec, PlanWalk, PolicyWalk, Step, Walk,
-    Walker, WalkerConfig, WalkerError, WalkerMetrics, walk, walk_checked, walk_scoped, walk_with_options, walk_with_options_checked,
-    walk_with_options_scoped, walk_with_options_visitor, walk_with_policy, walk_with_source, walk_with_visitor,
+    ChildChoice, CleanupFrame, CommitPlan, Coverage, DirFinish, GroupVisit, LaneCommit, LaneError, LaneOutcome, LaneSpec, PlanWalk, PolicyWalk,
+    PrefetchMetrics, Step, Walk, Walker, WalkerConfig, WalkerError, WalkerMetrics, walk, walk_checked, walk_scoped, walk_with_options,
+    walk_with_options_checked, walk_with_options_scoped, walk_with_options_visitor, walk_with_policy, walk_with_source, walk_with_visitor,
 };
 pub use diff_dirs_tree_inspect::observation;
 pub use diff_dirs_tree_inspect::{

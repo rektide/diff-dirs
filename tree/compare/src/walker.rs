@@ -27,6 +27,16 @@ pub struct WalkerConfig {
     pub route_validation: RouteValidation,
     pub input: DirectoryInput,
     pub resources: Option<Arc<ObservationResources>>,
+    /// Optional bounded `J`/`K` + demand-reserve read-only directory prefetch (`Frontier` model).
+    #[cfg(feature = "parallel")]
+    pub prefetch: Option<crate::ParallelLimits>,
+    /// Optional caller-owned Rayon thread pool used by `prefetch` (defaults to current Rayon pool).
+    #[cfg(feature = "parallel")]
+    pub prefetch_pool: Option<Arc<rayon::ThreadPool>>,
+    /// When `true`, target-side prefetch is strictly sealed (required whenever any lane may mutate
+    /// the target tree).
+    #[cfg(feature = "parallel")]
+    pub seal_target_prefetch: bool,
 }
 
 impl Default for WalkerConfig {
@@ -36,8 +46,50 @@ impl Default for WalkerConfig {
             route_validation: RouteValidation::ScopeStable,
             input: DirectoryInput::Physical,
             resources: None,
+            #[cfg(feature = "parallel")]
+            prefetch: None,
+            #[cfg(feature = "parallel")]
+            prefetch_pool: None,
+            #[cfg(feature = "parallel")]
+            seal_target_prefetch: false,
         }
     }
+}
+
+#[cfg(feature = "parallel")]
+impl WalkerConfig {
+    /// Enable bounded `J`/`K` + demand-reserve read-only directory prefetch on `Walker`.
+    pub fn with_prefetch(mut self, limits: crate::ParallelLimits) -> Self {
+        self.prefetch = Some(limits);
+        self
+    }
+
+    /// Enable bounded `J`/`K` + demand-reserve read-only directory prefetch using a caller-owned
+    /// Rayon thread pool.
+    pub fn with_prefetch_in_pool(mut self, limits: crate::ParallelLimits, pool: Arc<rayon::ThreadPool>) -> Self {
+        self.prefetch = Some(limits);
+        self.prefetch_pool = Some(pool);
+        self
+    }
+
+    /// Strictly seal target-side prefetch against pending target mutations.
+    pub fn with_target_prefetch_sealed(mut self, sealed: bool) -> Self {
+        self.seal_target_prefetch = sealed;
+        self
+    }
+}
+
+/// Bounded `J`/`K` + demand-reserve prefetch instrumentation on [`WalkerMetrics`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PrefetchMetrics {
+    pub jobs_admitted: u64,
+    pub jobs_completed: u64,
+    pub cache_hits: u64,
+    pub demand_reserve_uses: u64,
+    pub divergence_seals: u64,
+    pub peak_outstanding: usize,
+    pub peak_speculative: usize,
+    pub peak_buffered: usize,
 }
 
 /// Live instrumentation and exact physical I/O counters for [`Walker`].
@@ -56,6 +108,7 @@ pub struct WalkerMetrics {
     pub finishes_emitted: usize,
     pub cleanups_emitted: usize,
     pub observation: ObservationCountersSnapshot,
+    pub prefetch: PrefetchMetrics,
 }
 
 /// Coverage status reported at postorder [`Step::Finish`].
@@ -626,6 +679,10 @@ pub struct Walker<P: ObservationPolicy, S = (), A = ()> {
     unwinding_lanes: BTreeSet<usize>,
     pending_finish_failure: Option<PendingFinishFailure>,
     metrics: WalkerMetrics,
+    #[cfg(feature = "parallel")]
+    prefetch: Option<crate::walker_prefetch::WalkerPrefetch<P::Context>>,
+    #[cfg(feature = "parallel")]
+    pending_prefetched_top: Option<diff_dirs_tree_inspect::observation::GroupObservation<P::Context>>,
 }
 
 impl<P: ObservationPolicy, S, A> std::fmt::Debug for Walker<P, S, A> {
@@ -728,6 +785,11 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             });
         }
 
+        #[cfg(feature = "parallel")]
+        let prefetch = config.prefetch.map(|limits| {
+            crate::walker_prefetch::WalkerPrefetch::new(limits, config.prefetch_pool.clone(), config.seal_target_prefetch)
+        });
+
         let mut walker = Self {
             policy,
             config,
@@ -742,6 +804,10 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             unwinding_lanes: BTreeSet::new(),
             pending_finish_failure: None,
             metrics: WalkerMetrics::default(),
+            #[cfg(feature = "parallel")]
+            prefetch,
+            #[cfg(feature = "parallel")]
+            pending_prefetched_top: None,
         };
         walker.recompute_active_routes();
         Ok(walker)
@@ -763,6 +829,10 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         let mut snapshot = self.metrics.clone();
         snapshot.route_checks = self.route_validator.checks();
         snapshot.observation = self.counters.snapshot();
+        #[cfg(feature = "parallel")]
+        if let Some(prefetch) = &self.prefetch {
+            snapshot.prefetch = prefetch.metrics.clone();
+        }
         snapshot
     }
 
@@ -1041,6 +1111,11 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             });
         }
 
+        #[cfg(feature = "parallel")]
+        let prefetch = config.prefetch.map(|limits| {
+            crate::walker_prefetch::WalkerPrefetch::new(limits, config.prefetch_pool.clone(), config.seal_target_prefetch)
+        });
+
         let mut walker = Self {
             policy,
             config,
@@ -1055,6 +1130,10 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             unwinding_lanes: BTreeSet::new(),
             pending_finish_failure: None,
             metrics: WalkerMetrics::default(),
+            #[cfg(feature = "parallel")]
+            prefetch,
+            #[cfg(feature = "parallel")]
+            pending_prefetched_top: None,
         };
         walker.recompute_active_routes();
         Ok(walker)
@@ -1105,6 +1184,8 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         if let Some(open) = top.lanes.iter_mut().find(|l| l.lane == lane) {
             open.pruned_children += pruned;
         }
+        #[cfg(feature = "parallel")]
+        self.prune_unreachable_prefetch();
         pruned
     }
 
@@ -1127,6 +1208,13 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             .collect();
         for lane in active {
             self.mark_lane_failed(lane, LaneError::new("abort_all", "", msg.clone()), 0);
+        }
+        #[cfg(feature = "parallel")]
+        {
+            self.pending_prefetched_top = None;
+            if let Some(prefetch) = &mut self.prefetch {
+                prefetch.clear();
+            }
         }
     }
 
@@ -1410,6 +1498,59 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             .pop()
             .expect("non-empty pending_children");
 
+        // Fast path: reuse already-admitted routes & observation from bounded Frontier prefetch!
+        #[cfg(feature = "parallel")]
+        if self.prefetch.is_some() {
+            let mut active_keys: Vec<crate::walker_prefetch::PrefetchLaneKey<P::Context>> = child
+                .lanes
+                .iter()
+                .filter(|l| matches!(self.outcomes[l.lane], LaneOutcome::Active))
+                .map(|l| crate::walker_prefetch::PrefetchLaneKey {
+                    lane: l.lane,
+                    sides: l.sides,
+                    context: l.context.clone(),
+                })
+                .collect();
+            active_keys.sort_by_key(|k| k.lane);
+            let key = crate::walker_prefetch::PrefetchKey {
+                relative: child.relative.clone(),
+                lanes: active_keys,
+            };
+            if let Some(entry) = self.prefetch.as_mut().expect("prefetch").take_ready(&key) {
+                let mut child_lanes = Vec::with_capacity(child.lanes.len());
+                for pending in child.lanes {
+                    let target_route = entry
+                        .target_routes
+                        .iter()
+                        .find(|(id, _)| *id == pending.lane)
+                        .and_then(|(_, r)| r.clone());
+                    child_lanes.push(OpenLaneFrame {
+                        lane: pending.lane,
+                        sides: pending.sides,
+                        context: pending.context,
+                        state: pending.state,
+                        acc: pending.acc,
+                        target_route,
+                        pruned_children: 0,
+                        visited: false,
+                    });
+                }
+                self.stack.push(ActiveFrame {
+                    relative: child.relative,
+                    source_route: entry.source_route,
+                    unvisited: true,
+                    lanes: child_lanes,
+                    pending_children: Vec::new(),
+                });
+                for (lane, err) in entry.route_errors {
+                    self.mark_lane_failed(lane, err, 0);
+                }
+                self.pending_prefetched_top = entry.observation;
+                self.recompute_active_routes();
+                return;
+            }
+        }
+
         let parent_source_route = self.stack[parent_idx].source_route.clone();
         let any_source = child
             .lanes
@@ -1494,6 +1635,59 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
     }
 
     fn observe_top_frame(&mut self) -> diff_dirs_tree_inspect::observation::GroupObservation<P::Context> {
+        #[cfg(feature = "parallel")]
+        if let Some(obs) = self.pending_prefetched_top.take() {
+            return obs;
+        }
+
+        #[cfg(feature = "parallel")]
+        if let Some((max_candidates, seal_target)) = self
+            .prefetch
+            .as_ref()
+            .map(|p| (p.remaining_speculative_capacity(), p.seal_target_prefetch()))
+        {
+            let demand_job = {
+                let frame = self.stack.last().expect("non-empty stack");
+                let mut lanes: Vec<crate::walker_prefetch::PrefetchJobLane<P::Context>> = frame
+                    .lanes
+                    .iter()
+                    .filter(|l| matches!(self.outcomes[l.lane], LaneOutcome::Active))
+                    .map(|l| crate::walker_prefetch::PrefetchJobLane {
+                        lane: l.lane,
+                        sides: l.sides,
+                        context: l.context.clone(),
+                        parent_target_route: None,
+                        target_route: l.target_route.clone(),
+                    })
+                    .collect();
+                lanes.sort_by_key(|l| l.lane);
+                crate::walker_prefetch::PrefetchJob {
+                    relative: frame.relative.clone(),
+                    name: None,
+                    parent_source_route: None,
+                    source_route: frame.source_route.clone(),
+                    lanes,
+                }
+            };
+
+            let stack_candidates = self.collect_prefetch_stack_candidates(max_candidates, seal_target);
+
+            if let Some(prefetch) = &mut self.prefetch {
+                return prefetch.run_epoch(
+                    &self.policy,
+                    &self.source_root,
+                    &self.target_roots,
+                    &self.config.input,
+                    self.config.route_validation,
+                    &self.route_validator,
+                    &self.resources,
+                    &self.counters,
+                    demand_job,
+                    stack_candidates,
+                );
+            }
+        }
+
         let frame = self.stack.last().expect("non-empty stack");
         let relative = frame.relative.clone();
         let source_route = frame.source_route.clone();
@@ -1572,6 +1766,13 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
 
         // Store pending child edges in REVERSE native-byte order so `.pop()` enters
         // native-name-first — WITHOUT admitting any child `AdmittedRoute`s yet!
+        #[cfg(feature = "parallel")]
+        let committed_child_names: Option<BTreeSet<Vec<u8>>> = if self.prefetch.is_some() {
+            Some(grouped_children.keys().cloned().collect())
+        } else {
+            None
+        };
+
         for (_, (name, mut pending)) in grouped_children.into_iter().rev() {
             pending.sort_by_key(|p| p.lane);
             let child_rel = if parent_rel.as_os_str().is_empty() {
@@ -1585,6 +1786,82 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                 lanes: pending,
             });
         }
+
+        #[cfg(feature = "parallel")]
+        if let Some(allowed) = committed_child_names {
+            self.prune_prefetch_below_commit(&parent_rel, &allowed);
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    fn collect_prefetch_stack_candidates(&self, max_count: usize, seal_target: bool) -> Vec<crate::walker_prefetch::PrefetchJob<P::Context>> {
+        if max_count == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(max_count);
+        for frame in self.stack.iter().rev() {
+            for child in frame.pending_children.iter().rev() {
+                if out.len() >= max_count {
+                    return out;
+                }
+                let mut lanes: Vec<crate::walker_prefetch::PrefetchJobLane<P::Context>> = child
+                    .lanes
+                    .iter()
+                    .filter(|l| matches!(self.outcomes[l.lane], LaneOutcome::Active))
+                    .map(|l| {
+                        let parent_target_route = frame
+                            .lanes
+                            .iter()
+                            .find(|pl| pl.lane == l.lane)
+                            .and_then(|pl| pl.target_route.clone());
+                        crate::walker_prefetch::PrefetchJobLane {
+                            lane: l.lane,
+                            sides: l.sides,
+                            context: l.context.clone(),
+                            parent_target_route,
+                            target_route: None,
+                        }
+                    })
+                    .collect();
+                if lanes.is_empty() {
+                    continue;
+                }
+                if seal_target && lanes.iter().any(|l| l.sides.target) {
+                    continue;
+                }
+                lanes.sort_by_key(|l| l.lane);
+                out.push(crate::walker_prefetch::PrefetchJob {
+                    relative: child.relative.clone(),
+                    name: Some(child.name.clone()),
+                    parent_source_route: frame.source_route.clone(),
+                    source_route: None,
+                    lanes,
+                });
+            }
+        }
+        out
+    }
+
+    #[cfg(feature = "parallel")]
+    fn prune_unreachable_prefetch(&mut self) {
+        let Some(prefetch) = &mut self.prefetch else {
+            return;
+        };
+        let mut roots = Vec::new();
+        for frame in &self.stack {
+            for child in &frame.pending_children {
+                roots.push(child.relative.clone());
+            }
+        }
+        prefetch.retain_reachable(&roots);
+    }
+
+    #[cfg(feature = "parallel")]
+    fn prune_prefetch_below_commit(&mut self, parent_rel: &Path, committed_child_names: &BTreeSet<Vec<u8>>) {
+        let Some(prefetch) = &mut self.prefetch else {
+            return;
+        };
+        prefetch.retain_matching_commit(parent_rel, committed_child_names);
     }
 }
 

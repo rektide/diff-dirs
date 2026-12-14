@@ -577,3 +577,80 @@ Exact `strace -qq -e trace=%file,ioctl -s 400` counts on `/trace/a/payload`:
   - **0** regression on any sequential baseline arm (`clean-wide`, `clean-sharded`, `fresh-absent` serial, `pruned-search`, `dirty-replace` allocation counts completely unchanged).
 - **Regressed (intentional / investigated):** None.
 - **Follow-up targets:** Slice 4.3 bounded `J`/`K` + demand-reserve + divergence-seal `Frontier` prefetch on unified `Walker` (`clean-sharded-parallel`).
+
+---
+
+## Entry 7 — Slice 4 Complete: Bounded `J`/`K` Demand-Reserve `Frontier` Prefetch on Unified `Walker` (`ozylqynr`)
+
+- **Date / Author:** 2026-12-14 / Slice 4 Worker
+- **Compiler / Host:** `rustc 1.102.0-nightly (bdf712ee8 2026-11-21)`, Linux `7.3.0-debplus.2` x86_64, local Btrfs (`--root .test-agent/stream-guard`, `reflink_supported=true`, `CopyPolicy::ReflinkOrCopy`).
+- **What changed:**
+  - Ported `Frontier`'s bounded lookahead design (`J = max_directory_jobs`, `K = max_speculative_directories`, `+1` dedicated demand reserve preventing deadlock even at `K = 0` or full `K`, divergence seal stopping speculation below any non-`Comparison::Equal` or failed directory, and joined-epoch soft drain with zero background threads or cross-thread cancellation) onto unified `Walker` via `tree/compare/src/walker_prefetch.rs` (`WalkerConfig::with_prefetch`, `with_prefetch_in_pool`, `with_target_prefetch_sealed`, and `WalkerMetrics::prefetch`).
+  - Preserved strict separation of lookahead from commitment: `Walker::next_step()` still delivers `Step::Group`, `Step::Finish`, and `Step::Cleanup` in exact deterministic native-byte DFS order, reuses already-admitted `AdmittedRoute`s on prefetch cache hits (zero duplicate `route_checks`), prunes unreachable speculative entries in O(K) on consumer `commit()` overrides or `prune_top_children()`, and strictly seals target-side prefetch (`seal_target_prefetch = true`) whenever `SyncStream` binds any writer lane.
+  - Re-wired `Walk` (`Execution::Parallel`) onto unified `Walker` prefetch and added the `clean-sharded-parallel` arm (`Walker` with 4-thread `ParallelLimits` `J=4, K=16` on `1,024 × 8` clean tree) to `stream-guard.rs`.
+
+### Timing and observability (`release`, 8 rounds, `--root .test-agent/stream-guard`)
+
+<!-- stream-guard timing | suite=all rounds=8 copy_policy=ReflinkOrCopy reflink_supported=true root=.test-agent/stream-guard -->
+| Suite | Arm | Median ms [min–max] | Donor rd/stat | Target rd/stat | Route chk/pk | Pk batch/q | Writes (refl/copy) | Dirs / chmod | Vis / Fin |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `clean-wide` | `mirror_a (legacy)` | 37.27 [36.72–41.28] | — | — | — | — | — | — | — |
+| `clean-wide` | `stream_a` | 29.86 [28.36–41.11] | 2 / 8193 | 2 / 8193 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `clean-wide` | `stream_ab` | 47.44 [46.27–54.53] | 2 / 8193 | 4 / 16386 | 33 / 6 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 4 |
+| `clean-wide` | `stream_serial_ab` | 59.92 [59.41–63.37] | 4 / 16386 | 4 / 16386 | 44 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 4 |
+| `clean-sharded` | `mirror_a (legacy)` | 124.02 [115.84–153.24] | — | — | — | — | — | — | — |
+| `clean-sharded` | `stream_a` | 92.61 [84.43–110.12] | 1025 / 9216 | 1025 / 9216 | 2068 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 1025 |
+| `clean-sharded` | `stream_ab` | 142.65 [135.33–147.19] | 1025 / 9216 | 2050 / 18432 | 3102 / 6 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2050 |
+| `clean-sharded` | `stream_serial_ab` | 183.80 [175.75–192.06] | 2050 / 18432 | 2050 / 18432 | 4136 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2050 |
+| `clean-sharded` | `clean-sharded-parallel` | 43.51 [41.08–53.19] | 1025 / 9216 | 1025 / 9216 | 2068 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 1025 |
+| `fresh-absent` | `stream_visible_direct` | 176.11 [164.80–210.22] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `fresh-absent` | `stream_private_tier2` | 175.10 [166.19–219.92] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `fresh-absent` | `stream_private_tier1` | 165.73 [162.74–171.89] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 1 | 2305 / 258 |
+| `fresh-absent` | `fresh-absent-parallel` | 116.90 [112.64–120.68] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `fresh-absent` | `fresh-private-parallel` | 119.07 [113.40–130.26] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `pruned-search` | `stream_pruned_a` | 0.88 [0.83–1.05] | 2 / 33 | 2 / 33 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `dirty-replace` | `direct_replace` | 35.47 [28.49–83.14] | 2 / 257 | 2 / 257 | 22 / 4 | 1 / 0 | 256 (256/0) | 0 / 0 | 256 / 2 |
+| `dirty-replace` | `atomic_staged_replace` | 37.00 [32.40–93.65] | 2 / 257 | 2 / 257 | 22 / 4 | 1 / 0 | 256 (256/0) | 0 / 0 | 256 / 2 |
+
+### Allocator census (`--features alloc-measure`, 2 rounds)
+
+<!-- stream-guard alloc-measure | suite=all rounds=2 copy_policy=ReflinkOrCopy reflink_supported=true root=.test-agent/stream-guard -->
+| Suite | Arm | Alloc requests | Requested bytes | Peak live delta (B) | Donor rd/stat | Target rd/stat |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `clean-wide` | `mirror_a (legacy)` | 336,277 | 43,243,390 | 19,406,834 | — | — |
+| `clean-wide` | `stream_a` | 189,984 | 25,912,644 | 14,339,948 | 2 / 8193 | 2 / 8193 |
+| `clean-wide` | `stream_ab` | 263,802 | 39,111,254 | 21,043,044 | 2 / 8193 | 4 / 16386 |
+| `clean-wide` | `stream_serial_ab` | 379,968 | 51,825,288 | 14,339,948 | 4 / 16386 | 4 / 16386 |
+| `clean-sharded` | `mirror_a (legacy)` | 508,114 | 56,932,898 | 2,397,616 | — | — |
+| `clean-sharded` | `stream_a` | 265,703 | 33,139,898 | 1,752,331 | 1025 / 9216 | 1025 / 9216 |
+| `clean-sharded` | `stream_ab` | 375,338 | 50,631,785 | 2,694,135 | 1025 / 9216 | 2050 / 18432 |
+| `clean-sharded` | `stream_serial_ab` | 531,406 | 66,279,796 | 1,752,331 | 2050 / 18432 | 2050 / 18432 |
+| `clean-sharded` | `clean-sharded-parallel` | 275,497 | 32,932,960 | 2,023,710 | 1025 / 9216 | 1025 / 9216 |
+| `fresh-absent` | `stream_visible_direct` | 46,048 | 6,150,799 | 282,421 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `stream_private_tier2` | 46,055 | 6,282,915 | 282,908 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `stream_private_tier1` | 46,053 | 6,247,974 | 282,655 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `fresh-absent-parallel` | 46,564 | 6,419,023 | 282,421 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `fresh-private-parallel` | 46,571 | 6,551,139 | 282,908 | 258 / 2305 | 1 / 0 |
+| `pruned-search` | `stream_pruned_a` | 8,154 | 1,183,778 | 640,088 | 2 / 33 | 2 / 33 |
+| `dirty-replace` | `direct_replace` | 6,893 | 983,155 | 454,266 | 2 / 257 | 2 / 257 |
+| `dirty-replace` | `atomic_staged_replace` | 7,917 | 1,079,923 | 454,314 | 2 / 257 | 2 / 257 |
+
+### Syscall trace (`trace` + `strace`, 64-file fresh-absent `payload/f00..f63`)
+
+- `mkdir /trace/a/payload"`: **1**
+- `statx /trace/a/payload"`: **0** (held from Entry 4, down from 64 in Entry 0)
+- `openat /trace/a/payload/`: **64**
+- `FICLONE ioctl`: **64**
+- `chmod /trace/a/payload`: **0**
+
+### Delta analysis vs Entry 6 (and Entry 4 → Entry 7 Slice 4 summary)
+
+- **Improved (vs Entry 6):**
+  - `clean-sharded-parallel` (`Walker` with `Frontier` `J=4, K=16` prefetch) cuts `1,024 × 8` clean traversal median wall time to **43.51 ms** — **2.13× faster** than sequential `stream_a` (`92.61 ms`, **-53.0%**) and **2.85× faster** than legacy `mirror_a` (`124.02 ms`, **-64.9%**), with **exact** `1025/9216` donor & target listings/stats, **exact** `2068/4` route checks/peak (zero redundant route checks via prefetched route reuse!), and **2.02 MB** peak live delta (**15.6% lower** than sequential legacy `mirror_a`!).
+  - **0** regression on any sequential baseline arm (`clean-wide`, `clean-sharded`, `fresh-absent`, `pruned-search`, `dirty-replace` alloc requests completely unchanged) and `strace` `trace` invariants held (`mkdir=1`, `statx=0`, `openat=64`, `FICLONE=64`, `chmod=0`).
+- **Cumulative Slice 4 summary (Entry 4 → Entry 7):**
+  - **Two-tier private root publication** (`Tier 1` `0700` sibling + `Tier 2` `0700` wrapper + verified `renameat2(RENAME_NOREPLACE)`): near-parity with `VisibleDirect` (`165.73 ms` Tier 1 / `175.10 ms` Tier 2 vs `176.11 ms` `VisibleDirect`, `+5/+7` alloc requests, `+232/+487 B` peak live delta, `0` Tier 2 dir chmods).
+  - **Bounded 4-worker parallel absent/private leaf writes:** cuts `fresh-absent` median wall time by **~32–34%** (`176.11 → 116.90 ms` `VisibleDirect`, `175.10 → 119.07 ms` `PreferPrivate` Tier 2) with **0 B** peak live memory increase and 100% CoW `FICLONE` reflinks.
+  - **Unified `Walker` `Frontier` prefetch:** cuts `clean-sharded` by **-53.0%** vs sequential `stream_a` and **-64.9%** vs legacy `mirror_a` while preserving deterministic DFS delivery, strict `J`/`K`/`K+1` bounds, divergence seals, and target-mutation sealing.
+- **Regressed (intentional / investigated):** None.
+- **Follow-up targets (Slice 5):** Cut over `app/cli`, `examples/`, `diff_dirs_transfer_sync::mirror()`, and `~/src/jj-waltz` (`jw add`, `jw reseed`, `PLANNED`, batched JJ transitions for multi-receiver tracked `reconcile_listed`), retire all legacy schedulers (`PolicyWalk`, `Coordinated`, `audit_with_visitor`, `SyncCursor`, `LaneCall`, `opaque::cohort`, `listed::runner`), and pass all 4 Integrated Acceptance Witnesses.

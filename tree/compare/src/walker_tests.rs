@@ -958,3 +958,380 @@ fn resume_from_snapshot_chains_admitted_route_parents_and_propagates_invalidatio
     );
     assert_eq!(resumed.outcomes(), &[LaneOutcome::Completed]);
 }
+
+/// Slice 4.3 Witness 1: Sequential `Walker` vs. `Frontier`-prefetched `Walker` across
+/// `(J=1, K=0)`, `(J=4, K=0)`, `(J=1, K=4)`, `(J=4, K=4)` produce IDENTICAL DFS `Step::Group`,
+/// `Step::Finish`, `Coverage`, `Step::Cleanup`, and counts across wide dirs, deep narrow trees,
+/// pruned subtrees, and error-drain cases while enforcing hard `J`, `K`, and `K + 1` bounds!
+#[cfg(feature = "parallel")]
+#[test]
+fn slice4_walker_prefetch_parity_and_hard_bounds_across_shapes() {
+    use std::num::NonZeroUsize;
+    use std::sync::Arc;
+
+    use crate::{Coverage, ParallelLimits};
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct Trace {
+        groups: Vec<(PathBuf, usize, usize, usize)>,
+        finishes: Vec<(usize, PathBuf, Coverage)>,
+        cleanups: Vec<(usize, PathBuf, bool)>,
+        outcomes: Vec<LaneOutcome>,
+    }
+
+    fn run_walk<P: ObservationPolicy<Context = ()>>(
+        policy: P,
+        src: &Path,
+        targets: &[&Path],
+        config: WalkerConfig,
+        skip_clean_dir: Option<&Path>,
+    ) -> (Trace, crate::WalkerMetrics) {
+        let specs = targets.iter().map(|t| LaneSpec::new(*t)).collect();
+        let mut walker = Walker::bind_roots_with_config(policy, src, specs, config).unwrap();
+        let mut trace = Trace {
+            groups: Vec::new(),
+            finishes: Vec::new(),
+            cleanups: Vec::new(),
+            outcomes: Vec::new(),
+        };
+        while let Some(step) = walker.next_step().unwrap() {
+            match step {
+                Step::Group(visit) => {
+                    assert_eq!(visit.metrics().active_live_batches, 1);
+                    let rel = visit.relative().to_path_buf();
+                    let mut eq = 0usize;
+                    let mut diff = 0usize;
+                    let mut entries = 0usize;
+                    for lane_id in visit.participating_lanes() {
+                        if let Some(obs) = visit.lane(lane_id) {
+                            entries += obs.len();
+                            for idx in 0..obs.len() {
+                                match obs.entry_summary(idx).comparison {
+                                    Comparison::Equal => eq += 1,
+                                    Comparison::Different => diff += 1,
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    trace.groups.push((rel.clone(), entries, eq, diff));
+                    if let Some(skip) = skip_clean_dir {
+                        let mut plan = CommitPlan::default();
+                        for lane_id in visit.participating_lanes() {
+                            let obs = visit.lane(lane_id).unwrap();
+                            let mut descents = Vec::new();
+                            let mut extra_pruned = 0usize;
+                            for i in 0..obs.len() {
+                                if let Some(d) = obs.default_descent(i) {
+                                    let entry = obs.entry(i);
+                                    if entry.rel == skip {
+                                        extra_pruned += 1;
+                                        continue;
+                                    }
+                                    descents.push(ChildChoice {
+                                        name: entry.name.to_os_string(),
+                                        sides: d.sides,
+                                        context: d.context,
+                                        state: (),
+                                        acc: (),
+                                    });
+                                }
+                            }
+                            plan.lanes.push(LaneCommit {
+                                lane: lane_id,
+                                child_descents: descents,
+                                extra_pruned_children: extra_pruned,
+                            });
+                        }
+                        visit.commit(plan);
+                    } else {
+                        visit.commit_default();
+                    }
+                }
+                Step::Finish(fin) => {
+                    trace.finishes.push((fin.lane, fin.relative, fin.coverage));
+                }
+                Step::Cleanup(c) => {
+                    trace.cleanups.push((c.lane, c.relative, c.was_visited));
+                }
+            }
+        }
+        trace.outcomes = walker.outcomes().to_vec();
+        let metrics = walker.metrics();
+        assert_eq!(metrics.active_live_batches, 0);
+        assert!(metrics.peak_live_batches <= 1);
+        (trace, metrics)
+    }
+
+    let pool = Arc::new(rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap());
+    let limit_cases = [(1usize, 0usize), (4, 0), (1, 4), (4, 4)];
+
+    // --- Shape A: Wide clean directory (40 sibling subdirs x 4 files) ---
+    let f_wide = Fixture::new();
+    for d in 0..40 {
+        let sub = format!("pkg-{d:03}");
+        f_wide.both_dir(&sub);
+        for i in 0..4 {
+            f_wide.both_file(format!("{sub}/f-{i}.txt"), b"equal-payload");
+        }
+    }
+    let (seq_wide, seq_wide_m) = run_walk(
+        ObserveAll::paired_only(),
+        &f_wide.original,
+        &[&f_wide.target],
+        WalkerConfig::default(),
+        None,
+    );
+    for (j, k) in limit_cases {
+        let limits = ParallelLimits::new(NonZeroUsize::new(j).unwrap(), k);
+        let cfg = WalkerConfig::default().with_prefetch_in_pool(limits, Arc::clone(&pool));
+        let (par_wide, m) = run_walk(ObserveAll::paired_only(), &f_wide.original, &[&f_wide.target], cfg, None);
+        assert_eq!(par_wide, seq_wide, "wide parity mismatch for J={j}, K={k}");
+        assert!(m.prefetch.peak_outstanding <= j, "J={j}, K={k}: peak_outstanding={}", m.prefetch.peak_outstanding);
+        assert!(m.prefetch.peak_speculative <= k, "J={j}, K={k}: peak_speculative={}", m.prefetch.peak_speculative);
+        assert!(m.prefetch.peak_buffered <= k + 1, "J={j}, K={k}: peak_buffered={}", m.prefetch.peak_buffered);
+        assert_eq!(m.observation.donor_listings, seq_wide_m.observation.donor_listings, "zero duplicate donor listings");
+        assert_eq!(m.route_checks, seq_wide_m.route_checks, "zero duplicate route checks");
+        if k == 0 {
+            assert!(m.prefetch.demand_reserve_uses >= 1, "K=0 MUST exercise demand reserve without deadlock");
+        } else {
+            assert!(m.prefetch.cache_hits > 0, "K={k} MUST deliver prefetched cache hits");
+        }
+    }
+
+    // --- Shape B: Deep narrow tree (12 levels deep + clean side branches) ---
+    let f_deep = Fixture::new();
+    let mut cur = PathBuf::new();
+    for depth in 0..12 {
+        cur.push(format!("lvl-{depth:02}"));
+        f_deep.both_dir(cur.to_str().unwrap());
+        f_deep.both_file(format!("{}/leaf.txt", cur.display()), b"deep-leaf");
+        let side = cur.join("side");
+        f_deep.both_dir(side.to_str().unwrap());
+        f_deep.both_file(format!("{}/s.txt", side.display()), b"side");
+    }
+    let (seq_deep, _) = run_walk(
+        ObserveAll::paired_only(),
+        &f_deep.original,
+        &[&f_deep.target],
+        WalkerConfig::default(),
+        None,
+    );
+    for (j, k) in limit_cases {
+        let limits = ParallelLimits::new(NonZeroUsize::new(j).unwrap(), k);
+        let cfg = WalkerConfig::default().with_prefetch_in_pool(limits, Arc::clone(&pool));
+        let (par_deep, m) = run_walk(ObserveAll::paired_only(), &f_deep.original, &[&f_deep.target], cfg, None);
+        assert_eq!(par_deep, seq_deep, "deep parity mismatch for J={j}, K={k}");
+        assert!(m.prefetch.peak_outstanding <= j);
+        assert!(m.prefetch.peak_speculative <= k);
+        assert!(m.prefetch.peak_buffered <= k + 1);
+    }
+
+    // --- Shape C: Consumer commit-override pruning on a clean subtree ---
+    let (seq_pruned, _) = run_walk(
+        ObserveAll::paired_only(),
+        &f_wide.original,
+        &[&f_wide.target],
+        WalkerConfig::default(),
+        Some(Path::new("pkg-005")),
+    );
+    for (j, k) in limit_cases {
+        let limits = ParallelLimits::new(NonZeroUsize::new(j).unwrap(), k);
+        let cfg = WalkerConfig::default().with_prefetch_in_pool(limits, Arc::clone(&pool));
+        let (par_pruned, m) = run_walk(
+            ObserveAll::paired_only(),
+            &f_wide.original,
+            &[&f_wide.target],
+            cfg,
+            Some(Path::new("pkg-005")),
+        );
+        assert_eq!(par_pruned, seq_pruned, "pruned parity mismatch for J={j}, K={k}");
+        assert!(m.prefetch.peak_outstanding <= j);
+        assert!(m.prefetch.peak_speculative <= k);
+        assert!(m.prefetch.peak_buffered <= k + 1);
+    }
+
+    // --- Shape D: Error-drain multi-lane parity (Lane 0 fails in `pkg-003`, Lane 1 completes!) ---
+    struct FailLane0AtPkg003;
+    impl ObservationPolicy for FailLane0AtPkg003 {
+        type Context = ();
+        fn bind_root(&self, r: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            ObserveAll::paired_only().bind_root(r)
+        }
+        fn shape(&self, ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            if input.lane == 0 && input.parent_rel == Path::new("pkg-003") {
+                return Err(PolicyError::new("boom in pkg-003 lane 0"));
+            }
+            ObserveAll::paired_only().shape(ctx, input)
+        }
+    }
+    let f_err = Fixture::new();
+    let target_b = f_err.root.join("target-b");
+    fs::create_dir(&target_b).unwrap();
+    for d in 0..16 {
+        let sub = format!("pkg-{d:03}");
+        f_err.both_dir(&sub);
+        fs::create_dir(target_b.join(&sub)).unwrap();
+        f_err.both_file(format!("{sub}/f.txt"), b"v");
+        file(&target_b.join(&sub).join("f.txt"), b"v");
+        set_time(&target_b.join(&sub).join("f.txt"), timestamp());
+        set_time(&f_err.original.join(&sub).join("f.txt"), timestamp());
+        set_time(&f_err.target.join(&sub).join("f.txt"), timestamp());
+    }
+    let (seq_err, _) = run_walk(
+        FailLane0AtPkg003,
+        &f_err.original,
+        &[&f_err.target, &target_b],
+        WalkerConfig::default(),
+        None,
+    );
+    for (j, k) in limit_cases {
+        let limits = ParallelLimits::new(NonZeroUsize::new(j).unwrap(), k);
+        let cfg = WalkerConfig::default().with_prefetch_in_pool(limits, Arc::clone(&pool));
+        let (par_err, m) = run_walk(FailLane0AtPkg003, &f_err.original, &[&f_err.target, &target_b], cfg, None);
+        assert_eq!(par_err, seq_err, "error-drain parity mismatch for J={j}, K={k}");
+        assert!(m.prefetch.peak_outstanding <= j);
+        assert!(m.prefetch.peak_speculative <= k);
+        assert!(m.prefetch.peak_buffered <= k + 1);
+    }
+}
+
+/// Slice 4.3 Witness 2:
+/// 1. Divergence seal prevents speculating children below a changed directory (0 child listings when pruned!).
+/// 2. Demand reserve (`+1` slot) makes progress when `K` speculative slots are full (`peak_buffered == K + 1`)!
+/// 3. `seal_target_prefetch = true` strictly prevents target-side speculative prefetch!
+#[cfg(feature = "parallel")]
+#[test]
+fn slice4_walker_prefetch_demand_reserve_divergence_seal_and_target_seal() {
+    use std::num::NonZeroUsize;
+    use std::sync::Arc;
+
+    use crate::ParallelLimits;
+
+    let pool = Arc::new(rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap());
+
+    // 1. Divergence seal: root has `changed_dir` (which has a changed file + 8 clean subdirs!).
+    //    When consumer prunes `changed_dir`'s children, 0 of those 8 subdirs may be listed!
+    let f_div = Fixture::new();
+    f_div.both_dir("changed_dir");
+    file(&f_div.original.join("changed_dir/diff.txt"), b"v1");
+    file(&f_div.target.join("changed_dir/diff.txt"), b"v2-longer");
+    for i in 0..8 {
+        f_div.both_dir(format!("changed_dir/sub-{i:02}"));
+        f_div.both_file(format!("changed_dir/sub-{i:02}/x.txt"), b"same");
+    }
+
+    let limits = ParallelLimits::new(NonZeroUsize::new(4).unwrap(), 8);
+    let mut walker = Walker::bind_roots_with_config(
+        ObserveAll::paired_only(),
+        &f_div.original,
+        vec![LaneSpec::new(&f_div.target)],
+        WalkerConfig::default().with_prefetch_in_pool(limits, Arc::clone(&pool)),
+    )
+    .unwrap();
+
+    while let Some(step) = walker.next_step().unwrap() {
+        if let Step::Group(visit) = step {
+            if visit.relative() == Path::new("changed_dir") {
+                // Prune all children of divergent `changed_dir`!
+                visit.commit(CommitPlan::default());
+            } else {
+                visit.commit_default();
+            }
+        }
+    }
+    let m_div = walker.metrics();
+    assert!(m_div.prefetch.divergence_seals >= 1, "changed_dir MUST trigger divergence seal");
+    // Only `""` and `"changed_dir"` should ever be listed (0 of the 8 subdirs below changed_dir!).
+    assert_eq!(
+        m_div.observation.donor_listings, 2,
+        "divergence seal MUST stop speculation below changed_dir"
+    );
+
+    // 2. Demand reserve with `K = 2`: override context on `d0` while `d1` and `d2` occupy `K = 2`!
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct TagCtx(u8);
+    struct TagPolicy;
+    impl ObservationPolicy for TagPolicy {
+        type Context = TagCtx;
+        fn bind_root(&self, _: RootBinding<'_>) -> Result<RootAdmission<TagCtx>, PolicyError> {
+            Ok(RootAdmission::Enter {
+                context: TagCtx(0),
+                sides: Sides::BOTH,
+            })
+        }
+        fn shape(&self, ctx: &TagCtx, input: ShapeInput<'_>) -> Result<ShapeDecision<TagCtx>, PolicyError> {
+            let mut d = ShapeDecision::compare(ComparisonRecipe::stat_key(), SideDemands::default());
+            if matches!(input.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory)))
+                && input.target_kind == Available::Present(Kind::Directory)
+            {
+                d = d.with_descent(Sides::BOTH, *ctx);
+            }
+            Ok(d)
+        }
+    }
+    let f_res = Fixture::new();
+    for i in 0..6 {
+        f_res.both_dir(format!("d{i}"));
+        f_res.both_file(format!("d{i}/f.txt"), b"ok");
+    }
+    let limits_k2 = ParallelLimits::new(NonZeroUsize::new(4).unwrap(), 2);
+    let mut w_res = Walker::bind_roots_with_config(
+        TagPolicy,
+        &f_res.original,
+        vec![LaneSpec::new(&f_res.target)],
+        WalkerConfig::default().with_prefetch_in_pool(limits_k2, Arc::clone(&pool)),
+    )
+    .unwrap();
+    while let Some(step) = w_res.next_step().unwrap() {
+        if let Step::Group(visit) = step {
+            if visit.relative() == Path::new("") {
+                // Root prefetched `d0` and `d1` with TagCtx(0). Commit `d0` with TagCtx(1) (cache miss!)
+                // while `d1` & `d2` remain valid -> demand `d0` MUST use `+1` demand reserve without deadlock!
+                let mut descents = Vec::new();
+                for i in 0..6 {
+                    descents.push(ChildChoice {
+                        name: OsString::from(format!("d{i}")),
+                        sides: Sides::BOTH,
+                        context: if i == 0 { TagCtx(1) } else { TagCtx(0) },
+                        state: (),
+                        acc: (),
+                    });
+                }
+                visit.commit(CommitPlan {
+                    lanes: vec![LaneCommit {
+                        lane: 0,
+                        child_descents: descents,
+                        extra_pruned_children: 0,
+                    }],
+                });
+            } else {
+                visit.commit_default();
+            }
+        }
+    }
+    let m_res = w_res.metrics();
+    assert!(m_res.prefetch.peak_speculative <= 2);
+    assert!(m_res.prefetch.peak_buffered <= 3);
+    assert_eq!(m_res.prefetch.peak_buffered, 3, "demand reserve (+1) must be reachable at K+1=3");
+    assert!(m_res.prefetch.demand_reserve_uses >= 1, "demand reserve must be exercised");
+
+    // 3. Target-mutation seal (`seal_target_prefetch = true`): 0 speculative target prefetches!
+    let mut w_sealed = Walker::bind_roots_with_config(
+        ObserveAll::paired_only(),
+        &f_res.original,
+        vec![LaneSpec::new(&f_res.target)],
+        WalkerConfig::default()
+            .with_prefetch_in_pool(limits, Arc::clone(&pool))
+            .with_target_prefetch_sealed(true),
+    )
+    .unwrap();
+    while let Some(step) = w_sealed.next_step().unwrap() {
+        if let Step::Group(visit) = step {
+            visit.commit_default();
+        }
+    }
+    let m_sealed = w_sealed.metrics();
+    assert_eq!(m_sealed.prefetch.peak_speculative, 0, "sealed target walk MUST perform 0 target speculation");
+    assert_eq!(m_sealed.prefetch.cache_hits, 0);
+}
