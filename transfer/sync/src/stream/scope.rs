@@ -1093,6 +1093,92 @@ impl StreamScope {
         }
     }
 
+    /// Returns `true` if sibling `CreateLeaf` operations in this scope target disjoint
+    /// newly created paths inside an absent or private subtree (`VisibleDirect`, `PrivateStage`,
+    /// or any scope with `inside_private == true`), making concurrent `O_CREAT | O_EXCL` leaf
+    /// creation safe with zero staging-arena or route-invalidation contention.
+    #[cfg(feature = "parallel")]
+    pub(crate) fn allows_parallel_create_leaves(&self) -> bool {
+        self.inside_private || matches!(self.kind, ScopeKind::VisibleDirect { .. } | ScopeKind::PrivateStage(_))
+    }
+
+    /// Execute a batch of disjoint sibling `CreateLeaf` operations concurrently on `pool`
+    /// using a soft `AtomicBool` stop flag (do not start newly queued leaves after an error;
+    /// join all already-started workers cleanly; pick deterministic first error by native slot
+    /// index; aggregate exact `ScopeAccounting` counts).
+    #[cfg(feature = "parallel")]
+    pub(crate) fn apply_parallel_create_leaves(
+        &mut self,
+        pool: &rayon::ThreadPool,
+        items: &[(&OsStr, &Path, &LeafPayload)],
+    ) -> Result<(), EffectError> {
+        use rayon::prelude::*;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        if items.is_empty() {
+            return Ok(());
+        }
+        // Ensure parent dir is writable ONCE on the calling thread before spawning workers
+        // (zero mutex/stat contention inside workers!).
+        self.ensure_writable()?;
+
+        let physical_dir = &self.physical_path;
+        let options = &self.options;
+        let stop = AtomicBool::new(false);
+
+        let outcomes: Vec<Option<Result<Progress, EffectError>>> = pool.install(|| {
+            items
+                .par_iter()
+                .map(|(name, rel, payload)| {
+                    if stop.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    if let Err(err) = options.faults.check_write(rel) {
+                        stop.store(true, Ordering::Relaxed);
+                        return Some(Err(err));
+                    }
+                    let dst = physical_dir.join(name);
+                    match install_leaf_direct(&dst, rel, payload, options) {
+                        Ok(progress) => Some(Ok(progress)),
+                        Err(err) => {
+                            stop.store(true, Ordering::Relaxed);
+                            Some(Err(err))
+                        }
+                    }
+                })
+                .collect()
+        });
+
+        let mut first_error: Option<EffectError> = None;
+        let mut total_progress = Progress::default();
+        let mut succeeded = 0usize;
+        for outcome in outcomes {
+            match outcome {
+                Some(Ok(progress)) => {
+                    total_progress += progress;
+                    succeeded += 1;
+                }
+                Some(Err(err)) => {
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
+                }
+                None => {}
+            }
+        }
+
+        if succeeded > 0 {
+            self.note_child_mutation();
+            self.record_mutation(total_progress, succeeded, 0);
+        }
+
+        if let Some(err) = first_error {
+            Err(err)
+        } else {
+            Ok(())
+        }
+    }
+
     /// Execute one sealed bound leaf action (including bounded `Collapse`) immediately inside
     /// this scope, borrowing `name` and `rel` directly from the live `ObservedLane` slot.
     #[allow(clippy::too_many_arguments)]

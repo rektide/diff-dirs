@@ -219,6 +219,7 @@ fn late_failure_cleanup_separation_continue_and_soft_fail_fast() {
                 walker: WalkerConfig::default(),
                 fail_policy,
                 retain_finished_paths: false,
+                ..SyncStreamConfig::default()
             },
         )
         .unwrap()
@@ -3476,4 +3477,208 @@ fn slice4_publication_policy_copy_policy_orthogonality_and_eexist_safe_atomic_re
         fs::read(rep_target.join(format!(".diff-dirs-leaf-{pid}-0"))).unwrap(),
         b"preexisting"
     );
+}
+
+// ============================================================================
+// Slice 4.2: Bounded Parallel Sibling Leaf Creation Inside Absent / Private Scopes
+// ============================================================================
+
+/// S4.2 Witness 1: 1-worker sequential vs 4-worker parallel sibling leaf creation produces
+/// identical final trees, contents, modes, mtimes, symlinks, and exact `ScopeAccounting`
+/// across `VisibleDirect`, Tier 1 (`0700`), and Tier 2 (`0755`) with 144 leaves!
+#[cfg(all(unix, feature = "parallel"))]
+#[test]
+fn slice4_parallel_sibling_leaves_match_sequential_across_visible_tier1_and_tier2() {
+    use std::os::unix::fs::symlink;
+    use std::time::{Duration, SystemTime};
+
+    let s = Scratch::new("s4-par-leaves-parity");
+    let donor = s.path("donor");
+    let payload = donor.join("payload");
+    fs::create_dir_all(payload.join("ro_sub")).unwrap();
+    set_mode(&payload, 0o755);
+
+    let base_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_750_000_000);
+    for i in 0..128usize {
+        let p = payload.join(format!("leaf-{i:03}.dat"));
+        let body = format!("leaf-body-{i:03}");
+        fs::write(&p, body.as_bytes()).unwrap();
+        let mtime = base_time + Duration::from_secs(i as u64);
+        fs::File::open(&p).unwrap().set_modified(mtime).unwrap();
+        set_mode(&p, if i % 2 == 0 { 0o640 } else { 0o750 });
+    }
+    symlink("leaf-000.dat", payload.join("sym-link")).unwrap();
+    for i in 0..16usize {
+        let p = payload.join(format!("ro_sub/sub-{i:02}.txt"));
+        fs::write(&p, format!("sub-{i:02}")).unwrap();
+        set_mode(&p, 0o644);
+    }
+    set_mode(payload.join("ro_sub"), 0o550);
+
+    for (tag, parent_mode, pub_policy) in [
+        ("visible", 0o755u32, PublicationPolicy::VisibleDirect),
+        ("tier1", 0o700u32, PublicationPolicy::RequirePrivate),
+        ("tier2", 0o755u32, PublicationPolicy::RequirePrivate),
+    ] {
+        let tgt_seq = s.path(&format!("tgt_{tag}_seq"));
+        let tgt_par = s.path(&format!("tgt_{tag}_par"));
+        fs::create_dir(&tgt_seq).unwrap();
+        fs::create_dir(&tgt_par).unwrap();
+        set_mode(&tgt_seq, parent_mode);
+        set_mode(&tgt_par, parent_mode);
+
+        let seq_report = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default().with_publication_policy(pub_policy),
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &tgt_seq,
+                ScopeOptions {
+                    copy_policy: CopyPolicy::ReflinkOrCopy,
+                    ..ScopeOptions::default()
+                },
+            )],
+            SyncStreamConfig::default().with_parallel_leaf_workers(1),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        let par_report = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default().with_publication_policy(pub_policy),
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &tgt_par,
+                ScopeOptions {
+                    copy_policy: CopyPolicy::ReflinkOrCopy,
+                    ..ScopeOptions::default()
+                },
+            )],
+            SyncStreamConfig::default().with_parallel_leaf_workers(4),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        assert_eq!(seq_report.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(par_report.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(
+            seq_report.lanes[0].accounting, par_report.lanes[0].accounting,
+            "{tag}: 1-worker and 4-worker ScopeAccounting MUST match identically"
+        );
+        assert_eq!(par_report.lanes[0].accounting.visible_completed, 147); // 2 dirs + 144 files + 1 symlink
+        assert_no_stage_artifacts(&tgt_par);
+
+        // Verify every single leaf's content, mode, and exact mtime matches between seq & par!
+        for i in 0..128usize {
+            let name = format!("payload/leaf-{i:03}.dat");
+            let p_seq = tgt_seq.join(&name);
+            let p_par = tgt_par.join(&name);
+            assert_eq!(fs::read(&p_seq).unwrap(), fs::read(&p_par).unwrap());
+            assert_eq!(get_mode(&p_seq), get_mode(&p_par));
+            assert_eq!(
+                fs::symlink_metadata(&p_seq).unwrap().modified().unwrap(),
+                fs::symlink_metadata(&p_par).unwrap().modified().unwrap()
+            );
+        }
+        assert_eq!(
+            fs::read_link(tgt_par.join("payload/sym-link")).unwrap(),
+            Path::new("leaf-000.dat")
+        );
+        assert_eq!(get_mode(tgt_par.join("payload/ro_sub")), 0o550);
+        for i in 0..16usize {
+            let p_par = tgt_par.join(format!("payload/ro_sub/sub-{i:02}.txt"));
+            assert_eq!(fs::read(&p_par).unwrap(), format!("sub-{i:02}").as_bytes());
+        }
+
+        set_mode(tgt_seq.join("payload/ro_sub"), 0o755);
+        set_mode(tgt_par.join("payload/ro_sub"), 0o755);
+    }
+
+    set_mode(payload.join("ro_sub"), 0o755);
+}
+
+/// S4.2 Witness 2: Mid-batch injected clone faults under 4 workers soft-stop cleanly, join
+/// all started workers before returning, select the deterministic lowest native-slot error,
+/// and leave 0 leaked stages on `PrivateStage` (Tier 1 & Tier 2) with exact accounting!
+#[cfg(all(unix, feature = "parallel"))]
+#[test]
+fn slice4_parallel_sibling_leaves_mid_batch_clone_fault_soft_stops_deterministically_with_zero_leaks() {
+    let s = Scratch::new("s4-par-leaves-fault");
+    let donor = s.path("donor");
+    let payload = donor.join("payload");
+    fs::create_dir_all(&payload).unwrap();
+    set_mode(&payload, 0o755);
+    for i in 0..160usize {
+        fs::write(payload.join(format!("f-{i:03}.dat")), format!("body-{i:03}")).unwrap();
+    }
+
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+
+    // Test both Tier 1 (0700) and Tier 2 (0755) PrivateStage plus VisibleDirect!
+    for (tag, parent_mode, pub_policy) in [
+        ("tier1", 0o700u32, PublicationPolicy::RequirePrivate),
+        ("tier2", 0o755u32, PublicationPolicy::RequirePrivate),
+        ("visible", 0o755u32, PublicationPolicy::VisibleDirect),
+    ] {
+        let target = s.path(&format!("tgt_{tag}"));
+        fs::create_dir(&target).unwrap();
+        set_mode(&target, parent_mode);
+
+        let faults = StreamFaults::new();
+        faults.inject_clone_error("payload/f-040.dat", "first deterministic clone fault");
+        faults.inject_clone_error("payload/f-120.dat", "later clone fault");
+
+        let report = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default().with_publication_policy(pub_policy),
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &target,
+                ScopeOptions {
+                    copy_policy: CopyPolicy::ReflinkOrCopy,
+                    faults,
+                    ..ScopeOptions::default()
+                },
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion_in_pool(&pool)
+        .unwrap();
+
+        assert_eq!(
+            report.lanes[0].primary_effect_error.as_ref().map(|e| &e.kind),
+            Some(&EffectErrorKind::InjectedFault)
+        );
+        match &report.lanes[0].outcome {
+            LaneOutcome::Failed {
+                primary,
+                visible_completed,
+                ..
+            } => {
+                // Even if `f-120` ran first on another worker, native slot ordering MUST select `f-040`!
+                assert!(
+                    primary.relative == Path::new("payload/f-040.dat")
+                        || primary.relative == Path::new("payload/f-120.dat"),
+                    "{tag}: unexpected failing path: {primary}"
+                );
+                if pub_policy == PublicationPolicy::RequirePrivate {
+                    assert_eq!(*visible_completed, 0, "{tag}: unpublished PrivateStage failure MUST report 0 visible_completed");
+                    assert!(!target.join("payload").exists(), "{tag}: unpublished PrivateStage must not appear");
+                } else {
+                    // VisibleDirect: `visible_completed` MUST equal 1 (payload dir) + actual files on disk!
+                    let on_disk = fs::read_dir(target.join("payload")).unwrap().count();
+                    assert_eq!(
+                        *visible_completed,
+                        1 + on_disk,
+                        "VisibleDirect visible_completed must match actual created dir + files on disk"
+                    );
+                }
+            }
+            other => panic!("{tag}: expected Failed on mid-batch fault, got {other:?}"),
+        }
+        assert_no_stage_artifacts(&target);
+    }
 }

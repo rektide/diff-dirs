@@ -111,6 +111,29 @@ impl StreamLaneSpec {
     }
 }
 
+#[cfg(feature = "parallel")]
+type LeafPoolRef<'a> = Option<&'a rayon::ThreadPool>;
+#[cfg(not(feature = "parallel"))]
+type LeafPoolRef<'a> = std::marker::PhantomData<&'a ()>;
+
+/// Worker execution strategy for disjoint sibling `CreateLeaf` batches inside admitted
+/// absent or private scopes (`VisibleDirect` / `PrivateStage`).
+///
+/// Uses a soft `AtomicBool` stop flag (stops starting newly queued leaves after an error,
+/// joins all started workers cleanly, picks deterministic first error by native slot index,
+/// and aggregates exact [`ScopeAccounting`]).
+#[cfg(feature = "parallel")]
+#[derive(Clone, Debug, Default)]
+pub enum ParallelLeafWorkers {
+    /// Disabled (default): execute all leaf operations sequentially on the calling thread.
+    #[default]
+    Sequential,
+    /// Execute concurrent sibling `CreateLeaf` batches on a caller-owned Rayon thread pool.
+    Pool(std::sync::Arc<rayon::ThreadPool>),
+    /// Build a bounded Rayon thread pool with `workers` threads once at [`SyncStream::bind`].
+    Bounded(std::num::NonZeroUsize),
+}
+
 /// Configuration for [`SyncStream`].
 #[derive(Clone, Debug, Default)]
 pub struct SyncStreamConfig {
@@ -120,6 +143,28 @@ pub struct SyncStreamConfig {
     /// [`StreamLaneReport::finishes`]. Defaults to `false` so steady-state runs track
     /// [`StreamLaneReport::finished_dirs`] with zero per-directory path retention/cloning.
     pub retain_finished_paths: bool,
+    /// Optional bounded parallel sibling `CreateLeaf` execution inside absent / private scopes.
+    #[cfg(feature = "parallel")]
+    pub parallel_leaf_workers: ParallelLeafWorkers,
+}
+
+#[cfg(feature = "parallel")]
+impl SyncStreamConfig {
+    /// Enable bounded parallel sibling leaf writes using `workers` threads (`<= 1` stays sequential).
+    pub fn with_parallel_leaf_workers(mut self, workers: usize) -> Self {
+        self.parallel_leaf_workers = if workers <= 1 {
+            ParallelLeafWorkers::Sequential
+        } else {
+            ParallelLeafWorkers::Bounded(std::num::NonZeroUsize::new(workers).expect("workers > 1"))
+        };
+        self
+    }
+
+    /// Enable bounded parallel sibling leaf writes on a caller-owned Rayon thread pool.
+    pub fn with_parallel_leaf_pool(mut self, pool: std::sync::Arc<rayon::ThreadPool>) -> Self {
+        self.parallel_leaf_workers = ParallelLeafWorkers::Pool(pool);
+        self
+    }
 }
 
 /// Read-only observation counts folded bottom-up on `Step::Finish` for read-only lanes
@@ -196,6 +241,8 @@ pub struct SyncStream<P: ObservationPolicy, E: EffectPolicy<P::Context>> {
     lane_cleanups: Vec<Vec<CleanupEvent>>,
     lane_last_coverage: Vec<Option<Coverage>>,
     lane_primary_effect_error: Vec<Option<EffectError>>,
+    #[cfg(feature = "parallel")]
+    leaf_pool: Option<std::sync::Arc<rayon::ThreadPool>>,
 }
 
 impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
@@ -356,6 +403,20 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             }
         }
 
+        #[cfg(feature = "parallel")]
+        let leaf_pool = match config.parallel_leaf_workers {
+            ParallelLeafWorkers::Sequential => None,
+            ParallelLeafWorkers::Pool(pool) => (pool.current_num_threads() > 1).then_some(pool),
+            ParallelLeafWorkers::Bounded(n) if n.get() <= 1 => None,
+            ParallelLeafWorkers::Bounded(n) => {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(n.get())
+                    .build()
+                    .map_err(|e| WalkerError::Policy(PolicyError::new(format!("failed to build leaf worker pool: {e}"))))?;
+                Some(std::sync::Arc::new(pool))
+            }
+        };
+
         Ok(Self {
             walker,
             effect_policy,
@@ -371,6 +432,8 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             lane_cleanups: vec![Vec::new(); lane_count],
             lane_last_coverage: vec![None; lane_count],
             lane_primary_effect_error: vec![None; lane_count],
+            #[cfg(feature = "parallel")]
+            leaf_pool,
         })
     }
 
@@ -410,6 +473,36 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
     /// Execute exactly one `Walker::next_step()` iteration.
     /// Returns `Ok(true)` if a step was processed, or `Ok(false)` when traversal is complete.
     pub fn step_once(&mut self) -> Result<bool, WalkerError> {
+        #[cfg(feature = "parallel")]
+        {
+            let owned_pool = self.leaf_pool.clone();
+            self.step_once_inner(owned_pool.as_deref())
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            self.step_once_inner(std::marker::PhantomData)
+        }
+    }
+
+    /// Execute one `Walker::next_step()` iteration using a caller-borrowed Rayon thread pool
+    /// for disjoint sibling `CreateLeaf` batches inside absent/private scopes.
+    #[cfg(feature = "parallel")]
+    pub fn step_once_in_pool(&mut self, pool: &rayon::ThreadPool) -> Result<bool, WalkerError> {
+        let active_pool = (pool.current_num_threads() > 1).then_some(pool);
+        self.step_once_inner(active_pool)
+    }
+
+    /// Drive the stream to completion using a caller-borrowed Rayon thread pool for disjoint
+    /// sibling `CreateLeaf` batches inside absent/private scopes.
+    #[cfg(feature = "parallel")]
+    pub fn run_to_completion_in_pool(mut self, pool: &rayon::ThreadPool) -> Result<StreamSyncReport, WalkerError> {
+        while self.step_once_in_pool(pool)? {}
+        Ok(self.into_report())
+    }
+
+    fn step_once_inner(&mut self, active_pool: LeafPoolRef<'_>) -> Result<bool, WalkerError> {
+        #[cfg(not(feature = "parallel"))]
+        let _ = active_pool;
         let mut trigger_soft_abort: Option<String> = None;
         let stepped = {
             let Some(step) = self.walker.next_step()? else {
@@ -584,6 +677,32 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                             } else {
                                 None
                             };
+                        #[cfg(feature = "parallel")]
+                        let run_parallel_leaves = if active_pool.is_some() && scope.allows_parallel_create_leaves() {
+                            let mut create_leaf_count = 0usize;
+                            let mut has_other_leaf_op = false;
+                            for op in &sealed.ops {
+                                match &op.action {
+                                    BoundAction::CreateLeaf { .. } => create_leaf_count += 1,
+                                    BoundAction::KeepDir { .. }
+                                    | BoundAction::CreateDir { .. }
+                                    | BoundAction::CreateIfNeeded { .. }
+                                    | BoundAction::RemoveDir { .. }
+                                    | BoundAction::Expand { .. } => {}
+                                    _ => {
+                                        has_other_leaf_op = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            !has_other_leaf_op && create_leaf_count >= 2
+                        } else {
+                            false
+                        };
+                        #[cfg(feature = "parallel")]
+                        let mut parallel_leaves: Vec<(&std::ffi::OsStr, &Path, &policy::LeafPayload)> =
+                            if run_parallel_leaves { Vec::with_capacity(sealed.ops.len()) } else { Vec::new() };
+
                         for op in &sealed.ops {
                             let view = obs.entry(op.slot_idx);
                             match &op.action {
@@ -661,6 +780,10 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                         acc: ReadOnlyCounts::default(),
                                     });
                                 }
+                                #[cfg(feature = "parallel")]
+                                BoundAction::CreateLeaf { payload } if run_parallel_leaves => {
+                                    parallel_leaves.push((view.name, view.rel, payload));
+                                }
                                 _ => {
                                     let res = scope.apply_bound_leaf_action(
                                         lane_id,
@@ -677,6 +800,15 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                     }
                                 }
                             }
+                        }
+
+                        #[cfg(feature = "parallel")]
+                        if lane_error.is_none()
+                            && run_parallel_leaves
+                            && let Some(pool) = active_pool
+                            && let Err(err) = scope.apply_parallel_create_leaves(pool, &parallel_leaves)
+                        {
+                            lane_error = Some(err);
                         }
                     }
 
@@ -907,6 +1039,8 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             lane_cleanups: vec![Vec::new(); lane_count],
             lane_last_coverage: vec![None; lane_count],
             lane_primary_effect_error: vec![None; lane_count],
+            #[cfg(feature = "parallel")]
+            leaf_pool: None,
         }
     }
 }

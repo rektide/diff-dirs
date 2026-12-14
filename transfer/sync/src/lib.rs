@@ -29,6 +29,8 @@ pub use listed::{
 };
 pub use model::{CopyPolicy, Failure, Issue, Policy, Progress, Report};
 pub use seed::seed_leaves;
+#[cfg(feature = "parallel")]
+pub use stream::ParallelLeafWorkers;
 pub use stream::{
     CheckpointError, ChildOpenIntent, CleanupEvent, CreateMode, EffectError, EffectErrorKind, EffectPolicy, ExpandStageState, FailPolicy, LaneFrame,
     LaneMode, LazyAncestor, MirrorEffectPolicy, PartsV6, PauseStatus, PrivateStageLayout, PrivateStageState, PublicationPolicy, QuiescentSync,

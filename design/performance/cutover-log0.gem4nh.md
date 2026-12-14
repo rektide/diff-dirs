@@ -513,3 +513,67 @@ Exact `strace -qq -e trace=%file,ioctl -s 400` counts on `/trace/a/payload`:
   - `atomic_staged_replace` drops its per-file TOCTOU `symlink_metadata` pre-check in favor of direct kernel `O_CREAT | O_EXCL` `EEXIST` retry with zero extra allocations (`7,917` unchanged).
 - **Regressed (intentional / investigated):** Tiny `+8 B` per `ChildOpenIntent` enum discriminant growth (`Option<Arc<[OsString]>>` for observed stage-name collision avoidance) increased `clean-sharded` `stream_a` requested bytes by `+57 KB` (`+0.17%`) and peak live delta by `+7.6 KB` (`+0.43%`), with **0** change in allocation request counts (`265,703` unchanged).
 - **Follow-up targets:** Slice 4.2 bounded parallel sibling leaf writes inside absent/private scopes (`fresh-absent-parallel` & `fresh-private-parallel`).
+
+---
+
+## Entry 6 — Slice 4.2: Bounded Parallel Sibling Leaf Writes Inside Absent & Private Scopes (`szyqqoto`)
+
+- **Date / Author:** 2026-12-14 / Slice 4 Worker
+- **Compiler / Host:** `rustc 1.102.0-nightly (bdf712ee8 2026-11-21)`, Linux `7.3.0-debplus.2` x86_64, local Btrfs (`--root .test-agent/stream-guard`, `reflink_supported=true`, `CopyPolicy::ReflinkOrCopy`).
+- **What changed:**
+  - Added `ParallelLeafWorkers::{Sequential, Pool(Arc<rayon::ThreadPool>), Bounded(NonZeroUsize)}` on `SyncStreamConfig` plus `SyncStream::step_once_in_pool` / `run_to_completion_in_pool` (gated cleanly on `#[cfg(feature = "parallel")]`, zero overhead when disabled).
+  - Implemented `StreamScope::apply_parallel_create_leaves` for directories with `>= 2` disjoint `CreateLeaf` operations inside admitted absent or private scopes (`VisibleDirect` / `PrivateStage`), ensuring parent writability once on the calling thread, using a soft `AtomicBool` stop flag, joining all already-started workers cleanly, selecting deterministic first error by native slot index, and aggregating exact `ScopeAccounting`.
+  - Added `fresh-absent-parallel` (`VisibleDirect`, 4-worker pool) and `fresh-private-parallel` (`PreferPrivate` Tier 2, 4-worker pool) arms to `stream-guard`'s `fresh-absent` suite.
+
+### Timing and observability (`release`, 8 rounds, `--root .test-agent/stream-guard`)
+
+<!-- stream-guard timing | suite=all rounds=8 copy_policy=ReflinkOrCopy reflink_supported=true root=.test-agent/stream-guard -->
+| Suite | Arm | Median ms [min–max] | Donor rd/stat | Target rd/stat | Route chk/pk | Pk batch/q | Writes (refl/copy) | Dirs / chmod | Vis / Fin |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `clean-wide` | `mirror_a (legacy)` | 36.04 [35.27–37.23] | — | — | — | — | — | — | — |
+| `clean-wide` | `stream_a` | 29.09 [28.57–29.54] | 2 / 8193 | 2 / 8193 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `clean-wide` | `stream_ab` | 46.82 [45.40–48.99] | 2 / 8193 | 4 / 16386 | 33 / 6 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 4 |
+| `clean-wide` | `stream_serial_ab` | 57.79 [57.32–59.22] | 4 / 16386 | 4 / 16386 | 44 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 4 |
+| `clean-sharded` | `mirror_a (legacy)` | 119.36 [114.43–123.75] | — | — | — | — | — | — | — |
+| `clean-sharded` | `stream_a` | 89.62 [86.02–96.30] | 1025 / 9216 | 1025 / 9216 | 2068 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 1025 |
+| `clean-sharded` | `stream_ab` | 139.14 [134.35–172.85] | 1025 / 9216 | 2050 / 18432 | 3102 / 6 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2050 |
+| `clean-sharded` | `stream_serial_ab` | 179.04 [176.57–185.78] | 2050 / 18432 | 2050 / 18432 | 4136 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2050 |
+| `fresh-absent` | `stream_visible_direct` | 169.11 [159.34–187.78] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `fresh-absent` | `stream_private_tier2` | 173.60 [166.89–204.91] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `fresh-absent` | `stream_private_tier1` | 171.41 [167.39–193.52] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 1 | 2305 / 258 |
+| `fresh-absent` | `fresh-absent-parallel` | 116.00 [112.31–120.32] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `fresh-absent` | `fresh-private-parallel` | 115.25 [112.62–125.86] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `pruned-search` | `stream_pruned_a` | 1.03 [0.83–1.21] | 2 / 33 | 2 / 33 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `dirty-replace` | `direct_replace` | 29.10 [28.15–32.16] | 2 / 257 | 2 / 257 | 22 / 4 | 1 / 0 | 256 (256/0) | 0 / 0 | 256 / 2 |
+| `dirty-replace` | `atomic_staged_replace` | 34.13 [30.90–37.01] | 2 / 257 | 2 / 257 | 22 / 4 | 1 / 0 | 256 (256/0) | 0 / 0 | 256 / 2 |
+
+### Allocator census (`--features alloc-measure`, 2 rounds)
+
+<!-- stream-guard alloc-measure | suite=all rounds=2 copy_policy=ReflinkOrCopy reflink_supported=true root=.test-agent/stream-guard -->
+| Suite | Arm | Alloc requests | Requested bytes | Peak live delta (B) | Donor rd/stat | Target rd/stat |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `clean-wide` | `mirror_a (legacy)` | 336,277 | 43,243,390 | 19,406,834 | — | — |
+| `clean-wide` | `stream_a` | 189,984 | 25,912,644 | 14,339,948 | 2 / 8193 | 2 / 8193 |
+| `clean-wide` | `stream_ab` | 263,802 | 39,111,254 | 21,043,044 | 2 / 8193 | 4 / 16386 |
+| `clean-wide` | `stream_serial_ab` | 379,968 | 51,825,288 | 14,339,948 | 4 / 16386 | 4 / 16386 |
+| `clean-sharded` | `mirror_a (legacy)` | 508,115 | 56,938,386 | 2,397,616 | — | — |
+| `clean-sharded` | `stream_a` | 265,703 | 33,139,898 | 1,752,331 | 1025 / 9216 | 1025 / 9216 |
+| `clean-sharded` | `stream_ab` | 375,338 | 50,631,785 | 2,694,135 | 1025 / 9216 | 2050 / 18432 |
+| `clean-sharded` | `stream_serial_ab` | 531,406 | 66,279,796 | 1,752,331 | 2050 / 18432 | 2050 / 18432 |
+| `fresh-absent` | `stream_visible_direct` | 46,048 | 6,150,799 | 282,421 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `stream_private_tier2` | 46,055 | 6,282,915 | 282,908 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `stream_private_tier1` | 46,053 | 6,247,974 | 282,655 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `fresh-absent-parallel` | 46,564 | 6,419,023 | 282,421 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `fresh-private-parallel` | 46,571 | 6,551,139 | 282,908 | 258 / 2305 | 1 / 0 |
+| `pruned-search` | `stream_pruned_a` | 8,154 | 1,183,778 | 640,088 | 2 / 33 | 2 / 33 |
+| `dirty-replace` | `direct_replace` | 6,893 | 983,155 | 454,266 | 2 / 257 | 2 / 257 |
+| `dirty-replace` | `atomic_staged_replace` | 7,917 | 1,079,923 | 454,314 | 2 / 257 | 2 / 257 |
+
+### Delta analysis vs Entry 5
+
+- **Improved:**
+  - Bounded 4-worker parallel sibling leaf creation cuts `fresh-absent` (`256 × 8` CoW reflinks on Btrfs) wall time by **-31.4%** on `VisibleDirect` (`169.11 → 116.00 ms`, **1.46× faster**) and **-33.6%** on `PreferPrivate` Tier 2 (`173.60 → 115.25 ms`, **1.51× faster** — beating serial `VisibleDirect` by **32%** while keeping full atomic private root publication!).
+  - **0 B** peak live memory increase (`282,421 B` / `282,908 B` identical to serial counterparts), identical observation/route/write counters (`2,048` reflinks, `0` directory chmods), and only `+516` small batch-vector alloc requests across 256 directories (`+2`/dir).
+  - **0** regression on any sequential baseline arm (`clean-wide`, `clean-sharded`, `fresh-absent` serial, `pruned-search`, `dirty-replace` allocation counts completely unchanged).
+- **Regressed (intentional / investigated):** None.
+- **Follow-up targets:** Slice 4.3 bounded `J`/`K` + demand-reserve + divergence-seal `Frontier` prefetch on unified `Walker` (`clean-sharded-parallel`).

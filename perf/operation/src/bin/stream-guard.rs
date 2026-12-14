@@ -577,6 +577,27 @@ fn run_stream_once<P>(
 where
     P: ObservationPolicy,
 {
+    run_stream_with_config(
+        obs_policy,
+        effect_policy,
+        source,
+        targets,
+        copy_policy,
+        SyncStreamConfig::default(),
+    )
+}
+
+fn run_stream_with_config<P>(
+    obs_policy: P,
+    effect_policy: MirrorEffectPolicy,
+    source: &Path,
+    targets: &[&Path],
+    copy_policy: CopyPolicy,
+    config: SyncStreamConfig,
+) -> Result<(StreamSyncReport, StreamMetricsSnapshot), String>
+where
+    P: ObservationPolicy,
+{
     let lanes = targets
         .iter()
         .map(|target| {
@@ -589,16 +610,10 @@ where
             )
         })
         .collect();
-    let report = SyncStream::bind(
-        obs_policy,
-        effect_policy,
-        source,
-        lanes,
-        SyncStreamConfig::default(),
-    )
-    .map_err(|e| format!("SyncStream::bind failed: {e}"))?
-    .run_to_completion()
-    .map_err(|e| format!("SyncStream::run_to_completion failed: {e}"))?;
+    let report = SyncStream::bind(obs_policy, effect_policy, source, lanes, config)
+        .map_err(|e| format!("SyncStream::bind failed: {e}"))?
+        .run_to_completion()
+        .map_err(|e| format!("SyncStream::run_to_completion failed: {e}"))?;
     let metrics = StreamMetricsSnapshot::from_report(&report);
     Ok((report, metrics))
 }
@@ -796,21 +811,32 @@ fn run_fresh_absent_suite(
         }
     }
 
+    let pool = std::sync::Arc::new(
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .map_err(|e| format!("fresh-absent rayon pool: {e}"))?,
+    );
+
     let mut accs = [
         ArmAccumulator::new("fresh-absent", "stream_visible_direct", rounds),
         ArmAccumulator::new("fresh-absent", "stream_private_tier2", rounds),
         ArmAccumulator::new("fresh-absent", "stream_private_tier1", rounds),
+        ArmAccumulator::new("fresh-absent", "fresh-absent-parallel", rounds),
+        ArmAccumulator::new("fresh-absent", "fresh-private-parallel", rounds),
     ];
 
     let arm_specs = [
-        (PublicationPolicy::VisibleDirect, 0o755u32, 0usize),
-        (PublicationPolicy::PreferPrivate, 0o755u32, 1usize),
-        (PublicationPolicy::PreferPrivate, 0o700u32, 1usize),
+        (PublicationPolicy::VisibleDirect, 0o755u32, 0usize, false),
+        (PublicationPolicy::PreferPrivate, 0o755u32, 1usize, false),
+        (PublicationPolicy::PreferPrivate, 0o700u32, 1usize, false),
+        (PublicationPolicy::VisibleDirect, 0o755u32, 0usize, true),
+        (PublicationPolicy::PreferPrivate, 0o755u32, 1usize, true),
     ];
 
     let mut run_seq = 0usize;
     let mut run_one = |arm_idx: usize, record_sample: bool| -> Result<(), String> {
-        let (pub_policy, parent_mode, expected_slots) = arm_specs[arm_idx];
+        let (pub_policy, parent_mode, expected_slots, use_parallel) = arm_specs[arm_idx];
         let target = fixture.path().join(format!("target-{run_seq}"));
         run_seq += 1;
         fs::create_dir(&target).map_err(|e| format!("fresh-absent mkdir target: {e}"))?;
@@ -821,13 +847,20 @@ fn run_fresh_absent_suite(
                 .map_err(|e| format!("fresh-absent chmod target: {e}"))?;
         }
 
+        let cfg = if use_parallel {
+            SyncStreamConfig::default().with_parallel_leaf_pool(std::sync::Arc::clone(&pool))
+        } else {
+            SyncStreamConfig::default()
+        };
+
         let ((report, snap), wall_us, alloc) = measure_invocation(|| {
-            run_stream_once(
+            run_stream_with_config(
                 ObserveAll::including_one_sided(),
                 MirrorEffectPolicy::default().with_publication_policy(pub_policy),
                 &s,
                 &[&target],
                 copy_policy,
+                cfg,
             )
         })?;
 
@@ -882,14 +915,14 @@ fn run_fresh_absent_suite(
     };
 
     // 1 untimed warmup per arm.
-    for arm_idx in 0..3 {
+    for arm_idx in 0..arm_specs.len() {
         run_one(arm_idx, false)?;
     }
 
     // Cyclically rotated timed rounds.
     for r in 0..rounds {
-        for pos in 0..3 {
-            let arm_idx = (r + pos) % 3;
+        for pos in 0..arm_specs.len() {
+            let arm_idx = (r + pos) % arm_specs.len();
             run_one(arm_idx, true)?;
         }
     }
