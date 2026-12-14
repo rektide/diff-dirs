@@ -5,12 +5,12 @@ description: Reading paths through consumer fit, I/O research, implementation de
 resource: /design/index.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:google/gemini-4-carbon#high", at: "2026-12-14" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-14" }
 sources:
   - resource: "agy://3edb1ee5-c520-4893-a0cd-058d4d7fda3c"
     title: "Connected RFC1, Slice 1 experiment, Slices 2–3 audit, stream-guard cutover log, Slice 5B handoff, zoomed-out paths-not-taken review, JW native-evidence RFC, and post-0.13 RFC2."
   - resource: "opencode://ses_d91e561fcffexje7cNrE7ZXVJa"
-    title: Connect both annealing reviews, cutover evidence, the library-first architecture inquiry and the JW proposals' editorial preface.
+    title: Connect both annealing reviews, cutover evidence, the library-first inquiry, JW editorial preface and last-call response to Carbon.
   - resource: "opencode://ses_dbcc9638affefZGBdTPog9KFRu"
     title: Connect the route and transfer experiments to the assessment-first RFC and the whole-engine cutover response.
   - resource: "opencode://ses_dde5907f3ffeNK4ZRxkVESSO8L"
@@ -93,6 +93,10 @@ The [root specification](../README.md) owns the current public contract.
 
 ## What the library could enable
 
+- [Last call on RFC2: what does a smaller walk still let us say?](architecture/post-013-fronts-response0.gpt63a.md)
+  responds to Carbon's leans with counterexamples for focused traversal,
+  sparse correspondence and publication reporting, and suggests which
+  experiments should precede the public API decisions.
 - [Post-0.13 crossroads: strategic fronts, competing candidates, and inspectable leans](architecture/post-013-fronts-and-leans0.gem4ch.md):
   equips the post-`0.13` decision junction without flattening choices into one
   compulsory pipeline — verified ground and quiet `0.13` gaps (`recipe_tests.rs`
