@@ -383,6 +383,7 @@ fn shape<C>(entry: &EntrySelectionRef<'_, C>) -> Option<u8> {
 }
 
 /// Explicit selected removal of a real container's contents; no missing donor.
+#[allow(dead_code)]
 pub fn clear<S: Scope, C: Check>(target: impl AsRef<Path>, scope: S, check: C) -> Result<Report, Failure> {
     clear_with_visitor(target, diff_dirs_tree_inspect::CheckedScope::new(check, scope))
 }

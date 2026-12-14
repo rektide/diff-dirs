@@ -415,6 +415,7 @@ pub struct StreamScope {
     pub options: ScopeOptions,
     pub finalized: bool,
     pub cleaned_up: bool,
+    retained_descendant: bool,
 }
 
 impl Drop for StreamScope {
@@ -553,6 +554,7 @@ impl StreamScope {
             options,
             finalized: false,
             cleaned_up: false,
+            retained_descendant: false,
         }
     }
 
@@ -585,6 +587,7 @@ impl StreamScope {
             options,
             finalized: false,
             cleaned_up: false,
+            retained_descendant: false,
         }
     }
 
@@ -607,6 +610,7 @@ impl StreamScope {
             options,
             finalized: false,
             cleaned_up: false,
+            retained_descendant: false,
         }
     }
 
@@ -857,6 +861,7 @@ impl StreamScope {
             options: self.options.clone(),
             finalized: false,
             cleaned_up: false,
+            retained_descendant: false,
         }
     }
 
@@ -917,6 +922,7 @@ impl StreamScope {
                         options: self.options.clone(),
                         finalized: false,
                         cleaned_up: false,
+            retained_descendant: false,
                     });
                 }
                 PrivatePlacementDecision::Tier2Wrapper => {
@@ -963,6 +969,7 @@ impl StreamScope {
                         options: self.options.clone(),
                         finalized: false,
                         cleaned_up: false,
+            retained_descendant: false,
                     });
                 }
                 PrivatePlacementDecision::Ineligible { reason, unsupported } => match effective_policy {
@@ -1008,6 +1015,7 @@ impl StreamScope {
             options: self.options.clone(),
             finalized: false,
             cleaned_up: false,
+            retained_descendant: false,
         })
     }
 
@@ -1040,6 +1048,7 @@ impl StreamScope {
             options: self.options.clone(),
             finalized: false,
             cleaned_up: false,
+            retained_descendant: false,
         }
     }
 
@@ -1072,6 +1081,7 @@ impl StreamScope {
             options: self.options.clone(),
             finalized: false,
             cleaned_up: false,
+            retained_descendant: false,
         })
     }
 
@@ -1090,6 +1100,7 @@ impl StreamScope {
             options: self.options.clone(),
             finalized: false,
             cleaned_up: false,
+            retained_descendant: false,
         }
     }
 
@@ -1337,11 +1348,22 @@ impl StreamScope {
         }
     }
 
+    /// Mark that a descendant inside this scope was intentionally retained/pruned so a
+    /// `RemoveDir` container is preserved cleanly instead of failing with `ENOTEMPTY`.
+    pub fn note_retained_descendant(&mut self) {
+        self.retained_descendant = true;
+    }
+
     /// Postorder finalization invoked ONLY on `Step::Finish`.
     ///
     /// Finalizes read-only directory modes (`0550`), publishes `ExpandStage` / `PrivateStage`,
     /// or removes an emptied `RemoveDir`, folding visible progress into `parent`.
     pub fn finalize(&mut self, parent: Option<&mut StreamScope>) -> Result<(), EffectError> {
+        self.finalize_with_coverage(parent, true)
+    }
+
+    /// Postorder finalization with explicit child coverage knowledge.
+    pub fn finalize_with_coverage(&mut self, mut parent: Option<&mut StreamScope>, complete_coverage: bool) -> Result<(), EffectError> {
         self.options.faults.check_finalize(&self.relative)?;
 
         // Restore any temporarily relaxed permissions on a kept directory first.
@@ -1456,13 +1478,28 @@ impl StreamScope {
                 }
             }
             ScopeKind::RemoveDir => {
-                fs::remove_dir(&self.physical_path)
-                    .map_err(|e| EffectError::from_io("remove_dir", &self.relative, &e))?;
-                if let Some(p) = parent.as_deref() {
-                    p.note_child_mutation();
+                let keep_container = !complete_coverage || self.retained_descendant;
+                if keep_container {
+                    if let Some(orig) = self.write_access.take_relaxed() {
+                        fs::set_permissions(&self.physical_path, orig)
+                            .map_err(|e| EffectError::from_io("restore_dir_permissions", &self.relative, &e))?;
+                        self.accounting.progress.directory_permissions_set += 1;
+                    }
+                    if let Some(p) = parent.as_deref_mut() {
+                        p.note_retained_descendant();
+                    }
+                } else {
+                    if let Some(p) = parent.as_deref_mut() {
+                        p.ensure_writable()?;
+                    }
+                    fs::remove_dir(&self.physical_path)
+                        .map_err(|e| EffectError::from_io("remove_dir", &self.relative, &e))?;
+                    if let Some(p) = parent.as_deref() {
+                        p.note_child_mutation();
+                    }
+                    self.accounting.progress.directories_removed += 1;
+                    self.accounting.visible_completed += 1;
                 }
-                self.accounting.progress.directories_removed += 1;
-                self.accounting.visible_completed += 1;
             }
         }
 

@@ -198,9 +198,11 @@ dependencies = [
  "blake3",
  "diff-dirs-tree-compare",
  "diff-dirs-tree-inspect",
+ "libc",
  "rayon",
  "reflink-copy",
  "rustix",
+ "serde",
  "tempfile",
 ]
 

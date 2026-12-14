@@ -477,6 +477,14 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
         &mut self.stream
     }
 
+    pub fn into_stream(self) -> SyncStream<P, E> {
+        self.stream
+    }
+
+    pub fn into_report(self) -> StreamSyncReport {
+        self.stream.into_report()
+    }
+
     pub fn is_finished(&self) -> bool {
         self.stream.is_finished()
     }

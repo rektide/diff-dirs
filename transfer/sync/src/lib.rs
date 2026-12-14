@@ -5,6 +5,7 @@ mod apply;
 mod authority;
 mod binding;
 pub mod coordinated;
+mod facade;
 mod kernel;
 mod listed;
 mod model;
@@ -15,13 +16,16 @@ mod seed;
 pub mod stream;
 mod visitor;
 
-pub use apply::{PhysicalExecutionDemand, clear, clear_with_visitor};
+pub use apply::{PhysicalExecutionDemand, clear_with_visitor};
+pub use facade::{clear, clear_with_policy, mirror, mirror_checked, update};
+#[cfg(feature = "parallel")]
+pub use facade::{mirror_checked_in_pool, mirror_in_pool};
 
 #[cfg(all(test, feature = "phase-diagnostics"))]
 #[path = "phase_tests.rs"]
 mod phase_tests;
 pub use authority::{Absence, NeverRemove, RemoveAll};
-pub use binding::{EffectBinding, Postcheck};
+pub use binding::{EffectBinding, Postcheck, Postcheck as InstallPostcheck};
 pub use coordinated::{SyncCursor, SyncRuntime, SyncTarget};
 pub use listed::{
     DesiredLeaf, LeafExpectation, LeafKind, ListedCandidate, ListedEntryCandidate, ListedError, ListedFacts, ListedGuard, ListedIntent, ListedMode,
@@ -474,22 +478,4 @@ impl std::error::Error for AuditFailure {
     }
 }
 
-pub fn mirror(original: impl AsRef<Path>, target: impl AsRef<Path>, policy: CopyPolicy) -> Result<Report, Failure> {
-    Applier::new(original, target, policy)?.run()
-}
-pub fn mirror_checked<C: Check>(original: impl AsRef<Path>, target: impl AsRef<Path>, policy: CopyPolicy, check: C) -> Result<Report, Failure> {
-    Applier::new_checked(original, target, policy, check)?.run()
-}
-pub fn update(original: impl AsRef<Path>, target: impl AsRef<Path>, policy: CopyPolicy) -> Result<Report, Failure> {
-    Applier::new(original, target, policy)?.visitor(Update).run()
-}
-#[cfg(feature = "parallel")]
-pub fn mirror_in_pool(
-    original: impl AsRef<Path>,
-    target: impl AsRef<Path>,
-    policy: CopyPolicy,
-    pool: &rayon::ThreadPool,
-    limits: diff_dirs_tree_compare::ParallelLimits,
-) -> Result<Report, Failure> {
-    Applier::new(original, target, policy)?.run_in_pool(pool, limits)
-}
+

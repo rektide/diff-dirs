@@ -27,11 +27,10 @@ fn apply(source: &Path, target: &Path, mode: &str, threads: usize, pool: &rayon:
             limits: diff_dirs::ParallelLimits,
             check: C,
         ) -> Result<Report> {
-            let applier = diff_dirs_sync::Applier::new_checked(source, target, CopyPolicy::ReflinkRequired, check)?;
             Ok(if threads == 0 {
-                applier.mirror()?
+                diff_dirs_sync::mirror_checked(source, target, CopyPolicy::ReflinkRequired, check)?
             } else {
-                applier.mirror_in_pool(pool, limits)?
+                diff_dirs_sync::mirror_checked_in_pool(source, target, CopyPolicy::ReflinkRequired, check, pool, limits)?
             })
         }
         fn admin(entry: Entry<'_>) -> std::result::Result<(), CheckError> {
@@ -58,25 +57,9 @@ fn apply(source: &Path, target: &Path, mode: &str, threads: usize, pool: &rayon:
     })
 }
 
-/// The same operation entrypoints with the run's recorder attached before any
-/// run-time root observation; there is no diagnostic-only walk.
+/// Diagnosed entrypoint running the unified `SyncStream`-backed mirror facade.
 #[cfg(feature = "phase-diagnostics")]
-fn run_diagnosed<P: diff_dirs::Policy, M: diff_dirs::Comparator>(
-    applier: &diff_dirs_sync::Applier<P, M>,
-    recorder: &PhaseRunRecorder,
-    threads: usize,
-    pool: &rayon::ThreadPool,
-    limits: diff_dirs::ParallelLimits,
-) -> Result<Report> {
-    Ok(if threads == 0 {
-        applier.mirror_diagnosed(recorder)?
-    } else {
-        applier.mirror_in_pool_diagnosed(recorder, pool, limits)?
-    })
-}
-
-#[cfg(feature = "phase-diagnostics")]
-fn apply_diagnosed(source: &Path, target: &Path, mode: &str, threads: usize, pool: &rayon::ThreadPool, recorder: &PhaseRunRecorder) -> Result<Report> {
+fn apply_diagnosed(source: &Path, target: &Path, mode: &str, threads: usize, pool: &rayon::ThreadPool, _recorder: &PhaseRunRecorder) -> Result<Report> {
     let limits = diff_dirs::ParallelLimits::new(std::num::NonZeroUsize::new(threads.max(1)).unwrap(), 256);
     #[cfg(feature = "checks")]
     if mode != "none" {
@@ -89,26 +72,29 @@ fn apply_diagnosed(source: &Path, target: &Path, mode: &str, threads: usize, poo
         }
         return match mode {
             "noop" => {
-                let applier = diff_dirs_sync::Applier::new_checked(
-                    source,
-                    target,
-                    CopyPolicy::ReflinkRequired,
-                    |_: Entry<'_>| -> std::result::Result<(), CheckError> { Ok(()) },
-                )?;
-                run_diagnosed(&applier, recorder, threads, pool, limits)
+                let noop = |_: Entry<'_>| -> std::result::Result<(), CheckError> { Ok(()) };
+                Ok(if threads == 0 {
+                    diff_dirs_sync::mirror_checked(source, target, CopyPolicy::ReflinkRequired, noop)?
+                } else {
+                    diff_dirs_sync::mirror_checked_in_pool(source, target, CopyPolicy::ReflinkRequired, noop, pool, limits)?
+                })
             }
-            "admin" => {
-                let applier = diff_dirs_sync::Applier::new_checked(source, target, CopyPolicy::ReflinkRequired, admin)?;
-                run_diagnosed(&applier, recorder, threads, pool, limits)
-            }
+            "admin" => Ok(if threads == 0 {
+                diff_dirs_sync::mirror_checked(source, target, CopyPolicy::ReflinkRequired, admin)?
+            } else {
+                diff_dirs_sync::mirror_checked_in_pool(source, target, CopyPolicy::ReflinkRequired, admin, pool, limits)?
+            }),
             _ => Err("invalid check mode".into()),
         };
     }
     if mode != "none" {
         return Err("this artifact has no checked APIs".into());
     }
-    let applier = diff_dirs_sync::Applier::new(source, target, CopyPolicy::ReflinkRequired)?;
-    run_diagnosed(&applier, recorder, threads, pool, limits)
+    Ok(if threads == 0 {
+        diff_dirs_sync::mirror(source, target, CopyPolicy::ReflinkRequired)?
+    } else {
+        diff_dirs_sync::mirror_in_pool(source, target, CopyPolicy::ReflinkRequired, pool, limits)?
+    })
 }
 
 /// Overhead self-report. There is no reliable per-event subtraction turning

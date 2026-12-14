@@ -1,5 +1,6 @@
-//! Real production schedules. Preparation is untimed; sessions/binding, exhaustion,
-//! reductions and bounded compact outcome consumption belong to the API timer.
+//! Real production schedules on the unified `Walker` + `ObservationPolicy`.
+//! Preparation is untimed; sessions/binding, exhaustion, reductions and bounded
+//! compact outcome consumption belong to the API timer.
 use crate::{
     Result,
     config::{Coverage, Inspection, RunSpec, SourceMode},
@@ -14,13 +15,19 @@ use diff_dirs_perf_fixture::{
     oracle::ReferenceRow,
     sha256,
 };
-use diff_dirs_tree_compare::coordinated::{Bindings, Coordinated, LaneStatus, TargetBinding, TargetPolicy};
-use diff_dirs_tree_inspect::*;
+use diff_dirs_tree_compare::{LaneOutcome, LaneSpec, Step, Walker, WalkerConfig};
+use diff_dirs_tree_inspect::observation::{
+    Available, DeclaredEntry, DirectoryInput, EarlyHints, NameAdmission, ObservationPolicy, ObservedLane, PolicyError, RootAdmission, RootBinding,
+    ShapeDecision, ShapeInput, SidePresence, Sides, SourceObservation,
+};
+use diff_dirs_tree_inspect::{
+    Comparison, ComparisonRecipe, Execution, Kind, ManifestId, NativePlatform, SideDemands, SourceDiagnostics, SourceWorkDiagnostics,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     sync::Arc,
     time::Instant,
@@ -79,21 +86,19 @@ pub struct Prepared {
     declared: BTreeMap<String, Vec<Vec<OwnedName>>>,
     desired_manifest: ManifestId,
     owned_manifest: ManifestId,
-    reference_ids: BTreeMap<String, u64>,
     pub declaration_setup_ns: u128,
     pub declaration_payload_bytes: usize,
     outcome_capacity: usize,
 }
 pub struct Inputs<'a> {
     owner: &'a Prepared,
-    comparator: RecipeComparator,
-    declared: BTreeMap<&'a str, Vec<Vec<DeclaredName<'a>>>>,
+    recipe: ComparisonRecipe,
     setup_ns: u128,
 }
 #[derive(Clone)]
 struct OwnedName {
     name: OsString,
-    desired: Option<DesiredInput>,
+    source_requested: bool,
 }
 impl Prepared {
     pub fn new(root: &Path, ready: &Ready, spec: &RunSpec, maps: Option<&Inventory>) -> Result<Self> {
@@ -165,8 +170,6 @@ impl Prepared {
             .map(|(i, path)| (path, i as u64))
             .collect::<BTreeMap<_, _>>();
         let mut declared = BTreeMap::<String, Vec<Vec<OwnedName>>>::new();
-        // Per-lane exact canonical union, pruned beneath opaque structural roots.
-        // Building this plan does no timed enumeration and never requests absent sources.
         for (lane, id) in spec.destination_ids.iter().enumerate() {
             for row in reference.values().filter(|r| r.destination == *id && !r.path.is_empty()) {
                 if !visible(&reference, id, &row.path, spec) {
@@ -184,27 +187,14 @@ impl Prepared {
                 let entry = declared
                     .entry(parent.to_string())
                     .or_insert_with(|| vec![Vec::new(); spec.destination_ids.len()]);
-                let desired = match row.source_kind.as_deref() {
-                    Some("directory") => Some(DesiredInput::Directory {
-                        node: NodeId(reference_ids[&row.path]),
-                    }),
-                    Some("file" | "link") => Some(DesiredInput::Leaf {
-                        leaf: LeafId(reference_ids[&row.path]),
-                        expected: LeafExpectation::Exact {
-                            kind: if row.source_kind.as_deref() == Some("file") {
-                                LeafKind::RegularFile
-                            } else {
-                                LeafKind::Symlink
-                            },
-                            executable: None,
-                        },
-                    }),
-                    None => None,
+                let source_requested = match row.source_kind.as_deref() {
+                    Some("directory" | "file" | "link") => true,
+                    None => false,
                     _ => return Err("unsupported fixture kind".into()),
                 };
                 entry[lane].push(OwnedName {
                     name: Path::new(&row.path).file_name().unwrap().to_owned(),
-                    desired,
+                    source_requested,
                 });
             }
         }
@@ -213,9 +203,6 @@ impl Prepared {
                 names.sort_by(|a, b| a.name.cmp(&b.name));
             }
         }
-        // These are actual declarations, not placeholder owner/desired IDs.
-        // The run binds scope/recipe/resources; canonical reference coordinates
-        // bind stable IDs and kinds; Ready additionally binds owned real inodes.
         let declaration = reference
             .iter()
             .map(|((id, path), row)| (id, path, &row.source_kind, &row.target_kind, reference_ids[path]))
@@ -266,7 +253,6 @@ impl Prepared {
             declared,
             desired_manifest,
             owned_manifest,
-            reference_ids,
             declaration_setup_ns,
             declaration_payload_bytes,
             outcome_capacity,
@@ -291,39 +277,12 @@ impl Prepared {
         let inputs = self.inputs()?;
         self.run_with_inputs(recorder, pool, &inputs)
     }
-    /// Borrowed exact-name declarations and immutable comparator are built once
-    /// outside both API timing and Criterion iterations.
     pub fn inputs(&self) -> Result<Inputs<'_>> {
         let start = Instant::now();
-        let comparator = RecipeComparator::new(self.spec.recipe.core()?);
-        let declared = if self.spec.inspection == Inspection::Declared {
-            self.declared
-                .iter()
-                .map(|(path, lanes)| {
-                    (
-                        path.as_str(),
-                        lanes
-                            .iter()
-                            .map(|names| {
-                                names
-                                    .iter()
-                                    .map(|n| DeclaredName {
-                                        name: &n.name,
-                                        desired: n.desired,
-                                    })
-                                    .collect()
-                            })
-                            .collect(),
-                    )
-                })
-                .collect()
-        } else {
-            BTreeMap::new()
-        };
+        let recipe = self.spec.recipe.core()?;
         Ok(Inputs {
             owner: self,
-            comparator,
-            declared,
+            recipe,
             setup_ns: start.elapsed().as_nanos(),
         })
     }
@@ -341,11 +300,6 @@ impl Prepared {
         Ok(result)
     }
     fn run_inner(&self, recorder: &Recorder, inputs: &Inputs<'_>) -> Result<Measured> {
-        let comparator = &inputs.comparator;
-        let policy = ReadOnlyPolicy {
-            selected: self.selected.as_ref(),
-            identity: SemanticId::new("diff-dirs.perf.readonly-opaque-roots", 1, Vec::new()),
-        };
         let retained_capacity = self
             .outcome_capacity
             .checked_mul(std::mem::size_of::<Outcome>())
@@ -371,128 +325,162 @@ impl Prepared {
             let session = Arc::new(recorder.session(&self.source));
             match self.spec.inspection {
                 Inspection::Enumerated => {
-                    let bindings = Bindings {
-                        source: self.source.clone(),
-                        targets: lanes
-                            .iter()
-                            .map(|&i| {
-                                TargetBinding::new(
-                                    self.spec.destination_ids[i].as_str().into(),
-                                    self.targets[i].clone(),
-                                    self.selection_sha256.clone(),
-                                    &policy,
-                                    comparator,
-                                )
-                            })
-                            .collect(),
+                    let policy = PerfObservePolicy {
+                        base_rel: PathBuf::new(),
+                        selected: self.selected.as_ref(),
+                        recipe: inputs.recipe,
+                        descend_paired: true,
                     };
-                    let policies = bindings
-                        .targets
-                        .iter()
-                        .map(|b| TargetPolicy {
-                            target: &b.id,
-                            descriptor: &b.policy,
-                            policy: &policy,
-                            comparator,
-                        })
-                        .collect::<Vec<_>>();
-                    let mut walk = Coordinated::new(bindings.clone(), execution(self.spec.threads))?;
-                    walk.bind_with_source(&policies, session.clone())?;
-                    while let Some(group) = walk.next_group_with(&policies, |id, prepared| compact(&id.0, &prepared, self))? {
-                        result.groups += 1;
-                        for lane in group.outcomes {
-                            result.extend(lane.outcome?.value?, self)?;
+                    let specs: Vec<LaneSpec<(), ()>> = lanes.iter().map(|&i| LaneSpec::new(&self.targets[i])).collect();
+                    let mut walker: Walker<PerfObservePolicy<'_>, (), ()> = Walker::bind_roots_with_config(
+                        policy,
+                        &self.source,
+                        specs,
+                        WalkerConfig {
+                            execution: execution(self.spec.threads),
+                            input: DirectoryInput::Physical,
+                            resources: Some(Arc::new(session.resources().clone())),
+                            ..WalkerConfig::default()
+                        },
+                    )?;
+                    while let Some(step) = walker.next_step()? {
+                        match step {
+                            Step::Group(visit) => {
+                                result.groups += 1;
+                                for slot in visit.participating_lanes() {
+                                    let obs = visit.lane(slot).expect("participating lane");
+                                    let rows = compact_lane(&self.spec.destination_ids[lanes[slot]], Path::new(""), &obs, self)?;
+                                    result.extend(rows, self)?;
+                                }
+                                visit.commit_default();
+                            }
+                            Step::Finish(_) => {}
+                            Step::Cleanup(cleanup) => {
+                                return Err(format!("walker cleanup error: {}", cleanup.primary_error).into());
+                            }
                         }
                     }
-                    if walk.parts().lanes.iter().any(|l| l.status != LaneStatus::Complete) {
-                        return Err("coordinated traversal did not complete".into());
+                    for slot in 0..lanes.len() {
+                        if !matches!(walker.outcomes().get(slot), Some(LaneOutcome::Completed | LaneOutcome::PrunedAtRoot)) {
+                            return Err("walker traversal did not complete".into());
+                        }
                     }
-                    // Exhaustion above also finalizes postorder reductions.
-                    std::hint::black_box(walk.prefix_summaries());
-                    result.route_metadata_checks += walk.route_metadata_checks();
+                    result.route_metadata_checks += walker.metrics().route_checks;
                 }
                 Inspection::Immediate => {
                     let relative = Path::new(&self.spec.directory);
                     let source = self.source.join(relative);
-                    let targets = lanes.iter().map(|&i| self.targets[i].join(relative)).collect::<Vec<_>>();
-                    let requests = lanes
-                        .iter()
-                        .zip(&targets)
-                        .enumerate()
-                        .map(|(slot, (&i, path))| TargetInspection {
-                            target: slot,
-                            logical_root: &self.targets[i],
-                            physical_directory: Some(path),
-                            context: &(),
-                            policy: &policy,
-                            comparator,
-                        })
-                        .collect::<Vec<_>>();
-                    let outcomes = inspect_group(
-                        &session,
-                        DirectoryRequest {
-                            relative,
-                            source_directory: Some(&source),
-                            purpose: Purpose::Compare,
-                            admission: DirectoryAdmission::AlreadyAdmitted,
+                    let specs: Vec<LaneSpec<(), ()>> = lanes.iter().map(|&i| LaneSpec::new(self.targets[i].join(relative))).collect();
+                    let policy = PerfObservePolicy {
+                        base_rel: relative.to_path_buf(),
+                        selected: self.selected.as_ref(),
+                        recipe: inputs.recipe,
+                        descend_paired: false,
+                    };
+                    let mut walker: Walker<PerfObservePolicy<'_>, (), ()> = Walker::bind_roots_with_config(
+                        policy,
+                        source,
+                        specs,
+                        WalkerConfig {
+                            execution: execution(self.spec.threads),
+                            input: DirectoryInput::Physical,
+                            resources: Some(Arc::new(session.resources().clone())),
+                            ..WalkerConfig::default()
                         },
-                        &requests,
-                        &NoExecutionDemand,
-                        &InspectionEpoch::new(),
-                        execution(self.spec.threads),
                     )?;
-                    result.groups += 1;
-                    for o in outcomes {
-                        result.extend(compact(&self.spec.destination_ids[lanes[o.target]], &o.outcome?, self)?, self)?;
+                    while let Some(step) = walker.next_step()? {
+                        match step {
+                            Step::Group(visit) => {
+                                result.groups += 1;
+                                for slot in visit.participating_lanes() {
+                                    let obs = visit.lane(slot).expect("participating lane");
+                                    let rows = compact_lane(&self.spec.destination_ids[lanes[slot]], relative, &obs, self)?;
+                                    result.extend(rows, self)?;
+                                }
+                                visit.commit_default();
+                            }
+                            Step::Finish(_) => {}
+                            Step::Cleanup(cleanup) => {
+                                return Err(format!("immediate walker error: {}", cleanup.primary_error).into());
+                            }
+                        }
                     }
+                    result.route_metadata_checks += walker.metrics().route_checks;
                 }
                 Inspection::Declared => {
-                    let selection = DeclaredPolicy {
-                        comparator,
-                        identity: SemanticId::new("diff-dirs.perf.declared-union-opaque-roots", 1, Vec::new()),
-                        reference_ids: &self.reference_ids,
-                    };
-                    for (relative, names) in &inputs.declared {
-                        let target_paths = lanes.iter().map(|&i| self.targets[i].join(relative)).collect::<Vec<_>>();
-                        let requests = lanes
-                            .iter()
-                            .zip(&target_paths)
-                            .zip(lanes.iter().map(|&i| &names[i]))
-                            .enumerate()
-                            .filter(|(_, ((_, _), n))| !n.is_empty())
-                            .map(|(slot, ((&i, path), names))| DeclaredInspection {
-                                target: slot,
-                                logical_root: &self.targets[i],
-                                physical_directory: Some(path),
-                                desired: self.desired_manifest,
-                                owned: self.owned_manifest,
-                                context: &(),
-                                names: DeclaredNames::Exact(names),
-                                selection: &selection,
-                            })
-                            .collect::<Vec<_>>();
-                        let outcomes = inspect_declared_group(
-                            &session,
-                            DeclaredRequest {
-                                relative: Path::new(relative),
-                                purpose: Purpose::Compare,
-                            },
-                            &requests,
-                            &NoExecutionDemand,
-                            &InspectionEpoch::new(),
-                            execution(self.spec.threads),
-                        )?;
-                        result.groups += 1;
-                        for o in outcomes {
-                            result.extend(compact(&self.spec.destination_ids[lanes[o.target]], &o.outcome?, self)?, self)?;
+                    for (relative_str, lane_names) in &self.declared {
+                        let relative = Path::new(relative_str);
+                        let active: Vec<usize> = lanes.iter().copied().filter(|&i| !lane_names[i].is_empty()).collect();
+                        if active.is_empty() {
+                            continue;
                         }
+                        let mut union: BTreeMap<Vec<u8>, (OsString, bool)> = BTreeMap::new();
+                        let mut per_lane_sets: Vec<BTreeSet<OsString>> = Vec::with_capacity(active.len());
+                        for &i in &active {
+                            let mut set = BTreeSet::new();
+                            for item in &lane_names[i] {
+                                set.insert(item.name.clone());
+                                union
+                                    .entry(item.name.as_encoded_bytes().to_vec())
+                                    .and_modify(|(_, req)| *req |= item.source_requested)
+                                    .or_insert_with(|| (item.name.clone(), item.source_requested));
+                            }
+                            per_lane_sets.push(set);
+                        }
+                        let entries: Vec<DeclaredEntry> = union
+                            .into_values()
+                            .map(|(name, source_requested)| DeclaredEntry {
+                                name,
+                                source_requested,
+                                target_requested: true,
+                            })
+                            .collect();
+                        let source = self.source.join(relative);
+                        let specs: Vec<LaneSpec<(), ()>> = active.iter().map(|&i| LaneSpec::new(self.targets[i].join(relative))).collect();
+                        let policy = PerfDeclaredPolicy {
+                            lane_names: per_lane_sets,
+                            recipe: inputs.recipe,
+                        };
+                        let mut walker: Walker<PerfDeclaredPolicy, usize, ()> = Walker::bind_roots_with_config(
+                            policy,
+                            source,
+                            specs
+                                .into_iter()
+                                .enumerate()
+                                .map(|(slot, s)| LaneSpec::with_state(s.target_root, slot, ()))
+                                .collect(),
+                            WalkerConfig {
+                                execution: execution(self.spec.threads),
+                                input: DirectoryInput::DeclaredExact(BTreeMap::from([(PathBuf::new(), entries)])),
+                                resources: Some(Arc::new(session.resources().clone())),
+                                ..WalkerConfig::default()
+                            },
+                        )?;
+                        while let Some(step) = walker.next_step()? {
+                            match step {
+                                Step::Group(visit) => {
+                                    result.groups += 1;
+                                    for slot in visit.participating_lanes() {
+                                        let obs = visit.lane(slot).expect("participating lane");
+                                        let rows = compact_lane(&self.spec.destination_ids[active[slot]], relative, &obs, self)?;
+                                        result.extend(rows, self)?;
+                                    }
+                                    visit.commit_default();
+                                }
+                                Step::Finish(_) => {}
+                                Step::Cleanup(cleanup) => {
+                                    return Err(format!("declared walker error: {}", cleanup.primary_error).into());
+                                }
+                            }
+                        }
+                        let obs = walker.metrics().observation;
+                        session.record_declared_metrics(obs.donor_listings, obs.donor_metadata_acquisitions, obs.donor_link_acquisitions);
+                        result.route_metadata_checks += walker.metrics().route_checks;
                     }
                 }
             }
             result.raw_source_diagnostics.push(session.diagnostics());
         }
-        // Canonicalization/checksumming and serialization are outside the API scope;
-        // visiting/allocating every compact outcome above is inside.
         std::hint::black_box(&result.outcomes);
         Ok(result)
     }
@@ -536,34 +524,45 @@ fn source_stats(d: &SourceDiagnostics) -> Value {
     json!({"paired":w(d.paired),"declared":w(d.declared),"opaque":w(d.opaque),"retained_batches":d.retained_batches,
         "retained_charged_capacity":d.retained_charged_capacity,"active_batches":d.active_batches,"evictions":d.evictions})
 }
-fn compact(id: &str, p: &PreparedDirectory<()>, run: &Prepared) -> Result<Vec<Outcome>> {
-    let s = p.selection();
-    if s.len() > run.spec.max_outcomes || s.len().saturating_mul(std::mem::size_of::<Outcome>()) > run.spec.max_outcome_bytes {
+
+fn compact_lane<C>(id: &str, base_rel: &Path, obs: &ObservedLane<'_, C>, run: &Prepared) -> Result<Vec<Outcome>> {
+    let count = obs.len();
+    if count > run.spec.max_outcomes || count.saturating_mul(std::mem::size_of::<Outcome>()) > run.spec.max_outcome_bytes {
         return Err("immediate outcome count exceeds bound".into());
     }
-    let mut out = Vec::with_capacity(s.len());
+    let mut out = Vec::with_capacity(count);
     let mut charged = out.capacity() * std::mem::size_of::<Outcome>();
-    for i in 0..s.len() {
-        let e = s.entry(SlotId(i));
-        let path = if s.is_root() { s.relative().to_owned() } else { s.relative().join(e.name()) };
-        let path = path.to_str().ok_or("non-UTF8 generated coordinate")?.to_string();
+    for i in 0..count {
+        let e = obs.entry(i);
+        let rel_path = if base_rel.as_os_str().is_empty() {
+            e.rel.to_path_buf()
+        } else if e.rel.as_os_str().is_empty() {
+            base_rel.to_path_buf()
+        } else {
+            base_rel.join(e.rel)
+        };
+        let path = rel_path.to_str().ok_or("non-UTF8 generated coordinate")?.to_string();
+        let src_kind = e.source_kind().observed().and_then(|a| a.present());
+        let tgt_kind = e.target_kind().present();
+        let source = match e.source_kind() {
+            SourceObservation::Observed(Available::Present(k)) => kind(k).into(),
+            SourceObservation::Observed(_) => "absent".into(),
+            SourceObservation::NotRequested => "not-requested".into(),
+        };
+        let comparison = if e.omitted { Comparison::NotAssessed } else { e.comparison };
         let row = Outcome {
             destination: id.into(),
             selected: run.selected(&path),
             path,
-            source: match e.source {
-                SourceObservation::Present(k) => kind(k).into(),
-                SourceObservation::Absent => "absent".into(),
-                SourceObservation::NotRequested => "not-requested".into(),
-            },
-            target: e.target.map(|k| kind(k).into()),
-            verdict: e.comparison.into(),
-            code: match e.comparison {
+            source,
+            target: tgt_kind.map(|k| kind(k).into()),
+            verdict: comparison.into(),
+            code: match comparison {
                 Comparison::Unsupported { code } | Comparison::Unresolved { code } => Some(code),
                 _ => None,
             },
-            opaque: (e.source.kind() == Some(Kind::Directory) || e.target == Some(Kind::Directory))
-                && !(e.source.kind() == Some(Kind::Directory) && e.target == Some(Kind::Directory)),
+            opaque: (src_kind == Some(Kind::Directory) || tgt_kind == Some(Kind::Directory))
+                && !(src_kind == Some(Kind::Directory) && tgt_kind == Some(Kind::Directory)),
         };
         charged =
             charged.saturating_add(row.destination.capacity() + row.path.capacity() + row.source.capacity() + row.target.as_ref().map_or(0, String::capacity));
@@ -574,150 +573,86 @@ fn compact(id: &str, p: &PreparedDirectory<()>, run: &Prepared) -> Result<Vec<Ou
     }
     Ok(out)
 }
-struct ReadOnlyPolicy<'a> {
+
+struct PerfObservePolicy<'a> {
+    base_rel: PathBuf,
     selected: Option<&'a BTreeSet<String>>,
-    identity: SemanticId,
+    recipe: ComparisonRecipe,
+    descend_paired: bool,
 }
-impl Policy for ReadOnlyPolicy<'_> {
+
+impl ObservationPolicy for PerfObservePolicy<'_> {
     type Context = ();
-    fn identity(&self) -> &SemanticId {
-        &self.identity
-    }
-    fn initial_context(&self) {}
-    fn scoped(&self) -> bool {
-        self.selected.is_some()
-    }
-    fn shape(&self, _: &(), choices: &mut ShapeChoices<'_, ()>) -> std::result::Result<(), CheckError> {
-        for mut e in choices.entries_mut() {
-            let path = e.coordinate().to_path_buf();
-            if self.selected.is_some_and(|s| !s.contains(path.to_str().unwrap_or("")))
-                && !(e.shape().source.kind() == Some(Kind::Directory) && e.shape().target == Some(Kind::Directory))
-            {
-                e.preserve_tree();
-            }
-        }
-        Ok(())
-    }
-    fn select(&self, _: &(), choices: &mut Choices<'_, ()>) -> std::result::Result<(), CheckError> {
-        for mut e in choices.entries_mut() {
-            if matches!(e.comparison(), Comparison::Unsupported { .. } | Comparison::Unresolved { .. }) {
-                e.preserve_tree();
-            }
-        }
-        Ok(())
-    }
-}
-struct DeclaredPolicy<'a> {
-    comparator: &'a RecipeComparator,
-    identity: SemanticId,
-    reference_ids: &'a BTreeMap<String, u64>,
-}
-impl DeclaredSelection for DeclaredPolicy<'_> {
-    type Context = ();
-    fn identity(&self) -> &SemanticId {
-        &self.identity
-    }
-    fn comparator(&self) -> Option<&dyn Comparator> {
-        Some(self.comparator)
-    }
-    fn validate_context(&self, _: ContextSite<'_>, _: &()) -> std::result::Result<(), CheckError> {
-        Ok(())
-    }
-    fn demand(&self, _: &(), _: DeclaredCandidate<'_>) -> SideDemands {
-        SideDemands::default()
-    }
-    fn check(&self, _: &(), _: DeclaredCandidate<'_>, _: EntryFacts<'_>) -> std::result::Result<(), CheckError> {
-        Ok(())
-    }
-    fn select(&self, _: &(), at: DeclaredEntryCandidate<'_>) -> std::result::Result<DeclaredChoice<()>, CheckError> {
-        let SelectionDomain::Listed { desired, owned } = at.domain else {
-            unreachable!()
+
+    fn bind_root(&self, root: RootBinding<'_>) -> std::result::Result<RootAdmission<()>, PolicyError> {
+        let sides = Sides {
+            source: root.source_kind == Some(Kind::Directory),
+            target: root.target_kind == Some(Kind::Directory),
         };
-        let coordinate = at.coordinate.to_path_buf();
-        let reference_id = *self
-            .reference_ids
-            .get(coordinate.to_str().ok_or("non-UTF8 declaration coordinate")?)
-            .ok_or("unknown declaration coordinate")?;
-        let mut choice = DeclaredChoice {
-            action: Action::PreserveTree,
-            install: None,
-            removal: None,
-            interior: None,
-        };
-        match at.desired {
-            Some(DesiredInput::Directory { node }) => {
-                choice.action = match at.shape.target {
-                    Some(Kind::Directory) => Action::Directory {
-                        container: Container::Keep,
-                        descend: true,
-                    },
-                    None => Action::Directory {
-                        container: Container::Create,
-                        descend: true,
-                    },
-                    _ => Action::ReplaceWithDirectory { descend: true },
-                };
-                let role = diff_dirs_tree_inspect::selection::interior_role(at.shape, choice.action).ok_or("missing declared directory interior")?;
-                choice.interior = Some(Interior {
-                    role,
-                    context: (),
-                    input: InteriorInput::Listed { desired, subtree: node },
-                });
-                if matches!(choice.action, Action::ReplaceWithDirectory { .. }) {
-                    choice.install = Some(InstallAuthority {
-                        intent: InstallIntent::Renew,
-                        destination: DestinationGrant::ReplaceLeaf,
-                    });
-                    choice.removal = Some(RemovalAuthority::OwnedLeaf {
-                        owned,
-                        leaf: LeafId(reference_id),
-                    });
-                }
-            }
-            Some(DesiredInput::Leaf { .. }) if at.comparison == Comparison::Equal => choice.action = Action::KeepLeaf,
-            Some(DesiredInput::Leaf { .. }) => {
-                choice.action = if at.shape.target == Some(Kind::Directory) {
-                    Action::ReplaceWithLeaf
-                } else {
-                    Action::InstallLeaf
-                };
-                choice.install = Some(InstallAuthority {
-                    intent: InstallIntent::Renew,
-                    destination: if at.shape.target == Some(Kind::Directory) {
-                        DestinationGrant::ReplaceTree
-                    } else {
-                        DestinationGrant::ReplaceLeaf
-                    },
-                });
-                if at.shape.target.is_some() {
-                    choice.removal = Some(if at.shape.target == Some(Kind::Directory) {
-                        RemovalAuthority::CoupledOwned {
-                            owned,
-                            subtree: NodeId(reference_id),
-                        }
-                    } else {
-                        RemovalAuthority::OwnedLeaf {
-                            owned,
-                            leaf: LeafId(reference_id),
-                        }
-                    });
-                }
-                if at.shape.target == Some(Kind::Directory) {
-                    choice.interior = Some(Interior {
-                        role: InteriorRole::RemoveForReplacement,
-                        context: (),
-                        input: InteriorInput::Listed {
-                            desired,
-                            subtree: NodeId(reference_id),
-                        },
-                    });
-                }
-            }
-            None => (),
+        if sides.any() {
+            Ok(RootAdmission::Enter { context: (), sides })
+        } else {
+            Ok(RootAdmission::Prune)
         }
-        Ok(choice)
+    }
+
+    fn shape(&self, _: &(), input: ShapeInput<'_>) -> std::result::Result<ShapeDecision<()>, PolicyError> {
+        let src_kind = input.source_kind.observed().and_then(|a| a.present());
+        let tgt_kind = input.target_kind.present();
+        let paired_dirs = src_kind == Some(Kind::Directory) && tgt_kind == Some(Kind::Directory);
+
+        let full_parent = if self.base_rel.as_os_str().is_empty() {
+            input.parent_rel.to_path_buf()
+        } else if input.parent_rel.as_os_str().is_empty() {
+            self.base_rel.clone()
+        } else {
+            self.base_rel.join(input.parent_rel)
+        };
+        let full_rel = if full_parent.as_os_str().is_empty() {
+            PathBuf::from(input.name)
+        } else {
+            full_parent.join(input.name)
+        };
+        if self.selected.is_some_and(|s| !s.contains(full_rel.to_str().unwrap_or(""))) && !paired_dirs {
+            return Ok(ShapeDecision::omit());
+        }
+        let mut decision = ShapeDecision::compare(self.recipe, SideDemands::default());
+        if self.descend_paired && paired_dirs {
+            decision = decision.with_descent(Sides::BOTH, ());
+        }
+        Ok(decision)
     }
 }
+
+struct PerfDeclaredPolicy {
+    lane_names: Vec<BTreeSet<OsString>>,
+    recipe: ComparisonRecipe,
+}
+
+impl ObservationPolicy for PerfDeclaredPolicy {
+    type Context = usize;
+
+    fn bind_root(&self, root: RootBinding<'_>) -> std::result::Result<RootAdmission<usize>, PolicyError> {
+        let sides = Sides {
+            source: root.source_kind == Some(Kind::Directory),
+            target: root.target_kind == Some(Kind::Directory),
+        };
+        Ok(RootAdmission::Enter { context: root.lane, sides })
+    }
+
+    fn names(&self, lane: &usize, _parent: &Path, name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+        if self.lane_names[*lane].contains(name) {
+            NameAdmission::Observe
+        } else {
+            NameAdmission::Prune
+        }
+    }
+
+    fn shape(&self, _: &usize, _: ShapeInput<'_>) -> std::result::Result<ShapeDecision<usize>, PolicyError> {
+        Ok(ShapeDecision::compare(self.recipe, SideDemands::default()))
+    }
+}
+
 pub fn visible(rows: &BTreeMap<(String, String), ReferenceRow>, id: &str, path: &str, spec: &RunSpec) -> bool {
     if spec.inspection == Inspection::Immediate {
         return diff_dirs_perf_fixture::plan::parent(path) == spec.directory;

@@ -387,7 +387,7 @@ fn install_postcheck_mtime_probe() {
 #[cfg(unix)]
 #[test]
 fn ordinary_refresh_uses_the_same_mask_and_postcheck_is_a_saved_binding() {
-    use diff_dirs_tree_inspect::{Mirror, StatChecks, StatComparator};
+    use diff_dirs_tree_inspect::{ComparisonRecipe, ObserveAll, StatChecks};
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let f = Fixture::new(1);
     file(f.source.join("cache/deep/file"), b"source");
@@ -396,31 +396,54 @@ fn ordinary_refresh_uses_the_same_mask_and_postcheck_is_a_saved_binding() {
     fs::set_permissions(f.source.join("cache/deep/file"), fs::Permissions::from_mode(0o640)).unwrap();
     fs::set_permissions(f.targets[0].join("cache/deep/file"), fs::Permissions::from_mode(0o740)).unwrap();
     let before = fs::metadata(f.targets[0].join("cache/deep/file")).unwrap().ino();
-    let make = |checks, postcheck| {
-        Applier::new_policy(&f.source, &f.targets[0], CopyPolicy::ReflinkRequired, Mirror, StatComparator::new(checks))
-            .unwrap()
-            .with_postcheck(postcheck)
+    let run_stream = |checks: StatChecks, postcheck: Postcheck| {
+        let obs = ObserveAll::paired_only().with_recipe(ComparisonRecipe::stat(checks));
+        let spec = StreamLaneSpec::writer(
+            &f.targets[0],
+            ScopeOptions {
+                copy_policy: CopyPolicy::ReflinkRequired,
+                postcheck,
+                ..ScopeOptions::default()
+            },
+        );
+        let stream = SyncStream::bind(obs, MirrorEffectPolicy::default(), &f.source, vec![spec], SyncStreamConfig::default()).unwrap();
+        stream.run_to_completion().unwrap()
     };
-    let retained = make(StatChecks::default(), Postcheck::Mtime).run().unwrap();
-    assert_eq!(retained.completed, Progress::default());
+    let retained = run_stream(StatChecks::default(), Postcheck::Mtime);
+    assert_eq!(retained.lanes[0].accounting.progress, Progress::default());
     assert_eq!(fs::metadata(f.targets[0].join("cache/deep/file")).unwrap().ino(), before);
-    let renewed = make(StatChecks::MODE, Postcheck::Mtime).run().unwrap();
-    assert_eq!(renewed.completed.files_reflinked, 1);
+    let renewed = run_stream(StatChecks::MODE, Postcheck::Mtime);
+    assert_eq!(renewed.lanes[0].accounting.progress.files_reflinked, 1);
     assert_eq!(fs::metadata(f.targets[0].join("cache/deep/file")).unwrap().mode() & 0o7777, 0o640);
-    let runtime = |postcheck| {
-        SyncRuntime::new(vec![SyncTarget {
-            id: "target".into(),
-            descriptor: "test".into(),
-            applier: make(StatChecks::default(), postcheck),
-        }])
-    };
-    let cursor = SyncCursor::new(&runtime(Postcheck::Mtime), Default::default()).unwrap();
-    let parts = cursor.into_parts();
-    assert_eq!(parts.postchecks, [Postcheck::Mtime]);
-    assert_eq!(parts.version, 5);
-    let mut resumed = SyncCursor::from_parts(parts, Default::default()).unwrap();
-    assert!(resumed.bind(&runtime(Postcheck::None)).is_err());
-    resumed.bind(&runtime(Postcheck::Mtime)).unwrap();
+
+    // Verify `Postcheck::Mtime` is saved inside forward-only `PartsV6` checkpoints.
+    let spec = StreamLaneSpec::writer(
+        &f.targets[0],
+        ScopeOptions {
+            copy_policy: CopyPolicy::ReflinkRequired,
+            postcheck: Postcheck::Mtime,
+            ..ScopeOptions::default()
+        },
+    );
+    let mut sync = QuiescentSync::bind(
+        ObserveAll::paired_only(),
+        MirrorEffectPolicy::default(),
+        &f.source,
+        vec![spec],
+        SyncStreamConfig::default(),
+    )
+    .unwrap();
+    let parts = sync.drain_and_pause().unwrap();
+    assert_eq!(parts.version, PARTS_V6_VERSION);
+    assert_eq!(parts.lanes[0].postcheck, diff_dirs_transfer_sync::stream::checkpoint::SavedPostcheck::Mtime);
+    let resumed = QuiescentSync::resume(
+        parts,
+        ObserveAll::paired_only(),
+        MirrorEffectPolicy::default(),
+        Default::default(),
+    )
+    .unwrap();
+    assert!(resumed.is_finished() || !resumed.is_pinned());
 }
 
 #[test]

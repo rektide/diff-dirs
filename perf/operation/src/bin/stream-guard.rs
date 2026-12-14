@@ -113,29 +113,29 @@ mod alloc_measure {
     }
 }
 
-/// Legacy `mirror()` control for clean benchmarks.
+/// Convenience `mirror()` facade check on clean benchmarks.
 ///
-/// Isolated here so Slice 5 can cleanly remove or retarget this control once
-/// `diff_dirs_transfer_sync::mirror()` cuts over to `SyncStream`.
-mod legacy_mirror_control {
+/// `diff_dirs_transfer_sync::mirror()` now runs directly on `SyncStream`; this
+/// arm verifies zero-overhead parity against the direct `stream_a` arm.
+/// (Historical Entry 0–7 legacy `Applier` baselines remain archived in `cutover-log0.gem4nh.md`.)
+mod mirror_facade_check {
     use std::path::Path;
 
     use diff_dirs_transfer_sync::{CopyPolicy, Progress, mirror};
 
-    pub const LABEL: &str = "mirror_a (legacy)";
+    pub const LABEL: &str = "mirror_a";
 
     pub fn run_clean(source: &Path, target: &Path, copy_policy: CopyPolicy) -> Result<(), String> {
         let report = mirror(source, target, copy_policy)
-            .map_err(|e| format!("legacy mirror failed: {e}"))?;
+            .map_err(|e| format!("mirror facade failed: {e}"))?;
         if report.completed != Progress::default() {
             return Err(format!(
-                "legacy mirror reported unexpected work: {:?}",
+                "mirror facade reported unexpected work: {:?}",
                 report.completed
             ));
         }
-        let clean = report.observed.as_ref().is_some_and(|obs| obs.is_clean());
-        if !clean {
-            return Err("legacy mirror did not observe a clean tree".to_owned());
+        if !report.policy.satisfied {
+            return Err("mirror facade did not complete cleanly".to_owned());
         }
         std::hint::black_box(report);
         Ok(())
@@ -708,7 +708,7 @@ fn run_clean_suite(
     let include_walker_parallel = dirs > 1;
 
     let mut accs = vec![
-        ArmAccumulator::new(suite_name, legacy_mirror_control::LABEL, rounds),
+        ArmAccumulator::new(suite_name, mirror_facade_check::LABEL, rounds),
         ArmAccumulator::new(suite_name, "stream_a", rounds),
         ArmAccumulator::new(suite_name, "stream_ab", rounds),
         ArmAccumulator::new(suite_name, "stream_serial_ab", rounds),
@@ -721,7 +721,7 @@ fn run_clean_suite(
     let invoke_arm = |arm_idx: usize| -> Result<Option<StreamMetricsSnapshot>, String> {
         match arm_idx {
             0 => {
-                legacy_mirror_control::run_clean(&s, &a, copy_policy)?;
+                mirror_facade_check::run_clean(&s, &a, copy_policy)?;
                 Ok(None)
             }
             1 => {

@@ -759,7 +759,10 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         let run_parallel_leaves = if active_pool.is_some() && scope.allows_parallel_create_leaves() {
                             let mut create_leaf_count = 0usize;
                             let mut has_other_leaf_op = false;
-                            for op in &sealed.ops {
+                            if sealed.kept_leaves > 0 && matches!(scope.kind, ScopeKind::RemoveDir) {
+                            scope.note_retained_descendant();
+                        }
+                        for op in &sealed.ops {
                                 match &op.action {
                                     BoundAction::CreateLeaf { .. } => create_leaf_count += 1,
                                     BoundAction::KeepDir { .. }
@@ -781,6 +784,9 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         let mut parallel_leaves: Vec<(&std::ffi::OsStr, &Path, &policy::LeafPayload)> =
                             if run_parallel_leaves { Vec::with_capacity(sealed.ops.len()) } else { Vec::new() };
 
+                        if sealed.kept_leaves > 0 && matches!(scope.kind, ScopeKind::RemoveDir) {
+                            scope.note_retained_descendant();
+                        }
                         for op in &sealed.ops {
                             let view = obs.entry(op.slot_idx);
                             match &op.action {
@@ -942,7 +948,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                     }
                     LaneFrame::Writer(scope) => {
                         let parent_writer = finish.parent_state.as_deref_mut().and_then(LaneFrame::as_writer_mut);
-                        match scope.finalize(parent_writer) {
+                        match scope.finalize_with_coverage(parent_writer, coverage == Coverage::Complete) {
                             Ok(()) => {
                                 if is_root {
                                     self.lane_accounting[lane_id].merge_from(&scope.accounting);
