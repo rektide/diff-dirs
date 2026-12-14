@@ -1,40 +1,36 @@
 //! Manifest / listed reconciliation driven directly by the unified `Walker`
 //! (`DirectoryInput::Manifest` with `DeclaredDirectory::{Exact, TargetCensus}`).
 //!
-//! Replaces the retired standalone recursive scheduler (`listed/runner.rs`) while
-//! preserving every manifest contract:
-//! - `SourceObservation::NotRequested` (0 donor syscalls on unrequested entries),
-//! - `ManifestCoverage` completeness checks,
-//! - `ListedIntent::{RefreshOwned, RenewOwned, CreateAbsent}`,
-//! - `RetainedAttributes::ManifestExecutable` (`conform_retained_executable`),
-//! - `ListedGuard` route & entry checks,
-//! - non-destructive `Expand` and read-only `Walker` preflight `Collapse`.
+//! Uses ONLY neutral observation types (`tree/inspect::observation::*`),
+//! active-ancestry `AdmittedRoute` / `RouteValidator`, and route-validated
+//! physical primitives (`kernel::prepare_leaf_direct`, `kernel::conform_retained_executable`,
+//! `kernel::remove_private_tree`, `platform::*`).
 
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::fs::{Metadata, Permissions};
+use std::fs::{self, Metadata, Permissions};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use diff_dirs_tree_compare::{ChildChoice, CommitPlan, LaneCommit, LaneError, LaneSpec, Step, Walker, WalkerConfig};
 use diff_dirs_tree_inspect::observation::{
-    Assessment, Available, DeclaredDirectory, DeclaredEntry, DirectoryInput, EarlyHints, NameAdmission, ObservationPolicy, PolicyError, RootAdmission,
-    RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides, SourceObservation as ObsSource,
+    Assessment, Available, DeclaredDirectory, DeclaredEntry, DirectoryInput, EarlyHints, NameAdmission, ObservationPolicy, ObservedLane, PolicyError,
+    RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides, SourceObservation,
 };
 use diff_dirs_tree_inspect::{
-    Action, BatchInfo, Comparison, ComparisonRecipe, Container, Coordinate, DeclaredCandidate, DeclaredEntryCandidate, DeclaredRouteCandidate, Demand,
-    DesiredInput, DestinationGrant, EarlyFacts, EntryFacts, FactOrigin, InspectionEpoch, Kind, LeafExpectation, LeafId, LeafKind, NodeId, Purpose,
-    RemovalAuthority, SelectionDomain, Shape, Side, SideFacts, SlotId, SourceObservation as SelSource, SourceSession,
+    AdmittedRoute, Comparison, ComparisonRecipe, Demand, DesiredInput, Kind, LeafExpectation, LeafId, LeafKind, NodeId, RouteValidator, Side, SourceSession,
 };
 
-use crate::kernel::{self, BoundDestination, DirectoryEnd, DirectoryScope, StageSlot};
+use crate::kernel;
 use crate::model::merge;
+use crate::platform;
 use crate::{Failure, Progress, Report};
 
-use super::selection::{Context, Mode, Selector};
+use super::selection::{Context, ListedAction, ListedDestination, Mode, Selector};
 use super::{
-    ListedCandidate, ListedGuard, ListedIntent, ListedMode, ListedOutcome, ListedReport, ListedTarget, ManifestCoverage, PreparedLeafList,
-    RetainedAttributes,
+    ListedCandidate, ListedEntryCandidate, ListedError, ListedFacts, ListedGuard, ListedIntent, ListedMode, ListedObserved, ListedOutcome, ListedReport,
+    ListedRouteCandidate, ListedSideFacts, ListedTarget, ManifestCoverage, PreparedLeafList, RetainedAttributes,
 };
 
 /// Context carried inside `Walker` for each listed lane frame.
@@ -85,10 +81,276 @@ impl<G: ListedGuard> LaneState<'_, G> {
     }
 }
 
+/// Private staging slot allocated inside a [`ListedScope`].
+struct ListedStageSlot {
+    path: PathBuf,
+    parent: PathBuf,
+}
+
+impl ListedStageSlot {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+enum ListedDirEnd {
+    Retained,
+    Removed,
+    Created { donor: Permissions },
+}
+
+/// Minimal route-validated directory scope for listed renewal anchored
+/// on active-ancestry [`AdmittedRoute`] + [`RouteValidator`].
+struct ListedScope {
+    path: PathBuf,
+    route: Option<Arc<AdmittedRoute>>,
+    prefix: String,
+    temporary: Option<tempfile::TempDir>,
+    lease: Option<(Permissions, bool)>,
+}
+
+impl ListedScope {
+    fn new(path: &Path, route: Option<Arc<AdmittedRoute>>) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            route,
+            prefix: ".diff-dirs-sync-0-".to_owned(),
+            temporary: None,
+            lease: None,
+        }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn attach_route(&mut self, route: Option<Arc<AdmittedRoute>>) {
+        if self.route.is_none() {
+            self.route = route;
+        }
+    }
+
+    fn reserve_names<'n>(&mut self, names: impl Iterator<Item = &'n OsStr>) {
+        let reserved: HashSet<usize> = names
+            .filter_map(|name| {
+                let bytes = name.as_encoded_bytes();
+                let base = b".diff-dirs-sync-";
+                if !bytes.get(..base.len())?.eq_ignore_ascii_case(base) {
+                    return None;
+                }
+                let suffix = &bytes[base.len()..];
+                let end = suffix.iter().position(|b| *b == b'-')?;
+                std::str::from_utf8(&suffix[..end]).ok()?.parse().ok()
+            })
+            .collect();
+        let index = (0..).find(|i| !reserved.contains(i)).unwrap();
+        self.prefix = format!(".diff-dirs-sync-{index}-");
+    }
+
+    fn validate_parent_route(&self, validator: &RouteValidator) -> Result<(), Failure> {
+        if let Some(route) = &self.route
+            && route.is_route_valid()
+        {
+            return Ok(());
+        }
+        validator.validate_directory(&self.path).map(|_| ()).map_err(Failure::checked)
+    }
+
+    fn read_endpoint_metadata(&self, validator: &RouteValidator) -> Result<Metadata, Failure> {
+        if let Some(route) = &self.route
+            && route.is_route_valid()
+        {
+            return route.read_endpoint_attributes().map_err(Failure::checked);
+        }
+        validator.validate_directory(&self.path).map_err(Failure::checked)
+    }
+
+    fn note_child_mutation(&self) {
+        if let Some(route) = &self.route {
+            route.note_child_mutation();
+        }
+    }
+
+    fn ensure_writable(&mut self, validator: &RouteValidator) -> Result<(), Failure> {
+        if self.lease.is_none() {
+            let original = self.read_endpoint_metadata(validator)?.permissions();
+            let writable = platform::writable(original.clone(), true);
+            let changed = !platform::same_permissions(&original, &writable);
+            if changed {
+                fs::set_permissions(&self.path, writable).map_err(|e| Failure::io("relax target directory permissions", &self.path, e))?;
+                if let Some(route) = &self.route {
+                    route.invalidate_attributes();
+                }
+            }
+            self.lease = Some((original, changed));
+        }
+        Ok(())
+    }
+
+    fn stage_slot(&mut self, index: usize, to: &Path, validator: &RouteValidator) -> Result<ListedStageSlot, Failure> {
+        self.ensure_writable(validator)?;
+        if self.temporary.is_none() {
+            let mut builder = tempfile::Builder::new();
+            builder.prefix(&self.prefix);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                builder.permissions(Permissions::from_mode(0o700));
+            }
+            let dir = builder
+                .tempdir_in(&self.path)
+                .map_err(|e| Failure::io("create private staging directory", to, e))?;
+            self.note_child_mutation();
+            let temp_path = dir.path().to_path_buf();
+            self.temporary = Some(dir);
+            let actual = validator.validate_directory(&temp_path).map_err(Failure::checked)?.permissions();
+            fs::set_permissions(&temp_path, platform::writable(actual, true))
+                .map_err(|e| Failure::io("relax private staging directory", &temp_path, e))?;
+        }
+        Ok(ListedStageSlot {
+            path: self.temporary.as_ref().unwrap().path().join(index.to_string()),
+            parent: self.path.clone(),
+        })
+    }
+
+    fn publish(
+        &self,
+        slot: &ListedStageSlot,
+        destination: &Path,
+        grant: ListedDestination,
+        expected: Option<Kind>,
+        cleared: bool,
+        validator: &RouteValidator,
+    ) -> Result<(), Failure> {
+        if destination.parent() != Some(self.path.as_path()) {
+            return Err(Failure::invalid(
+                "bind destination",
+                destination,
+                "destination is outside its containing scope",
+            ));
+        }
+        if slot.parent != self.path {
+            return Err(Failure::invalid(
+                "publish prepared node",
+                destination,
+                "private slot belongs to another containing scope",
+            ));
+        }
+        self.validate_parent_route(validator)?;
+        let actual = match fs::symlink_metadata(destination) {
+            Ok(m) => Some(Kind::from_metadata(&m)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(Failure::io("inspect publication destination", destination, e)),
+        };
+        let allowed = if cleared || grant == ListedDestination::AbsentOnly || expected.is_none() {
+            actual.is_none()
+        } else {
+            actual == expected && actual.is_some_and(Kind::is_leaf) && grant != ListedDestination::AbsentOnly
+        };
+        if !allowed {
+            return Err(Failure::invalid(
+                "publish prepared node",
+                destination,
+                "destination changed or exceeds selected grant",
+            ));
+        }
+        fs::rename(slot.path(), destination).map_err(|e| Failure::io("install prepared node", destination, e))?;
+        self.note_child_mutation();
+        Ok(())
+    }
+
+    fn clean(&mut self, mut result: Result<Progress, Failure>, complete: bool) -> Result<Progress, Failure> {
+        if let Some(temporary) = self.temporary.take() {
+            let path = temporary.keep();
+            let cleaned = if complete {
+                fs::remove_dir(&path).map_err(|e| Failure::io("clean private staging directory", &path, e))
+            } else {
+                kernel::remove_private_tree(&path, kernel::Phases::NONE)
+            };
+            self.note_child_mutation();
+            if let Err(mut failure) = cleaned {
+                failure.primary.operation = "clean private staging directory";
+                failure.completed = Progress::default();
+                result = merge([result, Err(failure)]);
+            }
+        }
+        result
+    }
+
+    fn finish(mut self, result: Result<Progress, Failure>, end: ListedDirEnd, complete: bool) -> Result<Progress, Failure> {
+        let mut result = self.clean(result, complete);
+        let lease = self.lease.take();
+        let relaxed = lease.as_ref().is_some_and(|(_, changed)| *changed);
+        if relaxed {
+            kernel::add_progress(
+                &mut result,
+                Progress {
+                    directory_permissions_set: 1,
+                    ..Progress::default()
+                },
+            );
+        }
+        let permissions = match end {
+            ListedDirEnd::Created { donor } => Some(donor),
+            ListedDirEnd::Retained if relaxed => lease.map(|(p, _)| p),
+            _ => None,
+        };
+        if let Some(permissions) = permissions {
+            match fs::set_permissions(&self.path, permissions) {
+                Ok(()) => {
+                    if let Some(route) = &self.route {
+                        route.invalidate_attributes();
+                    }
+                    kernel::add_progress(
+                        &mut result,
+                        Progress {
+                            directory_permissions_set: 1,
+                            ..Progress::default()
+                        },
+                    );
+                }
+                Err(e) => result = merge([result, Err(Failure::io("finalize directory permissions", &self.path, e))]),
+            }
+        }
+        result
+    }
+}
+
+fn remove_leaf_at(path: &Path, kind: Kind, attributes: Option<&Metadata>, parent: &ListedScope) -> Result<Progress, Failure> {
+    platform::remove_leaf(path, kind, attributes).map_err(|e| Failure::io("remove leaf", path, e))?;
+    parent.note_child_mutation();
+    Ok(if kind == Kind::Symlink {
+        Progress {
+            symlinks_removed: 1,
+            ..Progress::default()
+        }
+    } else {
+        Progress {
+            files_removed: 1,
+            ..Progress::default()
+        }
+    })
+}
+
+fn create_directory_at(path: &Path, parent: &ListedScope) -> Result<(), Failure> {
+    fs::create_dir(path).map_err(|e| Failure::io("create directory", path, e))?;
+    parent.note_child_mutation();
+    Ok(())
+}
+
+fn remove_directory_at(path: &Path, parent: &ListedScope) -> Result<Progress, Failure> {
+    fs::remove_dir(path).map_err(|e| Failure::io("remove directory", path, e))?;
+    parent.note_child_mutation();
+    Ok(Progress {
+        directories_removed: 1,
+        ..Progress::default()
+    })
+}
+
 /// Per-frame physical scope stored directly in `Walker`'s `S` frame state.
 enum ListedFrameKind {
     Root {
-        root_parent: Option<DirectoryScope>,
+        root_parent: Option<ListedScope>,
         root_donor: Option<Permissions>,
     },
     Keep,
@@ -96,7 +358,7 @@ enum ListedFrameKind {
         donor: Permissions,
     },
     Expand {
-        slot: StageSlot,
+        slot: ListedStageSlot,
         old_kind: Kind,
         old_attributes: Option<Box<Metadata>>,
         old_leaf: LeafId,
@@ -105,7 +367,7 @@ enum ListedFrameKind {
 }
 
 struct ListedFrame {
-    scope: DirectoryScope,
+    scope: ListedScope,
     output: PathBuf,
     inside_private: bool,
     local_progress: Result<Progress, Failure>,
@@ -193,45 +455,24 @@ impl<G: ListedGuard> ObservationPolicy for ListedObservationPolicy<'_, G> {
         let rel = join_rel(input.parent_rel, Path::new(input.name));
         let relation = selector.relation(&ctx.inner, &rel);
 
-        let src_obs = match input.source_kind {
-            ObsSource::NotRequested => SelSource::NotRequested,
-            ObsSource::Observed(Available::Absent) => SelSource::Absent,
-            ObsSource::Observed(Available::Present(k)) => SelSource::Present(k),
-            _ => SelSource::Absent,
-        };
+        let src_kind = input.source_kind.observed().and_then(|avail| avail.present());
         let tgt_kind = input.target_kind.present();
-        let shape = Shape {
-            source: src_obs,
-            target: tgt_kind,
-        };
 
-        let info = BatchInfo {
+        let candidate = ListedEntryCandidate {
             source_root: self.source_root,
             target_root: target.binding.target(),
-            relative: input.parent_rel,
-            structural_root: false,
-            purpose: if relation.desired.is_some() { Purpose::Copy } else { Purpose::Remove },
-        };
-        let candidate = DeclaredEntryCandidate {
-            info,
-            domain: SelectionDomain::Listed {
-                desired: self.desired.id(),
-                owned: target.owned.id(),
-            },
-            coordinate: Coordinate {
-                parent: input.parent_rel,
-                name: input.name,
-                structural_root: false,
-            },
+            parent: input.parent_rel,
+            name: input.name,
             desired: relation.desired,
-            shape,
+            source_kind: input.source_kind,
+            target_kind: input.target_kind,
             source_early: input.early.source,
             target_early: input.early.target,
             comparison: Comparison::NotAssessed,
         };
 
         let guard_demand = target.guard.demand(ListedCandidate {
-            observed: DeclaredCandidate::Entry(candidate),
+            observed: ListedObserved::Entry(candidate),
             intent: ctx.inner.intent,
             mode: Self::mode_of(&ctx.inner.mode),
             relation,
@@ -245,7 +486,7 @@ impl<G: ListedGuard> ObservationPolicy for ListedObservationPolicy<'_, G> {
 
         // Add execution demands only for requested sides.
         match relation.desired {
-            Some(DesiredInput::Leaf { .. }) => match src_obs.kind() {
+            Some(DesiredInput::Leaf { .. }) => match src_kind {
                 Some(Kind::File) => demands.source.attributes = true,
                 Some(Kind::Symlink) => {
                     demands.source.literal_link = true;
@@ -256,7 +497,7 @@ impl<G: ListedGuard> ObservationPolicy for ListedObservationPolicy<'_, G> {
                 _ => {}
             },
             Some(DesiredInput::Directory { .. }) => {
-                if src_obs.kind() == Some(Kind::Directory) {
+                if src_kind == Some(Kind::Directory) {
                     demands.source.attributes = true;
                 }
             }
@@ -271,7 +512,7 @@ impl<G: ListedGuard> ObservationPolicy for ListedObservationPolicy<'_, G> {
         if let ListedIntent::RefreshOwned(checks) = ctx.inner.intent
             && matches!(relation.desired, Some(DesiredInput::Leaf { .. }))
             && relation.owned_leaf.is_some()
-            && matches!((src_obs.kind(), tgt_kind), (Some(Kind::File), Some(Kind::File)) | (Some(Kind::Symlink), Some(Kind::Symlink)))
+            && matches!((src_kind, tgt_kind), (Some(Kind::File), Some(Kind::File)) | (Some(Kind::Symlink), Some(Kind::Symlink)))
         {
             if ctx.inner.retained_attributes == RetainedAttributes::ManifestExecutable && tgt_kind == Some(Kind::File) {
                 demands.target.attributes = true;
@@ -341,25 +582,23 @@ fn build_manifest<G: ListedGuard>(desired: &PreparedLeafList, targets: &[ListedT
     DirectoryInput::Manifest(manifest)
 }
 
-/// Entry point replacing the retired standalone recursive `listed/runner.rs`.
+/// Entry point for unified `Walker`-backed manifest reconciliation.
 pub(super) fn run<G: ListedGuard>(
     source: &SourceSession,
     desired: &PreparedLeafList,
     targets: &[ListedTarget<'_, G>],
-) -> Result<ListedReport, crate::coordinated::Error> {
-    use crate::coordinated::Error;
-
+) -> Result<ListedReport, ListedError> {
     // Structural request errors refuse atomically before any route/guard/I/O.
     for (i, target) in targets.iter().enumerate() {
         if target.binding.source() != source.root() {
-            return Err(Error::InvalidState("listed source binding differs from source generation"));
+            return Err(ListedError::InvalidState("listed source binding differs from source generation"));
         }
         if target.id.0.is_empty() || targets[..i].iter().any(|t| t.id == target.id) {
-            return Err(Error::InvalidState("listed target IDs must be nonempty and distinct"));
+            return Err(ListedError::InvalidState("listed target IDs must be nonempty and distinct"));
         }
         for prior in &targets[..i] {
             if prior.binding.target().starts_with(target.binding.target()) || target.binding.target().starts_with(prior.binding.target()) {
-                return Err(Error::InvalidState("listed target roots overlap"));
+                return Err(ListedError::InvalidState("listed target roots overlap"));
             }
         }
     }
@@ -393,7 +632,7 @@ pub(super) fn run<G: ListedGuard>(
         .map(|target| {
             let output = target.binding.target().to_path_buf();
             let frame = ListedFrame {
-                scope: DirectoryScope::new(&output, std::iter::empty()),
+                scope: ListedScope::new(&output, None),
                 output,
                 inside_private: false,
                 local_progress: Ok(Progress::default()),
@@ -407,9 +646,7 @@ pub(super) fn run<G: ListedGuard>(
         })
         .collect();
 
-    let epoch = InspectionEpoch::new();
-    #[cfg(feature = "route-experiment")]
-    let epoch = epoch.with_route_role("listed-effect");
+    let validator = RouteValidator::new();
 
     let mut walker = Walker::bind_roots_with_config(
         policy,
@@ -421,30 +658,41 @@ pub(super) fn run<G: ListedGuard>(
             ..WalkerConfig::default()
         },
     )
-    .map_err(|e| Error::Binding(Box::new(Failure::io("bind listed walker", source.root(), std::io::Error::other(e)))))?;
+    .map_err(|e| ListedError::Binding(Box::new(Failure::io("bind listed walker", source.root(), io::Error::other(e)))))?;
 
-    // Track per-frame staged progress for nested subtrees inside an `ExpandStage`
-    // using an explicit per-lane private depth counter so inner created dirs fold into `Expand`.
     while let Some(step) = walker
         .next_step()
-        .map_err(|e| Error::Binding(Box::new(Failure::io("step listed walker", source.root(), std::io::Error::other(e)))))?
+        .map_err(|e| ListedError::Binding(Box::new(Failure::io("step listed walker", source.root(), io::Error::other(e)))))?
     {
         match step {
             Step::Group(mut visit) => {
                 let rel = visit.relative().to_path_buf();
                 let participating = visit.participating_lanes();
+                let source_route = visit.source_route().cloned();
                 let mut plan = CommitPlan::default();
 
                 for lane_id in participating {
                     let state = &mut lane_states[lane_id];
                     let target = &targets[lane_id];
+                    let target_route = visit.target_route(lane_id).cloned();
 
                     // Phase 1: Validate route guards + ALL entries in this directory BEFORE any effect!
                     let (sides, validation) = {
                         let obs = visit.lane(lane_id).expect("participating lane");
                         let ctx = obs.context().inner.clone();
                         let sides = obs.sides();
-                        let val = validate_and_lower_group(&obs, &ctx, sides, &rel, source.root(), desired, target, &state.selector, &epoch);
+                        let val = validate_and_lower_group(
+                            &obs,
+                            &ctx,
+                            sides,
+                            &rel,
+                            source.root(),
+                            source_route.as_deref(),
+                            target_route.as_deref(),
+                            target,
+                            &state.selector,
+                            &validator,
+                        );
                         (sides, val)
                     };
                     let validated = match validation {
@@ -457,14 +705,15 @@ pub(super) fn run<G: ListedGuard>(
                         }
                     };
                     let frame = visit.lane_state_mut(lane_id).expect("lane state").as_mut().expect("frame");
+                    frame.scope.attach_route(target_route);
 
-                    // Reserve observed entry names on the frame's `DirectoryScope`.
+                    // Reserve observed entry names on the frame's `ListedScope`.
                     frame.scope.reserve_names(validated.iter().map(|e| e.name.as_os_str()));
 
-                    // Credit planned/policy counts & retire absent owned entries (matching legacy semantics).
+                    // Credit planned/policy counts & retire absent owned entries.
                     for v in &validated {
-                        state.planned += u64::from(is_planned_action(&v.choice.action));
-                        if v.choice.action == Action::PreserveTree && v.target_kind.is_some() {
+                        state.planned += u64::from(v.action.is_planned());
+                        if matches!(v.action, ListedAction::PreserveTree) && v.target_kind.is_some() {
                             state.policy.retained += 1;
                         }
                         if v.target_kind.is_none() {
@@ -481,7 +730,7 @@ pub(super) fn run<G: ListedGuard>(
                     // (ONLY after whole root batch validation succeeded!).
                     let mut effect_err: Option<Failure> = None;
                     if rel.as_os_str().is_empty() && !desired.is_empty() && !sides.target {
-                        match create_absent_root(frame, source.root(), &epoch) {
+                        match create_absent_root(frame, source.root(), source_route.as_deref(), &validator) {
                             Ok(progress) => {
                                 state.record_result(Ok(progress));
                             }
@@ -498,10 +747,9 @@ pub(super) fn run<G: ListedGuard>(
                             let entry_rel = join_rel(&rel, Path::new(&v.name));
                             let output = frame.output.join(&v.name);
                             let from = source.root().join(&entry_rel);
-                            let slot = SlotId(slot_idx);
 
-                            let res: Result<(), Failure> = match v.choice.action {
-                                Action::KeepLeaf => {
+                            let res: Result<(), Failure> = match v.action {
+                                ListedAction::KeepLeaf => {
                                     if target.retained_attributes == RetainedAttributes::ManifestExecutable
                                         && let Some(DesiredInput::Leaf {
                                             expected:
@@ -528,49 +776,39 @@ pub(super) fn run<G: ListedGuard>(
                                     state.retained += 1;
                                     Ok(())
                                 }
-                                Action::ConfirmAbsent | Action::PreserveTree => Ok(()),
-                                Action::InstallLeaf => (|| {
-                                    let staged = frame.scope.stage_slot(slot, &output, &epoch)?;
-                                    let src_facts = build_side_facts(
+                                ListedAction::ConfirmAbsent | ListedAction::PreserveTree => Ok(()),
+                                ListedAction::InstallLeaf { destination } => (|| {
+                                    let staged = frame.scope.stage_slot(slot_idx, &output, &validator)?;
+                                    let leaf = kernel::prepare_leaf_direct(
+                                        &from,
                                         v.source_kind.unwrap(),
-                                        v.source_early,
                                         v.source_meta.as_deref(),
                                         v.source_link.as_deref(),
-                                    );
-                                    let leaf = kernel::prepare_leaf(
-                                        &from,
-                                        src_facts,
-                                        &staged,
+                                        staged.path(),
                                         &output,
                                         target.binding.copy_policy(),
                                         target.binding.postcheck(),
                                         kernel::Phases::NONE,
                                     )?;
-                                    let dest = BoundDestination::new(&output, &frame.scope, v.choice.install.unwrap().destination, v.target_kind)?;
-                                    let progress = kernel::publish_leaf(leaf, &staged, &dest, &epoch)?;
-                                    frame.add_local_progress(state, Ok(progress));
+                                    frame.scope.publish(&staged, &output, destination, v.target_kind, false, &validator)?;
+                                    frame.add_local_progress(state, Ok(leaf.progress));
                                     frame.add_local_installed(state, 1);
                                     Ok(())
                                 })(),
-                                Action::RemoveLeaf => (|| {
-                                    frame.scope.ensure_writable(&epoch)?;
-                                    let progress = kernel::remove_leaf_kind(&output, v.target_kind.unwrap(), v.target_meta.as_deref(), &epoch)?;
+                                ListedAction::RemoveLeaf { owned_leaf } => (|| {
+                                    frame.scope.ensure_writable(&validator)?;
+                                    let progress = remove_leaf_at(&output, v.target_kind.unwrap(), v.target_meta.as_deref(), &frame.scope)?;
                                     frame.add_local_progress(state, Ok(progress));
-                                    if let Some(RemovalAuthority::OwnedLeaf { leaf, .. }) = v.choice.removal {
-                                        state.retire_leaf(leaf);
-                                    }
+                                    state.retire_leaf(owned_leaf);
                                     Ok(())
                                 })(),
-                                Action::Directory {
-                                    container: Container::Keep, ..
-                                } => {
-                                    let child_ctx = v.choice.interior.unwrap().context;
+                                ListedAction::KeepDir { child: child_ctx } => {
                                     let child_sides = Sides {
                                         source: v.relation.desired.is_some(),
                                         target: true,
                                     };
                                     let child_frame = ListedFrame {
-                                        scope: DirectoryScope::new(&output, std::iter::empty()),
+                                        scope: ListedScope::new(&output, None),
                                         output,
                                         inside_private: frame.inside_private,
                                         local_progress: Ok(Progress::default()),
@@ -589,13 +827,11 @@ pub(super) fn run<G: ListedGuard>(
                                     });
                                     Ok(())
                                 }
-                                Action::Directory {
-                                    container: Container::Create, ..
-                                } => (|| {
+                                ListedAction::CreateDir { child: child_ctx } => (|| {
                                     let donor = v.source_meta.as_deref().unwrap().permissions();
-                                    frame.scope.ensure_writable(&epoch)?;
-                                    let child_scope = DirectoryScope::new(&output, std::iter::empty());
-                                    kernel::create_directory(&child_scope, &epoch)?;
+                                    frame.scope.ensure_writable(&validator)?;
+                                    create_directory_at(&output, &frame.scope)?;
+                                    let mut child_scope = ListedScope::new(&output, None);
                                     frame.add_local_progress(
                                         state,
                                         Ok(Progress {
@@ -603,12 +839,11 @@ pub(super) fn run<G: ListedGuard>(
                                             ..Progress::default()
                                         }),
                                     );
-                                    if let Err(failure) = child_scope.ensure_writable(&epoch) {
-                                        let finished = child_scope.finish(Err(failure), DirectoryEnd::Created { donor }, false, &epoch);
+                                    if let Err(failure) = child_scope.ensure_writable(&validator) {
+                                        let finished = child_scope.finish(Err(failure), ListedDirEnd::Created { donor }, false);
                                         frame.add_local_progress(state, finished);
                                         return Ok(());
                                     }
-                                    let child_ctx = v.choice.interior.unwrap().context;
                                     let child_frame = ListedFrame {
                                         scope: child_scope,
                                         output,
@@ -629,21 +864,23 @@ pub(super) fn run<G: ListedGuard>(
                                     });
                                     Ok(())
                                 })(),
-                                Action::ReplaceWithDirectory { .. } => (|| {
+                                ListedAction::ExpandDir {
+                                    owned_leaf,
+                                    child: child_ctx,
+                                } => (|| {
                                     let donor = v.source_meta.as_deref().unwrap().permissions();
-                                    let staged = frame.scope.stage_slot(slot, &output, &epoch)?;
-                                    let child_scope = DirectoryScope::new(staged.path(), std::iter::empty());
-                                    kernel::create_directory(&child_scope, &epoch)?;
-                                    if let Err(failure) = child_scope.ensure_writable(&epoch) {
-                                        let finished =
-                                            kernel::discard_private(child_scope.finish(Err(failure), DirectoryEnd::Created { donor }, false, &epoch));
+                                    let staged = frame.scope.stage_slot(slot_idx, &output, &validator)?;
+                                    create_directory_at(staged.path(), &frame.scope)?;
+                                    let mut child_scope = ListedScope::new(staged.path(), None);
+                                    if let Err(failure) = child_scope.ensure_writable(&validator) {
+                                        let finished = kernel::discard_private(child_scope.finish(
+                                            Err(failure),
+                                            ListedDirEnd::Created { donor },
+                                            false,
+                                        ));
                                         state.record_result(finished);
                                         return Ok(());
                                     }
-                                    let Some(RemovalAuthority::OwnedLeaf { leaf, .. }) = v.choice.removal else {
-                                        unreachable!("bound expansion authority");
-                                    };
-                                    let child_ctx = v.choice.interior.unwrap().context;
                                     let stage_output = staged.path().to_path_buf();
                                     let child_frame = ListedFrame {
                                         scope: child_scope,
@@ -655,7 +892,7 @@ pub(super) fn run<G: ListedGuard>(
                                             slot: staged,
                                             old_kind: v.target_kind.unwrap(),
                                             old_attributes: v.target_meta.as_deref().cloned().map(Box::new),
-                                            old_leaf: leaf,
+                                            old_leaf: owned_leaf,
                                             donor,
                                         },
                                     };
@@ -671,30 +908,24 @@ pub(super) fn run<G: ListedGuard>(
                                     });
                                     Ok(())
                                 })(),
-                                Action::ReplaceWithLeaf => (|| {
-                                    let coupled_ctx = v.choice.interior.unwrap().context;
+                                ListedAction::CollapseToLeaf { child: coupled_ctx } => (|| {
                                     // 1. Bounded read-only preflight on `Walker` (`DirectoryInput::TargetCensus`).
                                     listed_collapse_preflight_on_walker(
                                         &entry_rel,
                                         &output,
                                         &coupled_ctx,
                                         source.root(),
-                                        desired,
                                         target,
                                         &state.selector,
                                     )?;
                                     // 2. Stage replacement leaf in parent arena slot.
-                                    let staged = frame.scope.stage_slot(slot, &output, &epoch)?;
-                                    let src_facts = build_side_facts(
+                                    let staged = frame.scope.stage_slot(slot_idx, &output, &validator)?;
+                                    let leaf = kernel::prepare_leaf_direct(
+                                        &from,
                                         v.source_kind.unwrap(),
-                                        v.source_early,
                                         v.source_meta.as_deref(),
                                         v.source_link.as_deref(),
-                                    );
-                                    let leaf = kernel::prepare_leaf(
-                                        &from,
-                                        src_facts,
-                                        &staged,
+                                        staged.path(),
                                         &output,
                                         target.binding.copy_policy(),
                                         target.binding.postcheck(),
@@ -706,28 +937,32 @@ pub(super) fn run<G: ListedGuard>(
                                         &output,
                                         &coupled_ctx,
                                         source.root(),
-                                        desired,
                                         target,
                                         state,
-                                        &frame.scope,
-                                        &epoch,
+                                        &mut frame.scope,
+                                        &validator,
                                     );
                                     frame.add_local_progress(state, removed);
                                     if state.failed {
                                         return Ok(());
                                     }
                                     // 4. Publish staged replacement leaf into cleared destination.
-                                    let mut dest = BoundDestination::new(&output, &frame.scope, v.choice.install.unwrap().destination, v.target_kind)?;
-                                    dest.cleared();
-                                    let published = kernel::publish_leaf(leaf, &staged, &dest, &epoch)?;
-                                    frame.add_local_progress(state, Ok(published));
+                                    frame.scope.publish(
+                                        &staged,
+                                        &output,
+                                        ListedDestination::ReplaceTree,
+                                        v.target_kind,
+                                        true,
+                                        &validator,
+                                    )?;
+                                    frame.add_local_progress(state, Ok(leaf.progress));
                                     state.installed += 1;
                                     Ok(())
                                 })(),
-                                _ => Err(Failure::invalid(
+                                ListedAction::RemoveDir { .. } => Err(Failure::invalid(
                                     "dispatch listed batch",
                                     &entry_rel,
-                                    "unreachable action after listed lowering",
+                                    "unreachable remove-dir action outside coupled census",
                                 )),
                             };
 
@@ -747,14 +982,14 @@ pub(super) fn run<G: ListedGuard>(
                         state.record_failure(failure);
                         for mut child in child_descents.into_iter().rev() {
                             if let Some(cf) = child.state.take() {
-                                cleanup_listed_frame(cf, state, &epoch);
+                                cleanup_listed_frame(cf, state);
                             }
                         }
                         visit.fail_lane(lane_id, LaneError::new("apply_listed", &rel, msg), 0);
                     } else if state.failed {
                         for mut child in child_descents.into_iter().rev() {
                             if let Some(cf) = child.state.take() {
-                                cleanup_listed_frame(cf, state, &epoch);
+                                cleanup_listed_frame(cf, state);
                             }
                         }
                         visit.fail_lane(lane_id, LaneError::new("apply_listed", &rel, "listed effect failed"), 0);
@@ -780,11 +1015,11 @@ pub(super) fn run<G: ListedGuard>(
 
                 match frame.kind {
                     ListedFrameKind::Root { root_parent, root_donor } => {
-                        let end = root_donor.map_or(DirectoryEnd::Retained, |donor| DirectoryEnd::Created { donor });
-                        let mut res = frame.scope.finish(Ok(Progress::default()), end, !state.failed, &epoch);
+                        let end = root_donor.map_or(ListedDirEnd::Retained, |donor| ListedDirEnd::Created { donor });
+                        let mut res = frame.scope.finish(Ok(Progress::default()), end, !state.failed);
                         if let Some(parent) = root_parent {
                             let ok = res.is_ok();
-                            res = parent.finish(res, DirectoryEnd::Retained, ok, &epoch);
+                            res = parent.finish(res, ListedDirEnd::Retained, ok);
                         }
                         if let Err(f) = res {
                             let msg = f.to_string();
@@ -795,7 +1030,7 @@ pub(super) fn run<G: ListedGuard>(
                         }
                     }
                     ListedFrameKind::Keep => {
-                        let res = frame.scope.finish(frame.local_progress, DirectoryEnd::Retained, !state.failed, &epoch);
+                        let res = frame.scope.finish(frame.local_progress, ListedDirEnd::Retained, !state.failed);
                         if let Err(f) = res {
                             let res = if frame.inside_private { kernel::discard_private(Err(f)) } else { Err(f) };
                             let msg = res.as_ref().unwrap_err().to_string();
@@ -814,7 +1049,7 @@ pub(super) fn run<G: ListedGuard>(
                     ListedFrameKind::Created { donor } => {
                         let res = frame
                             .scope
-                            .finish(frame.local_progress, DirectoryEnd::Created { donor }, !state.failed, &epoch);
+                            .finish(frame.local_progress, ListedDirEnd::Created { donor }, !state.failed);
                         if let Err(f) = res {
                             let res = if frame.inside_private { kernel::discard_private(Err(f)) } else { Err(f) };
                             let msg = res.as_ref().unwrap_err().to_string();
@@ -838,10 +1073,9 @@ pub(super) fn run<G: ListedGuard>(
                         donor,
                     } => {
                         let staged_installed = frame.local_installed;
-                        // Finalize staged directory first.
                         let fin = frame
                             .scope
-                            .finish(frame.local_progress, DirectoryEnd::Created { donor }, !state.failed, &epoch);
+                            .finish(frame.local_progress, ListedDirEnd::Created { donor }, !state.failed);
                         match fin {
                             Ok(mut staged_done) => {
                                 let parent = finish
@@ -851,13 +1085,13 @@ pub(super) fn run<G: ListedGuard>(
                                     .expect("expand has parent frame");
                                 let to = targets[lane_id].binding.target().join(&rel);
                                 let pub_res: Result<(), Failure> = (|| {
-                                    parent.scope.ensure_writable(&epoch)?;
-                                    let removed = kernel::remove_leaf_kind(&to, old_kind, old_attributes.as_deref(), &epoch)?;
+                                    parent.scope.ensure_writable(&validator)?;
+                                    let removed = remove_leaf_at(&to, old_kind, old_attributes.as_deref(), &parent.scope)?;
                                     state.record_result(Ok(removed));
                                     state.retire_leaf(old_leaf);
-                                    let mut dest = BoundDestination::new(&to, &parent.scope, DestinationGrant::ReplaceLeaf, Some(old_kind))?;
-                                    dest.cleared();
-                                    kernel::publish(&slot, &dest, &epoch)?;
+                                    parent
+                                        .scope
+                                        .publish(&slot, &to, ListedDestination::ReplaceLeaf, Some(old_kind), true, &validator)?;
                                     Ok(())
                                 })();
                                 match pub_res {
@@ -888,7 +1122,7 @@ pub(super) fn run<G: ListedGuard>(
                 let lane_id = cleanup.lane;
                 let state = &mut lane_states[lane_id];
                 if let Some(frame) = cleanup.state.take() {
-                    cleanup_listed_frame(frame, state, &epoch);
+                    cleanup_listed_frame(frame, state);
                 }
                 cleanup.finish(None, None);
             }
@@ -957,19 +1191,19 @@ pub(super) fn run<G: ListedGuard>(
     Ok(ListedReport { outcomes })
 }
 
-fn cleanup_listed_frame<G: ListedGuard>(frame: ListedFrame, state: &mut LaneState<'_, G>, epoch: &InspectionEpoch) {
+fn cleanup_listed_frame<G: ListedGuard>(frame: ListedFrame, state: &mut LaneState<'_, G>) {
     match frame.kind {
         ListedFrameKind::Root { root_parent, root_donor } => {
-            let end = root_donor.map_or(DirectoryEnd::Retained, |donor| DirectoryEnd::Created { donor });
-            let mut res = frame.scope.finish(Ok(Progress::default()), end, false, epoch);
+            let end = root_donor.map_or(ListedDirEnd::Retained, |donor| ListedDirEnd::Created { donor });
+            let mut res = frame.scope.finish(Ok(Progress::default()), end, false);
             if let Some(parent) = root_parent {
                 let ok = res.is_ok();
-                res = parent.finish(res, DirectoryEnd::Retained, ok, epoch);
+                res = parent.finish(res, ListedDirEnd::Retained, ok);
             }
             state.record_result(res);
         }
         ListedFrameKind::Keep => {
-            let res = frame.scope.finish(Ok(Progress::default()), DirectoryEnd::Retained, false, epoch);
+            let res = frame.scope.finish(Ok(Progress::default()), ListedDirEnd::Retained, false);
             if frame.inside_private {
                 let _ = kernel::discard_private(res);
             } else {
@@ -977,7 +1211,7 @@ fn cleanup_listed_frame<G: ListedGuard>(frame: ListedFrame, state: &mut LaneStat
             }
         }
         ListedFrameKind::Created { donor } => {
-            let res = frame.scope.finish(Ok(Progress::default()), DirectoryEnd::Created { donor }, false, epoch);
+            let res = frame.scope.finish(Ok(Progress::default()), ListedDirEnd::Created { donor }, false);
             if frame.inside_private {
                 let _ = kernel::discard_private(res);
             } else {
@@ -985,7 +1219,7 @@ fn cleanup_listed_frame<G: ListedGuard>(frame: ListedFrame, state: &mut LaneStat
             }
         }
         ListedFrameKind::Expand { donor, .. } => {
-            let res = kernel::discard_private(frame.scope.finish(Ok(Progress::default()), DirectoryEnd::Created { donor }, false, epoch));
+            let res = kernel::discard_private(frame.scope.finish(Ok(Progress::default()), ListedDirEnd::Created { donor }, false));
             if let Err(f) = res {
                 state.record_failure(f);
             }
@@ -993,22 +1227,28 @@ fn cleanup_listed_frame<G: ListedGuard>(frame: ListedFrame, state: &mut LaneStat
     }
 }
 
-fn create_absent_root(frame: &mut ListedFrame, source_root: &Path, epoch: &InspectionEpoch) -> Result<Progress, Failure> {
-    let donor = kernel::route(epoch, source_root)?.permissions();
+fn create_absent_root(
+    frame: &mut ListedFrame,
+    source_root: &Path,
+    source_route: Option<&AdmittedRoute>,
+    validator: &RouteValidator,
+) -> Result<Progress, Failure> {
+    let donor = match source_route {
+        Some(route) if route.is_route_valid() => route.read_endpoint_attributes().map_err(Failure::checked)?.permissions(),
+        _ => validator.validate_directory(source_root).map_err(Failure::checked)?.permissions(),
+    };
     let parent_dir = frame
         .output
         .parent()
         .ok_or_else(|| Failure::invalid("create listed root", &frame.output, "target root has no parent"))?;
-    let parent_scope = DirectoryScope::new(parent_dir, std::iter::empty());
-    parent_scope.ensure_writable(epoch)?;
-    if let ListedFrameKind::Root { root_parent, .. } = &mut frame.kind {
+    let mut parent_scope = ListedScope::new(parent_dir, None);
+    parent_scope.ensure_writable(validator)?;
+    create_directory_at(frame.scope.path(), &parent_scope)?;
+    if let ListedFrameKind::Root { root_parent, root_donor } = &mut frame.kind {
         *root_parent = Some(parent_scope);
-    }
-    kernel::create_directory(&frame.scope, epoch)?;
-    if let ListedFrameKind::Root { root_donor, .. } = &mut frame.kind {
         *root_donor = Some(donor);
     }
-    frame.scope.ensure_writable(epoch)?;
+    frame.scope.ensure_writable(validator)?;
     Ok(Progress {
         directories_created: 1,
         ..Progress::default()
@@ -1018,10 +1258,9 @@ fn create_absent_root(frame: &mut ListedFrame, source_root: &Path, epoch: &Inspe
 struct ValidatedEntry {
     name: OsString,
     relation: super::ListedRelation,
-    choice: diff_dirs_tree_inspect::DeclaredChoice<Context>,
+    action: ListedAction,
     source_kind: Option<Kind>,
     target_kind: Option<Kind>,
-    source_early: Option<EarlyFacts>,
     source_meta: Option<Arc<Metadata>>,
     target_meta: Option<Arc<Metadata>>,
     source_link: Option<PathBuf>,
@@ -1029,20 +1268,24 @@ struct ValidatedEntry {
 
 #[allow(clippy::too_many_arguments)]
 fn validate_and_lower_group<G: ListedGuard>(
-    obs: &diff_dirs_tree_inspect::observation::ObservedLane<'_, ListedWalkerContext>,
+    obs: &ObservedLane<'_, ListedWalkerContext>,
     ctx: &Context,
     sides: Sides,
     rel: &Path,
     source_root: &Path,
-    desired: &PreparedLeafList,
+    source_route: Option<&AdmittedRoute>,
+    target_route: Option<&AdmittedRoute>,
     target: &ListedTarget<'_, G>,
     selector: &Selector<'_, G>,
-    epoch: &InspectionEpoch,
+    validator: &RouteValidator,
 ) -> Result<Vec<ValidatedEntry>, Failure> {
-    let domain = SelectionDomain::Listed {
-        desired: desired.id(),
-        owned: target.owned.id(),
-    };
+    selector.validate_context(rel, ctx).map_err(|source| {
+        Failure::checked(diff_dirs_tree_inspect::Error::Refused {
+            path: target.binding.target().join(rel),
+            source,
+        })
+    })?;
+
     let listed_mode = match ctx.mode {
         Mode::Declared => ListedMode::Declared,
         Mode::Prepare => ListedMode::DesiredPreparation,
@@ -1050,23 +1293,17 @@ fn validate_and_lower_group<G: ListedGuard>(
     };
 
     // Route-level guard checks (for CheckedListedGuard / seed_leaves).
-    let route_info = BatchInfo {
-        source_root,
-        target_root: target.binding.target(),
-        relative: rel,
-        structural_root: false,
-        purpose: if sides.source { Purpose::Copy } else { Purpose::Remove },
-    };
     let route_relation = selector.relation(ctx, rel);
-    for (present, side, abs) in [
-        (sides.source, Side::Original, join_rel(source_root, rel)),
-        (sides.target, Side::Target, join_rel(target.binding.target(), rel)),
+    for (present, side, abs, admitted) in [
+        (sides.source, Side::Original, join_rel(source_root, rel), source_route),
+        (sides.target, Side::Target, join_rel(target.binding.target(), rel), target_route),
     ] {
         if !present {
             continue;
         }
-        let route_cand = DeclaredCandidate::Route(DeclaredRouteCandidate {
-            info: route_info,
+        let route_cand = ListedObserved::Route(ListedRouteCandidate {
+            source_root,
+            target_root: target.binding.target(),
             side,
             relative: rel,
             kind: Kind::Directory,
@@ -1084,23 +1321,22 @@ fn validate_and_lower_group<G: ListedGuard>(
             demand.target.attributes
         };
         let meta = if need_attr {
-            Some(kernel::route(epoch, &abs)?)
+            Some(match admitted {
+                Some(route) if route.is_route_valid() => route.read_endpoint_attributes().map_err(Failure::checked)?,
+                _ => validator.validate_directory(&abs).map_err(Failure::checked)?,
+            })
         } else {
             None
         };
-        let side_facts = meta.as_deref().map(|m| SideFacts {
-            early: EarlyFacts::from_root_metadata(m),
+        let side_facts = meta.as_ref().map(|m| ListedSideFacts {
+            early: Some(diff_dirs_tree_inspect::EarlyFacts::from_root_metadata(m)),
             kind: Kind::Directory,
-            origin: FactOrigin::AcquiredMetadata,
-            attributes: diff_dirs_tree_inspect::Available::Known(m),
-            literal_link: diff_dirs_tree_inspect::Available::NotRequested,
-            comparison: diff_dirs_tree_inspect::Available::NotRequested,
+            attributes: Available::Present(m),
+            literal_link: Available::NotRequested,
         });
-        let facts = EntryFacts {
+        let facts = ListedFacts {
             source: (side == Side::Original).then_some(side_facts).flatten(),
             target: (side == Side::Target).then_some(side_facts).flatten(),
-            paired_comparison: diff_dirs_tree_inspect::Available::NotRequested,
-            terminal_comparison: diff_dirs_tree_inspect::Available::NotRequested,
         };
         target
             .guard
@@ -1114,23 +1350,22 @@ fn validate_and_lower_group<G: ListedGuard>(
         let entry_rel = join_rel(rel, Path::new(entry.name));
         let relation = selector.relation(ctx, &entry_rel);
 
-        let src_kind = match entry.source {
-            ObsSource::NotRequested => SelSource::NotRequested,
-            ObsSource::Observed(None) => SelSource::Absent,
-            ObsSource::Observed(Some(s)) => match s.kind {
-                Available::Present(k) => SelSource::Present(k),
-                _ => SelSource::Absent,
-            },
+        let src_kind_obs = match entry.source {
+            SourceObservation::NotRequested => SourceObservation::NotRequested,
+            SourceObservation::Observed(None) => SourceObservation::Observed(Available::Absent),
+            SourceObservation::Observed(Some(s)) => SourceObservation::Observed(s.kind),
         };
-        let tgt_kind = entry.target.and_then(|t| t.kind.present());
+        let src_kind = src_kind_obs.observed().and_then(|avail| avail.present());
+        let tgt_kind_obs = entry.target_kind();
+        let tgt_kind = tgt_kind_obs.present();
 
         let source_meta = match entry.source {
-            ObsSource::Observed(Some(s)) => s.attributes.present().map(|m| Arc::new(m.clone())),
+            SourceObservation::Observed(Some(s)) => s.attributes.present().map(|m| Arc::new(m.clone())),
             _ => None,
         };
         let target_meta = entry.target.and_then(|t| t.attributes.present()).map(|m| Arc::new(m.clone()));
         let source_link = match entry.source {
-            ObsSource::Observed(Some(s)) => s.literal_link.present().map(Path::to_path_buf),
+            SourceObservation::Observed(Some(s)) => s.literal_link.present().map(Path::to_path_buf),
             _ => None,
         };
         let target_link = entry.target.and_then(|t| t.literal_link.present()).map(Path::to_path_buf);
@@ -1139,7 +1374,7 @@ fn validate_and_lower_group<G: ListedGuard>(
         let src_abs = source_root.join(&entry_rel);
         match relation.desired {
             Some(DesiredInput::Leaf { expected, .. }) => {
-                let Some(sk) = src_kind.kind() else {
+                let Some(sk) = src_kind else {
                     return Err(Failure::invalid("validate desired leaf", &src_abs, "desired source leaf is absent"));
                 };
                 if !sk.is_leaf() {
@@ -1193,7 +1428,7 @@ fn validate_and_lower_group<G: ListedGuard>(
                 }
             }
             Some(DesiredInput::Directory { .. }) => {
-                if src_kind.kind() != Some(Kind::Directory) {
+                if src_kind != Some(Kind::Directory) {
                     return Err(Failure::invalid(
                         "validate desired directory",
                         &src_abs,
@@ -1204,95 +1439,61 @@ fn validate_and_lower_group<G: ListedGuard>(
             None => {}
         }
 
-        let info = BatchInfo {
+        let source_early = match entry.source {
+            SourceObservation::Observed(Some(s)) => s.early,
+            _ => None,
+        };
+        let target_early = entry.target.and_then(|t| t.early);
+
+        let entry_cand = ListedEntryCandidate {
             source_root,
             target_root: target.binding.target(),
-            relative: rel,
-            structural_root: false,
-            purpose: if relation.desired.is_some() { Purpose::Copy } else { Purpose::Remove },
-        };
-        let shape = Shape {
-            source: src_kind,
-            target: tgt_kind,
-        };
-        let entry_cand = DeclaredEntryCandidate {
-            info,
-            domain,
-            coordinate: Coordinate {
-                parent: rel,
-                name: entry.name,
-                structural_root: false,
-            },
+            parent: rel,
+            name: entry.name,
             desired: relation.desired,
-            shape,
-            source_early: match entry.source {
-                ObsSource::Observed(Some(s)) => s.early,
-                _ => None,
-            },
-            target_early: entry.target.and_then(|t| t.early),
+            source_kind: src_kind_obs,
+            target_kind: tgt_kind_obs,
+            source_early,
+            target_early,
             comparison: if entry.omitted { Comparison::NotAssessed } else { entry.comparison },
         };
 
         let listed_cand = ListedCandidate {
-            observed: DeclaredCandidate::Entry(entry_cand),
+            observed: ListedObserved::Entry(entry_cand),
             intent: ctx.intent,
             mode: listed_mode,
             relation,
         };
         let guard_demand = target.guard.demand(listed_cand);
-        let facts = EntryFacts {
-            source: src_kind.kind().and_then(|k| {
-                let early = entry_cand
-                    .source_early
-                    .or_else(|| source_meta.as_deref().map(EarlyFacts::from_acquired_metadata))?;
-                Some(SideFacts {
-                    early,
-                    kind: k,
-                    origin: FactOrigin::AcquiredMetadata,
-                    attributes: if guard_demand.source.attributes {
-                        source_meta
-                            .as_deref()
-                            .map_or(diff_dirs_tree_inspect::Available::NotRequested, diff_dirs_tree_inspect::Available::Known)
-                    } else {
-                        diff_dirs_tree_inspect::Available::NotRequested
-                    },
-                    literal_link: if guard_demand.source.literal_link {
-                        source_link
-                            .as_deref()
-                            .map_or(diff_dirs_tree_inspect::Available::NotRequested, diff_dirs_tree_inspect::Available::Known)
-                    } else {
-                        diff_dirs_tree_inspect::Available::NotRequested
-                    },
-                    comparison: diff_dirs_tree_inspect::Available::NotRequested,
-                })
+        let facts = ListedFacts {
+            source: src_kind.map(|k| ListedSideFacts {
+                early: source_early.or_else(|| source_meta.as_deref().map(diff_dirs_tree_inspect::EarlyFacts::from_acquired_metadata)),
+                kind: k,
+                attributes: if guard_demand.source.attributes {
+                    source_meta.as_deref().map_or(Available::NotRequested, Available::Present)
+                } else {
+                    Available::NotRequested
+                },
+                literal_link: if guard_demand.source.literal_link {
+                    source_link.as_deref().map_or(Available::NotRequested, Available::Present)
+                } else {
+                    Available::NotRequested
+                },
             }),
-            target: tgt_kind.and_then(|k| {
-                let early = entry_cand
-                    .target_early
-                    .or_else(|| target_meta.as_deref().map(EarlyFacts::from_acquired_metadata))?;
-                Some(SideFacts {
-                    early,
-                    kind: k,
-                    origin: FactOrigin::AcquiredMetadata,
-                    attributes: if guard_demand.target.attributes {
-                        target_meta
-                            .as_deref()
-                            .map_or(diff_dirs_tree_inspect::Available::NotRequested, diff_dirs_tree_inspect::Available::Known)
-                    } else {
-                        diff_dirs_tree_inspect::Available::NotRequested
-                    },
-                    literal_link: if guard_demand.target.literal_link {
-                        target_link
-                            .as_deref()
-                            .map_or(diff_dirs_tree_inspect::Available::NotRequested, diff_dirs_tree_inspect::Available::Known)
-                    } else {
-                        diff_dirs_tree_inspect::Available::NotRequested
-                    },
-                    comparison: diff_dirs_tree_inspect::Available::NotRequested,
-                })
+            target: tgt_kind.map(|k| ListedSideFacts {
+                early: target_early.or_else(|| target_meta.as_deref().map(diff_dirs_tree_inspect::EarlyFacts::from_acquired_metadata)),
+                kind: k,
+                attributes: if guard_demand.target.attributes {
+                    target_meta.as_deref().map_or(Available::NotRequested, Available::Present)
+                } else {
+                    Available::NotRequested
+                },
+                literal_link: if guard_demand.target.literal_link {
+                    target_link.as_deref().map_or(Available::NotRequested, Available::Present)
+                } else {
+                    Available::NotRequested
+                },
             }),
-            paired_comparison: diff_dirs_tree_inspect::Available::NotRequested,
-            terminal_comparison: diff_dirs_tree_inspect::Available::NotRequested,
         };
 
         target.guard.check(listed_cand, facts).map_err(|source| {
@@ -1302,7 +1503,7 @@ fn validate_and_lower_group<G: ListedGuard>(
             })
         })?;
 
-        let choice = selector.lower(ctx, entry_cand).map_err(|source| {
+        let action = selector.lower(ctx, entry_cand).map_err(|source| {
             Failure::checked(diff_dirs_tree_inspect::Error::Refused {
                 path: target.binding.target().join(&entry_rel),
                 source,
@@ -1310,7 +1511,7 @@ fn validate_and_lower_group<G: ListedGuard>(
         })?;
 
         // Check required execution inputs before applying any effect in this directory.
-        if matches!(choice.action, Action::InstallLeaf | Action::ReplaceWithLeaf) && src_kind.kind() == Some(Kind::File) {
+        if matches!(action, ListedAction::InstallLeaf { .. } | ListedAction::CollapseToLeaf { .. }) && src_kind == Some(Kind::File) {
             source_meta
                 .as_deref()
                 .ok_or_else(|| Failure::invalid("require execution inputs", &entry_rel, "missing donor attributes"))?
@@ -1321,10 +1522,9 @@ fn validate_and_lower_group<G: ListedGuard>(
         out.push(ValidatedEntry {
             name: entry.name.to_os_string(),
             relation,
-            choice,
-            source_kind: src_kind.kind(),
+            action,
+            source_kind: src_kind,
             target_kind: tgt_kind,
-            source_early: entry_cand.source_early,
             source_meta,
             target_meta,
             source_link,
@@ -1339,7 +1539,6 @@ struct ListedCensusPolicy<'a, G: ListedGuard> {
     base_rel: PathBuf,
     initial_ctx: Context,
     source_root: &'a Path,
-    desired: &'a PreparedLeafList,
     target: &'a ListedTarget<'a, G>,
     selector: &'a Selector<'a, G>,
 }
@@ -1363,36 +1562,21 @@ impl<G: ListedGuard> ObservationPolicy for ListedCensusPolicy<'_, G> {
         let relation = self.selector.relation(ctx, &full_rel);
         let tgt_kind = input.target_kind.present();
 
-        let info = BatchInfo {
+        let entry_cand = ListedEntryCandidate {
             source_root: self.source_root,
             target_root: self.target.binding.target(),
-            relative: &full_parent,
-            structural_root: false,
-            purpose: Purpose::Remove,
-        };
-        let entry_cand = DeclaredEntryCandidate {
-            info,
-            domain: SelectionDomain::Listed {
-                desired: self.desired.id(),
-                owned: self.target.owned.id(),
-            },
-            coordinate: Coordinate {
-                parent: &full_parent,
-                name: input.name,
-                structural_root: false,
-            },
+            parent: &full_parent,
+            name: input.name,
             desired: None,
-            shape: Shape {
-                source: SelSource::NotRequested,
-                target: tgt_kind,
-            },
+            source_kind: SourceObservation::NotRequested,
+            target_kind: input.target_kind,
             source_early: None,
             target_early: input.early.target,
             comparison: Comparison::NotAssessed,
         };
 
         let listed_cand = ListedCandidate {
-            observed: DeclaredCandidate::Entry(entry_cand),
+            observed: ListedObserved::Entry(entry_cand),
             intent: ctx.intent,
             mode: ListedMode::CoupledRemoval,
             relation,
@@ -1406,7 +1590,7 @@ impl<G: ListedGuard> ObservationPolicy for ListedCensusPolicy<'_, G> {
         }
 
         // Verify ownership right in `shape` / lowering — any unowned file or empty directory fails!
-        let choice = self
+        let action = self
             .selector
             .lower(ctx, entry_cand)
             .map_err(|e| PolicyError::new(e.to_string()))?;
@@ -1416,8 +1600,8 @@ impl<G: ListedGuard> ObservationPolicy for ListedCensusPolicy<'_, G> {
             demands,
             default_descent: None,
         };
-        if let Some(interior) = choice.interior {
-            decision = decision.with_descent(Sides::TARGET_ONLY, interior.context);
+        if let Some(child_ctx) = action.child_context() {
+            decision = decision.with_descent(Sides::TARGET_ONLY, child_ctx.clone());
         }
         Ok(decision)
     }
@@ -1430,7 +1614,6 @@ fn listed_collapse_preflight_on_walker<G: ListedGuard>(
     target_dir: &Path,
     initial_ctx: &Context,
     source_root: &Path,
-    desired: &PreparedLeafList,
     target: &ListedTarget<'_, G>,
     selector: &Selector<'_, G>,
 ) -> Result<(), Failure> {
@@ -1438,7 +1621,6 @@ fn listed_collapse_preflight_on_walker<G: ListedGuard>(
         base_rel: base_rel.to_path_buf(),
         initial_ctx: initial_ctx.clone(),
         source_root,
-        desired,
         target,
         selector,
     };
@@ -1451,28 +1633,37 @@ fn listed_collapse_preflight_on_walker<G: ListedGuard>(
             ..WalkerConfig::default()
         },
     )
-    .map_err(|e| Failure::io("preflight collapse", target_dir, std::io::Error::other(e)))?;
+    .map_err(|e| Failure::io("preflight collapse", target_dir, io::Error::other(e)))?;
 
     while let Some(step) = walker
         .next_step()
-        .map_err(|e| Failure::io("preflight collapse", target_dir, std::io::Error::other(e)))?
+        .map_err(|e| Failure::io("preflight collapse", target_dir, io::Error::other(e)))?
     {
         match step {
             Step::Group(visit) => {
                 if let Some(obs) = visit.lane(0) {
                     let full_parent = join_rel(base_rel, obs.relative());
                     let ctx = obs.context();
-                    run_census_guard_checks(&obs, ctx, &full_parent, source_root, desired, target, selector)?;
+                    run_census_guard_checks(&obs, ctx, &full_parent, source_root, target, selector)?;
                 }
                 visit.commit_default();
             }
             Step::Finish(_) => {}
             Step::Cleanup(cleanup) => {
-                return Err(Failure::io(
-                    "preflight collapse",
-                    &target_dir.join(&cleanup.relative),
-                    std::io::Error::new(std::io::ErrorKind::PermissionDenied, cleanup.primary_error.message),
-                ));
+                let path = target_dir.join(&cleanup.relative);
+                if let Some(src) = cleanup.primary_error.source {
+                    return Err(Failure::checked(match Arc::try_unwrap(src) {
+                        Ok(err) => err,
+                        Err(shared) => diff_dirs_tree_inspect::Error::Refused {
+                            path,
+                            source: shared.to_string().into(),
+                        },
+                    }));
+                }
+                return Err(Failure::checked(diff_dirs_tree_inspect::Error::Refused {
+                    path,
+                    source: cleanup.primary_error.message.into(),
+                }));
             }
         }
     }
@@ -1486,29 +1677,27 @@ fn listed_collapse_remove_on_walker<G: ListedGuard>(
     target_dir: &Path,
     initial_ctx: &Context,
     source_root: &Path,
-    desired: &PreparedLeafList,
     target: &ListedTarget<'_, G>,
     state: &mut LaneState<'_, G>,
-    parent_scope: &DirectoryScope,
-    epoch: &InspectionEpoch,
+    parent_scope: &mut ListedScope,
+    validator: &RouteValidator,
 ) -> Result<Progress, Failure> {
     let policy = ListedCensusPolicy {
         base_rel: base_rel.to_path_buf(),
         initial_ctx: initial_ctx.clone(),
         source_root,
-        desired,
         target,
         selector: &state.selector,
     };
 
     struct RemoveFrame {
-        scope: DirectoryScope,
+        scope: ListedScope,
         owned_node: NodeId,
         removed: bool,
     }
 
     let root_frame = RemoveFrame {
-        scope: DirectoryScope::new(target_dir, std::iter::empty()),
+        scope: ListedScope::new(target_dir, None),
         owned_node: initial_ctx.owned_node.unwrap(),
         removed: false,
     };
@@ -1521,7 +1710,7 @@ fn listed_collapse_remove_on_walker<G: ListedGuard>(
             ..WalkerConfig::default()
         },
     )
-    .map_err(|e| Failure::io("remove collapse tree", target_dir, std::io::Error::other(e)))?;
+    .map_err(|e| Failure::io("remove collapse tree", target_dir, io::Error::other(e)))?;
 
     let mut total: Result<Progress, Failure> = Ok(Progress::default());
     let mut retired_leaves: Vec<LeafId> = Vec::new();
@@ -1529,19 +1718,20 @@ fn listed_collapse_remove_on_walker<G: ListedGuard>(
 
     while let Some(step) = walker
         .next_step()
-        .map_err(|e| Failure::io("remove collapse tree", target_dir, std::io::Error::other(e)))?
+        .map_err(|e| Failure::io("remove collapse tree", target_dir, io::Error::other(e)))?
     {
         match step {
             Step::Group(mut visit) => {
                 let sub_rel = visit.relative().to_path_buf();
                 let full_parent = join_rel(base_rel, &sub_rel);
+                let target_route = visit.target_route(0).cloned();
                 let mut child_descents = Vec::new();
                 let mut leaves_to_remove = Vec::new();
                 let mut check_err: Option<Failure> = None;
 
                 if let Some(obs) = visit.lane(0) {
                     let ctx = obs.context();
-                    if let Err(f) = run_census_guard_checks(&obs, ctx, &full_parent, source_root, desired, target, &state.selector) {
+                    if let Err(f) = run_census_guard_checks(&obs, ctx, &full_parent, source_root, target, &state.selector) {
                         check_err = Some(f);
                     } else {
                         for idx in 0..obs.len() {
@@ -1558,7 +1748,7 @@ fn listed_collapse_remove_on_walker<G: ListedGuard>(
                                     sides: Sides::TARGET_ONLY,
                                     context: child_ctx.clone(),
                                     state: Some(RemoveFrame {
-                                        scope: DirectoryScope::new(&child_abs, std::iter::empty()),
+                                        scope: ListedScope::new(&child_abs, None),
                                         owned_node: child_ctx.owned_node.unwrap(),
                                         removed: false,
                                     }),
@@ -1582,14 +1772,14 @@ fn listed_collapse_remove_on_walker<G: ListedGuard>(
                     visit.fail_lane(0, LaneError::new("collapse_remove", &full_parent, msg), 0);
                 } else {
                     let frame = visit.lane_state_mut(0).expect("state").as_mut().expect("frame");
+                    frame.scope.attach_route(target_route);
                     let mut leaf_err: Option<Failure> = None;
                     for (leaf_abs, kind, meta, owned_leaf) in leaves_to_remove {
-                        if let Err(f) = frame.scope.ensure_writable(epoch) {
+                        if let Err(f) = frame.scope.ensure_writable(validator) {
                             leaf_err = Some(f);
                             break;
                         }
-                        let res = kernel::remove_leaf_kind(&leaf_abs, kind, meta.as_ref(), epoch);
-                        match res {
+                        match remove_leaf_at(&leaf_abs, kind, meta.as_ref(), &frame.scope) {
                             Ok(p) => {
                                 total = merge([total, Ok(p)]);
                                 retired_leaves.push(owned_leaf);
@@ -1624,11 +1814,11 @@ fn listed_collapse_remove_on_walker<G: ListedGuard>(
                     .parent_state
                     .as_deref_mut()
                     .and_then(Option::as_mut)
-                    .map(|p| &p.scope)
+                    .map(|p| &mut p.scope)
                     .unwrap_or(parent_scope);
                 let rm = (|| {
-                    parent_sc.ensure_writable(epoch)?;
-                    kernel::remove_directory(&path, epoch)
+                    parent_sc.ensure_writable(validator)?;
+                    remove_directory_at(&path, parent_sc)
                 })();
                 match rm {
                     Ok(p) => {
@@ -1643,16 +1833,16 @@ fn listed_collapse_remove_on_walker<G: ListedGuard>(
                     }
                 }
                 let end = if frame.removed {
-                    DirectoryEnd::Removed
+                    ListedDirEnd::Removed
                 } else {
-                    DirectoryEnd::Retained
+                    ListedDirEnd::Retained
                 };
                 let ok = total.is_ok();
-                total = frame.scope.finish(total, end, ok, epoch);
+                total = frame.scope.finish(total, end, ok);
             }
             Step::Cleanup(mut cleanup) => {
                 if let Some(frame) = cleanup.state.take() {
-                    total = frame.scope.finish(total, DirectoryEnd::Retained, false, epoch);
+                    total = frame.scope.finish(total, ListedDirEnd::Retained, false);
                 }
                 cleanup.finish(None, None);
             }
@@ -1671,50 +1861,34 @@ fn listed_collapse_remove_on_walker<G: ListedGuard>(
 }
 
 fn run_census_guard_checks<G: ListedGuard>(
-    obs: &diff_dirs_tree_inspect::observation::ObservedLane<'_, Context>,
+    obs: &ObservedLane<'_, Context>,
     ctx: &Context,
     full_parent: &Path,
     source_root: &Path,
-    desired: &PreparedLeafList,
     target: &ListedTarget<'_, G>,
     selector: &Selector<'_, G>,
 ) -> Result<(), Failure> {
-    let domain = SelectionDomain::Listed {
-        desired: desired.id(),
-        owned: target.owned.id(),
-    };
-    let info = BatchInfo {
-        source_root,
-        target_root: target.binding.target(),
-        relative: full_parent,
-        structural_root: false,
-        purpose: Purpose::Remove,
-    };
-
     for idx in 0..obs.len() {
         let entry = obs.entry(idx);
         let full_rel = join_rel(full_parent, Path::new(entry.name));
         let relation = selector.relation(ctx, &full_rel);
-        let tgt_kind = entry.target_kind().present();
-        let entry_cand = DeclaredEntryCandidate {
-            info,
-            domain,
-            coordinate: Coordinate {
-                parent: full_parent,
-                name: entry.name,
-                structural_root: false,
-            },
+        let tgt_kind_obs = entry.target_kind();
+        let tgt_kind = tgt_kind_obs.present();
+        let target_early = entry.target.and_then(|t| t.early);
+        let entry_cand = ListedEntryCandidate {
+            source_root,
+            target_root: target.binding.target(),
+            parent: full_parent,
+            name: entry.name,
             desired: None,
-            shape: Shape {
-                source: SelSource::NotRequested,
-                target: tgt_kind,
-            },
+            source_kind: SourceObservation::NotRequested,
+            target_kind: tgt_kind_obs,
             source_early: None,
-            target_early: entry.target.and_then(|t| t.early),
+            target_early,
             comparison: Comparison::NotAssessed,
         };
         let listed_cand = ListedCandidate {
-            observed: DeclaredCandidate::Entry(entry_cand),
+            observed: ListedObserved::Entry(entry_cand),
             intent: ctx.intent,
             mode: ListedMode::CoupledRemoval,
             relation,
@@ -1722,31 +1896,22 @@ fn run_census_guard_checks<G: ListedGuard>(
         let demand = target.guard.demand(listed_cand);
         let tgt_meta = entry.target.and_then(|t| t.attributes.present());
         let tgt_link = entry.target.and_then(|t| t.literal_link.present());
-        let facts = EntryFacts {
+        let facts = ListedFacts {
             source: None,
-            target: tgt_kind.and_then(|k| {
-                let early = entry_cand
-                    .target_early
-                    .or_else(|| tgt_meta.map(EarlyFacts::from_acquired_metadata))?;
-                Some(SideFacts {
-                    early,
-                    kind: k,
-                    origin: FactOrigin::AcquiredMetadata,
-                    attributes: if demand.target.attributes {
-                        tgt_meta.map_or(diff_dirs_tree_inspect::Available::NotRequested, diff_dirs_tree_inspect::Available::Known)
-                    } else {
-                        diff_dirs_tree_inspect::Available::NotRequested
-                    },
-                    literal_link: if demand.target.literal_link {
-                        tgt_link.map_or(diff_dirs_tree_inspect::Available::NotRequested, diff_dirs_tree_inspect::Available::Known)
-                    } else {
-                        diff_dirs_tree_inspect::Available::NotRequested
-                    },
-                    comparison: diff_dirs_tree_inspect::Available::NotRequested,
-                })
+            target: tgt_kind.map(|k| ListedSideFacts {
+                early: target_early.or_else(|| tgt_meta.map(diff_dirs_tree_inspect::EarlyFacts::from_acquired_metadata)),
+                kind: k,
+                attributes: if demand.target.attributes {
+                    tgt_meta.map_or(Available::NotRequested, Available::Present)
+                } else {
+                    Available::NotRequested
+                },
+                literal_link: if demand.target.literal_link {
+                    tgt_link.map_or(Available::NotRequested, Available::Present)
+                } else {
+                    Available::NotRequested
+                },
             }),
-            paired_comparison: diff_dirs_tree_inspect::Available::NotRequested,
-            terminal_comparison: diff_dirs_tree_inspect::Available::NotRequested,
         };
         target.guard.check(listed_cand, facts).map_err(|source| {
             Failure::checked(diff_dirs_tree_inspect::Error::Refused {
@@ -1756,39 +1921,6 @@ fn run_census_guard_checks<G: ListedGuard>(
         })?;
     }
     Ok(())
-}
-
-fn build_side_facts<'a>(
-    kind: Kind,
-    early: Option<EarlyFacts>,
-    attributes: Option<&'a Metadata>,
-    link: Option<&'a Path>,
-) -> SideFacts<'a> {
-    let early = early
-        .or_else(|| attributes.map(EarlyFacts::from_acquired_metadata))
-        .expect("observed listed source entry has early hints or metadata");
-    SideFacts {
-        early,
-        kind,
-        origin: FactOrigin::AcquiredMetadata,
-        attributes: attributes.map_or(diff_dirs_tree_inspect::Available::NotRequested, diff_dirs_tree_inspect::Available::Known),
-        literal_link: link.map_or(diff_dirs_tree_inspect::Available::NotRequested, diff_dirs_tree_inspect::Available::Known),
-        comparison: diff_dirs_tree_inspect::Available::NotRequested,
-    }
-}
-
-fn is_planned_action(action: &Action) -> bool {
-    matches!(
-        action,
-        Action::InstallLeaf
-            | Action::RemoveLeaf
-            | Action::ReplaceWithLeaf
-            | Action::ReplaceWithDirectory { .. }
-            | Action::Directory {
-                container: Container::Create | Container::Remove,
-                ..
-            }
-    )
 }
 
 fn join_rel(base: &Path, sub: &Path) -> PathBuf {

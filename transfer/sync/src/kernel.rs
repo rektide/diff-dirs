@@ -181,9 +181,48 @@ impl<'a> BoundDestination<'a> {
 }
 
 pub(crate) struct PreparedLeaf {
-    progress: Progress,
+    pub(crate) progress: Progress,
     _source: Option<File>,
     _output: Option<File>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_leaf_direct(
+    from: &Path,
+    kind: Kind,
+    attributes: Option<&Metadata>,
+    literal_link: Option<&Path>,
+    staged: &Path,
+    to: &Path,
+    policy: CopyPolicy,
+    postcheck: Postcheck,
+    phases: Phases<'_>,
+) -> Result<PreparedLeaf, Failure> {
+    if kind == Kind::Symlink {
+        phases
+            .operation(effect::EFFECT_SYMLINK, || {
+                platform::symlink(literal_link.expect("execution inputs checked"), staged, attributes)
+            })
+            .map_err(|e| Failure::io("prepare symlink", to, e))?;
+        Ok(PreparedLeaf {
+            progress: Progress {
+                symlinks_created: 1,
+                ..Progress::default()
+            },
+            _source: None,
+            _output: None,
+        })
+    } else {
+        prepare_file(
+            from,
+            staged,
+            to,
+            attributes.expect("execution inputs checked"),
+            policy,
+            postcheck,
+            phases,
+        )
+    }
 }
 
 pub(crate) fn prepare_leaf(
@@ -435,6 +474,36 @@ impl DirectoryScope {
         }
         result
     }
+}
+
+/// Only private, exclusively owned staging trees are recursively cleaned here.
+pub(crate) fn remove_private_tree(path: &Path, phases: Phases<'_>) -> Result<(), Failure> {
+    let metadata = fs::symlink_metadata(path).map_err(|e| Failure::io("inspect private removal", path, e))?;
+    if !metadata.is_dir() {
+        phases
+            .operation(effect::EFFECT_REMOVE_LEAF, || {
+                platform::remove_leaf(path, Kind::from_metadata(&metadata), Some(&metadata))
+            })
+            .map_err(|e| Failure::io("remove private leaf", path, e))?;
+    } else {
+        phases
+            .operation(effect::EFFECT_SET_PERMISSIONS, || {
+                fs::set_permissions(path, platform::writable(metadata.permissions(), true))
+            })
+            .map_err(|e| Failure::io("relax private directory", path, e))?;
+        let mut names = fs::read_dir(path)
+            .map_err(|e| Failure::io("read private directory", path, e))?
+            .map(|e| e.map(|e| e.file_name()).map_err(|e| Failure::io("read private directory entry", path, e)))
+            .collect::<Result<Vec<_>, _>>()?;
+        names.sort_unstable_by(|a, b| a.as_encoded_bytes().cmp(b.as_encoded_bytes()));
+        for name in names {
+            remove_private_tree(&path.join(name), phases)?;
+        }
+        phases
+            .operation(effect::EFFECT_REMOVE_DIRECTORY, || fs::remove_dir(path))
+            .map_err(|e| Failure::io("remove private directory", path, e))?;
+    }
+    Ok(())
 }
 
 /// Only private, exclusively owned staging trees are recursively cleaned here.

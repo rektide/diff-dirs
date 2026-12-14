@@ -24,8 +24,9 @@ pub use authority::{Absence, NeverRemove, RemoveAll};
 pub use binding::{EffectBinding, Postcheck};
 pub use coordinated::{SyncCursor, SyncRuntime, SyncTarget};
 pub use listed::{
-    DesiredLeaf, LeafExpectation, LeafKind, ListedCandidate, ListedGuard, ListedIntent, ListedMode, ListedOutcome, ListedRelation, ListedReport, ListedTarget,
-    ManifestCoverage, ManifestId, NoListedGuard, OwnedLeafSet, PreparedLeafList, RetainedAttributes, reconcile_listed,
+    DesiredLeaf, LeafExpectation, LeafKind, ListedCandidate, ListedEntryCandidate, ListedError, ListedFacts, ListedGuard, ListedIntent, ListedMode,
+    ListedObserved, ListedOutcome, ListedRelation, ListedReport, ListedRouteCandidate, ListedSideFacts, ListedTarget, ManifestCoverage, ManifestId,
+    NoListedGuard, OwnedLeafSet, PreparedLeafList, RetainedAttributes, TargetId, reconcile_listed,
 };
 pub use model::{CopyPolicy, Failure, Issue, Policy, Progress, Report};
 pub use seed::seed_leaves;

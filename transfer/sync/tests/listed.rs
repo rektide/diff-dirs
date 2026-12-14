@@ -1,6 +1,5 @@
 use diff_dirs_transfer_sync::*;
-use diff_dirs_tree_compare::coordinated::TargetId;
-use diff_dirs_tree_inspect::{CheckError, DeclaredCandidate, EntryFacts, ObservationResources, SourceCacheLimits, SourceSession};
+use diff_dirs_tree_inspect::{CheckError, ObservationResources, SourceCacheLimits, SourceSession};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -139,9 +138,9 @@ fn retained_normalization_failure_keeps_successful_metadata_prefix_and_refuses_c
     // prepared attributes, remove the second leaf before its effect is attempted.
     struct Disappear(PathBuf);
     impl ListedGuard for Disappear {
-        fn check(&self, at: ListedCandidate<'_>, _: EntryFacts<'_>) -> Result<(), CheckError> {
-            if let DeclaredCandidate::Entry(e) = at.observed
-                && e.coordinate.to_path_buf() == Path::new("z/file")
+        fn check(&self, at: ListedCandidate<'_>, _: ListedFacts<'_>) -> Result<(), CheckError> {
+            if let ListedObserved::Entry(e) = at.observed
+                && e.relative() == Path::new("z/file")
             {
                 fs::remove_file(self.0.join("z/file")).unwrap();
             }
@@ -610,6 +609,14 @@ fn collapse_unknown_file_or_empty_directory_vetoes_before_staging_chmod_or_owned
         assert_eq!(outcome.coverage.owned_retired, 0);
         let failure = outcome.outcome.unwrap_err();
         assert_eq!(failure.completed, Progress::default());
+        assert!(
+            matches!(
+                failure.primary.cause.downcast_ref::<diff_dirs_tree_inspect::Error>(),
+                Some(diff_dirs_tree_inspect::Error::Refused { .. })
+            ),
+            "collapse preflight veto must preserve Error::Refused, got {:?}",
+            failure.primary.cause
+        );
         assert_eq!(fs::read(f.targets[0].join("q/a")).unwrap(), b"owned-a");
         assert_eq!(fs::read(f.targets[0].join("q/deep/b")).unwrap(), b"owned-b");
         assert!(fs::symlink_metadata(f.targets[0].join("q/deep/local")).is_ok());
@@ -687,8 +694,8 @@ struct Guard {
     refuse: bool,
 }
 impl ListedGuard for Guard {
-    fn check(&self, at: ListedCandidate<'_>, _: EntryFacts<'_>) -> Result<(), CheckError> {
-        if self.refuse && matches!(at.observed,DeclaredCandidate::Entry(e) if e.coordinate.name=="z") {
+    fn check(&self, at: ListedCandidate<'_>, _: ListedFacts<'_>) -> Result<(), CheckError> {
+        if self.refuse && matches!(at.observed, ListedObserved::Entry(e) if e.name == "z") {
             return Err("actual later guard refusal".into());
         }
         Ok(())
@@ -854,10 +861,10 @@ struct Fault {
     seen: std::sync::atomic::AtomicUsize,
 }
 impl ListedGuard for Fault {
-    fn check(&self, at: ListedCandidate<'_>, _: EntryFacts<'_>) -> Result<(), CheckError> {
-        if let DeclaredCandidate::Entry(entry) = at.observed {
+    fn check(&self, at: ListedCandidate<'_>, _: ListedFacts<'_>) -> Result<(), CheckError> {
+        if let ListedObserved::Entry(entry) = at.observed {
             let trigger = if self.cleanup {
-                entry.coordinate.parent == Path::new("z")
+                entry.parent == Path::new("z")
             } else {
                 at.mode == ListedMode::CoupledRemoval
             };
@@ -1017,8 +1024,8 @@ fn restrictive_umask_preserves_one_created_scope_through_inspection_and_postorde
     let ids = [TargetId("new-root".into()), TargetId("retained".into()), TargetId("staged".into())];
     struct Refuse(bool);
     impl ListedGuard for Refuse {
-        fn check(&self, at: ListedCandidate<'_>, _: EntryFacts<'_>) -> Result<(), CheckError> {
-            if self.0 && matches!(at.observed,DeclaredCandidate::Entry(e) if e.coordinate.name=="value") {
+        fn check(&self, at: ListedCandidate<'_>, _: ListedFacts<'_>) -> Result<(), CheckError> {
+            if self.0 && matches!(at.observed, ListedObserved::Entry(e) if e.name == "value") {
                 Err("deep batch refusal".into())
             } else {
                 Ok(())
