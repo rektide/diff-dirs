@@ -1761,14 +1761,7 @@ enum PrivatePlacementDecision {
 
 #[inline]
 const fn effective_publication_policy(mode: CreateMode, scope_default: PublicationPolicy) -> PublicationPolicy {
-    match mode {
-        CreateMode::VisibleDirect => scope_default,
-        CreateMode::PrivateStaged => match scope_default {
-            PublicationPolicy::RequirePrivate => PublicationPolicy::RequirePrivate,
-            PublicationPolicy::VisibleDirect | PublicationPolicy::PreferPrivate => PublicationPolicy::PreferPrivate,
-        },
-        CreateMode::RequirePrivate => PublicationPolicy::RequirePrivate,
-    }
+    mode.resolve_publication_policy(scope_default)
 }
 
 /// Evaluate RFC1 Section 4.4's two-tier private placement preconditions BEFORE relaxing the

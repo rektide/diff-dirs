@@ -369,6 +369,18 @@ fn uncommitted_drop_and_postorder_cleanup_including_unvisited_siblings_and_finis
             (1, PathBuf::new(), true),
         ]
     );
+    for lane_id in [0, 1] {
+        match walker2.lane_outcome(lane_id) {
+            Some(LaneOutcome::Failed { primary, .. }) => {
+                assert!(primary.is_abort(), "abort_all lane {lane_id} error must report is_abort() == true");
+            }
+            other => panic!("expected Failed outcome for aborted lane {lane_id}, got {other:?}"),
+        }
+    }
+    assert!(LaneError::new("abort_all", "", "stop").is_abort());
+    assert!(LaneError::new("abort_lane", "a", "stop").is_abort());
+    assert!(!LaneError::new("apply", "a", "io error").is_abort());
+    assert!(!LaneError::new("finalize", "a", "chmod failed").is_abort());
 
     // 4d: `Finish::fail_finalization` unwinds remaining open ancestors via Cleanup (no parent Finish!).
     let mut walker3 = Walker::bind_roots(ObserveAll::paired_only(), &f.original, vec![LaneSpec::new(&f.target)]).unwrap();

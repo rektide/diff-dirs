@@ -10,8 +10,8 @@ use diff_dirs_tree_observe as observe;
 
 use crate::acquire::{Acquire, Physical};
 use crate::observation::{
-    Available, DirectoryInput, EarlyHints, GroupLaneRequest, NameAdmission, ObservationCounters, ObservationPolicy, PolicyError, RootAdmission, RootBinding,
-    ShapeDecision, ShapeInput, SidePresence, Sides, SourceObservation, observe_group_using,
+    Available, DirectoryInput, EarlyHints, GroupLaneRequest, NameAdmission, ObservationCounters, ObservationPolicy, ObserveAll, PolicyError, RootAdmission,
+    RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides, SourceObservation, observe_group, observe_group_using,
 };
 use crate::test_support::{Fixture, file};
 use crate::{Comparison, ComparisonRecipe, Demand, Error, Execution, Kind, ObservationResources, SideDemands};
@@ -347,4 +347,125 @@ fn acquisition_cell_cross_lane_isolation_file_comparison_never_poisons_or_leaks_
     assert!(entry1.paired_comparison.is_not_requested());
     assert!(entry1.source.observed().unwrap().unwrap().attributes.is_present());
     assert!(entry1.source.observed().unwrap().unwrap().comparison.is_not_requested());
+}
+
+#[test]
+fn observation_counters_split_donor_paired_and_opaque_listings() {
+    let f = Fixture::new();
+    let target_b = f.root.join("target-b");
+    std::fs::create_dir(&target_b).unwrap();
+    std::fs::create_dir_all(f.original.join("paired")).unwrap();
+    std::fs::create_dir_all(f.target.join("paired")).unwrap();
+    std::fs::create_dir_all(f.original.join("opaque")).unwrap();
+    std::fs::create_dir_all(f.original.join("mixed")).unwrap();
+    std::fs::create_dir_all(f.target.join("mixed")).unwrap();
+    std::fs::create_dir_all(f.target.join("target_only")).unwrap();
+    file(&f.original.join("paired/a.txt"), b"hello");
+    file(&f.target.join("paired/a.txt"), b"hello");
+    file(&f.original.join("opaque/b.txt"), b"world");
+    file(&f.original.join("mixed/c.txt"), b"mix");
+    file(&f.target.join("mixed/c.txt"), b"mix");
+    file(&f.target.join("target_only/d.txt"), b"only");
+
+    let resources = Arc::new(ObservationResources::default());
+    let counters = Arc::new(ObservationCounters::new(2));
+    let policy = ObserveAll::including_one_sided();
+
+    // 1. Paired group: donor + target both active -> donor_paired_listings += 1.
+    let obs_paired = observe_group(
+        &policy,
+        &f.original,
+        Path::new("paired"),
+        None,
+        vec![GroupLaneRequest {
+            lane: 0,
+            sides: Sides::BOTH,
+            context: (),
+            target_root: &f.target,
+            target_route: None,
+        }],
+        &DirectoryInput::Physical,
+        Execution::Sequential,
+        Arc::clone(&resources),
+        Arc::clone(&counters),
+    );
+    assert!(obs_paired.failed_lanes.is_empty());
+
+    // 2. Opaque (source-only) group: all lanes source-only -> donor_opaque_listings += 1.
+    let obs_opaque = observe_group(
+        &policy,
+        &f.original,
+        Path::new("opaque"),
+        None,
+        vec![GroupLaneRequest {
+            lane: 0,
+            sides: Sides::SOURCE_ONLY,
+            context: (),
+            target_root: &f.target,
+            target_route: None,
+        }],
+        &DirectoryInput::Physical,
+        Execution::Sequential,
+        Arc::clone(&resources),
+        Arc::clone(&counters),
+    );
+    assert!(obs_opaque.failed_lanes.is_empty());
+
+    // 3. Mixed multi-lane group (lane 0 paired, lane 1 source-only) -> donor_paired_listings += 1.
+    let obs_mixed = observe_group(
+        &policy,
+        &f.original,
+        Path::new("mixed"),
+        None,
+        vec![
+            GroupLaneRequest {
+                lane: 0,
+                sides: Sides::BOTH,
+                context: (),
+                target_root: &f.target,
+                target_route: None,
+            },
+            GroupLaneRequest {
+                lane: 1,
+                sides: Sides::SOURCE_ONLY,
+                context: (),
+                target_root: &target_b,
+                target_route: None,
+            },
+        ],
+        &DirectoryInput::Physical,
+        Execution::Sequential,
+        Arc::clone(&resources),
+        Arc::clone(&counters),
+    );
+    assert!(obs_mixed.failed_lanes.is_empty());
+
+    // 4. Target-only group -> 0 donor listings.
+    let obs_target_only = observe_group(
+        &policy,
+        &f.original,
+        Path::new("target_only"),
+        None,
+        vec![GroupLaneRequest {
+            lane: 0,
+            sides: Sides::TARGET_ONLY,
+            context: (),
+            target_root: &f.target,
+            target_route: None,
+        }],
+        &DirectoryInput::Physical,
+        Execution::Sequential,
+        Arc::clone(&resources),
+        Arc::clone(&counters),
+    );
+    assert!(obs_target_only.failed_lanes.is_empty());
+
+    let snap = counters.snapshot();
+    assert_eq!(snap.donor_paired_listings, 2);
+    assert_eq!(snap.donor_opaque_listings, 1);
+    assert_eq!(snap.donor_listings, 3);
+    assert_eq!(
+        snap.donor_paired_listings + snap.donor_opaque_listings,
+        snap.donor_listings
+    );
 }

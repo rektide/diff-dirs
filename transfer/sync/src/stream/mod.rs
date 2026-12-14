@@ -26,7 +26,8 @@ use serde::{Deserialize, Serialize};
 
 pub use checkpoint::{CheckpointError, PartsV6, PauseStatus, QuiescentSync};
 pub use policy::{
-    CreateMode, EffectError, EffectErrorKind, EffectPolicy, FailPolicy, MirrorEffectPolicy, PublicationPolicy, ReplaceMode, SelectionBuilder,
+    CreateMode, EffectError, EffectErrorKind, EffectPolicy, FailPolicy, LanePreview, MirrorEffectPolicy, PlannedAction, PlannedDescent,
+    PublicationPolicy, ReplaceMode, SelectionBuilder,
 };
 pub use scope::{
     ChildOpenIntent, ExpandStageState, LaneFrame, LazyAncestor, PrivateStageLayout, PrivateStageState, ScopeAccounting, ScopeKind, ScopeOptions,
@@ -759,10 +760,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         let run_parallel_leaves = if active_pool.is_some() && scope.allows_parallel_create_leaves() {
                             let mut create_leaf_count = 0usize;
                             let mut has_other_leaf_op = false;
-                            if sealed.kept_leaves > 0 && matches!(scope.kind, ScopeKind::RemoveDir) {
-                            scope.note_retained_descendant();
-                        }
-                        for op in &sealed.ops {
+                            for op in &sealed.ops {
                                 match &op.action {
                                     BoundAction::CreateLeaf { .. } => create_leaf_count += 1,
                                     BoundAction::KeepDir { .. }

@@ -65,11 +65,16 @@ pub enum PublicationPolicy {
 /// Strategy for creating an absent `CreateDir` subtree.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CreateMode {
+    /// Inherit the lane's [`ScopeOptions::publication`](super::ScopeOptions::publication) policy.
+    #[default]
+    Default,
     /// Direct visible creation at final relative paths (`O_CREAT | O_EXCL` leaves,
     /// normal owner-writable directories created directly with target mode without
     /// unnecessary `0700` `chmod` churn; genuinely read-only donor dirs like `0550`
     /// start owner-writable and finalize on postorder `Step::Finish`).
-    #[default]
+    ///
+    /// Always stays visible even when `ScopeOptions::publication` is `PreferPrivate`
+    /// or `RequirePrivate`.
     VisibleDirect,
     /// Optional two-tier private root publication preferring private placement and
     /// falling back pre-start to fast [`Self::VisibleDirect`] when ineligible
@@ -91,12 +96,30 @@ impl From<PublicationPolicy> for CreateMode {
 }
 
 impl CreateMode {
-    pub const fn publication_policy(self) -> PublicationPolicy {
+    /// Explicit [`PublicationPolicy`] override carried by this [`CreateMode`], or
+    /// `None` for [`Self::Default`] (which inherits [`ScopeOptions::publication`](super::ScopeOptions::publication)).
+    pub const fn explicit_publication_policy(self) -> Option<PublicationPolicy> {
         match self {
+            Self::Default => None,
+            Self::VisibleDirect => Some(PublicationPolicy::VisibleDirect),
+            Self::PrivateStaged => Some(PublicationPolicy::PreferPrivate),
+            Self::RequirePrivate => Some(PublicationPolicy::RequirePrivate),
+        }
+    }
+
+    /// Resolve this [`CreateMode`] against the lane's [`ScopeOptions::publication`](super::ScopeOptions::publication) default.
+    pub const fn resolve_publication_policy(self, scope_default: PublicationPolicy) -> PublicationPolicy {
+        match self {
+            Self::Default => scope_default,
             Self::VisibleDirect => PublicationPolicy::VisibleDirect,
             Self::PrivateStaged => PublicationPolicy::PreferPrivate,
             Self::RequirePrivate => PublicationPolicy::RequirePrivate,
         }
+    }
+
+    /// Equivalent [`PublicationPolicy`] assuming default [`PublicationPolicy::VisibleDirect`] scope options.
+    pub const fn publication_policy(self) -> PublicationPolicy {
+        self.resolve_publication_policy(PublicationPolicy::VisibleDirect)
     }
 }
 
@@ -298,6 +321,38 @@ pub(crate) struct SealedLaneSelection<C> {
     pub(crate) kept_leaves: usize,
 }
 
+/// Read-only planned action returned by [`SelectionBuilder::preview`] for one non-`Keep` slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlannedAction {
+    CreateLeaf,
+    ReplaceLeaf(ReplaceMode),
+    RenewOwned { mode: ReplaceMode, reason: &'static str },
+    ConformMetadata { executable: bool },
+    RemoveLeaf,
+    KeepDir { desired_mode: Option<u32> },
+    CreateDir(CreateMode),
+    CreateIfNeeded,
+    RemoveDir,
+    Expand,
+    Collapse,
+}
+
+/// Legal child directory descent planned by [`SelectionBuilder::preview`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlannedDescent<C> {
+    pub slot_idx: usize,
+    pub sides: Sides,
+    pub context: C,
+}
+
+/// Sealed, validated read-only preview of one observed lane produced by [`SelectionBuilder::preview`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LanePreview<C> {
+    pub ops: Vec<(usize, PlannedAction)>,
+    pub kept_leaves: usize,
+    pub descents: Vec<PlannedDescent<C>>,
+}
+
 enum SlotSeen {
     Inline(u64),
     Heap(Vec<u64>),
@@ -355,7 +410,10 @@ pub struct SelectionBuilder<'a, C> {
     seen: SlotSeen,
     selected_count: usize,
     kept_leaves: usize,
+    preview_mode: bool,
     ops: Vec<BoundSlotOp<C>>,
+    preview_ops: Vec<(usize, PlannedAction)>,
+    preview_descents: Vec<PlannedDescent<C>>,
 }
 
 impl<'a, C> SelectionBuilder<'a, C> {
@@ -366,8 +424,35 @@ impl<'a, C> SelectionBuilder<'a, C> {
             seen: SlotSeen::new(len),
             selected_count: 0,
             kept_leaves: 0,
+            preview_mode: false,
             ops: Vec::new(),
+            preview_ops: Vec::new(),
+            preview_descents: Vec::new(),
         }
+    }
+
+    /// Run `policy.select(&mut builder)` and full sealing validation strictly read-only,
+    /// skipping execution-only donor/target payload enrichment (`lstat`/`read_link`) while
+    /// preserving every slot-bound invariant and legal descent rule.
+    pub fn preview<E: EffectPolicy<C>>(lane: EnrichableLane<'a, C>, policy: &E) -> Result<LanePreview<C>, EffectError> {
+        let len = lane.len();
+        let mut builder = Self {
+            lane,
+            seen: SlotSeen::new(len),
+            selected_count: 0,
+            kept_leaves: 0,
+            preview_mode: true,
+            ops: Vec::new(),
+            preview_ops: Vec::new(),
+            preview_descents: Vec::new(),
+        };
+        policy.select(&mut builder)?;
+        builder.validate_exhaustive()?;
+        Ok(LanePreview {
+            ops: builder.preview_ops,
+            kept_leaves: builder.kept_leaves,
+            descents: builder.preview_descents,
+        })
     }
 
     pub fn lane(&self) -> usize {
@@ -480,6 +565,18 @@ impl<'a, C> SelectionBuilder<'a, C> {
         Ok(summary)
     }
 
+    fn check_donor_leaf_present(&self, slot_idx: usize) -> Result<(), EffectError> {
+        let view = self.lane.entry(slot_idx);
+        match view.source {
+            SourceObservation::Observed(Some(_)) => Ok(()),
+            _ => Err(EffectError::invalid_choice(
+                "prepare_leaf",
+                view.rel,
+                "donor leaf missing during payload enrichment",
+            )),
+        }
+    }
+
     fn enrich_donor_leaf_payload(&mut self, slot_idx: usize, kind: Kind) -> Result<LeafPayload, EffectError> {
         let (rel, source_abs) = {
             let view = self.lane.entry(slot_idx);
@@ -556,6 +653,11 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 "create_leaf requires target to be observed Absent",
             ));
         }
+        if self.preview_mode {
+            self.check_donor_leaf_present(slot_idx)?;
+            self.preview_ops.push((slot_idx, PlannedAction::CreateLeaf));
+            return Ok(());
+        }
         let payload = self.enrich_donor_leaf_payload(slot_idx, src_kind)?;
         self.ops.push(BoundSlotOp {
             slot_idx,
@@ -593,6 +695,11 @@ impl<'a, C> SelectionBuilder<'a, C> {
             }
         };
         classify_paired_leaf_comparison(summary.comparison, self.lane.entry(slot_idx).rel, true)?;
+        if self.preview_mode {
+            self.check_donor_leaf_present(slot_idx)?;
+            self.preview_ops.push((slot_idx, PlannedAction::ReplaceLeaf(mode)));
+            return Ok(());
+        }
         let payload = self.enrich_donor_leaf_payload(slot_idx, src_kind)?;
         self.ops.push(BoundSlotOp {
             slot_idx,
@@ -631,6 +738,12 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 "renew_owned requires Comparison::Equal",
             ));
         }
+        if self.preview_mode {
+            self.check_donor_leaf_present(slot_idx)?;
+            self.preview_ops
+                .push((slot_idx, PlannedAction::RenewOwned { mode, reason }));
+            return Ok(());
+        }
         let payload = self.enrich_donor_leaf_payload(slot_idx, src_kind)?;
         self.ops.push(BoundSlotOp {
             slot_idx,
@@ -653,6 +766,11 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 self.lane.entry(slot_idx).rel,
                 "conform_metadata requires an observed target regular file",
             ));
+        }
+        if self.preview_mode {
+            self.preview_ops
+                .push((slot_idx, PlannedAction::ConformMetadata { executable }));
+            return Ok(());
         }
         let target_metadata = self.enrich_target_attributes(slot_idx)?.ok_or_else(|| {
             EffectError::invalid_choice(
@@ -691,6 +809,10 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 ));
             }
         };
+        if self.preview_mode {
+            self.preview_ops.push((slot_idx, PlannedAction::RemoveLeaf));
+            return Ok(());
+        }
         self.ops.push(BoundSlotOp {
             slot_idx,
             action: BoundAction::RemoveLeaf { old_kind },
@@ -719,6 +841,15 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 ));
             }
         };
+        if self.preview_mode {
+            self.preview_ops.push((slot_idx, PlannedAction::KeepDir { desired_mode }));
+            self.preview_descents.push(PlannedDescent {
+                slot_idx,
+                sides,
+                context: child_context,
+            });
+            return Ok(());
+        }
         self.ops.push(BoundSlotOp {
             slot_idx,
             action: BoundAction::KeepDir {
@@ -730,7 +861,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
         Ok(())
     }
 
-    /// Create an absent donor directory subtree (`VisibleDirect` or `PrivateStaged`).
+    /// Create an absent donor directory subtree (`Default`, `VisibleDirect`, `PrivateStaged`, or `RequirePrivate`).
     pub fn create_dir(&mut self, slot_idx: usize, mode: CreateMode, child_context: C) -> Result<(), EffectError> {
         let summary = self.claim_slot(slot_idx)?;
         if !matches!(summary.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory))) {
@@ -746,6 +877,15 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 self.lane.entry(slot_idx).rel,
                 "create_dir requires target to be observed Absent",
             ));
+        }
+        if self.preview_mode {
+            self.preview_ops.push((slot_idx, PlannedAction::CreateDir(mode)));
+            self.preview_descents.push(PlannedDescent {
+                slot_idx,
+                sides: Sides::SOURCE_ONLY,
+                context: child_context,
+            });
+            return Ok(());
         }
         let desired_mode = self.enrich_donor_dir_mode(slot_idx)?;
         self.ops.push(BoundSlotOp {
@@ -777,6 +917,15 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 "create_if_needed requires target to be observed Absent",
             ));
         }
+        if self.preview_mode {
+            self.preview_ops.push((slot_idx, PlannedAction::CreateIfNeeded));
+            self.preview_descents.push(PlannedDescent {
+                slot_idx,
+                sides: Sides::SOURCE_ONLY,
+                context: child_context,
+            });
+            return Ok(());
+        }
         let desired_mode = self.enrich_donor_dir_mode(slot_idx)?;
         self.ops.push(BoundSlotOp {
             slot_idx,
@@ -805,6 +954,15 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 self.lane.entry(slot_idx).rel,
                 "remove_dir requires an observed target directory",
             ));
+        }
+        if self.preview_mode {
+            self.preview_ops.push((slot_idx, PlannedAction::RemoveDir));
+            self.preview_descents.push(PlannedDescent {
+                slot_idx,
+                sides: Sides::TARGET_ONLY,
+                context: child_context,
+            });
+            return Ok(());
         }
         self.ops.push(BoundSlotOp {
             slot_idx,
@@ -836,6 +994,15 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 ));
             }
         };
+        if self.preview_mode {
+            self.preview_ops.push((slot_idx, PlannedAction::Expand));
+            self.preview_descents.push(PlannedDescent {
+                slot_idx,
+                sides: Sides::SOURCE_ONLY,
+                context: child_context,
+            });
+            return Ok(());
+        }
         let desired_mode = self.enrich_donor_dir_mode(slot_idx)?;
         self.ops.push(BoundSlotOp {
             slot_idx,
@@ -869,6 +1036,12 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 "collapse requires an observed target directory",
             ));
         }
+        if self.preview_mode {
+            self.check_donor_leaf_present(slot_idx)?;
+            let _ = child_context;
+            self.preview_ops.push((slot_idx, PlannedAction::Collapse));
+            return Ok(());
+        }
         let payload = self.enrich_donor_leaf_payload(slot_idx, src_kind)?;
         self.ops.push(BoundSlotOp {
             slot_idx,
@@ -877,8 +1050,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
         Ok(())
     }
 
-    /// Seal and validate the immediate lane batch BEFORE the first filesystem write.
-    pub(crate) fn seal(self) -> Result<SealedLaneSelection<C>, EffectError> {
+    fn validate_exhaustive(&self) -> Result<(), EffectError> {
         let len = self.lane.len();
         if self.selected_count < len {
             for idx in 0..len {
@@ -891,6 +1063,12 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Seal and validate the immediate lane batch BEFORE the first filesystem write.
+    pub(crate) fn seal(self) -> Result<SealedLaneSelection<C>, EffectError> {
+        self.validate_exhaustive()?;
         Ok(SealedLaneSelection {
             ops: self.ops,
             kept_leaves: self.kept_leaves,
@@ -941,7 +1119,7 @@ impl<C, E: EffectPolicy<C> + ?Sized> EffectPolicy<C> for &E {
 /// Default streaming mirror effect policy.
 ///
 /// Defaults to the low-overhead happy path:
-/// - `create_mode = CreateMode::VisibleDirect`
+/// - `create_mode = CreateMode::Default` (inherits `ScopeOptions::publication`, which defaults to `PublicationPolicy::VisibleDirect`)
 /// - `replace_mode = ReplaceMode::DirectReplace`
 /// - `remove_target_only = true`
 /// - `renew_equal_files = false`
@@ -962,7 +1140,7 @@ pub struct MirrorEffectPolicy {
 impl Default for MirrorEffectPolicy {
     fn default() -> Self {
         Self {
-            create_mode: CreateMode::VisibleDirect,
+            create_mode: CreateMode::Default,
             replace_mode: ReplaceMode::DirectReplace,
             remove_target_only: true,
             renew_equal_files: false,

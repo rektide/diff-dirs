@@ -841,7 +841,7 @@ pub(super) fn run<G: ListedGuard>(
                                     );
                                     if let Err(failure) = child_scope.ensure_writable(&validator) {
                                         let finished = child_scope.finish(Err(failure), ListedDirEnd::Created { donor }, false);
-                                        frame.add_local_progress(state, finished);
+                                        state.record_result(finished);
                                         return Ok(());
                                     }
                                     let child_frame = ListedFrame {

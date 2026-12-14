@@ -183,6 +183,12 @@ impl LaneError {
     fn from_group_failure(fail: GroupLaneFailure) -> Self {
         Self::from_inspect(fail.stage, fail.relative, fail.error)
     }
+
+    /// Returns `true` when this error represents an explicit traversal or lane abort
+    /// (e.g. from [`Walker::abort_all`] or [`Walker::abort_lane`]).
+    pub fn is_abort(&self) -> bool {
+        matches!(self.stage, "abort_all" | "abort_lane")
+    }
 }
 
 impl std::fmt::Display for LaneError {

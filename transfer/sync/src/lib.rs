@@ -27,9 +27,10 @@ pub use seed::seed_leaves;
 pub use stream::ParallelLeafWorkers;
 pub use stream::{
     CheckpointError, ChildOpenIntent, CleanupEvent, CreateMode, EffectError, EffectErrorKind, EffectPolicy, ExpandStageState, FailPolicy, LaneFrame,
-    LaneMode, LazyAncestor, MirrorEffectPolicy, PartsV6, PauseStatus, PrivateStageLayout, PrivateStageState, PublicationPolicy, QuiescentSync,
-    ReadOnlyCounts, ReplaceMode, ScopeAccounting, ScopeKind, ScopeOptions, SelectionBuilder, StreamFaults, StreamLaneReport, StreamLaneSpec, StreamScope,
-    StreamSyncReport, SyncStream, SyncStreamConfig, WriteOperation, checkpoint::PARTS_V6_VERSION,
+    LaneMode, LanePreview, LazyAncestor, MirrorEffectPolicy, PartsV6, PauseStatus, PlannedAction, PlannedDescent, PrivateStageLayout,
+    PrivateStageState, PublicationPolicy, QuiescentSync, ReadOnlyCounts, ReplaceMode, ScopeAccounting, ScopeKind, ScopeOptions, SelectionBuilder,
+    StreamFaults, StreamLaneReport, StreamLaneSpec, StreamScope, StreamSyncReport, SyncStream, SyncStreamConfig, WriteOperation,
+    checkpoint::PARTS_V6_VERSION,
 };
 
 #[cfg(feature = "phase-diagnostics")]

@@ -479,6 +479,8 @@ impl LaneAtomics {
 #[derive(Debug)]
 pub struct ObservationCounters {
     donor_listings: AtomicU64,
+    donor_paired_listings: AtomicU64,
+    donor_opaque_listings: AtomicU64,
     target_listings: AtomicU64,
     donor_metadata: AtomicU64,
     target_metadata: AtomicU64,
@@ -492,6 +494,8 @@ pub struct ObservationCounters {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ObservationCountersSnapshot {
     pub donor_listings: u64,
+    pub donor_paired_listings: u64,
+    pub donor_opaque_listings: u64,
     pub target_listings: u64,
     pub donor_metadata_acquisitions: u64,
     pub target_metadata_acquisitions: u64,
@@ -509,6 +513,8 @@ impl ObservationCounters {
         }
         Self {
             donor_listings: AtomicU64::new(0),
+            donor_paired_listings: AtomicU64::new(0),
+            donor_opaque_listings: AtomicU64::new(0),
             target_listings: AtomicU64::new(0),
             donor_metadata: AtomicU64::new(0),
             target_metadata: AtomicU64::new(0),
@@ -522,6 +528,8 @@ impl ObservationCounters {
     pub fn snapshot(&self) -> ObservationCountersSnapshot {
         ObservationCountersSnapshot {
             donor_listings: self.donor_listings.load(Ordering::Relaxed),
+            donor_paired_listings: self.donor_paired_listings.load(Ordering::Relaxed),
+            donor_opaque_listings: self.donor_opaque_listings.load(Ordering::Relaxed),
             target_listings: self.target_listings.load(Ordering::Relaxed),
             donor_metadata_acquisitions: self.donor_metadata.load(Ordering::Relaxed),
             target_metadata_acquisitions: self.target_metadata.load(Ordering::Relaxed),
@@ -530,6 +538,14 @@ impl ObservationCounters {
             comparisons_evaluated: self.comparisons.load(Ordering::Relaxed),
             lanes: self.lanes.iter().map(LaneAtomics::snapshot).collect(),
         }
+    }
+
+    fn record_donor_paired_listing(&self) {
+        self.donor_paired_listings.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn record_donor_opaque_listing(&self) {
+        self.donor_opaque_listings.fetch_add(1, Ordering::Relaxed);
     }
 
     fn record_list(&self, side: CountSide) {
@@ -1539,6 +1555,13 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                         donor: build.donor.map_or(DonorSlot::Absent, DonorSlot::Cell),
                         targets,
                     });
+                }
+            }
+            if any_source {
+                if healthy_lanes.iter().any(|l| l.sides.target) {
+                    counters.record_donor_paired_listing();
+                } else {
+                    counters.record_donor_opaque_listing();
                 }
             }
         }

@@ -17,11 +17,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use diff_dirs_transfer_sync::{
-    CheckpointError, CopyPolicy, CreateMode, EffectError, EffectErrorKind, EffectPolicy, FailPolicy, MirrorEffectPolicy, PARTS_V6_VERSION, PartsV6,
-    PauseStatus, PublicationPolicy, QuiescentSync, ReplaceMode, ScopeOptions, SelectionBuilder, StreamFaults, StreamLaneSpec, SyncStream,
-    SyncStreamConfig,
+    CheckpointError, CopyPolicy, CreateMode, EffectError, EffectErrorKind, EffectPolicy, FailPolicy, LanePreview, MirrorEffectPolicy,
+    PARTS_V6_VERSION, PartsV6, PauseStatus, PlannedAction, PlannedDescent, PublicationPolicy, QuiescentSync, ReplaceMode, ScopeOptions,
+    SelectionBuilder, StreamFaults, StreamLaneSpec, SyncStream, SyncStreamConfig,
 };
-use diff_dirs_tree_compare::{Coverage, LaneOutcome, WalkerConfig};
+use diff_dirs_tree_compare::{ChildChoice, CommitPlan, Coverage, LaneCommit, LaneOutcome, LaneSpec, Step, Walker, WalkerConfig};
 use diff_dirs_tree_inspect::observation::{
     Available, DeclaredEntry, DirectoryInput, EarlyHints, EarlySidePresence, EntryView, NameAdmission, ObservationPolicy, ObserveAll, PolicyError,
     RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides, SourceObservation,
@@ -4334,4 +4334,571 @@ fn safe_prune_pending_children_skips_inert_private_siblings_without_leaking_stag
     assert!(!q_target.join("sub_c").exists());
     assert_eq!(fs::read(q_target.join("expand_me")).unwrap(), b"q-existing-leaf");
     assert_no_stage_artifacts(&q_target);
+}
+
+// ============================================================================
+// 0.13.0 API Polish: `SelectionBuilder::preview` & Explicit `CreateMode::VisibleDirect`
+// ============================================================================
+
+/// Read-only `SelectionBuilder::preview` runs `MirrorEffectPolicy` and a JW-like
+/// `Search`/`SelectedMirror` policy strictly read-only with 0 writes, 0 donor `read_link`
+/// syscalls, exact `Collapse` non-descent (no double-counting), and strict `NotRequested` /
+/// exhaustive-seal / `Unsupported` refusal.
+#[test]
+fn selection_builder_preview_read_only_mirror_jw_collapse_and_unsupported_refusal() {
+    let s = Scratch::new("polish-selection-builder-preview");
+    let donor = s.path("donor");
+    let target = s.path("target");
+
+    // Mixed fixture covering every `MirrorEffectPolicy` planned action.
+    write_file(donor.join("same.txt"), b"equal-content");
+    write_file(target.join("same.txt"), b"equal-content");
+    // Sync mtime so StatKey sees `Comparison::Equal`.
+    let mtime = fs::metadata(donor.join("same.txt")).unwrap().modified().unwrap();
+    fs::File::open(target.join("same.txt")).unwrap().set_modified(mtime).unwrap();
+
+    write_file(donor.join("changed.txt"), b"new-content-longer");
+    write_file(target.join("changed.txt"), b"old");
+
+    write_file(donor.join("fresh.txt"), b"fresh");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("fresh.txt", donor.join("fresh_link")).unwrap();
+
+    write_file(donor.join("new_dir/inside.txt"), b"inside-new-dir");
+
+    write_file(donor.join("keep_dir/sub_new.txt"), b"sub-new");
+    fs::create_dir_all(target.join("keep_dir")).unwrap();
+
+    write_file(target.join("stale.txt"), b"stale");
+    write_file(target.join("stale_dir/old.txt"), b"old-sub");
+
+    // Leaf -> directory (`Expand`)
+    write_file(donor.join("expand_me/child.txt"), b"expanded");
+    write_file(target.join("expand_me"), b"was-file");
+
+    // Directory -> leaf (`Collapse`): must NOT emit a descent into `collapse_me`!
+    write_file(donor.join("collapse_me"), b"now-a-file");
+    write_file(target.join("collapse_me/nested/deep.txt"), b"must-not-be-descended");
+
+    // A. Drive `Walker` + `SelectionBuilder::preview` with `MirrorEffectPolicy`.
+    let mirror = MirrorEffectPolicy::default();
+    let mut walker = Walker::bind_roots(ObserveAll::including_one_sided(), &donor, vec![LaneSpec::new(&target)]).unwrap();
+
+    let mut visited_dirs: Vec<PathBuf> = Vec::new();
+    let mut planned_by_path: Vec<(PathBuf, PlannedAction)> = Vec::new();
+    let mut total_kept = 0usize;
+
+    while let Some(step) = walker.next_step().unwrap() {
+        match step {
+            Step::Group(mut visit) => {
+                visited_dirs.push(visit.relative().to_path_buf());
+                let preview: LanePreview<()> = {
+                    let lane = visit.lane_mut(0).expect("lane 0");
+                    SelectionBuilder::preview(lane, &mirror).expect("mirror preview must succeed")
+                };
+                total_kept += preview.kept_leaves;
+
+                let obs = visit.lane(0).expect("lane 0");
+                for (slot_idx, action) in &preview.ops {
+                    planned_by_path.push((obs.entry(*slot_idx).rel.to_path_buf(), *action));
+                }
+
+                // Verify `Collapse` NEVER emits a descent in `preview.descents`.
+                for d in &preview.descents {
+                    let rel = obs.entry(d.slot_idx).rel;
+                    assert_ne!(rel, Path::new("collapse_me"), "Collapse must not emit a descent");
+                }
+
+                let child_descents: Vec<ChildChoice<(), (), ()>> = preview
+                    .descents
+                    .into_iter()
+                    .map(|PlannedDescent { slot_idx, sides, context }| ChildChoice {
+                        name: obs.entry(slot_idx).name.to_os_string(),
+                        sides,
+                        context,
+                        state: (),
+                        acc: (),
+                    })
+                    .collect();
+                visit.commit(CommitPlan {
+                    lanes: vec![LaneCommit {
+                        lane: 0,
+                        child_descents,
+                        extra_pruned_children: 0,
+                    }],
+                });
+            }
+            Step::Finish(_) => {}
+            Step::Cleanup(_) => panic!("unexpected Cleanup during read-only preview"),
+        }
+    }
+
+    // 0 writes on disk: target must remain completely untouched!
+    assert!(!target.join("fresh.txt").exists());
+    assert!(!target.join("fresh_link").exists());
+    assert!(!target.join("new_dir").exists());
+    assert_eq!(fs::read(target.join("changed.txt")).unwrap(), b"old");
+    assert_eq!(fs::read(target.join("stale.txt")).unwrap(), b"stale");
+    assert_eq!(fs::read(target.join("expand_me")).unwrap(), b"was-file");
+    assert_eq!(
+        fs::read(target.join("collapse_me/nested/deep.txt")).unwrap(),
+        b"must-not-be-descended"
+    );
+
+    // 0 donor `read_link` syscalls!
+    assert_eq!(
+        walker.metrics().observation.donor_link_acquisitions,
+        0,
+        "SelectionBuilder::preview must skip execution-only donor read_link enrichment"
+    );
+
+    // Exact `Collapse` non-descent: `collapse_me` and `collapse_me/nested` were NEVER visited!
+    assert!(!visited_dirs.contains(&PathBuf::from("collapse_me")));
+    assert!(!visited_dirs.contains(&PathBuf::from("collapse_me/nested")));
+
+    // Check exact planned actions across the tree.
+    assert_eq!(total_kept, 1, "only same.txt should be kept");
+    assert!(planned_by_path.contains(&(PathBuf::from("changed.txt"), PlannedAction::ReplaceLeaf(ReplaceMode::DirectReplace))));
+    assert!(planned_by_path.contains(&(PathBuf::from("fresh.txt"), PlannedAction::CreateLeaf)));
+    #[cfg(unix)]
+    assert!(planned_by_path.contains(&(PathBuf::from("fresh_link"), PlannedAction::CreateLeaf)));
+    assert!(planned_by_path.contains(&(PathBuf::from("new_dir"), PlannedAction::CreateDir(CreateMode::Default))));
+    assert!(planned_by_path.contains(&(PathBuf::from("new_dir/inside.txt"), PlannedAction::CreateLeaf)));
+    assert!(planned_by_path.contains(&(PathBuf::from("keep_dir"), PlannedAction::KeepDir { desired_mode: None })));
+    assert!(planned_by_path.contains(&(PathBuf::from("keep_dir/sub_new.txt"), PlannedAction::CreateLeaf)));
+    assert!(planned_by_path.contains(&(PathBuf::from("stale.txt"), PlannedAction::RemoveLeaf)));
+    assert!(planned_by_path.contains(&(PathBuf::from("stale_dir"), PlannedAction::RemoveDir)));
+    assert!(planned_by_path.contains(&(PathBuf::from("stale_dir/old.txt"), PlannedAction::RemoveLeaf)));
+    assert!(planned_by_path.contains(&(PathBuf::from("expand_me"), PlannedAction::Expand)));
+    assert!(planned_by_path.contains(&(PathBuf::from("expand_me/child.txt"), PlannedAction::CreateLeaf)));
+    assert!(planned_by_path.contains(&(PathBuf::from("collapse_me"), PlannedAction::Collapse)));
+    assert!(
+        !planned_by_path
+            .iter()
+            .any(|(p, _)| p.starts_with("collapse_me") && p != Path::new("collapse_me")),
+        "no nested ops under Collapse target dir (no double-counting!)"
+    );
+
+    // B. JW-like `Search` / `SelectedMirror` policy using `CreateIfNeeded`, `CreateDir(VisibleDirect)`,
+    //    `KeepDir { desired_mode: Some(..) }`, `RenewOwned`, and `ConformMetadata`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum JwPreviewCtx {
+        Search,
+        SelectedMirror,
+    }
+    struct JwPreviewObs;
+    impl ObservationPolicy for JwPreviewObs {
+        type Context = JwPreviewCtx;
+        fn bind_root(&self, _root: RootBinding<'_>) -> Result<RootAdmission<Self::Context>, PolicyError> {
+            Ok(RootAdmission::Enter {
+                context: JwPreviewCtx::Search,
+                sides: Sides::BOTH,
+            })
+        }
+        fn shape(&self, _ctx: &Self::Context, _input: ShapeInput<'_>) -> Result<ShapeDecision<Self::Context>, PolicyError> {
+            Ok(ShapeDecision::compare(
+                ComparisonRecipe::stat_key(),
+                SideDemands {
+                    source: Demand {
+                        attributes: true,
+                        literal_link: false,
+                    },
+                    target: Demand {
+                        attributes: true,
+                        literal_link: false,
+                    },
+                },
+            ))
+        }
+    }
+    struct JwPreviewEffect;
+    impl EffectPolicy<JwPreviewCtx> for JwPreviewEffect {
+        fn select(&self, builder: &mut SelectionBuilder<'_, JwPreviewCtx>) -> Result<(), EffectError> {
+            for idx in 0..builder.len() {
+                let s = builder.entry_summary(idx);
+                let name = builder.entry(idx).name.to_os_string();
+                match *builder.context() {
+                    JwPreviewCtx::Search => {
+                        if name == "packages" {
+                            builder.create_if_needed(idx, JwPreviewCtx::Search)?;
+                        } else if name == "selected" {
+                            builder.create_dir(idx, CreateMode::VisibleDirect, JwPreviewCtx::SelectedMirror)?;
+                        } else if name == "existing_pkg" {
+                            builder.keep_dir(idx, JwPreviewCtx::SelectedMirror, Some(0o755))?;
+                        } else {
+                            builder.keep(idx)?;
+                        }
+                    }
+                    JwPreviewCtx::SelectedMirror => match (s.source_kind, s.target_kind) {
+                        (SourceObservation::Observed(Available::Present(Kind::File)), Available::Absent) => {
+                            builder.create_leaf(idx)?;
+                        }
+                        (SourceObservation::Observed(Available::Present(Kind::File)), Available::Present(Kind::File))
+                            if name == "renew.txt" =>
+                        {
+                            builder.renew_owned(idx, ReplaceMode::AtomicStagedReplace, "cow_renew")?;
+                        }
+                        (SourceObservation::Observed(Available::Present(Kind::File)), Available::Present(Kind::File))
+                            if name == "chmod.sh" =>
+                        {
+                            builder.conform_metadata(idx, true)?;
+                        }
+                        _ => builder.keep(idx)?,
+                    },
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let jw_donor = s.path("jw_donor");
+    let jw_target = s.path("jw_target");
+    write_file(jw_donor.join("packages/selected/art.bin"), b"artifact");
+    write_file(jw_donor.join("existing_pkg/renew.txt"), b"equal-owned");
+    write_file(jw_target.join("existing_pkg/renew.txt"), b"equal-owned");
+    let renew_t = fs::metadata(jw_donor.join("existing_pkg/renew.txt")).unwrap().modified().unwrap();
+    fs::File::open(jw_target.join("existing_pkg/renew.txt"))
+        .unwrap()
+        .set_modified(renew_t)
+        .unwrap();
+    write_file(jw_donor.join("existing_pkg/chmod.sh"), b"#!/bin/sh\n");
+    write_file(jw_target.join("existing_pkg/chmod.sh"), b"#!/bin/sh\n");
+
+    let mut jw_walker = Walker::bind_roots(JwPreviewObs, &jw_donor, vec![LaneSpec::new(&jw_target)]).unwrap();
+    let mut jw_ops = Vec::new();
+    while let Some(step) = jw_walker.next_step().unwrap() {
+        if let Step::Group(mut visit) = step {
+            let preview = {
+                let lane = visit.lane_mut(0).unwrap();
+                SelectionBuilder::preview(lane, &JwPreviewEffect).unwrap()
+            };
+            let obs = visit.lane(0).unwrap();
+            for (slot_idx, act) in &preview.ops {
+                jw_ops.push((obs.entry(*slot_idx).rel.to_path_buf(), *act));
+            }
+            let child_descents = preview
+                .descents
+                .into_iter()
+                .map(|d| ChildChoice {
+                    name: obs.entry(d.slot_idx).name.to_os_string(),
+                    sides: d.sides,
+                    context: d.context,
+                    state: (),
+                    acc: (),
+                })
+                .collect();
+            visit.commit(CommitPlan {
+                lanes: vec![LaneCommit {
+                    lane: 0,
+                    child_descents,
+                    extra_pruned_children: 0,
+                }],
+            });
+        }
+    }
+    assert!(jw_ops.contains(&(PathBuf::from("packages"), PlannedAction::CreateIfNeeded)));
+    assert!(jw_ops.contains(&(
+        PathBuf::from("packages/selected"),
+        PlannedAction::CreateDir(CreateMode::VisibleDirect)
+    )));
+    assert!(jw_ops.contains(&(PathBuf::from("packages/selected/art.bin"), PlannedAction::CreateLeaf)));
+    assert!(jw_ops.contains(&(
+        PathBuf::from("existing_pkg"),
+        PlannedAction::KeepDir { desired_mode: Some(0o755) }
+    )));
+    assert!(jw_ops.contains(&(
+        PathBuf::from("existing_pkg/renew.txt"),
+        PlannedAction::RenewOwned {
+            mode: ReplaceMode::AtomicStagedReplace,
+            reason: "cow_renew",
+        }
+    )));
+    assert!(jw_ops.contains(&(
+        PathBuf::from("existing_pkg/chmod.sh"),
+        PlannedAction::ConformMetadata { executable: true }
+    )));
+    assert!(!jw_target.join("packages").exists(), "preview must not create any directory");
+
+    // C. Strict invariant refusals inside `SelectionBuilder::preview`:
+    //    (1) Exhaustive slot coverage refusal (`seal`).
+    struct IncompletePolicy;
+    impl EffectPolicy<()> for IncompletePolicy {
+        fn select(&self, _builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+            Ok(())
+        }
+    }
+    let mut w_inc = Walker::bind_roots(ObserveAll::including_one_sided(), &donor, vec![LaneSpec::new(&target)]).unwrap();
+    if let Some(Step::Group(mut visit)) = w_inc.next_step().unwrap() {
+        let err = SelectionBuilder::preview(visit.lane_mut(0).unwrap(), &IncompletePolicy)
+            .expect_err("incomplete selection must fail sealing in preview");
+        assert_eq!(err.kind, EffectErrorKind::InvalidChoice);
+        assert_eq!(err.stage, "seal");
+    }
+
+    //    (2) `NotRequested` deletion refusal on `DirectoryInput::TargetCensus`.
+    struct IllegalRemoveOnNotRequested;
+    impl EffectPolicy<()> for IllegalRemoveOnNotRequested {
+        fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+            for idx in 0..builder.len() {
+                builder.remove_leaf(idx)?;
+            }
+            Ok(())
+        }
+    }
+    struct TargetCensusObs;
+    impl ObservationPolicy for TargetCensusObs {
+        type Context = ();
+        fn bind_root(&self, _root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            Ok(RootAdmission::Enter {
+                context: (),
+                sides: Sides::TARGET_ONLY,
+            })
+        }
+        fn shape(&self, _ctx: &(), _input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            Ok(ShapeDecision::compare(ComparisonRecipe::stat_key(), SideDemands::default()))
+        }
+    }
+    let mut w_nr = Walker::bind_roots_with_config(
+        TargetCensusObs,
+        &donor,
+        vec![LaneSpec::new(&target)],
+        WalkerConfig {
+            input: DirectoryInput::TargetCensus,
+            ..WalkerConfig::default()
+        },
+    )
+    .unwrap();
+    if let Some(Step::Group(mut visit)) = w_nr.next_step().unwrap() {
+        let err = SelectionBuilder::preview(visit.lane_mut(0).unwrap(), &IllegalRemoveOnNotRequested)
+            .expect_err("remove_leaf on NotRequested source must be refused in preview");
+        assert_eq!(err.kind, EffectErrorKind::InvalidChoice);
+    }
+
+    //    (3) Strict `Comparison::Unsupported` / `NotAssessed` refusal in `SelectionBuilder::preview`.
+    struct OmitCompareObs;
+    impl ObservationPolicy for OmitCompareObs {
+        type Context = ();
+        fn bind_root(&self, _root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            Ok(RootAdmission::Enter {
+                context: (),
+                sides: Sides::BOTH,
+            })
+        }
+        fn shape(&self, _ctx: &(), _input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            Ok(ShapeDecision::omit())
+        }
+    }
+    let na_donor = s.path("na_donor");
+    let na_target = s.path("na_target");
+    write_file(na_donor.join("a.bin"), b"donor-payload-16");
+    write_file(na_target.join("a.bin"), b"target-untouched");
+    let mut w_na = Walker::bind_roots(OmitCompareObs, &na_donor, vec![LaneSpec::new(&na_target)]).unwrap();
+    if let Some(Step::Group(mut visit)) = w_na.next_step().unwrap() {
+        let err = SelectionBuilder::preview(visit.lane_mut(0).unwrap(), &MirrorEffectPolicy::default())
+            .expect_err("default MirrorEffectPolicy must fail closed on NotAssessed in preview");
+        assert_eq!(err.kind, EffectErrorKind::Unsupported);
+    }
+
+    // Also test `Comparison::Unsupported` (cross-device `direct_layout()` on Unix or `exact_bytes()` without `file-comparison`).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        struct DirectLayoutObs;
+        impl ObservationPolicy for DirectLayoutObs {
+            type Context = ();
+            fn bind_root(&self, _root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+                Ok(RootAdmission::Enter {
+                    context: (),
+                    sides: Sides::BOTH,
+                })
+            }
+            fn shape(&self, _ctx: &(), _input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+                Ok(ShapeDecision::compare(
+                    ComparisonRecipe::direct_layout(),
+                    SideDemands {
+                        source: Demand {
+                            attributes: true,
+                            literal_link: false,
+                        },
+                        target: Demand {
+                            attributes: true,
+                            literal_link: false,
+                        },
+                    },
+                ))
+            }
+        }
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let cross_target = tmp_dir.path().join("cross_target");
+        write_file(cross_target.join("a.bin"), b"target-untouched");
+        if fs::metadata(&na_donor).unwrap().dev() != fs::metadata(&cross_target).unwrap().dev() {
+            let mut w_unsup = Walker::bind_roots(DirectLayoutObs, &na_donor, vec![LaneSpec::new(&cross_target)]).unwrap();
+            if let Some(Step::Group(mut visit)) = w_unsup.next_step().unwrap() {
+                let err = SelectionBuilder::preview(
+                    visit.lane_mut(0).unwrap(),
+                    &MirrorEffectPolicy::default().with_replace_not_assessed(true),
+                )
+                .expect_err("Comparison::Unsupported must always fail closed in preview");
+                assert_eq!(err.kind, EffectErrorKind::Unsupported);
+            }
+        }
+    }
+}
+
+/// Explicit `CreateMode::VisibleDirect` MUST always stay `VisibleDirect` (0 private stages /
+/// 0 `renameat2`) even when `ScopeOptions::publication` is `PreferPrivate` or `RequirePrivate`,
+/// while `MirrorEffectPolicy::default()` (`CreateMode::Default`) continues to honor
+/// `ScopeOptions::publication` on both absent roots and interior `CreateDir` subtrees.
+#[cfg(unix)]
+#[test]
+fn explicit_visible_direct_overrides_scope_prefer_private_and_require_private() {
+    struct ExplicitVisibleDirPolicy;
+    impl EffectPolicy<()> for ExplicitVisibleDirPolicy {
+        fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+            for idx in 0..builder.len() {
+                let s = builder.entry_summary(idx);
+                match (s.source_kind, s.target_kind) {
+                    (SourceObservation::Observed(Available::Present(Kind::Directory)), Available::Absent) => {
+                        builder.create_dir(idx, CreateMode::VisibleDirect, ())?;
+                    }
+                    (SourceObservation::Observed(Available::Present(Kind::File)), Available::Absent) => {
+                        builder.create_leaf(idx)?;
+                    }
+                    _ => builder.keep(idx)?,
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let s = Scratch::new("polish-explicit-visible-direct");
+    let donor = s.path("donor");
+    write_file(donor.join("sub/nested/leaf.txt"), b"visible-payload");
+
+    // 1. Existing Tier 1 (`0700`) and Tier 2 (`0755`) target roots with `PreferPrivate` and `RequirePrivate`:
+    //    explicit `builder.create_dir(slot, CreateMode::VisibleDirect, ())` creates visibly with 0 staging slots!
+    for (tag, parent_mode, scope_pub) in [
+        ("tier2_prefer", 0o755u32, PublicationPolicy::PreferPrivate),
+        ("tier1_prefer", 0o700u32, PublicationPolicy::PreferPrivate),
+        ("tier2_require", 0o755u32, PublicationPolicy::RequirePrivate),
+    ] {
+        let target = s.path(&format!("tgt_explicit_{tag}"));
+        fs::create_dir(&target).unwrap();
+        set_mode(&target, parent_mode);
+
+        let report = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            ExplicitVisibleDirPolicy,
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &target,
+                ScopeOptions {
+                    copy_policy: CopyPolicy::ReflinkOrCopy,
+                    publication: scope_pub,
+                    ..ScopeOptions::default()
+                },
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(
+            report.lanes[0].accounting.staging_slots_created, 0,
+            "explicit CreateMode::VisibleDirect must create visibly with 0 private stages ({tag})"
+        );
+        assert_eq!(fs::read(target.join("sub/nested/leaf.txt")).unwrap(), b"visible-payload");
+        assert_no_stage_artifacts(&target);
+    }
+
+    // 2. `MirrorEffectPolicy::default().with_create_mode(CreateMode::VisibleDirect)` also stays visible!
+    let target_mirror_vis = s.path("tgt_mirror_explicit_vis");
+    fs::create_dir(&target_mirror_vis).unwrap();
+    set_mode(&target_mirror_vis, 0o755);
+    let mirror_vis_report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default().with_create_mode(CreateMode::VisibleDirect),
+        &donor,
+        vec![StreamLaneSpec::writer(
+            &target_mirror_vis,
+            ScopeOptions {
+                copy_policy: CopyPolicy::ReflinkOrCopy,
+                publication: PublicationPolicy::PreferPrivate,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(mirror_vis_report.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(mirror_vis_report.lanes[0].accounting.staging_slots_created, 0);
+    assert_eq!(
+        fs::read(target_mirror_vis.join("sub/nested/leaf.txt")).unwrap(),
+        b"visible-payload"
+    );
+
+    // 3. Default `MirrorEffectPolicy::default()` (`CreateMode::Default`) STILL honors
+    //    `ScopeOptions::publication = PreferPrivate` on both existing roots and absent roots!
+    let target_mirror_def = s.path("tgt_mirror_default_prefer");
+    fs::create_dir(&target_mirror_def).unwrap();
+    set_mode(&target_mirror_def, 0o755);
+    let mirror_def_report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(
+            &target_mirror_def,
+            ScopeOptions {
+                copy_policy: CopyPolicy::ReflinkOrCopy,
+                publication: PublicationPolicy::PreferPrivate,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(mirror_def_report.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(
+        mirror_def_report.lanes[0].accounting.staging_slots_created, 1,
+        "MirrorEffectPolicy::default() (CreateMode::Default) must honor ScopeOptions::publication = PreferPrivate"
+    );
+    assert_eq!(
+        fs::read(target_mirror_def.join("sub/nested/leaf.txt")).unwrap(),
+        b"visible-payload"
+    );
+    assert_no_stage_artifacts(&target_mirror_def);
+
+    // 4. Absent root (`WriteOperation::CreateOnly`) with `ScopeOptions::publication = PreferPrivate`
+    //    and `MirrorEffectPolicy::default()` creates 1 root private stage.
+    let absent_parent = s.path("absent_parent_0755");
+    fs::create_dir(&absent_parent).unwrap();
+    set_mode(&absent_parent, 0o755);
+    let absent_root = absent_parent.join("new_root");
+    let absent_report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::create_only(
+            &absent_root,
+            ScopeOptions {
+                copy_policy: CopyPolicy::ReflinkOrCopy,
+                publication: PublicationPolicy::PreferPrivate,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(absent_report.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(absent_report.lanes[0].accounting.staging_slots_created, 1);
+    assert_eq!(fs::read(absent_root.join("sub/nested/leaf.txt")).unwrap(), b"visible-payload");
+    assert_no_stage_artifacts(&absent_parent);
 }
