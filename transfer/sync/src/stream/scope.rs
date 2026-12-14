@@ -10,7 +10,7 @@
 //! - `Collapse` (bounded read-only preflight + bottom-up removal on the exact same `Walker`)
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Metadata, OpenOptions, Permissions};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -25,7 +25,7 @@ use diff_dirs_tree_inspect::{AdmittedRoute, Kind, RouteValidation};
 use crate::model::{CopyPolicy, Progress};
 use crate::{Postcheck, kernel, platform};
 
-use super::policy::{BoundAction, CreateMode, EffectError, EffectPolicy, LeafPayload, ReplaceMode};
+use super::policy::{BoundAction, CreateMode, EffectError, EffectPolicy, LeafPayload, PublicationPolicy, ReplaceMode};
 
 /// Optional deterministic fault-injection hooks for streaming tests.
 ///
@@ -43,6 +43,7 @@ struct StreamFaultState {
     fail_clone: BTreeMap<PathBuf, String>,
     fail_finalize: BTreeMap<PathBuf, String>,
     fail_cleanup: BTreeMap<PathBuf, String>,
+    fail_wrapper_cleanup: BTreeMap<PathBuf, String>,
 }
 
 impl StreamFaults {
@@ -78,6 +79,14 @@ impl StreamFaults {
 
     pub fn inject_cleanup_error(&self, rel: impl Into<PathBuf>, msg: impl Into<String>) {
         self.active_inner().lock().expect("fault lock").fail_cleanup.insert(rel.into(), msg.into());
+    }
+
+    pub fn inject_wrapper_cleanup_error(&self, rel: impl Into<PathBuf>, msg: impl Into<String>) {
+        self.active_inner()
+            .lock()
+            .expect("fault lock")
+            .fail_wrapper_cleanup
+            .insert(rel.into(), msg.into());
     }
 
     #[inline]
@@ -123,12 +132,24 @@ impl StreamFaults {
         }
         Ok(())
     }
+
+    #[inline]
+    fn check_wrapper_cleanup(&self, rel: &Path) -> Result<(), EffectError> {
+        let Some(inner) = &self.inner else {
+            return Ok(());
+        };
+        if let Some(msg) = inner.lock().expect("fault lock").fail_wrapper_cleanup.get(rel).cloned() {
+            return Err(EffectError::injected("remove_private_wrapper", rel, msg));
+        }
+        Ok(())
+    }
 }
 
 /// Execution options attached to each writer lane's [`StreamScope`].
 #[derive(Clone, Debug)]
 pub struct ScopeOptions {
     pub copy_policy: CopyPolicy,
+    pub publication: PublicationPolicy,
     pub postcheck: Postcheck,
     pub faults: StreamFaults,
 }
@@ -137,6 +158,7 @@ impl Default for ScopeOptions {
     fn default() -> Self {
         Self {
             copy_policy: CopyPolicy::Copy,
+            publication: PublicationPolicy::VisibleDirect,
             postcheck: Postcheck::None,
             faults: StreamFaults::none(),
         }
@@ -264,12 +286,18 @@ pub enum PrivateStageLayout {
     Wrapper { wrapper_path: PathBuf, root_path: PathBuf },
 }
 
-/// State for an optional `PrivateStaged` root (clean hook for Slice 4).
+/// State for a two-tier `PrivateStage` root (Tier 1 `0700` sibling or Tier 2 `0700` wrapper).
 #[derive(Clone, Debug)]
 pub struct PrivateStageState {
     pub layout: PrivateStageLayout,
     pub final_path: PathBuf,
     pub desired_mode: u32,
+    /// Whether `desired_mode` must be applied via `chmod` before `atomic_noreplace_rename`.
+    pub needs_deferred_finalize: bool,
+    /// Set to `true` immediately once `atomic_noreplace_rename` succeeds so that a subsequent
+    /// Tier 2 empty-wrapper removal failure preserves already-transferred `visible_completed`
+    /// credit and NEVER deletes `final_path`.
+    pub published: bool,
     pub staged: ScopeAccounting,
 }
 
@@ -331,7 +359,12 @@ pub enum ChildOpenIntent {
     /// Existing paired directory (`KeepDir`).
     Visible { desired_mode: Option<u32> },
     /// Absent source-only directory to create on entry (`CreateDir`).
-    CreateDir { create_mode: CreateMode, desired_mode: u32 },
+    CreateDir {
+        create_mode: CreateMode,
+        desired_mode: u32,
+        /// Observed `.diff-dirs-stage-*` sibling names in the parent directory (None in the common case).
+        avoid_stage_names: Option<Arc<[OsString]>>,
+    },
     /// Lazy conditional ancestor to open on entry (`CreateIfNeeded`).
     CreateIfNeeded { desired_mode: u32 },
     /// Non-destructive leaf -> directory replacement (`Expand`), opening an `ExpandStage` on entry.
@@ -400,9 +433,17 @@ impl Drop for StreamScope {
                 }
             }
             ScopeKind::PrivateStage(stage) => {
-                let root = stage.cleanup_root();
-                if root.exists() {
-                    let _ = make_tree_writable_and_remove(root);
+                if stage.published {
+                    if let PrivateStageLayout::Wrapper { wrapper_path, .. } = &stage.layout
+                        && wrapper_path.exists()
+                    {
+                        let _ = fs::remove_dir(wrapper_path);
+                    }
+                } else {
+                    let root = stage.cleanup_root();
+                    if root.exists() {
+                        let _ = make_tree_writable_and_remove(root);
+                    }
                 }
             }
             ScopeKind::VisibleDirect {
@@ -595,14 +636,104 @@ impl StreamScope {
     /// Materialize the root directory if this scope started as an absent root and hasn't been created yet.
     pub fn ensure_root_exists(&mut self) -> Result<(), EffectError> {
         if self.relative.as_os_str().is_empty()
-            && let ScopeKind::VisibleDirect {
-                desired_mode,
-                needs_deferred_finalize,
-            } = &mut self.kind
+            && let ScopeKind::VisibleDirect { desired_mode, .. } = self.kind
             && !self.physical_path.exists()
         {
-            let (used_chmod, deferred) = create_dir_direct(&self.physical_path, *desired_mode, self.cached_umask)?;
-            *needs_deferred_finalize = deferred;
+            let policy = self.options.publication;
+            if policy != PublicationPolicy::VisibleDirect {
+                let parent_dir = self.final_path.parent().ok_or_else(|| {
+                    EffectError::refused(
+                        "open_private_stage",
+                        &self.relative,
+                        "absent root has no parent directory for private staging",
+                    )
+                })?;
+                match evaluate_private_placement(parent_dir, desired_mode, &self.relative)? {
+                    PrivatePlacementDecision::Tier1Sibling => {
+                        let stage_path = create_exclusive_stage_dir(
+                            parent_dir,
+                            ".diff-dirs-stage-",
+                            &self.relative,
+                            &[],
+                            self.cached_umask,
+                        )?;
+                        self.accounting.staging_slots_created += 1;
+                        let mut staged = ScopeAccounting::default();
+                        staged.progress.directories_created = 1;
+                        staged.visible_completed = 1;
+                        let needs_deferred_finalize = (desired_mode & 0o7777) != 0o700;
+                        self.physical_path = stage_path.clone();
+                        self.kind = ScopeKind::PrivateStage(PrivateStageState {
+                            layout: PrivateStageLayout::Sibling { stage_path },
+                            final_path: self.final_path.clone(),
+                            desired_mode,
+                            needs_deferred_finalize,
+                            published: false,
+                            staged,
+                        });
+                        self.inside_private = true;
+                        self.write_access = WriteAccess::Writable;
+                        return Ok(());
+                    }
+                    PrivatePlacementDecision::Tier2Wrapper => {
+                        let wrapper_path = create_exclusive_stage_dir(
+                            parent_dir,
+                            ".diff-dirs-stage-",
+                            &self.relative,
+                            &[],
+                            self.cached_umask,
+                        )?;
+                        let root_path = wrapper_path.join("root");
+                        let (used_chmod, needs_deferred_finalize) =
+                            match create_dir_direct(&root_path, desired_mode, self.cached_umask) {
+                                Ok(res) => res,
+                                Err(err) => {
+                                    let _ = fs::remove_dir(&wrapper_path);
+                                    return Err(err);
+                                }
+                            };
+                        self.accounting.staging_slots_created += 1;
+                        let mut staged = ScopeAccounting::default();
+                        staged.progress.directories_created = 1;
+                        staged.progress.directory_permissions_set = u64::from(used_chmod);
+                        staged.visible_completed = 1;
+                        self.physical_path = root_path.clone();
+                        self.kind = ScopeKind::PrivateStage(PrivateStageState {
+                            layout: PrivateStageLayout::Wrapper { wrapper_path, root_path },
+                            final_path: self.final_path.clone(),
+                            desired_mode,
+                            needs_deferred_finalize,
+                            published: false,
+                            staged,
+                        });
+                        self.inside_private = true;
+                        self.write_access = WriteAccess::Writable;
+                        return Ok(());
+                    }
+                    PrivatePlacementDecision::Ineligible { reason, unsupported } => match policy {
+                        PublicationPolicy::RequirePrivate => {
+                            return Err(if unsupported {
+                                EffectError::unsupported("open_private_stage", &self.relative, reason)
+                            } else {
+                                EffectError::refused("open_private_stage", &self.relative, reason)
+                            });
+                        }
+                        PublicationPolicy::PreferPrivate => {
+                            // Pre-start fallback to fast `VisibleDirect`.
+                        }
+                        PublicationPolicy::VisibleDirect => unreachable!(),
+                    },
+                }
+            }
+
+            let (used_chmod, deferred) = create_dir_direct(&self.physical_path, desired_mode, self.cached_umask)?;
+            if let ScopeKind::VisibleDirect {
+                needs_deferred_finalize,
+                ..
+            } = &mut self.kind
+            {
+                *needs_deferred_finalize = deferred;
+            }
             self.write_access = WriteAccess::Writable;
             self.accounting.progress.directories_created += 1;
             self.accounting.progress.directory_permissions_set += u64::from(used_chmod);
@@ -694,7 +825,17 @@ impl StreamScope {
     pub fn open_child_from_intent(&mut self, name: &OsStr, rel: PathBuf, intent: ChildOpenIntent) -> Result<Self, EffectError> {
         match intent {
             ChildOpenIntent::Visible { desired_mode } => Ok(self.open_paired_child(name, rel, desired_mode)),
-            ChildOpenIntent::CreateDir { create_mode, desired_mode } => self.open_created_child(name, rel, create_mode, desired_mode),
+            ChildOpenIntent::CreateDir {
+                create_mode,
+                desired_mode,
+                avoid_stage_names,
+            } => self.open_created_child_with_avoid(
+                name,
+                rel,
+                create_mode,
+                desired_mode,
+                avoid_stage_names.as_deref().unwrap_or(&[]),
+            ),
             ChildOpenIntent::CreateIfNeeded { desired_mode } => Ok(self.open_conditional_child(name, rel, desired_mode)),
             ChildOpenIntent::Expand { desired_mode, old_kind } => self.open_expand_child(name, rel, desired_mode, old_kind),
             ChildOpenIntent::RemoveDir => Ok(self.open_remove_dir_child(name, rel)),
@@ -719,66 +860,155 @@ impl StreamScope {
         }
     }
 
-    /// Open a newly created child directory scope (`CreateDir`: `VisibleDirect` or `PrivateStaged` hook).
+    /// Open a newly created child directory scope (`CreateDir`: `VisibleDirect` or two-tier
+    /// `PrivateStage` according to `CreateMode` / `ScopeOptions::publication`).
     pub fn open_created_child(&mut self, name: &OsStr, rel: PathBuf, mode: CreateMode, desired_mode: u32) -> Result<Self, EffectError> {
-        self.options.faults.check_write(&rel)?;
-        self.ensure_writable()?;
+        self.open_created_child_with_avoid(name, rel, mode, desired_mode, &[])
+    }
 
+    fn open_created_child_with_avoid(
+        &mut self,
+        name: &OsStr,
+        rel: PathBuf,
+        mode: CreateMode,
+        desired_mode: u32,
+        avoid_stage_names: &[OsString],
+    ) -> Result<Self, EffectError> {
+        self.options.faults.check_write(&rel)?;
+        let effective_policy = effective_publication_policy(mode, self.options.publication);
         let final_path = self.final_path.join(name);
-        if mode == CreateMode::PrivateStaged && !self.inside_private {
-            let stage_path = create_exclusive_stage_dir(&self.physical_path, ".diff-dirs-stage-", &rel)?;
-            self.note_child_mutation();
-            self.accounting.staging_slots_created += 1;
-            let mut staged = ScopeAccounting::default();
-            staged.progress.directories_created = 1;
-            staged.visible_completed = 1;
-            Ok(Self {
-                relative: rel,
-                physical_path: stage_path.clone(),
-                final_path: final_path.clone(),
-                kind: ScopeKind::PrivateStage(PrivateStageState {
-                    layout: PrivateStageLayout::Sibling { stage_path },
-                    final_path,
-                    desired_mode,
-                    staged,
-                }),
-                inside_private: true,
-                target_route: None,
-                write_access: WriteAccess::Writable,
-                cached_umask: self.cached_umask,
-                accounting: ScopeAccounting::default(),
-                options: self.options.clone(),
-                finalized: false,
-                cleaned_up: false,
-            })
-        } else {
-            let physical_path = self.physical_path.join(name);
-            let (used_chmod, needs_deferred_finalize) = create_dir_direct(&physical_path, desired_mode, self.cached_umask)?;
-            self.note_child_mutation();
-            let delta = Progress {
-                directories_created: 1,
-                directory_permissions_set: u64::from(used_chmod),
-                ..Progress::default()
-            };
-            self.record_mutation(delta, 1, 0);
-            Ok(Self {
-                relative: rel,
-                physical_path,
-                final_path,
-                kind: ScopeKind::VisibleDirect {
-                    desired_mode,
-                    needs_deferred_finalize,
+
+        if !self.inside_private && effective_policy != PublicationPolicy::VisibleDirect {
+            // Decide Tier 1 / Tier 2 / Ineligible BEFORE relaxing parent or creating any stage!
+            self.ensure_materialized()?;
+            match evaluate_private_placement(&self.physical_path, desired_mode, &rel)? {
+                PrivatePlacementDecision::Tier1Sibling => {
+                    self.ensure_writable()?;
+                    let stage_path = create_exclusive_stage_dir(
+                        &self.physical_path,
+                        ".diff-dirs-stage-",
+                        &rel,
+                        avoid_stage_names,
+                        self.cached_umask,
+                    )?;
+                    self.note_child_mutation();
+                    self.accounting.staging_slots_created += 1;
+                    let mut staged = ScopeAccounting::default();
+                    staged.progress.directories_created = 1;
+                    staged.visible_completed = 1;
+                    let needs_deferred_finalize = (desired_mode & 0o7777) != 0o700;
+                    return Ok(Self {
+                        relative: rel,
+                        physical_path: stage_path.clone(),
+                        final_path: final_path.clone(),
+                        kind: ScopeKind::PrivateStage(PrivateStageState {
+                            layout: PrivateStageLayout::Sibling { stage_path },
+                            final_path,
+                            desired_mode,
+                            needs_deferred_finalize,
+                            published: false,
+                            staged,
+                        }),
+                        inside_private: true,
+                        target_route: None,
+                        write_access: WriteAccess::Writable,
+                        cached_umask: self.cached_umask,
+                        accounting: ScopeAccounting::default(),
+                        options: self.options.clone(),
+                        finalized: false,
+                        cleaned_up: false,
+                    });
+                }
+                PrivatePlacementDecision::Tier2Wrapper => {
+                    self.ensure_writable()?;
+                    let wrapper_path = create_exclusive_stage_dir(
+                        &self.physical_path,
+                        ".diff-dirs-stage-",
+                        &rel,
+                        avoid_stage_names,
+                        self.cached_umask,
+                    )?;
+                    let root_path = wrapper_path.join("root");
+                    let (used_chmod, needs_deferred_finalize) =
+                        match create_dir_direct(&root_path, desired_mode, self.cached_umask) {
+                            Ok(res) => res,
+                            Err(err) => {
+                                let _ = fs::remove_dir(&wrapper_path);
+                                return Err(err);
+                            }
+                        };
+                    self.note_child_mutation();
+                    self.accounting.staging_slots_created += 1;
+                    let mut staged = ScopeAccounting::default();
+                    staged.progress.directories_created = 1;
+                    staged.progress.directory_permissions_set = u64::from(used_chmod);
+                    staged.visible_completed = 1;
+                    return Ok(Self {
+                        relative: rel,
+                        physical_path: root_path.clone(),
+                        final_path: final_path.clone(),
+                        kind: ScopeKind::PrivateStage(PrivateStageState {
+                            layout: PrivateStageLayout::Wrapper { wrapper_path, root_path },
+                            final_path,
+                            desired_mode,
+                            needs_deferred_finalize,
+                            published: false,
+                            staged,
+                        }),
+                        inside_private: true,
+                        target_route: None,
+                        write_access: WriteAccess::Writable,
+                        cached_umask: self.cached_umask,
+                        accounting: ScopeAccounting::default(),
+                        options: self.options.clone(),
+                        finalized: false,
+                        cleaned_up: false,
+                    });
+                }
+                PrivatePlacementDecision::Ineligible { reason, unsupported } => match effective_policy {
+                    PublicationPolicy::RequirePrivate => {
+                        return Err(if unsupported {
+                            EffectError::unsupported("open_private_stage", rel, reason)
+                        } else {
+                            EffectError::refused("open_private_stage", rel, reason)
+                        });
+                    }
+                    PublicationPolicy::PreferPrivate => {
+                        // Pre-start fallback to fast `VisibleDirect` (never `chmod` parent,
+                        // never fall back to slow per-file staging!).
+                    }
+                    PublicationPolicy::VisibleDirect => unreachable!(),
                 },
-                inside_private: self.inside_private,
-                target_route: None,
-                write_access: WriteAccess::Writable,
-                cached_umask: self.cached_umask,
-                accounting: ScopeAccounting::default(),
-                options: self.options.clone(),
-                finalized: false,
-                cleaned_up: false,
-            })
+            }
         }
+
+        self.ensure_writable()?;
+        let physical_path = self.physical_path.join(name);
+        let (used_chmod, needs_deferred_finalize) = create_dir_direct(&physical_path, desired_mode, self.cached_umask)?;
+        self.note_child_mutation();
+        let delta = Progress {
+            directories_created: 1,
+            directory_permissions_set: u64::from(used_chmod),
+            ..Progress::default()
+        };
+        self.record_mutation(delta, 1, 0);
+        Ok(Self {
+            relative: rel,
+            physical_path,
+            final_path,
+            kind: ScopeKind::VisibleDirect {
+                desired_mode,
+                needs_deferred_finalize,
+            },
+            inside_private: self.inside_private,
+            target_route: None,
+            write_access: WriteAccess::Writable,
+            cached_umask: self.cached_umask,
+            accounting: ScopeAccounting::default(),
+            options: self.options.clone(),
+            finalized: false,
+            cleaned_up: false,
+        })
     }
 
     /// Open a lazy `CreateIfNeeded` child scope without touching the filesystem yet.
@@ -819,7 +1049,7 @@ impl StreamScope {
         self.ensure_writable()?;
 
         let final_path = self.final_path.join(name);
-        let stage_path = create_exclusive_stage_dir(&self.physical_path, ".diff-dirs-expand-", &rel)?;
+        let stage_path = create_exclusive_stage_dir(&self.physical_path, ".diff-dirs-expand-", &rel, &[], self.cached_umask)?;
         self.note_child_mutation();
         self.accounting.staging_slots_created += 1;
 
@@ -1006,11 +1236,12 @@ impl StreamScope {
                 install_leaf_direct(dst, rel, payload, &self.options)
             }
             ReplaceMode::AtomicStagedReplace => {
-                // Opt-in atomic replace: prepare in a private sibling stage slot, then rename.
-                // Old leaf at `dst` stays untouched if clone/copy fails!
-                let stage_slot = reserve_sibling_slot(&self.physical_path, ".diff-dirs-leaf-");
+                // Opt-in atomic replace: exclusively create a private sibling slot via
+                // `O_CREAT | O_EXCL` / `symlink` with `EEXIST` retry (zero TOCTOU stat race!),
+                // then atomically rename. Old leaf at `dst` stays untouched if clone/copy fails!
+                let (stage_slot, progress) =
+                    install_staged_sibling_leaf(&self.physical_path, ".diff-dirs-leaf-", rel, payload, &self.options)?;
                 self.accounting.staging_slots_created += 1;
-                let progress = install_leaf_direct(&stage_slot, rel, payload, &self.options)?;
                 if let Err(e) = fs::rename(&stage_slot, dst) {
                     let _ = fs::remove_file(&stage_slot);
                     return Err(EffectError::from_io("replace_rename", rel, &e));
@@ -1092,27 +1323,51 @@ impl StreamScope {
                 self.accounting.merge_from(&published);
             }
             ScopeKind::PrivateStage(stage) => {
-                // Clean publication hook for Slice 4 (Tier 1 / Tier 2 + atomic_noreplace_rename).
+                // Two-tier private publication (Tier 1 `0700` sibling or Tier 2 `0700` wrapper)
+                // using strictly verified `atomic_noreplace_rename` (zero `PublishThenRestrictRoot`,
+                // zero `exists()` + overwriting `fs::rename` emulation!).
                 let active_dir = stage.active_dir().to_path_buf();
-                set_unix_mode(&active_dir, stage.desired_mode, &self.relative)?;
-                stage.staged.progress.directory_permissions_set += 1;
-                if stage.final_path.exists() {
-                    return Err(EffectError::collision(
-                        "publish_private_noreplace",
-                        &self.relative,
-                        "destination already exists",
-                    ));
+                if stage.needs_deferred_finalize {
+                    set_unix_mode(&active_dir, stage.desired_mode, &self.relative)?;
+                    stage.staged.progress.directory_permissions_set += 1;
+                    stage.needs_deferred_finalize = false;
                 }
-                fs::rename(&active_dir, &stage.final_path)
-                    .map_err(|e| EffectError::from_io("publish_private_rename", &self.relative, &e))?;
-                if let PrivateStageLayout::Wrapper { wrapper_path, .. } = &stage.layout {
-                    let _ = fs::remove_dir(wrapper_path);
+                match platform::atomic_noreplace_rename(&active_dir, &stage.final_path) {
+                    Ok(()) => {}
+                    Err(platform::AtomicRenameError::AlreadyExists(e)) => {
+                        return Err(EffectError::collision(
+                            "publish_private_noreplace",
+                            &self.relative,
+                            e.to_string(),
+                        ));
+                    }
+                    Err(platform::AtomicRenameError::Unsupported(e)) => {
+                        return Err(EffectError::unsupported(
+                            "publish_private_noreplace",
+                            &self.relative,
+                            e.to_string(),
+                        ));
+                    }
+                    Err(platform::AtomicRenameError::Io(e)) => {
+                        return Err(EffectError::from_io("publish_private_noreplace", &self.relative, &e));
+                    }
                 }
+
+                // CRITICAL: `atomic_noreplace_rename` succeeded! Visible credit transfers
+                // immediately. If removing the empty Tier 2 wrapper below fails, the root is
+                // already published and `visible_completed` MUST remain credited honestly.
+                stage.published = true;
                 if let Some(p) = parent.as_deref() {
                     p.note_child_mutation();
                 }
                 let published = std::mem::take(&mut stage.staged);
                 self.accounting.merge_from(&published);
+
+                if let PrivateStageLayout::Wrapper { wrapper_path, .. } = &stage.layout {
+                    self.options.faults.check_wrapper_cleanup(&self.relative)?;
+                    fs::remove_dir(wrapper_path)
+                        .map_err(|e| EffectError::from_io("remove_private_wrapper", &self.relative, &e))?;
+                }
             }
             ScopeKind::RemoveDir => {
                 fs::remove_dir(&self.physical_path)
@@ -1144,6 +1399,7 @@ impl StreamScope {
 
         let injected = self.options.faults.check_cleanup(&self.relative);
 
+        let mut stage_was_published = false;
         let physical_res: Result<(), LaneError> = match &mut self.kind {
             ScopeKind::ExpandStage(stage) => {
                 // Unpublished ExpandStage NEVER credits visible work and NEVER touches old leaf!
@@ -1159,16 +1415,30 @@ impl StreamScope {
                 }
             }
             ScopeKind::PrivateStage(stage) => {
-                stage.staged = ScopeAccounting::default();
-                self.accounting.visible_completed = 0;
-                self.accounting.renewed_owned = 0;
-                self.accounting.progress = Progress::default();
-                let root = stage.cleanup_root().to_path_buf();
-                if root.exists() {
-                    make_tree_writable_and_remove(&root)
-                        .map_err(|e| LaneError::new("cleanup_private_stage", &self.relative, e.to_string()))
+                if stage.published {
+                    // Rename already succeeded and transferred `visible_completed` credit to
+                    // `self.accounting`! Never zero credit and never touch `final_path`.
+                    stage_was_published = true;
+                    if let PrivateStageLayout::Wrapper { wrapper_path, .. } = &stage.layout
+                        && wrapper_path.exists()
+                    {
+                        fs::remove_dir(wrapper_path)
+                            .map_err(|e| LaneError::new("cleanup_private_wrapper", &self.relative, e.to_string()))
+                    } else {
+                        Ok(())
+                    }
                 } else {
-                    Ok(())
+                    stage.staged = ScopeAccounting::default();
+                    self.accounting.visible_completed = 0;
+                    self.accounting.renewed_owned = 0;
+                    self.accounting.progress = Progress::default();
+                    let root = stage.cleanup_root().to_path_buf();
+                    if root.exists() {
+                        make_tree_writable_and_remove(&root)
+                            .map_err(|e| LaneError::new("cleanup_private_stage", &self.relative, e.to_string()))
+                    } else {
+                        Ok(())
+                    }
                 }
             }
             ScopeKind::VisibleDirect {
@@ -1210,9 +1480,10 @@ impl StreamScope {
             }
         };
 
-        // Fold any genuinely completed visible work up to the parent frame so root cleanup
-        // knows the total honest `visible_completed` count across the whole failed lane.
-        if !self.inside_private
+        // Fold any genuinely completed visible work (including an already-published root whose
+        // Tier 2 wrapper removal failed) up to the parent frame so root cleanup knows the total
+        // honest `visible_completed` count across the whole failed lane.
+        if (!self.inside_private || stage_was_published)
             && let Some(p) = parent
         {
             p.accounting.merge_from(&self.accounting);
@@ -1358,45 +1629,174 @@ fn set_unix_mode(path: &Path, mode: u32, rel: &Path) -> Result<(), EffectError> 
     }
 }
 
-fn create_exclusive_stage_dir(parent: &Path, prefix: &str, rel: &Path) -> Result<PathBuf, EffectError> {
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(prefix);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(Permissions::from_mode(0o700));
-    }
-    let dir = builder
-        .tempdir_in(parent)
-        .map_err(|e| EffectError::from_io("create_stage_dir", rel, &e))?;
-    let path = dir.keep();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let actual = fs::symlink_metadata(&path)
-            .map_err(|e| EffectError::from_io("stat_stage_dir", rel, &e))?
-            .permissions()
-            .mode()
-            & 0o7777;
-        if actual & 0o700 != 0o700 {
-            fs::set_permissions(&path, Permissions::from_mode(0o700))
-                .map_err(|e| EffectError::from_io("chmod_stage_dir", rel, &e))?;
-        }
-    }
-    Ok(path)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrivatePlacementDecision {
+    Tier1Sibling,
+    Tier2Wrapper,
+    Ineligible { reason: &'static str, unsupported: bool },
 }
 
-fn reserve_sibling_slot(parent: &Path, prefix: &str) -> PathBuf {
+#[inline]
+const fn effective_publication_policy(mode: CreateMode, scope_default: PublicationPolicy) -> PublicationPolicy {
+    match mode {
+        CreateMode::VisibleDirect => scope_default,
+        CreateMode::PrivateStaged => match scope_default {
+            PublicationPolicy::RequirePrivate => PublicationPolicy::RequirePrivate,
+            PublicationPolicy::VisibleDirect | PublicationPolicy::PreferPrivate => PublicationPolicy::PreferPrivate,
+        },
+        CreateMode::RequirePrivate => PublicationPolicy::RequirePrivate,
+    }
+}
+
+/// Evaluate RFC1 Section 4.4's two-tier private placement preconditions BEFORE relaxing the
+/// parent or creating any stage directory.
+///
+/// - **Tier 1 (Private parent):** `uid == euid && (parent_mode & 0o7777) == 0o700` (supports
+///   read-only `0550` payload roots because rename stays inside the same `0700` parent).
+/// - **Tier 2 (`0700` wrapper):** `uid == euid && (parent_mode & 0o022) == 0` AND owner-writable
+///   payload root (`desired_mode & 0o200 != 0`).
+/// - **Ineligible:** Tier 2 parent + read-only (`0550`) payload root; group/world-writable parent
+///   (`0775`/`0777`); foreign UID; or unavailable verified no-replace rename primitive.
+fn evaluate_private_placement(
+    parent_dir: &Path,
+    desired_mode: u32,
+    rel: &Path,
+) -> Result<PrivatePlacementDecision, EffectError> {
+    if !platform::supports_atomic_noreplace_rename() {
+        return Ok(PrivatePlacementDecision::Ineligible {
+            reason: "verified atomic no-replace rename is unsupported on this platform",
+            unsupported: true,
+        });
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let parent_meta = fs::symlink_metadata(parent_dir)
+            .map_err(|e| EffectError::from_io("stat_private_parent", rel, &e))?;
+        let euid = platform::effective_uid();
+        if parent_meta.uid() != euid {
+            return Ok(PrivatePlacementDecision::Ineligible {
+                reason: "parent directory is not owned by the effective user",
+                unsupported: false,
+            });
+        }
+        let parent_mode = parent_meta.mode() & 0o7777;
+        if parent_mode == 0o700 {
+            return Ok(PrivatePlacementDecision::Tier1Sibling);
+        }
+        if (parent_mode & 0o022) != 0 {
+            return Ok(PrivatePlacementDecision::Ineligible {
+                reason: "parent directory is group- or world-writable",
+                unsupported: false,
+            });
+        }
+        if (desired_mode & 0o200) == 0 {
+            return Ok(PrivatePlacementDecision::Ineligible {
+                reason: "read-only payload root is ineligible for Tier 2 wrapper publication without PublishThenRestrictRoot",
+                unsupported: false,
+            });
+        }
+        Ok(PrivatePlacementDecision::Tier2Wrapper)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (parent_dir, desired_mode, rel);
+        Ok(PrivatePlacementDecision::Ineligible {
+            reason: "verified atomic no-replace rename is unsupported on this platform",
+            unsupported: true,
+        })
+    }
+}
+
+fn create_exclusive_stage_dir(
+    parent: &Path,
+    prefix: &str,
+    rel: &Path,
+    avoid_names: &[OsString],
+    cached_umask: Option<u32>,
+) -> Result<PathBuf, EffectError> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let pid = std::process::id();
-    loop {
+
+    for _ in 0..10_000 {
         let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let candidate = parent.join(format!("{prefix}{pid}-{seq}"));
-        if fs::symlink_metadata(&candidate).is_err() {
-            return candidate;
+        let name = format!("{prefix}{pid}-{seq}");
+        if avoid_names.iter().any(|n| n.as_os_str() == OsStr::new(&name)) {
+            continue;
+        }
+        let candidate = parent.join(&name);
+        #[cfg(unix)]
+        let create_res = {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(&candidate)
+        };
+        #[cfg(not(unix))]
+        let create_res = fs::create_dir(&candidate);
+
+        match create_res {
+            Ok(()) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let needs_chmod = match cached_umask {
+                        Some(umask) => (0o700 & umask) != 0,
+                        None => {
+                            let actual = fs::symlink_metadata(&candidate)
+                                .map_err(|e| EffectError::from_io("stat_stage_dir", rel, &e))?
+                                .permissions()
+                                .mode()
+                                & 0o7777;
+                            actual != 0o700
+                        }
+                    };
+                    if needs_chmod {
+                        fs::set_permissions(&candidate, Permissions::from_mode(0o700))
+                            .map_err(|e| EffectError::from_io("chmod_stage_dir", rel, &e))?;
+                    }
+                }
+                return Ok(candidate);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(EffectError::from_io("create_stage_dir", rel, &e)),
         }
     }
+
+    Err(EffectError::collision(
+        "create_stage_dir",
+        rel,
+        "exhausted exclusive stage directory name attempts",
+    ))
+}
+
+/// Exclusively install a staged replacement leaf in `parent` using kernel `O_CREAT | O_EXCL` /
+/// `symlink(2)` with `EEXIST` retry (zero TOCTOU `symlink_metadata` pre-check race).
+fn install_staged_sibling_leaf(
+    parent: &Path,
+    prefix: &str,
+    rel: &Path,
+    payload: &LeafPayload,
+    options: &ScopeOptions,
+) -> Result<(PathBuf, Progress), EffectError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+
+    for _ in 0..10_000 {
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!("{prefix}{pid}-{seq}"));
+        match install_leaf_direct(&candidate, rel, payload, options) {
+            Ok(progress) => return Ok((candidate, progress)),
+            Err(err) if err.kind == super::policy::EffectErrorKind::Collision => continue,
+            Err(err) => return Err(err),
+        }
+    }
+
+    Err(EffectError::collision(
+        "reserve_staged_leaf",
+        rel,
+        "exhausted exclusive sibling leaf staging attempts",
+    ))
 }
 
 /// Direct leaf installation (`O_CREAT | O_EXCL` + clone/copy/symlink respecting `CopyPolicy` & `Postcheck`).

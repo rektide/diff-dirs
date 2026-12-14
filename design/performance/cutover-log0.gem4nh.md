@@ -453,3 +453,63 @@ Exact `strace -qq -e trace=%file,ioctl -s 400` counts on `/trace/a/payload`:
   - `dirty-replace` `direct_replace`: alloc requests `7,382 → 6,893` (**-6.6%**), peak live delta `473 KB → 454 KB` (**-4.0%**).
 - **Regressed (intentional / investigated):** None.
 - **Follow-up targets (Slice 4 / Bucket B):** Tier 1 / Tier 2 `PrivateStaged` with verified `atomic_noreplace_rename`, parallel absent-subtree writes, and pre-prune cell/path deferral in `tree/inspect` for `pruned-search`.
+
+---
+
+## Entry 5 — Slice 4.1: Verified `atomic_noreplace_rename`, Two-Tier `PublicationPolicy`, and `EEXIST`-Safe Staging (`kwpruwuq`)
+
+- **Date / Author:** 2026-12-14 / Slice 4 Worker
+- **Compiler / Host:** `rustc 1.102.0-nightly (bdf712ee8 2026-11-21)`, Linux `7.3.0-debplus.2` x86_64, local Btrfs (`--root .test-agent/stream-guard`, `reflink_supported=true`, `CopyPolicy::ReflinkOrCopy`).
+- **What changed:**
+  - Implemented verified `platform::atomic_noreplace_rename` using Linux `renameat2(RENAME_NOREPLACE)` via `rustix::fs::renameat_with` (macOS `renameatx_np(RENAME_EXCL)`, explicit `Unsupported` elsewhere — zero `exists()` + overwriting `fs::rename` emulation).
+  - Added `PublicationPolicy::{VisibleDirect, PreferPrivate, RequirePrivate}` (orthogonal to `CopyPolicy`) and replaced Slice 3's `PrivateStage` placeholder with the RFC1 Section 4.4 two-tier placement engine (Tier 1 `0700` sibling supporting `0550` payload roots; Tier 2 `0700` wrapper for `0755`/`0750` parents + owner-writable roots + `0550` interiors; pre-start `VisibleDirect` fallback under `PreferPrivate` or pre-start refusal under `RequirePrivate` for ineligible parents/roots; immediate `visible_completed` credit transfer on `atomic_noreplace_rename` even if Tier 2 empty-wrapper removal fails).
+  - Fixed Audit Finding #7 in `AtomicStagedReplace` by replacing the TOCTOU `symlink_metadata` check in `reserve_sibling_slot` with an `O_CREAT | O_EXCL` / `symlink` `EEXIST`-retrying loop (`install_staged_sibling_leaf`) and upgraded `create_exclusive_stage_dir` to skip observed `.diff-dirs-stage-*` names and retry atomically on `EEXIST`.
+  - Added `stream_private_tier2` (`PreferPrivate` under `0755` parent) and `stream_private_tier1` (`PreferPrivate` under `0700` parent) arms to `stream-guard`'s `fresh-absent` suite.
+
+### Timing and observability (`release`, 8 rounds, `--root .test-agent/stream-guard`)
+
+<!-- stream-guard timing | suite=all rounds=8 copy_policy=ReflinkOrCopy reflink_supported=true root=.test-agent/stream-guard -->
+| Suite | Arm | Median ms [min–max] | Donor rd/stat | Target rd/stat | Route chk/pk | Pk batch/q | Writes (refl/copy) | Dirs / chmod | Vis / Fin |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `clean-wide` | `mirror_a (legacy)` | 38.33 [35.18–41.64] | — | — | — | — | — | — | — |
+| `clean-wide` | `stream_a` | 29.23 [28.58–36.43] | 2 / 8193 | 2 / 8193 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `clean-wide` | `stream_ab` | 47.92 [45.43–53.67] | 2 / 8193 | 4 / 16386 | 33 / 6 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 4 |
+| `clean-wide` | `stream_serial_ab` | 57.48 [56.72–69.66] | 4 / 16386 | 4 / 16386 | 44 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 4 |
+| `clean-sharded` | `mirror_a (legacy)` | 121.56 [116.49–138.38] | — | — | — | — | — | — | — |
+| `clean-sharded` | `stream_a` | 92.66 [87.35–110.35] | 1025 / 9216 | 1025 / 9216 | 2068 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 1025 |
+| `clean-sharded` | `stream_ab` | 139.31 [135.73–146.77] | 1025 / 9216 | 2050 / 18432 | 3102 / 6 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2050 |
+| `clean-sharded` | `stream_serial_ab` | 185.24 [177.49–218.69] | 2050 / 18432 | 2050 / 18432 | 4136 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2050 |
+| `fresh-absent` | `stream_visible_direct` | 164.45 [160.63–199.16] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `fresh-absent` | `stream_private_tier2` | 171.10 [159.83–178.06] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `fresh-absent` | `stream_private_tier1` | 167.33 [163.12–225.27] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 1 | 2305 / 258 |
+| `pruned-search` | `stream_pruned_a` | 0.82 [0.79–0.90] | 2 / 33 | 2 / 33 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `dirty-replace` | `direct_replace` | 28.07 [26.46–30.16] | 2 / 257 | 2 / 257 | 22 / 4 | 1 / 0 | 256 (256/0) | 0 / 0 | 256 / 2 |
+| `dirty-replace` | `atomic_staged_replace` | 33.36 [31.21–35.51] | 2 / 257 | 2 / 257 | 22 / 4 | 1 / 0 | 256 (256/0) | 0 / 0 | 256 / 2 |
+
+### Allocator census (`--features alloc-measure`, 2 rounds)
+
+<!-- stream-guard alloc-measure | suite=all rounds=2 copy_policy=ReflinkOrCopy reflink_supported=true root=.test-agent/stream-guard -->
+| Suite | Arm | Alloc requests | Requested bytes | Peak live delta (B) | Donor rd/stat | Target rd/stat |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `clean-wide` | `mirror_a (legacy)` | 336,277 | 43,243,390 | 19,406,834 | — | — |
+| `clean-wide` | `stream_a` | 189,984 | 25,912,644 | 14,339,948 | 2 / 8193 | 2 / 8193 |
+| `clean-wide` | `stream_ab` | 263,802 | 39,111,254 | 21,043,044 | 2 / 8193 | 4 / 16386 |
+| `clean-wide` | `stream_serial_ab` | 379,968 | 51,825,288 | 14,339,948 | 4 / 16386 | 4 / 16386 |
+| `clean-sharded` | `mirror_a (legacy)` | 508,117 | 56,949,362 | 2,397,616 | — | — |
+| `clean-sharded` | `stream_a` | 265,703 | 33,139,898 | 1,752,331 | 1025 / 9216 | 1025 / 9216 |
+| `clean-sharded` | `stream_ab` | 375,338 | 50,631,785 | 2,694,135 | 1025 / 9216 | 2050 / 18432 |
+| `clean-sharded` | `stream_serial_ab` | 531,406 | 66,279,796 | 1,752,331 | 2050 / 18432 | 2050 / 18432 |
+| `fresh-absent` | `stream_visible_direct` | 46,048 | 6,146,951 | 282,413 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `stream_private_tier2` | 46,055 | 6,279,064 | 282,896 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `stream_private_tier1` | 46,053 | 6,244,125 | 282,645 | 258 / 2305 | 1 / 0 |
+| `pruned-search` | `stream_pruned_a` | 8,154 | 1,183,778 | 640,088 | 2 / 33 | 2 / 33 |
+| `dirty-replace` | `direct_replace` | 6,893 | 983,155 | 454,266 | 2 / 257 | 2 / 257 |
+| `dirty-replace` | `atomic_staged_replace` | 7,917 | 1,079,923 | 454,314 | 2 / 257 | 2 / 257 |
+
+### Delta analysis vs Entry 4
+
+- **Improved:**
+  - Two-tier private root publication (`stream_private_tier1` and `stream_private_tier2`) achieves full atomic `renameat2(RENAME_NOREPLACE)` root appearance at near-parity with `stream_visible_direct`: only **+5 / +7 allocation requests** (`46,048 → 46,053 / 46,055`), **+232 B / +483 B** peak live delta, **0** extra directory `chmod`s on Tier 2 (`257 / 0`), **1** root finalize `chmod` on Tier 1 (`257 / 1`), and **+2.9 ms (+1.8%) / +6.6 ms (+4.0%)** median wall time across 2,048 CoW reflinks.
+  - `atomic_staged_replace` drops its per-file TOCTOU `symlink_metadata` pre-check in favor of direct kernel `O_CREAT | O_EXCL` `EEXIST` retry with zero extra allocations (`7,917` unchanged).
+- **Regressed (intentional / investigated):** Tiny `+8 B` per `ChildOpenIntent` enum discriminant growth (`Option<Arc<[OsString]>>` for observed stage-name collision avoidance) increased `clean-sharded` `stream_a` requested bytes by `+57 KB` (`+0.17%`) and peak live delta by `+7.6 KB` (`+0.43%`), with **0** change in allocation request counts (`265,703` unchanged).
+- **Follow-up targets:** Slice 4.2 bounded parallel sibling leaf writes inside absent/private scopes (`fresh-absent-parallel` & `fresh-private-parallel`).

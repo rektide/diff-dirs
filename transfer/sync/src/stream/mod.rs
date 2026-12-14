@@ -25,7 +25,9 @@ use diff_dirs_tree_inspect::{Comparison, Error as InspectError, RouteValidation}
 use serde::{Deserialize, Serialize};
 
 pub use checkpoint::{CheckpointError, PartsV6, PauseStatus, QuiescentSync};
-pub use policy::{CreateMode, EffectError, EffectErrorKind, EffectPolicy, FailPolicy, MirrorEffectPolicy, ReplaceMode, SelectionBuilder};
+pub use policy::{
+    CreateMode, EffectError, EffectErrorKind, EffectPolicy, FailPolicy, MirrorEffectPolicy, PublicationPolicy, ReplaceMode, SelectionBuilder,
+};
 pub use scope::{
     ChildOpenIntent, ExpandStageState, LaneFrame, LazyAncestor, PrivateStageLayout, PrivateStageState, ScopeAccounting, ScopeKind, ScopeOptions,
     StreamFaults, StreamScope,
@@ -562,6 +564,26 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
 
                     if lane_error.is_none() {
                         let obs = visit.lane(lane_id).expect("participating lane");
+                        let avoid_stage_names: Option<std::sync::Arc<[std::ffi::OsString]>> =
+                            if !scope.inside_private
+                                && sealed
+                                    .ops
+                                    .iter()
+                                    .any(|op| matches!(op.action, BoundAction::CreateDir { .. }))
+                            {
+                                let colliding: Vec<std::ffi::OsString> = obs
+                                    .entries()
+                                    .filter(|e| e.name.as_encoded_bytes().starts_with(b".diff-dirs-stage-"))
+                                    .map(|e| e.name.to_os_string())
+                                    .collect();
+                                if colliding.is_empty() {
+                                    None
+                                } else {
+                                    Some(colliding.into())
+                                }
+                            } else {
+                                None
+                            };
                         for op in &sealed.ops {
                             let view = obs.entry(op.slot_idx);
                             match &op.action {
@@ -593,6 +615,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                         state: LaneFrame::pending_writer(ChildOpenIntent::CreateDir {
                                             create_mode: *mode,
                                             desired_mode: *desired_mode,
+                                            avoid_stage_names: avoid_stage_names.clone(),
                                         }),
                                         acc: ReadOnlyCounts::default(),
                                     });

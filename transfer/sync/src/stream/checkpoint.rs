@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::{CopyPolicy, Progress};
 use crate::Postcheck;
 
-use super::policy::{CreateMode, EffectPolicy, FailPolicy};
+use super::policy::{CreateMode, EffectPolicy, FailPolicy, PublicationPolicy};
 use super::scope::{ChildOpenIntent, LaneFrame, ScopeAccounting, ScopeOptions, StreamFaults, StreamScope};
 use super::{LaneMode, ReadOnlyCounts, StreamLaneSpec, StreamSyncReport, SyncStream, SyncStreamConfig};
 
@@ -246,6 +246,8 @@ pub struct QuiescentLaneState {
     pub target_root: PathBuf,
     pub is_writer: bool,
     pub copy_policy: SavedCopyPolicy,
+    #[serde(default)]
+    pub publication: PublicationPolicy,
     pub postcheck: SavedPostcheck,
     pub outcome: SavedLaneOutcome,
     pub progress: SavedProgress,
@@ -305,7 +307,11 @@ impl From<&ChildOpenIntent> for SavedOpenIntent {
     fn from(intent: &ChildOpenIntent) -> Self {
         match intent {
             ChildOpenIntent::Visible { desired_mode } => Self::Visible { desired_mode: *desired_mode },
-            ChildOpenIntent::CreateDir { create_mode, desired_mode } => Self::CreateDir {
+            ChildOpenIntent::CreateDir {
+                create_mode,
+                desired_mode,
+                ..
+            } => Self::CreateDir {
                 create_mode: *create_mode,
                 desired_mode: *desired_mode,
             },
@@ -325,7 +331,11 @@ impl From<SavedOpenIntent> for ChildOpenIntent {
     fn from(intent: SavedOpenIntent) -> Self {
         match intent {
             SavedOpenIntent::Visible { desired_mode } => Self::Visible { desired_mode },
-            SavedOpenIntent::CreateDir { create_mode, desired_mode } => Self::CreateDir { create_mode, desired_mode },
+            SavedOpenIntent::CreateDir { create_mode, desired_mode } => Self::CreateDir {
+                create_mode,
+                desired_mode,
+                avoid_stage_names: None,
+            },
             SavedOpenIntent::CreateIfNeeded { desired_mode } => Self::CreateIfNeeded { desired_mode },
             SavedOpenIntent::Expand { desired_mode, old_kind } => Self::Expand {
                 desired_mode,
@@ -528,6 +538,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 if l.is_writer {
                     LaneMode::Writer(ScopeOptions {
                         copy_policy: l.copy_policy.into(),
+                        publication: l.publication,
                         postcheck: l.postcheck.into(),
                         faults: StreamFaults::none(),
                     })
@@ -685,15 +696,16 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 ro.merge_from(frame_ro);
             }
 
-            let (is_writer, copy_policy, postcheck) = match &lane_modes[lane] {
-                LaneMode::ReadOnly => (false, SavedCopyPolicy::Copy, SavedPostcheck::None),
-                LaneMode::Writer(opts) => (true, opts.copy_policy.into(), opts.postcheck.into()),
+            let (is_writer, copy_policy, publication, postcheck) = match &lane_modes[lane] {
+                LaneMode::ReadOnly => (false, SavedCopyPolicy::Copy, PublicationPolicy::VisibleDirect, SavedPostcheck::None),
+                LaneMode::Writer(opts) => (true, opts.copy_policy.into(), opts.publication, opts.postcheck.into()),
             };
 
             lanes.push(QuiescentLaneState {
                 target_root: target_roots[lane].clone(),
                 is_writer,
                 copy_policy,
+                publication,
                 postcheck,
                 outcome: (&outcomes[lane]).into(),
                 progress: (&acc.progress).into(),

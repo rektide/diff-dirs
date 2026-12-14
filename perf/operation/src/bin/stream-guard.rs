@@ -21,7 +21,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime};
 
 use diff_dirs_transfer_sync::{
-    CopyPolicy, CreateMode, MirrorEffectPolicy, Progress, ReplaceMode, ScopeOptions,
+    CopyPolicy, CreateMode, MirrorEffectPolicy, Progress, PublicationPolicy, ReplaceMode, ScopeOptions,
     StreamLaneSpec, StreamSyncReport, SyncStream, SyncStreamConfig,
 };
 use diff_dirs_tree_api::observation::{
@@ -796,17 +796,35 @@ fn run_fresh_absent_suite(
         }
     }
 
-    let mut acc = ArmAccumulator::new("fresh-absent", "stream_visible_direct", rounds);
+    let mut accs = [
+        ArmAccumulator::new("fresh-absent", "stream_visible_direct", rounds),
+        ArmAccumulator::new("fresh-absent", "stream_private_tier2", rounds),
+        ArmAccumulator::new("fresh-absent", "stream_private_tier1", rounds),
+    ];
 
-    // Warmup + rounds, each using a brand-new empty target directory (setup & cleanup outside timing).
-    for iter in 0..=rounds {
-        let target = fixture.path().join(format!("target-{iter}"));
+    let arm_specs = [
+        (PublicationPolicy::VisibleDirect, 0o755u32, 0usize),
+        (PublicationPolicy::PreferPrivate, 0o755u32, 1usize),
+        (PublicationPolicy::PreferPrivate, 0o700u32, 1usize),
+    ];
+
+    let mut run_seq = 0usize;
+    let mut run_one = |arm_idx: usize, record_sample: bool| -> Result<(), String> {
+        let (pub_policy, parent_mode, expected_slots) = arm_specs[arm_idx];
+        let target = fixture.path().join(format!("target-{run_seq}"));
+        run_seq += 1;
         fs::create_dir(&target).map_err(|e| format!("fresh-absent mkdir target: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&target, fs::Permissions::from_mode(parent_mode))
+                .map_err(|e| format!("fresh-absent chmod target: {e}"))?;
+        }
 
         let ((report, snap), wall_us, alloc) = measure_invocation(|| {
             run_stream_once(
                 ObserveAll::including_one_sided(),
-                MirrorEffectPolicy::default().with_create_mode(CreateMode::VisibleDirect),
+                MirrorEffectPolicy::default().with_publication_policy(pub_policy),
                 &s,
                 &[&target],
                 copy_policy,
@@ -816,7 +834,8 @@ fn run_fresh_absent_suite(
         // Assertions outside timing.
         if report.lanes.len() != 1 || report.lanes[0].outcome != LaneOutcome::Completed {
             return Err(format!(
-                "fresh-absent failed: {:?}",
+                "fresh-absent ({:?}) failed: {:?}",
+                pub_policy,
                 report.lanes.first().map(|l| &l.outcome)
             ));
         }
@@ -838,15 +857,44 @@ fn run_fresh_absent_suite(
                 snap.target_readdir, snap.target_lstat
             ));
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if snap.staging_slots_created != expected_slots {
+            return Err(format!(
+                "fresh-absent ({:?}/0{:o}) expected {expected_slots} staging_slots_created, got {}",
+                pub_policy, parent_mode, snap.staging_slots_created
+            ));
+        }
+        let leftover = fs::read_dir(&target)
+            .map_err(|e| format!("fresh-absent readdir target: {e}"))?
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().as_encoded_bytes().starts_with(b".diff-dirs-"))
+            .count();
+        if leftover != 0 {
+            return Err(format!("fresh-absent left {leftover} stage artifacts behind"));
+        }
         drop(report);
         fs::remove_dir_all(&target).map_err(|e| format!("fresh-absent cleanup target: {e}"))?;
 
-        if iter > 0 {
-            acc.record(wall_us, Some(snap), alloc);
+        if record_sample {
+            accs[arm_idx].record(wall_us, Some(snap), alloc);
+        }
+        Ok(())
+    };
+
+    // 1 untimed warmup per arm.
+    for arm_idx in 0..3 {
+        run_one(arm_idx, false)?;
+    }
+
+    // Cyclically rotated timed rounds.
+    for r in 0..rounds {
+        for pos in 0..3 {
+            let arm_idx = (r + pos) % 3;
+            run_one(arm_idx, true)?;
         }
     }
 
-    Ok(vec![acc.finish()])
+    Ok(accs.into_iter().map(ArmAccumulator::finish).collect())
 }
 
 // ============================================================================

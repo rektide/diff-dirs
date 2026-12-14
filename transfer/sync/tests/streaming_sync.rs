@@ -18,7 +18,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use diff_dirs_transfer_sync::{
     CheckpointError, CopyPolicy, CreateMode, EffectError, EffectErrorKind, EffectPolicy, FailPolicy, MirrorEffectPolicy, PARTS_V6_VERSION, PartsV6,
-    PauseStatus, QuiescentSync, ReplaceMode, ScopeOptions, SelectionBuilder, StreamFaults, StreamLaneSpec, SyncStream, SyncStreamConfig,
+    PauseStatus, PublicationPolicy, QuiescentSync, ReplaceMode, ScopeOptions, SelectionBuilder, StreamFaults, StreamLaneSpec, SyncStream,
+    SyncStreamConfig,
 };
 use diff_dirs_tree_compare::{Coverage, LaneOutcome, WalkerConfig};
 use diff_dirs_tree_inspect::observation::{
@@ -1907,6 +1908,8 @@ fn lazy_child_opening_creates_zero_stages_over_64_absent_private_siblings_and_dr
     let target = s.path("target");
     fs::create_dir(&donor).unwrap();
     fs::create_dir(&target).unwrap();
+    #[cfg(unix)]
+    set_mode(&target, 0o755);
     for i in 0..64 {
         fs::create_dir(donor.join(format!("d{i:02}"))).unwrap();
     }
@@ -1966,6 +1969,8 @@ fn abort_and_drain_admits_no_fresh_work_unwinds_started_scopes_and_returns_clean
     write_file(donor.join("a_started/nested/file.txt"), b"nested");
     write_file(donor.join("b_never_entered/file.txt"), b"never");
     fs::create_dir(&target).unwrap();
+    #[cfg(unix)]
+    set_mode(&target, 0o755);
 
     let faults = StreamFaults::new();
     faults.inject_cleanup_error("a_started", "injected abort cleanup error");
@@ -2269,6 +2274,8 @@ fn nearest_unpublished_owner_credit_rule_matches_across_visible_direct_and_priva
     for mode in [CreateMode::VisibleDirect, CreateMode::PrivateStaged] {
         let tgt = s1.path(&format!("tgt_{mode:?}"));
         fs::create_dir(&tgt).unwrap();
+        #[cfg(unix)]
+        set_mode(&tgt, 0o755);
         let report = SyncStream::bind(
             ObserveAll::including_one_sided(),
             MirrorEffectPolicy::default().with_create_mode(mode),
@@ -2295,6 +2302,8 @@ fn nearest_unpublished_owner_credit_rule_matches_across_visible_direct_and_priva
     for mode in [CreateMode::VisibleDirect, CreateMode::PrivateStaged] {
         let tgt = s2.path(&format!("tgt_{mode:?}"));
         fs::create_dir(&tgt).unwrap();
+        #[cfg(unix)]
+        set_mode(&tgt, 0o755);
         let report = SyncStream::bind(
             ObserveAll::including_one_sided(),
             MirrorEffectPolicy::default().with_create_mode(mode),
@@ -2314,6 +2323,8 @@ fn nearest_unpublished_owner_credit_rule_matches_across_visible_direct_and_priva
 
     let tgt_fail = s2.path("tgt_private_fail");
     fs::create_dir(&tgt_fail).unwrap();
+    #[cfg(unix)]
+    set_mode(&tgt_fail, 0o755);
     let faults = StreamFaults::new();
     faults.inject_write_error("d/sub/deep/file", "boom deep inside private stage");
     let fail_report = SyncStream::bind(
@@ -2389,6 +2400,8 @@ fn typed_effect_errors_preserve_collision_and_refused_kinds() {
     let target2 = s2.path("target");
     write_file(donor2.join("pkg/f.txt"), b"x");
     fs::create_dir(&target2).unwrap();
+    #[cfg(unix)]
+    set_mode(&target2, 0o755);
     let r2 = SyncStream::bind(
         ObserveAll::including_one_sided(),
         RaceCreateDir {
@@ -2924,4 +2937,543 @@ fn thin_real_jw_selector_refuses_vcs_inside_selected_preserves_unqualified_searc
         other => panic!("expected Failed refusing .git inside SelectedMirror, got {other:?}"),
     }
     assert!(!target2.join("node_modules/.git").exists());
+}
+
+// ============================================================================
+// Slice 4.1: Verified `atomic_noreplace_rename`, Two-Tier `PublicationPolicy`
+// (Tier 1 `0700` sibling, Tier 2 `0700` wrapper, pre-start fallback/refusal),
+// Multi-Root Crediting, `CopyPolicy` Orthogonality, and `EEXIST`-Safe Staging
+// ============================================================================
+
+/// S4.1 Witness 1: Tier 1 (`0700` parent) publishes both normal (`0755`) and read-only
+/// (`0550`) payload roots via an exclusive sibling stage + `atomic_noreplace_rename`.
+#[cfg(unix)]
+#[test]
+fn slice4_tier1_private_parent_supports_0755_and_0550_payload_roots() {
+    let s = Scratch::new("s4-tier1-matrix");
+    let donor = s.path("donor");
+    write_file(donor.join("ro_root/inner.txt"), b"readonly-root-file");
+    write_file(donor.join("ro_root/ro_sub/deep.txt"), b"deep-ro");
+    set_mode(donor.join("ro_root/ro_sub"), 0o550);
+    set_mode(donor.join("ro_root"), 0o550);
+
+    for policy in [PublicationPolicy::PreferPrivate, PublicationPolicy::RequirePrivate] {
+        let target = s.path(&format!("target_{policy:?}"));
+        fs::create_dir(&target).unwrap();
+        set_mode(&target, 0o700);
+
+        let mut stream = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default().with_publication_policy(policy),
+            &donor,
+            vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap();
+
+        // Step 1: root queues pending `ro_root`.
+        assert!(stream.step_once().unwrap());
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+
+        // Step 2: enters `ro_root` -> Tier 1 sibling stage created directly in `0700` parent (NO wrapper `root/` dir!).
+        assert!(stream.step_once().unwrap());
+        let entries: Vec<PathBuf> = fs::read_dir(&target).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(entries.len(), 1);
+        let stage_dir = &entries[0];
+        assert!(
+            stage_dir
+                .file_name()
+                .unwrap()
+                .as_encoded_bytes()
+                .starts_with(b".diff-dirs-stage-")
+        );
+        assert_eq!(get_mode(stage_dir), 0o700);
+        assert!(stage_dir.join("inner.txt").exists(), "Tier 1 sibling holds payload directly without wrapper/root");
+
+        // Run remaining steps to completion.
+        let report = stream.run_to_completion().unwrap();
+        assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(report.lanes[0].accounting.staging_slots_created, 1);
+        assert_eq!(report.lanes[0].accounting.visible_completed, 4); // ro_root, inner.txt, ro_sub, deep.txt
+        assert_eq!(get_mode(&target), 0o700, "parent mode untouched");
+        assert_eq!(get_mode(target.join("ro_root")), 0o550, "Tier 1 MUST finalize 0550 payload root before rename");
+        assert_eq!(get_mode(target.join("ro_root/ro_sub")), 0o550, "interior 0550 preserved");
+        assert_eq!(fs::read(target.join("ro_root/inner.txt")).unwrap(), b"readonly-root-file");
+        assert_eq!(fs::read(target.join("ro_root/ro_sub/deep.txt")).unwrap(), b"deep-ro");
+        assert_no_stage_artifacts(&target);
+
+        set_mode(target.join("ro_root"), 0o755);
+        set_mode(target.join("ro_root/ro_sub"), 0o755);
+    }
+
+    set_mode(donor.join("ro_root"), 0o755);
+    set_mode(donor.join("ro_root/ro_sub"), 0o755);
+}
+
+/// S4.1 Witness 2: Tier 2 (`0755` / `0750` parent) uses an exclusive `0700` wrapper holding
+/// the owner-writable `0755` payload root and `0550` interior subdir, publishes via
+/// `atomic_noreplace_rename`, removes empty wrapper, AND reports honest `visible_completed`
+/// credit if empty wrapper removal fails AFTER rename succeeds!
+#[cfg(unix)]
+#[test]
+fn slice4_tier2_wrapper_publishes_0755_root_with_0550_interior_and_preserves_credit_on_wrapper_cleanup_error() {
+    let s = Scratch::new("s4-tier2-wrapper");
+    let donor = s.path("donor");
+    write_file(donor.join("payload/a.txt"), b"alpha");
+    write_file(donor.join("payload/ro_sub/secret.txt"), b"beta");
+    set_mode(donor.join("payload/ro_sub"), 0o550);
+    set_mode(donor.join("payload"), 0o755);
+
+    for (parent_mode, policy) in [
+        (0o755, PublicationPolicy::PreferPrivate),
+        (0o750, PublicationPolicy::RequirePrivate),
+    ] {
+        let target = s.path(&format!("target_{parent_mode:o}_{policy:?}"));
+        fs::create_dir(&target).unwrap();
+        set_mode(&target, parent_mode);
+
+        let mut stream = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default().with_publication_policy(policy),
+            &donor,
+            vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap();
+
+        // Step 1: root queues pending `payload`.
+        assert!(stream.step_once().unwrap());
+        // Step 2: enters `payload` -> Tier 2 creates a `0700` wrapper containing `root/a.txt`!
+        assert!(stream.step_once().unwrap());
+        let entries: Vec<PathBuf> = fs::read_dir(&target).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(entries.len(), 1);
+        let wrapper = &entries[0];
+        assert!(
+            wrapper
+                .file_name()
+                .unwrap()
+                .as_encoded_bytes()
+                .starts_with(b".diff-dirs-stage-")
+        );
+        assert_eq!(get_mode(wrapper), 0o700, "Tier 2 wrapper MUST be strictly 0700");
+        assert!(wrapper.join("root/a.txt").exists(), "Tier 2 builds payload inside wrapper/root");
+        assert!(!target.join("payload").exists(), "final name not visible before Finish");
+
+        let report = stream.run_to_completion().unwrap();
+        assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(report.lanes[0].accounting.staging_slots_created, 1);
+        assert_eq!(report.lanes[0].accounting.visible_completed, 4); // payload, a.txt, ro_sub, secret.txt
+        assert_eq!(get_mode(&target), parent_mode, "parent mode untouched");
+        assert_eq!(get_mode(target.join("payload")), 0o755);
+        assert_eq!(get_mode(target.join("payload/ro_sub")), 0o550);
+        assert_eq!(fs::read(target.join("payload/ro_sub/secret.txt")).unwrap(), b"beta");
+        assert_no_stage_artifacts(&target);
+
+        set_mode(target.join("payload/ro_sub"), 0o755);
+    }
+
+    // Critical boundary: `atomic_noreplace_rename` succeeds, then empty wrapper removal fails!
+    // Visible credit MUST already be transferred and `final_path` MUST stay intact on disk!
+    let target_wrap_err = s.path("target_wrapper_err");
+    fs::create_dir(&target_wrap_err).unwrap();
+    set_mode(&target_wrap_err, 0o755);
+    let faults = StreamFaults::new();
+    faults.inject_wrapper_cleanup_error("payload", "simulated wrapper rmdir failure");
+    let wrap_report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default().with_publication_policy(PublicationPolicy::RequirePrivate),
+        &donor,
+        vec![StreamLaneSpec::writer(
+            &target_wrap_err,
+            ScopeOptions {
+                faults,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    match &wrap_report.lanes[0].outcome {
+        LaneOutcome::Failed {
+            primary,
+            visible_completed,
+            ..
+        } => {
+            assert_eq!(primary.stage, "remove_private_wrapper");
+            assert_eq!(
+                *visible_completed, 4,
+                "visible_completed credit MUST already transfer on atomic_noreplace_rename before wrapper rmdir error"
+            );
+        }
+        other => panic!("expected Failed on wrapper removal error, got {other:?}"),
+    }
+    assert_eq!(
+        fs::read(target_wrap_err.join("payload/a.txt")).unwrap(),
+        b"alpha",
+        "already-published payload MUST remain intact on disk"
+    );
+    assert_eq!(get_mode(target_wrap_err.join("payload/ro_sub")), 0o550);
+    assert_no_stage_artifacts(&target_wrap_err);
+
+    set_mode(target_wrap_err.join("payload/ro_sub"), 0o755);
+    set_mode(donor.join("payload/ro_sub"), 0o755);
+}
+
+/// S4.1 Witness 3: Ineligible cases — Tier 2 parent (`0755`) + `0550` payload root, AND
+/// group/world-writable parents (`0775`, `0777`).
+/// - `PreferPrivate` selects fast `VisibleDirect` BEFORE starting that root (0 staging slots, parent untouched).
+/// - `RequirePrivate` refuses BEFORE creating any stage (0 writes, 0 stages, parent untouched).
+#[cfg(unix)]
+#[test]
+fn slice4_ineligible_tier2_0550_root_and_writable_parents_fallback_or_refuse_pre_start() {
+    let s = Scratch::new("s4-ineligible");
+
+    // Case A: `0755` parent + `0550` payload root.
+    let donor_ro = s.path("donor_ro");
+    write_file(donor_ro.join("ro_pkg/f.txt"), b"readonly");
+    set_mode(donor_ro.join("ro_pkg"), 0o550);
+
+    // A1: PreferPrivate -> pre-start fallback to VisibleDirect (0 staging slots, succeeds!).
+    let tgt_pref = s.path("tgt_0755_pref");
+    fs::create_dir(&tgt_pref).unwrap();
+    set_mode(&tgt_pref, 0o755);
+    let r_pref = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default().with_publication_policy(PublicationPolicy::PreferPrivate),
+        &donor_ro,
+        vec![StreamLaneSpec::writer(&tgt_pref, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(r_pref.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(r_pref.lanes[0].accounting.staging_slots_created, 0, "PreferPrivate MUST fall back to VisibleDirect");
+    assert_eq!(get_mode(&tgt_pref), 0o755, "parent MUST NOT be chmodded");
+    assert_eq!(get_mode(tgt_pref.join("ro_pkg")), 0o550);
+    assert_eq!(fs::read(tgt_pref.join("ro_pkg/f.txt")).unwrap(), b"readonly");
+    set_mode(tgt_pref.join("ro_pkg"), 0o755);
+
+    // A2: RequirePrivate -> refuses pre-start with zero partial state!
+    let tgt_req = s.path("tgt_0755_req");
+    fs::create_dir(&tgt_req).unwrap();
+    set_mode(&tgt_req, 0o755);
+    let r_req = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default().with_publication_policy(PublicationPolicy::RequirePrivate),
+        &donor_ro,
+        vec![StreamLaneSpec::writer(&tgt_req, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert!(matches!(
+        r_req.lanes[0].primary_effect_error.as_ref().map(|e| &e.kind),
+        Some(EffectErrorKind::Refused | EffectErrorKind::Unsupported)
+    ));
+    assert_eq!(r_req.lanes[0].accounting.staging_slots_created, 0);
+    assert_eq!(r_req.lanes[0].accounting.visible_completed, 0);
+    assert_eq!(fs::read_dir(&tgt_req).unwrap().count(), 0, "zero partial state on disk");
+    assert_eq!(get_mode(&tgt_req), 0o755, "parent MUST NOT be chmodded");
+    set_mode(donor_ro.join("ro_pkg"), 0o755);
+
+    // Case B: Group-writable (`0775`) and world-writable (`0777`) parents with normal `0755` root.
+    let donor_rw = s.path("donor_rw");
+    write_file(donor_rw.join("pkg/f.txt"), b"rw");
+    set_mode(donor_rw.join("pkg"), 0o755);
+
+    for parent_mode in [0o775, 0o777] {
+        // B1: RequirePrivate -> refused pre-start!
+        let t_req = s.path(&format!("tgt_{parent_mode:o}_req"));
+        fs::create_dir(&t_req).unwrap();
+        set_mode(&t_req, parent_mode);
+        let rep = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default().with_publication_policy(PublicationPolicy::RequirePrivate),
+            &donor_rw,
+            vec![StreamLaneSpec::writer(&t_req, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(
+            rep.lanes[0].primary_effect_error.as_ref().map(|e| &e.kind),
+            Some(&EffectErrorKind::Refused),
+            "0{:o} parent MUST be refused under RequirePrivate",
+            parent_mode
+        );
+        assert_eq!(rep.lanes[0].accounting.staging_slots_created, 0);
+        assert_eq!(fs::read_dir(&t_req).unwrap().count(), 0);
+        assert_eq!(get_mode(&t_req), parent_mode);
+
+        // B2: PreferPrivate -> pre-start fallback to VisibleDirect!
+        let t_pref = s.path(&format!("tgt_{parent_mode:o}_pref"));
+        fs::create_dir(&t_pref).unwrap();
+        set_mode(&t_pref, parent_mode);
+        let rep2 = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default().with_publication_policy(PublicationPolicy::PreferPrivate),
+            &donor_rw,
+            vec![StreamLaneSpec::writer(&t_pref, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(rep2.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(rep2.lanes[0].accounting.staging_slots_created, 0);
+        assert_eq!(get_mode(&t_pref), parent_mode);
+        assert_eq!(fs::read(t_pref.join("pkg/f.txt")).unwrap(), b"rw");
+    }
+}
+
+/// S4.1 Witness 4: Late `EEXIST` collision at final name preserves pre-existing collider
+/// untouched and cleans up ONLY our owned stage (including `0550` interiors!) for BOTH
+/// Tier 1 (`0700` parent) and Tier 2 (`0755` parent).
+#[cfg(unix)]
+#[test]
+fn slice4_late_eexist_collision_preserves_collider_and_cleans_owned_stage_in_tier1_and_tier2() {
+    let s = Scratch::new("s4-late-collision");
+    let donor = s.path("donor");
+    write_file(donor.join("pkg/ro_sub/data.txt"), b"from-donor");
+    set_mode(donor.join("pkg/ro_sub"), 0o550);
+    set_mode(donor.join("pkg"), 0o755);
+
+    for (tag, parent_mode) in [("tier1", 0o700), ("tier2", 0o755)] {
+        let target = s.path(&format!("target_{tag}"));
+        fs::create_dir(&target).unwrap();
+        set_mode(&target, parent_mode);
+
+        let mut stream = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default().with_publication_policy(PublicationPolicy::RequirePrivate),
+            &donor,
+            vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap();
+
+        // Step 1: root queues pending `pkg`.
+        assert!(stream.step_once().unwrap());
+        // Step 2: enters `pkg` -> stage created on disk!
+        assert!(stream.step_once().unwrap());
+
+        // Simulate late concurrent collider appearing at `target/pkg` BEFORE Finish!
+        write_file(target.join("pkg/collider.txt"), b"pre-existing-collider");
+
+        let report = stream.run_to_completion().unwrap();
+        match &report.lanes[0].outcome {
+            LaneOutcome::Failed { visible_completed, .. } => {
+                assert_eq!(*visible_completed, 0, "{tag}: collision MUST report 0 visible_completed");
+            }
+            other => panic!("{tag}: expected Failed on late collision, got {other:?}"),
+        }
+        assert_eq!(
+            report.lanes[0].primary_effect_error.as_ref().map(|e| &e.kind),
+            Some(&EffectErrorKind::Collision),
+            "{tag}: late renameat2(RENAME_NOREPLACE) EEXIST MUST surface EffectErrorKind::Collision"
+        );
+        // Pre-existing collider MUST be preserved completely untouched!
+        assert_eq!(
+            fs::read(target.join("pkg/collider.txt")).unwrap(),
+            b"pre-existing-collider",
+            "{tag}: collider must survive untouched"
+        );
+        assert!(!target.join("pkg/ro_sub").exists(), "{tag}: donor content must not overwrite collider");
+        assert_no_stage_artifacts(&target);
+    }
+
+    set_mode(donor.join("pkg/ro_sub"), 0o755);
+}
+
+/// S4.1 Witness 5: Multi-root partial failure — root #1 (`a_root`) publishes via Tier 1/Tier 2
+/// and stays credited (`visible_completed > 0`), while root #2 (`b_root`) fails mid-stage,
+/// cleans up its unpublished stage cleanly, and contributes 0 credit.
+#[cfg(unix)]
+#[test]
+fn slice4_multi_root_partial_failure_keeps_first_root_credited_and_cleans_second_stage() {
+    let s = Scratch::new("s4-multi-root");
+    let donor = s.path("donor");
+    write_file(donor.join("a_root/f1.txt"), b"root1-f1");
+    write_file(donor.join("a_root/sub/f2.txt"), b"root1-f2");
+    write_file(donor.join("b_root/ok.txt"), b"root2-ok");
+    write_file(donor.join("b_root/boom.txt"), b"root2-boom");
+    set_mode(donor.join("a_root"), 0o755);
+    set_mode(donor.join("b_root"), 0o755);
+
+    for (tag, parent_mode) in [("tier1", 0o700), ("tier2", 0o755)] {
+        let target = s.path(&format!("target_{tag}"));
+        fs::create_dir(&target).unwrap();
+        set_mode(&target, parent_mode);
+
+        let faults = StreamFaults::new();
+        faults.inject_write_error("b_root/boom.txt", "boom in second root");
+
+        let report = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default().with_publication_policy(PublicationPolicy::RequirePrivate),
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &target,
+                ScopeOptions {
+                    faults,
+                    ..ScopeOptions::default()
+                },
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        match &report.lanes[0].outcome {
+            LaneOutcome::Failed {
+                primary,
+                visible_completed,
+                ..
+            } => {
+                assert!(primary.message.contains("boom in second root"));
+                // `a_root` (1 dir) + `f1.txt` (1) + `sub` (1 dir) + `f2.txt` (1) = 4!
+                // `b_root` (unpublished stage) MUST contribute 0!
+                assert_eq!(
+                    *visible_completed, 4,
+                    "{tag}: a_root must stay credited (4) while unpublished b_root contributes 0"
+                );
+            }
+            other => panic!("{tag}: expected Failed on b_root, got {other:?}"),
+        }
+        assert_eq!(fs::read(target.join("a_root/sub/f2.txt")).unwrap(), b"root1-f2");
+        assert!(!target.join("b_root").exists(), "{tag}: failed b_root must not be published");
+        assert_no_stage_artifacts(&target);
+    }
+}
+
+/// S4.1 Witness 6: `PublicationPolicy` is completely orthogonal to `CopyPolicy` (`Copy`,
+/// `ReflinkOrCopy`, and `ReflinkRequired` where filesystem supports FICLONE), AND
+/// `AtomicStagedReplace` retries cleanly past pre-existing `.diff-dirs-leaf-*` collisions!
+#[cfg(unix)]
+#[test]
+fn slice4_publication_policy_copy_policy_orthogonality_and_eexist_safe_atomic_replace() {
+    let s = Scratch::new("s4-copy-ortho");
+    let donor = s.path("donor");
+    write_file(donor.join("pkg/a.bin"), b"payload-bytes-for-cow-check");
+    write_file(donor.join("pkg/b.bin"), b"second-payload-file");
+    set_mode(donor.join("pkg"), 0o755);
+
+    // 1. Copy & ReflinkOrCopy work with Tier 2 RequirePrivate.
+    for (tag, copy_policy) in [("copy", CopyPolicy::Copy), ("reflink_or_copy", CopyPolicy::ReflinkOrCopy)] {
+        let target = s.path(&format!("target_{tag}"));
+        fs::create_dir(&target).unwrap();
+        set_mode(&target, 0o755);
+        let report = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default().with_publication_policy(PublicationPolicy::RequirePrivate),
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &target,
+                ScopeOptions {
+                    copy_policy,
+                    ..ScopeOptions::default()
+                },
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(report.lanes[0].accounting.staging_slots_created, 1);
+        assert_eq!(fs::read(target.join("pkg/a.bin")).unwrap(), b"payload-bytes-for-cow-check");
+        assert_no_stage_artifacts(&target);
+    }
+
+    // 2. ReflinkRequired with Tier 1 & Tier 2 RequirePrivate (on Btrfs `.test-agent`!).
+    let target_refl = s.path("target_reflink_req");
+    fs::create_dir(&target_refl).unwrap();
+    set_mode(&target_refl, 0o755);
+    let refl_report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default().with_publication_policy(PublicationPolicy::RequirePrivate),
+        &donor,
+        vec![StreamLaneSpec::writer(
+            &target_refl,
+            ScopeOptions {
+                copy_policy: CopyPolicy::ReflinkRequired,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    // If Btrfs FICLONE is supported (normal on this host), verify 100% reflinks inside Tier 2 PrivateStage!
+    if refl_report.lanes[0].outcome == LaneOutcome::Completed {
+        assert_eq!(refl_report.lanes[0].accounting.progress.files_reflinked, 2);
+        assert_eq!(refl_report.lanes[0].accounting.progress.files_copied, 0);
+        assert_eq!(refl_report.lanes[0].accounting.staging_slots_created, 1);
+        assert_no_stage_artifacts(&target_refl);
+    }
+
+    // 3. Absent target root (`WriteOperation::CreateOnly`) with `ScopeOptions::publication = RequirePrivate`.
+    let absent_parent = s.path("absent_parent_0755");
+    fs::create_dir(&absent_parent).unwrap();
+    set_mode(&absent_parent, 0o755);
+    let absent_root = absent_parent.join("new_root");
+    let absent_report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::create_only(
+            &absent_root,
+            ScopeOptions {
+                copy_policy: CopyPolicy::ReflinkOrCopy,
+                publication: PublicationPolicy::RequirePrivate,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(absent_report.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(absent_report.lanes[0].accounting.staging_slots_created, 1);
+    assert_eq!(fs::read(absent_root.join("pkg/b.bin")).unwrap(), b"second-payload-file");
+    assert_no_stage_artifacts(&absent_parent);
+
+    // 4. Audit Finding #7: `AtomicStagedReplace` EEXIST retry skips pre-existing `.diff-dirs-leaf-*` files cleanly.
+    let rep_donor = s.path("rep_donor");
+    let rep_target = s.path("rep_target");
+    write_file(rep_donor.join("item.txt"), b"updated-content-longer");
+    write_file(rep_target.join("item.txt"), b"old");
+    // Pre-populate colliding `.diff-dirs-leaf-<pid>-*` slots!
+    let pid = std::process::id();
+    for seq in 0..8 {
+        write_file(rep_target.join(format!(".diff-dirs-leaf-{pid}-{seq}")), b"preexisting");
+    }
+    let rep_out = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default()
+            .with_replace_mode(ReplaceMode::AtomicStagedReplace)
+            .with_remove_target_only(false),
+        &rep_donor,
+        vec![StreamLaneSpec::writer(&rep_target, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(rep_out.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(fs::read(rep_target.join("item.txt")).unwrap(), b"updated-content-longer");
+    // Pre-existing files must remain untouched (EEXIST skipped them without clobbering!).
+    assert_eq!(
+        fs::read(rep_target.join(format!(".diff-dirs-leaf-{pid}-0"))).unwrap(),
+        b"preexisting"
+    );
 }

@@ -431,6 +431,7 @@ dependencies = [
  "diff-dirs-measure-phases",
  "diff-dirs-tree-compare",
  "diff-dirs-tree-inspect",
+ "libc",
  "rayon",
  "reflink-copy",
  "rustix",

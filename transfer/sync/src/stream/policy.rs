@@ -39,6 +39,29 @@ pub enum ReplaceMode {
     AtomicStagedReplace,
 }
 
+/// Publication strategy for creating absent directory roots (`CreateDir` or absent
+/// lane root). Completely orthogonal to [`CopyPolicy`](crate::CopyPolicy) (`ReflinkRequired`,
+/// `ReflinkOrCopy`, `Copy`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PublicationPolicy {
+    /// Direct visible creation at final relative paths (`O_CREAT | O_EXCL` leaves,
+    /// normal owner-writable directories created directly with target mode without
+    /// unnecessary `0700` `chmod` churn; genuinely read-only donor dirs like `0550`
+    /// start owner-writable and finalize on postorder `Step::Finish`).
+    #[default]
+    VisibleDirect,
+    /// Prefer atomic two-tier private root publication (Tier 1 `0700` sibling or
+    /// Tier 2 `0700` wrapper + verified `atomic_noreplace_rename`) when preconditions
+    /// hold; select fast [`Self::VisibleDirect`] BEFORE starting that root when
+    /// ineligible. Never `chmod` the parent and never retry visibly after a failed
+    /// publication attempt.
+    PreferPrivate,
+    /// Require atomic two-tier private root publication (Tier 1 or Tier 2 + verified
+    /// `atomic_noreplace_rename`); refuse BEFORE creating any stage or mutating the
+    /// parent if preconditions do not hold.
+    RequirePrivate,
+}
+
 /// Strategy for creating an absent `CreateDir` subtree.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CreateMode {
@@ -48,8 +71,33 @@ pub enum CreateMode {
     /// start owner-writable and finalize on postorder `Step::Finish`).
     #[default]
     VisibleDirect,
-    /// Extension hook for Slice 4's optional Tier 1 / Tier 2 private root publication.
+    /// Optional two-tier private root publication preferring private placement and
+    /// falling back pre-start to fast [`Self::VisibleDirect`] when ineligible
+    /// (equivalent to [`PublicationPolicy::PreferPrivate`]).
     PrivateStaged,
+    /// Require two-tier private root publication; refuse pre-start when ineligible
+    /// (equivalent to [`PublicationPolicy::RequirePrivate`]).
+    RequirePrivate,
+}
+
+impl From<PublicationPolicy> for CreateMode {
+    fn from(policy: PublicationPolicy) -> Self {
+        match policy {
+            PublicationPolicy::VisibleDirect => Self::VisibleDirect,
+            PublicationPolicy::PreferPrivate => Self::PrivateStaged,
+            PublicationPolicy::RequirePrivate => Self::RequirePrivate,
+        }
+    }
+}
+
+impl CreateMode {
+    pub const fn publication_policy(self) -> PublicationPolicy {
+        match self {
+            Self::VisibleDirect => PublicationPolicy::VisibleDirect,
+            Self::PrivateStaged => PublicationPolicy::PreferPrivate,
+            Self::RequirePrivate => PublicationPolicy::RequirePrivate,
+        }
+    }
 }
 
 /// Structured cause category carried by [`EffectError`] across the live execution path.
@@ -133,7 +181,10 @@ impl EffectError {
 
     pub fn from_io(stage: &'static str, relative: impl Into<PathBuf>, err: &io::Error) -> Self {
         let kind = if err.kind() == io::ErrorKind::AlreadyExists
-            && matches!(stage, "create_file_excl" | "mkdir" | "create_symlink" | "publish_private_noreplace")
+            && matches!(
+                stage,
+                "create_file_excl" | "reflink_file" | "mkdir" | "create_symlink" | "publish_private_noreplace"
+            )
         {
             EffectErrorKind::Collision
         } else {
@@ -910,6 +961,11 @@ impl MirrorEffectPolicy {
 
     pub fn with_create_mode(mut self, mode: CreateMode) -> Self {
         self.create_mode = mode;
+        self
+    }
+
+    pub fn with_publication_policy(mut self, policy: PublicationPolicy) -> Self {
+        self.create_mode = CreateMode::from(policy);
         self
     }
 
