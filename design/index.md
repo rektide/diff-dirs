@@ -93,6 +93,13 @@ The [root specification](../README.md) owns the current public contract.
 
 ## What the library could enable
 
+- [RFC2 acceptance: correspondence specimens first, focused traversal, and truthful internal receipts](architecture/rfc2-acceptance0.gem4ch.md):
+  records operator approval of [`post-013-fronts-response0.gpt63a.md`](architecture/post-013-fronts-response0.gpt63a.md)
+  and commissions the five-wave build (`recipe_tests` + `0.13` doc repair,
+  *Pick Two* & *Directory Linker* multi-round residual queries on `0.13`,
+  per-admitting-target early admission + focused traversal, truthful internal
+  publication receipts for `facade` and stream reports, and evidence-earned
+  promotion of `bind_peers` and `correspondences`).
 - [Last call on RFC2: what does a smaller walk still let us say?](architecture/post-013-fronts-response0.gpt63a.md)
   responds to Carbon's leans with counterexamples for focused traversal,
   sparse correspondence and publication reporting, and suggests which
