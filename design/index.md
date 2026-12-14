@@ -93,6 +93,13 @@ The [root specification](../README.md) owns the current public contract.
 
 ## What the library could enable
 
+- [Post-0.13 crossroads: strategic fronts, competing candidates, and inspectable leans](architecture/post-013-fronts-and-leans0.gem4ch.md):
+  equips the post-`0.13` decision junction without flattening choices into one
+  compulsory pipeline — verified ground and quiet `0.13` gaps (`recipe_tests.rs`
+  deletion, `facade::mirror` `Report`), four opportunity fronts across payoff
+  horizons, competing candidate shapes, explicit leans with sacrifices and flip
+  conditions (including deferring the full `ListedScope` refactor until after JJ
+  subprocess batching), and prioritized tactical moves.
 - [RFC2: Correspondence across trees, physical declining, and truthful returns](architecture/correspondence-and-returns-rfc2.gem4ch.md):
   opinionated post-`0.13` architectural roadmap assessing `gpt63ax` against the
   hardened `175c9c22` codebase and defining five pillars (`correspondences` +
