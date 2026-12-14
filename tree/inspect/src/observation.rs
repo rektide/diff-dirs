@@ -286,6 +286,12 @@ pub trait ObservationPolicy: Sync {
     /// Stage 2: post-kind comparison recipe, fact demands, and optional default descent
     /// before demanded metadata/comparison I/O.
     fn shape(&self, ctx: &Self::Context, input: ShapeInput<'_>) -> Result<ShapeDecision<Self::Context>, PolicyError>;
+
+    /// Optional post-observation per-lane validation hook executed inside `observe_group`
+    /// (allowing parallel prefetch workers to run read-only entry checks outside the prefetch lock).
+    fn validate_lane(&self, _lane: &ObservedLane<'_, Self::Context>) -> Result<(), Error> {
+        Ok(())
+    }
 }
 
 impl<P: ObservationPolicy + ?Sized> ObservationPolicy for &P {
@@ -301,6 +307,10 @@ impl<P: ObservationPolicy + ?Sized> ObservationPolicy for &P {
 
     fn shape(&self, ctx: &Self::Context, input: ShapeInput<'_>) -> Result<ShapeDecision<Self::Context>, PolicyError> {
         (**self).shape(ctx, input)
+    }
+
+    fn validate_lane(&self, lane: &ObservedLane<'_, Self::Context>) -> Result<(), Error> {
+        (**self).validate_lane(lane)
     }
 }
 
@@ -1281,6 +1291,38 @@ pub fn observe_group<P: ObservationPolicy>(
     )
 }
 
+/// Observe one directory group with optional explicit phase-diagnostics attribution.
+#[cfg(feature = "phase-diagnostics")]
+#[allow(clippy::too_many_arguments)]
+pub fn observe_group_with_phases<P: ObservationPolicy>(
+    policy: &P,
+    source_root: &Path,
+    relative: &Path,
+    source_route: Option<Arc<AdmittedRoute>>,
+    lanes: Vec<GroupLaneRequest<'_, P::Context>>,
+    input: &DirectoryInput,
+    execution: Execution,
+    resources: Arc<ObservationResources>,
+    counters: Arc<ObservationCounters>,
+    phases: Option<&diff_dirs_measure_phases::PhaseContext>,
+) -> GroupObservation<P::Context> {
+    let res_ref = Arc::clone(&resources);
+    let worker_phases = crate::phase::worker(phases);
+    let physical = Physical::with_phases(&res_ref, worker_phases.as_ref());
+    observe_group_using(
+        policy,
+        source_root,
+        relative,
+        source_route,
+        lanes,
+        input,
+        execution,
+        resources,
+        counters,
+        &physical,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
     policy: &P,
@@ -1809,7 +1851,7 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
         // Because `ObservationPolicy` is `Sync` and `AcquisitionCell` is thread-safe,
         // within-group evaluation can run in parallel when `execution == Execution::Parallel`.
         let results: Vec<Result<LiveLaneEntry<P::Context>, GroupLaneFailure>> =
-            crate::visitor::shared::indexed_map(&admitted_slots, execution, |&slot_idx| {
+            indexed_map(&admitted_slots, execution, |&slot_idx| {
                 let slot = &slots[slot_idx];
                 let flags = slot_flags[slot_idx];
                 let target_not_requested = (flags & SLOT_IS_DECLARED_EXACT) != 0 && (flags & SLOT_TARGET_REQUESTED) == 0;
@@ -1855,17 +1897,37 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
         }
     }
 
-    GroupObservation {
-        group: ObservedGroup {
-            relative: relative.to_owned(),
-            source_route,
-            slots,
-            lanes: live_lanes,
-            resources,
-            counters,
-        },
-        failed_lanes,
+    let mut group = ObservedGroup {
+        relative: relative.to_owned(),
+        source_route,
+        slots,
+        lanes: live_lanes,
+        resources,
+        counters,
+    };
+
+    let mut invalid_lanes: Vec<(usize, Error)> = Vec::new();
+    for lane_idx in 0..group.lanes.len() {
+        let lane_id = group.lanes[lane_idx].lane;
+        if let Some(view) = group.lane(lane_id)
+            && let Err(err) = policy.validate_lane(&view)
+        {
+            invalid_lanes.push((lane_id, err));
+        }
     }
+    if !invalid_lanes.is_empty() {
+        for (lane_id, err) in invalid_lanes {
+            group.lanes.retain(|l| l.lane != lane_id);
+            failed_lanes.push(GroupLaneFailure {
+                lane: lane_id,
+                stage: "validate",
+                relative: relative.to_owned(),
+                error: Arc::new(err),
+            });
+        }
+    }
+
+    GroupObservation { group, failed_lanes }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1999,7 +2061,10 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
         && compatible_leaves
     {
         let prod_shape = Shape {
-            source: src_k.map_or(crate::SourceObservation::Absent, crate::SourceObservation::Present),
+            source: match src_k {
+                Some(k) => SourceObservation::Observed(Available::Present(k)),
+                None => SourceObservation::Observed(Available::Absent),
+            },
             target: tgt_k,
         };
         let recipe_demand = recipe.demand(prod_shape);
@@ -2088,7 +2153,7 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
                 let scell = donor_cell.expect("compatible leaf has donor cell");
                 let tcell = target_cell.expect("compatible leaf has target cell");
                 let prod_shape = Shape {
-                    source: crate::SourceObservation::Present(src_k.expect("present")),
+                    source: SourceObservation::Observed(Available::Present(src_k.expect("present"))),
                     target: tgt_k,
                 };
                 let mut runtime = EntryRuntime {
@@ -2101,7 +2166,6 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
                         origin: FactOrigin::AcquiredMetadata,
                         attributes: source_meta.as_ref().and_then(|r| r.as_ref().ok()).cloned(),
                         literal_link: source_link.as_ref().and_then(|r| r.as_ref().ok()).cloned(),
-                        legacy: None,
                     }),
                     target: Some(LiveFacts {
                         comparison: None,
@@ -2110,7 +2174,6 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
                         origin: FactOrigin::AcquiredMetadata,
                         attributes: target_meta.as_ref().and_then(|r| r.as_ref().ok()).cloned(),
                         literal_link: target_link.as_ref().and_then(|r| r.as_ref().ok()).cloned(),
-                        legacy: None,
                     }),
                     demand: effective_demand,
                 };
@@ -2193,4 +2256,14 @@ fn join_rel(root: &Path, rel: &Path) -> PathBuf {
     } else {
         root.join(rel)
     }
+}
+
+fn indexed_map<T: Sync, R: Send>(items: &[T], execution: Execution, f: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
+    #[cfg(feature = "parallel")]
+    if execution == Execution::Parallel && items.len() > 1 {
+        use rayon::prelude::*;
+        return items.par_iter().map(f).collect();
+    }
+    let _ = execution;
+    items.iter().map(f).collect()
 }

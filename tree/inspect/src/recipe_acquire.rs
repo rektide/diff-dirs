@@ -39,9 +39,12 @@ pub(crate) fn assess(
     let cheap = recipe.cheap(input);
     let cheap = cheap.map_err(|cause| match cause.downcast::<Error>() {
         Ok(e) => Arc::new(*e),
-        Err(cause) => Arc::new(crate::visitor::refusal(target_path, cause)),
+        Err(cause) => Arc::new(Error::Refused {
+            path: target_path.to_owned(),
+            source: cause,
+        }),
     })?;
-    if cheap != Comparison::Equal || shape.source.kind() != Some(Kind::File) || (recipe.layout().is_none() && recipe.content().is_none()) {
+    if cheap != Comparison::Equal || shape.source_kind() != Some(Kind::File) || (recipe.layout().is_none() && recipe.content().is_none()) {
         return Ok(cheap);
     }
     #[cfg(feature = "file-comparison")]

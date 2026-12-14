@@ -105,9 +105,11 @@ impl WorkCounters {
 }
 
 /// Enumeration hints never change when a cell later obtains stronger facts.
+#[allow(dead_code)]
 struct OriginalListing {
     names: Vec<(OsString, EarlyFacts)>,
 }
+#[allow(dead_code)]
 #[derive(Default)]
 struct SourceBatch {
     complete_names: Option<OriginalListing>,
@@ -115,6 +117,7 @@ struct SourceBatch {
     // without claiming enumeration completeness or absence of any other name.
     cells: Vec<(OsString, Arc<SuccessfulCell>)>,
 }
+#[allow(dead_code)]
 impl SourceBatch {
     fn charge(&self) -> usize {
         let mut bytes = size_of::<Mutex<Self>>() + 2 * size_of::<usize>() + self.cells.capacity() * size_of::<(OsString, Arc<SuccessfulCell>)>();
@@ -130,6 +133,7 @@ impl SourceBatch {
         bytes
     }
 }
+#[allow(dead_code)]
 struct Cached {
     batch: Arc<Mutex<SourceBatch>>,
     users: usize,
@@ -158,6 +162,7 @@ fn cache_index_charge(capacity: usize) -> usize {
         .saturating_add(align_of::<(PathBuf, Cached)>().max(CONTROL_GROUP) - 1)
 }
 
+#[allow(dead_code)]
 struct Cache {
     limits: SourceCacheLimits,
     entries: HashMap<PathBuf, Cached>,
@@ -265,6 +270,7 @@ impl SourceSession {
     }
     /// Physical acquisition decorator bound to this session's resources and,
     /// when compiled in and attached, its diagnostic context.
+    #[allow(dead_code)]
     pub(crate) fn physical(&self) -> crate::acquire::Physical<'_> {
         #[cfg(not(feature = "phase-diagnostics"))]
         {
@@ -315,6 +321,15 @@ impl SourceSession {
         c.metadata.fetch_add(metadata, Ordering::Relaxed);
         c.links.fetch_add(links, Ordering::Relaxed);
     }
+    /// Record physical paired-input donor observation counters produced by a
+    /// unified [`crate::observation::observe_group`] / `Walker` traversal.
+    pub fn record_paired_metrics(&self, listings: u64, metadata: u64, links: u64) {
+        let c = &self.counters[SourceWork::Paired.index()];
+        c.listings.fetch_add(listings, Ordering::Relaxed);
+        c.metadata.fetch_add(metadata, Ordering::Relaxed);
+        c.links.fetch_add(links, Ordering::Relaxed);
+    }
+    #[allow(dead_code)]
     pub(crate) fn checkout(&self, relative: &Path, work: SourceWork) -> SourceLease<'_> {
         let mut cache = self.cache.lock().expect("source cache poisoned");
         cache.clock = cache.clock.wrapping_add(1);
@@ -339,12 +354,14 @@ impl SourceSession {
         }
     }
 }
+#[allow(dead_code)]
 pub(crate) struct SourceLease<'a> {
     source: &'a SourceSession,
     relative: PathBuf,
     batch: Arc<Mutex<SourceBatch>>,
     counter: SourceCounter,
 }
+#[allow(dead_code)]
 impl SourceLease<'_> {
     /// The containing route was admitted by inspection in the current epoch.
     /// Only positive lookup results enter retention; completeness comes solely
@@ -354,15 +371,12 @@ impl SourceLease<'_> {
         parent: &Path,
         name: &OsStr,
         acquire: &impl Acquire,
-        epoch: &crate::InspectionEpoch,
     ) -> Result<Option<Arc<AcquisitionCell>>, Arc<Error>> {
         let mut batch = self.batch.lock().expect("source batch poisoned");
         let index = batch.cells.binary_search_by(|(n, _)| n.as_encoded_bytes().cmp(name.as_encoded_bytes()));
         let (cell, hints) = match index {
             Ok(index) => {
                 let cell = batch.cells[index].1.clone();
-                // Preserve original listing hints even when lookup metadata is
-                // stronger; only explicit kind/fact stages see the stronger fact.
                 let hints = batch.complete_names.as_ref().and_then(|l| {
                     l.names
                         .binary_search_by(|(n, _)| n.as_encoded_bytes().cmp(name.as_encoded_bytes()))
@@ -386,7 +400,6 @@ impl SourceLease<'_> {
                     Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
                     Err(error) => return Err(Arc::new(error)),
                 };
-                epoch.acquired_directory(&path, &metadata)?;
                 let hints = EarlyFacts::from_acquired_metadata(&metadata);
                 let cell = Arc::new(SuccessfulCell::lookup(path, metadata));
                 batch.cells.insert(index, (name.to_owned(), cell.clone()));

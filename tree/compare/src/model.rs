@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use crate::{DirectoryCoverage, EntryCounts, Execution, SemanticId};
+use crate::{EntryCounts, Execution, SemanticId};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WalkOptions {
@@ -57,22 +57,6 @@ pub struct Summary {
 }
 
 impl Summary {
-    pub(crate) fn add_coverage(&mut self, coverage: DirectoryCoverage, comparator: &SemanticId) {
-        debug_assert!(self.comparator.as_ref().is_none_or(|bound| bound == comparator));
-        self.comparator = Some(comparator.clone());
-        self.scoped |= coverage.scoped;
-        self.excluded += coverage.excluded;
-        self.planned += coverage.planned;
-        self.deviated += coverage.deviated;
-        self.retained += coverage.retained;
-        self.equal += coverage.equal;
-        self.different += coverage.different;
-        self.not_assessed += coverage.not_assessed;
-        self.unsupported += coverage.unsupported;
-        self.unresolved += coverage.unresolved;
-        self.stopped_paired += coverage.stopped_paired;
-    }
-
     /// Traversal exhaustion, independent of comparison coverage or work choice.
     pub fn is_exhausted(&self) -> bool {
         self.state == ScanState::Complete

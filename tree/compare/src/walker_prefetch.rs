@@ -23,8 +23,12 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+#[cfg(not(feature = "phase-diagnostics"))]
+use diff_dirs_tree_inspect::observation::observe_group;
+#[cfg(feature = "phase-diagnostics")]
+use diff_dirs_tree_inspect::observation::observe_group_with_phases;
 use diff_dirs_tree_inspect::observation::{
-    DirectoryInput, GroupLaneRequest, GroupObservation, ObservationCounters, ObservationPolicy, Sides, observe_group,
+    DirectoryInput, GroupLaneRequest, GroupObservation, ObservationCounters, ObservationPolicy, Sides,
 };
 use diff_dirs_tree_inspect::{AdmittedRoute, Comparison, Error, Execution, ObservationResources, RouteValidation, RouteValidator};
 
@@ -223,6 +227,7 @@ impl<C: Clone + Eq + Send + Sync> WalkerPrefetch<C> {
         route_validator: &RouteValidator,
         resources: &Arc<ObservationResources>,
         counters: &Arc<ObservationCounters>,
+        #[cfg(feature = "phase-diagnostics")] phases: Option<&diff_dirs_tree_inspect::PhaseContext>,
         demand_job: PrefetchJob<C>,
         stack_candidates: Vec<PrefetchJob<C>>,
     ) -> GroupObservation<C> {
@@ -273,6 +278,8 @@ impl<C: Clone + Eq + Send + Sync> WalkerPrefetch<C> {
             route_validator,
             resources,
             counters,
+            #[cfg(feature = "phase-diagnostics")]
+            phases,
             seal_target_prefetch: self.seal_target_prefetch,
         };
 
@@ -319,6 +326,8 @@ struct ExecContext<'a, P: ObservationPolicy> {
     route_validator: &'a RouteValidator,
     resources: &'a Arc<ObservationResources>,
     counters: &'a Arc<ObservationCounters>,
+    #[cfg(feature = "phase-diagnostics")]
+    phases: Option<&'a diff_dirs_tree_inspect::PhaseContext>,
     seal_target_prefetch: bool,
 }
 
@@ -602,6 +611,20 @@ fn execute_job<P: ObservationPolicy>(ctx: &ExecContext<'_, P>, job: PrefetchJob<
 
     // 3. Observe directory with Execution::Sequential inside the worker (avoiding nested
     //    rayon oversubscription across J directory workers, matching Frontier).
+    #[cfg(feature = "phase-diagnostics")]
+    let obs = observe_group_with_phases(
+        ctx.policy,
+        ctx.source_root,
+        &job.relative,
+        source_route.clone(),
+        requests,
+        ctx.input,
+        Execution::Sequential,
+        Arc::clone(ctx.resources),
+        Arc::clone(ctx.counters),
+        ctx.phases,
+    );
+    #[cfg(not(feature = "phase-diagnostics"))]
     let obs = observe_group(
         ctx.policy,
         ctx.source_root,

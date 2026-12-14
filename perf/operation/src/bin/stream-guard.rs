@@ -117,7 +117,7 @@ mod alloc_measure {
 ///
 /// `diff_dirs_transfer_sync::mirror()` now runs directly on `SyncStream`; this
 /// arm verifies zero-overhead parity against the direct `stream_a` arm.
-/// (Historical Entry 0–7 legacy `Applier` baselines remain archived in `cutover-log0.gem4nh.md`.)
+/// (Historical Entry 0–7 pre-retirement baselines remain archived in `cutover-log0.gem4nh.md`.)
 mod mirror_facade_check {
     use std::path::Path;
 

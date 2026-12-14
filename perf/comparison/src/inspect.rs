@@ -340,6 +340,8 @@ impl Prepared {
                             execution: execution(self.spec.threads),
                             input: DirectoryInput::Physical,
                             resources: Some(Arc::new(session.resources().clone())),
+                            #[cfg(feature = "phase-diagnostics")]
+                            phases: session.phases().cloned(),
                             ..WalkerConfig::default()
                         },
                     )?;
@@ -365,6 +367,8 @@ impl Prepared {
                             return Err("walker traversal did not complete".into());
                         }
                     }
+                    let obs = walker.metrics().observation;
+                    session.record_paired_metrics(obs.donor_listings, obs.donor_metadata_acquisitions, obs.donor_link_acquisitions);
                     result.route_metadata_checks += walker.metrics().route_checks;
                 }
                 Inspection::Immediate => {
@@ -385,6 +389,8 @@ impl Prepared {
                             execution: execution(self.spec.threads),
                             input: DirectoryInput::Physical,
                             resources: Some(Arc::new(session.resources().clone())),
+                            #[cfg(feature = "phase-diagnostics")]
+                            phases: session.phases().cloned(),
                             ..WalkerConfig::default()
                         },
                     )?;
@@ -405,6 +411,8 @@ impl Prepared {
                             }
                         }
                     }
+                    let obs = walker.metrics().observation;
+                    session.record_paired_metrics(obs.donor_listings, obs.donor_metadata_acquisitions, obs.donor_link_acquisitions);
                     result.route_metadata_checks += walker.metrics().route_checks;
                 }
                 Inspection::Declared => {
@@ -438,10 +446,12 @@ impl Prepared {
                         let source = self.source.join(relative);
                         let specs: Vec<LaneSpec<(), ()>> = active.iter().map(|&i| LaneSpec::new(self.targets[i].join(relative))).collect();
                         let policy = PerfDeclaredPolicy {
+                            base_rel: relative.to_path_buf(),
+                            selected: self.selected.as_ref(),
                             lane_names: per_lane_sets,
                             recipe: inputs.recipe,
                         };
-                        let mut walker: Walker<PerfDeclaredPolicy, usize, ()> = Walker::bind_roots_with_config(
+                        let mut walker: Walker<PerfDeclaredPolicy<'_>, usize, ()> = Walker::bind_roots_with_config(
                             policy,
                             source,
                             specs
@@ -453,6 +463,8 @@ impl Prepared {
                                 execution: execution(self.spec.threads),
                                 input: DirectoryInput::DeclaredExact(BTreeMap::from([(PathBuf::new(), entries)])),
                                 resources: Some(Arc::new(session.resources().clone())),
+                                #[cfg(feature = "phase-diagnostics")]
+                                phases: session.phases().cloned(),
                                 ..WalkerConfig::default()
                             },
                         )?;
@@ -624,12 +636,14 @@ impl ObservationPolicy for PerfObservePolicy<'_> {
     }
 }
 
-struct PerfDeclaredPolicy {
+struct PerfDeclaredPolicy<'a> {
+    base_rel: PathBuf,
+    selected: Option<&'a BTreeSet<String>>,
     lane_names: Vec<BTreeSet<OsString>>,
     recipe: ComparisonRecipe,
 }
 
-impl ObservationPolicy for PerfDeclaredPolicy {
+impl ObservationPolicy for PerfDeclaredPolicy<'_> {
     type Context = usize;
 
     fn bind_root(&self, root: RootBinding<'_>) -> std::result::Result<RootAdmission<usize>, PolicyError> {
@@ -648,7 +662,28 @@ impl ObservationPolicy for PerfDeclaredPolicy {
         }
     }
 
-    fn shape(&self, _: &usize, _: ShapeInput<'_>) -> std::result::Result<ShapeDecision<usize>, PolicyError> {
+    fn shape(&self, _: &usize, input: ShapeInput<'_>) -> std::result::Result<ShapeDecision<usize>, PolicyError> {
+        let src_kind = input.source_kind.observed().and_then(|a| a.present());
+        let tgt_kind = input.target_kind.present();
+        let compatible = src_kind == tgt_kind && matches!(src_kind, Some(Kind::File | Kind::Symlink));
+        if !compatible {
+            return Ok(ShapeDecision::omit());
+        }
+        let full_parent = if self.base_rel.as_os_str().is_empty() {
+            input.parent_rel.to_path_buf()
+        } else if input.parent_rel.as_os_str().is_empty() {
+            self.base_rel.clone()
+        } else {
+            self.base_rel.join(input.parent_rel)
+        };
+        let full_rel = if full_parent.as_os_str().is_empty() {
+            PathBuf::from(input.name)
+        } else {
+            full_parent.join(input.name)
+        };
+        if self.selected.is_some_and(|s| !s.contains(full_rel.to_str().unwrap_or(""))) {
+            return Ok(ShapeDecision::omit());
+        }
         Ok(ShapeDecision::compare(self.recipe, SideDemands::default()))
     }
 }

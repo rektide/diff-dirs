@@ -5,15 +5,15 @@ use diff_dirs_tree_compare as compare;
 use diff_dirs_tree_inspect as inspect;
 
 #[test]
-fn facade_and_owning_crates_share_types_and_finalized_plans() {
+fn facade_and_owning_crates_share_types_and_unified_walker() {
     let f = support::Fixture::new();
     f.both_dir("paired");
     support::file(&f.original.join("paired/new"), b"payload");
     let _: inspect::Execution = diff_dirs::WalkOptions::default().execution;
-    let visitor: diff_dirs::NoVisitor = inspect::NoVisitor;
-    let mut walk: diff_dirs::PlanWalk<_> = compare::walk_with_visitor(&f.original, &f.target, visitor).unwrap();
-    let plan: inspect::DirectoryPlan = walk.next().unwrap().unwrap();
-    let diff: &diff_dirs::DirDiff = plan.diff();
+    let _: inspect::ObserveAll = diff_dirs::ObserveAll::paired_only();
+
+    let mut walk: diff_dirs::Walk = compare::walk(&f.original, &f.target).unwrap();
+    let diff: diff_dirs::DirDiff = walk.next().unwrap().unwrap();
     assert_eq!(diff.dir, std::path::Path::new("paired"));
     assert_eq!(diff.files.added, ["new"]);
     assert!(walk.next().is_none());

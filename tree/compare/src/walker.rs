@@ -14,19 +14,26 @@ use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[cfg(feature = "phase-diagnostics")]
+use diff_dirs_tree_inspect::observation::observe_group_with_phases;
+#[cfg(not(feature = "phase-diagnostics"))]
+use diff_dirs_tree_inspect::observation::observe_group;
 use diff_dirs_tree_inspect::observation::{
     DirectoryInput, EnrichableLane, GroupLaneFailure, GroupLaneRequest, ObservationCounters, ObservationCountersSnapshot, ObservationPolicy, ObservedGroup,
-    ObservedLane, PolicyError, RootAdmission, RootBinding, Sides, observe_group,
+    ObservedLane, PolicyError, RootAdmission, RootBinding, Sides,
 };
 use diff_dirs_tree_inspect::{AdmittedRoute, Error, Execution, Kind, ObservationResources, RouteValidation, RouteValidator};
 
 /// Configuration for [`Walker::bind_roots_with_config`].
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct WalkerConfig {
     pub execution: Execution,
     pub route_validation: RouteValidation,
     pub input: DirectoryInput,
     pub resources: Option<Arc<ObservationResources>>,
+    /// Optional explicit phase-diagnostics context for attribution of physical observation work.
+    #[cfg(feature = "phase-diagnostics")]
+    pub phases: Option<diff_dirs_tree_inspect::PhaseContext>,
     /// Optional bounded `J`/`K` + demand-reserve read-only directory prefetch (`Frontier` model).
     #[cfg(feature = "parallel")]
     pub prefetch: Option<crate::ParallelLimits>,
@@ -39,6 +46,23 @@ pub struct WalkerConfig {
     pub seal_target_prefetch: bool,
 }
 
+impl std::fmt::Debug for WalkerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut s = f.debug_struct("WalkerConfig");
+        s.field("execution", &self.execution)
+            .field("route_validation", &self.route_validation)
+            .field("input", &self.input)
+            .field("resources", &self.resources);
+        #[cfg(feature = "phase-diagnostics")]
+        s.field("phases", &self.phases.is_some());
+        #[cfg(feature = "parallel")]
+        s.field("prefetch", &self.prefetch)
+            .field("prefetch_pool", &self.prefetch_pool.is_some())
+            .field("seal_target_prefetch", &self.seal_target_prefetch);
+        s.finish()
+    }
+}
+
 impl Default for WalkerConfig {
     fn default() -> Self {
         Self {
@@ -46,6 +70,8 @@ impl Default for WalkerConfig {
             route_validation: RouteValidation::ScopeStable,
             input: DirectoryInput::Physical,
             resources: None,
+            #[cfg(feature = "phase-diagnostics")]
+            phases: None,
             #[cfg(feature = "parallel")]
             prefetch: None,
             #[cfg(feature = "parallel")]
@@ -1682,6 +1708,8 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                     &self.route_validator,
                     &self.resources,
                     &self.counters,
+                    #[cfg(feature = "phase-diagnostics")]
+                    self.config.phases.as_ref(),
                     demand_job,
                     stack_candidates,
                 );
@@ -1705,17 +1733,35 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             })
             .collect();
 
-        observe_group(
-            &self.policy,
-            &self.source_root,
-            &relative,
-            source_route,
-            requests,
-            &self.config.input,
-            self.config.execution,
-            Arc::clone(&self.resources),
-            Arc::clone(&self.counters),
-        )
+        #[cfg(feature = "phase-diagnostics")]
+        {
+            observe_group_with_phases(
+                &self.policy,
+                &self.source_root,
+                &relative,
+                source_route,
+                requests,
+                &self.config.input,
+                self.config.execution,
+                Arc::clone(&self.resources),
+                Arc::clone(&self.counters),
+                self.config.phases.as_ref(),
+            )
+        }
+        #[cfg(not(feature = "phase-diagnostics"))]
+        {
+            observe_group(
+                &self.policy,
+                &self.source_root,
+                &relative,
+                source_route,
+                requests,
+                &self.config.input,
+                self.config.execution,
+                Arc::clone(&self.resources),
+                Arc::clone(&self.counters),
+            )
+        }
     }
 
     fn commit_current_group(&mut self, plan: CommitPlan<P::Context, S, A>) {

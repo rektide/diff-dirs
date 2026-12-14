@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::LazyLock;
 
-use crate::{Available, CheckError, Demand, EntryFacts, Kind, Shape, SideDemands, SourceObservation};
+use crate::{Available, CheckError, Demand, EntryFacts, Kind, Shape, SideDemands};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SemanticId {
@@ -191,12 +191,12 @@ impl Default for StatComparator {
 static STAT_ID: LazyLock<SemanticId> = LazyLock::new(|| SemanticId::new("diff-dirs.stat-key", 1, Vec::new()));
 static SIZE_ID: LazyLock<SemanticId> = LazyLock::new(|| SemanticId::new("diff-dirs.size-and-link", 1, Vec::new()));
 fn leaf_demand(shape: Shape) -> SideDemands {
-    let demand = match (shape.source, shape.target) {
-        (SourceObservation::Present(Kind::File), Some(Kind::File)) => Demand {
+    let demand = match (shape.source_kind(), shape.target) {
+        (Some(Kind::File), Some(Kind::File)) => Demand {
             attributes: true,
             literal_link: false,
         },
-        (SourceObservation::Present(Kind::Symlink), Some(Kind::Symlink)) => Demand {
+        (Some(Kind::Symlink), Some(Kind::Symlink)) => Demand {
             attributes: false,
             literal_link: true,
         },
@@ -256,8 +256,8 @@ pub(crate) fn compare_leaves(input: ComparisonInput<'_>, checks: StatChecks) -> 
     let source = input.facts.source.ok_or("missing compatible source facts")?;
     let target = input.facts.target.ok_or("missing compatible target facts")?;
     let equal = if source.kind == Kind::File {
-        let s = source.attributes.known().ok_or("source attributes were not requested")?;
-        let t = target.attributes.known().ok_or("target attributes were not requested")?;
+        let s = source.attributes.present().ok_or("source attributes were not requested")?;
+        let t = target.attributes.present().ok_or("target attributes were not requested")?;
         // Preserve the legacy short circuit: timestamp extraction is not requested
         // by the stat-key predicate when size already establishes a difference.
         (!checks.contains(StatChecks::SIZE) || s.len() == t.len())
@@ -268,7 +268,7 @@ pub(crate) fn compare_leaves(input: ComparisonInput<'_>, checks: StatChecks) -> 
                         .map_err(|e| crate::Error::io(input.target_path.to_owned(), "read modification time", e))?)
             && (!checks.contains(StatChecks::MODE) || same_mode(s, t))
     } else {
-        let (Available::Known(s), Available::Known(t)) = (source.literal_link, target.literal_link) else {
+        let (Available::Present(s), Available::Present(t)) = (source.literal_link, target.literal_link) else {
             return Err("literal link was not requested".into());
         };
         s.as_os_str() == t.as_os_str()
@@ -291,8 +291,8 @@ pub(crate) fn compare_leaves_phased(
     let source = input.facts.source.ok_or("missing compatible source facts")?;
     let target = input.facts.target.ok_or("missing compatible target facts")?;
     let equal = if source.kind == Kind::File {
-        let s = source.attributes.known().ok_or("source attributes were not requested")?;
-        let t = target.attributes.known().ok_or("target attributes were not requested")?;
+        let s = source.attributes.present().ok_or("source attributes were not requested")?;
+        let t = target.attributes.present().ok_or("target attributes were not requested")?;
         (!checks.contains(StatChecks::SIZE) || phases.predicate(Class::COMPARE_SIZE, || Ok::<_, crate::CheckError>(s.len() == t.len()))?)
             && (!checks.contains(StatChecks::MTIME)
                 || phases.predicate(Class::COMPARE_MTIME, || {
@@ -305,7 +305,7 @@ pub(crate) fn compare_leaves_phased(
                 })?)
             && (!checks.contains(StatChecks::MODE) || phases.predicate(Class::COMPARE_MODE, || Ok::<_, crate::CheckError>(same_mode(s, t)))?)
     } else {
-        let (Available::Known(s), Available::Known(t)) = (source.literal_link, target.literal_link) else {
+        let (Available::Present(s), Available::Present(t)) = (source.literal_link, target.literal_link) else {
             return Err("literal link was not requested".into());
         };
         phases.predicate(Class::COMPARE_LITERAL_LINK, || Ok::<_, crate::CheckError>(s.as_os_str() == t.as_os_str()))?
@@ -325,15 +325,16 @@ fn same_mode(s: &std::fs::Metadata, t: &std::fs::Metadata) -> bool {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn structural(shape: Shape) -> Option<Comparison> {
     if !shape.supported() {
         return Some(Comparison::Unsupported {
             code: UNSUPPORTED_PHYSICAL_KIND,
         });
     }
-    match (shape.source, shape.target) {
-        (SourceObservation::Present(Kind::Directory), Some(Kind::Directory)) => Some(Comparison::Equal),
-        (SourceObservation::Present(s), Some(t)) if s == t => None,
+    match (shape.source_kind(), shape.target) {
+        (Some(Kind::Directory), Some(Kind::Directory)) => Some(Comparison::Equal),
+        (Some(s), Some(t)) if s == t => None,
         _ => Some(Comparison::Different),
     }
 }

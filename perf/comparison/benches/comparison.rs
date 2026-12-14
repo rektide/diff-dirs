@@ -22,12 +22,12 @@ fn stat_input<'a>(a: &'a std::fs::Metadata, b: &'a std::fs::Metadata) -> Compari
         early: EarlyFacts::from_acquired_metadata(m),
         kind: Kind::File,
         origin: FactOrigin::AcquiredMetadata,
-        attributes: Available::Known(m),
+        attributes: Available::Present(m),
         literal_link: Available::NotRequested,
     };
     ComparisonInput {
         shape: Shape {
-            source: SourceObservation::Present(Kind::File),
+            source: SourceObservation::Observed(Available::Present(Kind::File)),
             target: Some(Kind::File),
         },
         facts: EntryFacts {

@@ -151,7 +151,7 @@ impl ComparisonRecipe {
         Ok(Self { stat, layout, content })
     }
     pub(crate) fn demand(self, shape: Shape) -> SideDemands {
-        let d = if shape.source.kind() == Some(Kind::Symlink) {
+        let d = if shape.source_kind() == Some(Kind::Symlink) {
             Demand {
                 attributes: false,
                 literal_link: true,
@@ -182,10 +182,10 @@ impl ComparisonRecipe {
     }
     pub(crate) fn evaluate(self, input: ComparisonInput<'_>) -> Result<Comparison, CheckError> {
         let cheap = self.cheap(input)?;
-        if let Some(terminal) = input.facts.terminal_comparison.known() {
+        if let Some(terminal) = input.facts.terminal_comparison.present() {
             if terminal.recipe() != self
                 || cheap != Comparison::Equal
-                || input.shape.source.kind() != Some(Kind::File)
+                || input.shape.source_kind() != Some(Kind::File)
                 || input.shape.target != Some(Kind::File)
                 || (self.layout.is_none() && self.content.is_none())
             {
@@ -193,12 +193,12 @@ impl ComparisonRecipe {
             }
             return Ok(terminal.comparison());
         }
-        if cheap != Comparison::Equal || input.shape.source.kind() == Some(Kind::Symlink) {
+        if cheap != Comparison::Equal || input.shape.source_kind() == Some(Kind::Symlink) {
             return Ok(cheap);
         }
-        let s = input.facts.source.ok_or("source missing")?.comparison.known();
-        let t = input.facts.target.ok_or("target missing")?.comparison.known();
-        let pair = input.facts.paired_comparison.known();
+        let s = input.facts.source.ok_or("source missing")?.comparison.present();
+        let t = input.facts.target.ok_or("target missing")?.comparison.present();
+        let pair = input.facts.paired_comparison.present();
         if let Some(check) = self.layout {
             let c = match check {
                 LayoutCheck::Direct => observed_pair(pair.and_then(|p| p.layout_direct.as_ref()))?,

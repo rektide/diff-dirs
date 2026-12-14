@@ -25,7 +25,7 @@ pub(crate) fn worker(phases: Option<&PhaseContext>) -> Option<PhaseContext> {
 /// counts; structural conclusions never reach a comparator dispatch.
 #[cfg(feature = "phase-diagnostics")]
 pub(crate) fn dispatch_denominators(phases: &PhaseContext, shape: crate::Shape) {
-    match (shape.source.kind(), shape.target) {
+    match (shape.source_kind(), shape.target) {
         (Some(crate::Kind::File), Some(crate::Kind::File)) => phases.denominator_regular_dispatch(),
         (Some(crate::Kind::Symlink), Some(crate::Kind::Symlink)) => phases.denominator_symlink_dispatch(),
         _ => phases.denominator_other_dispatch(),

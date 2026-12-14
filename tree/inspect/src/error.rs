@@ -29,6 +29,7 @@ impl Error {
         Self::Io { path, operation, source }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn root_observation(error: diff_dirs_tree_observe::Error) -> Self {
         let (path, _, source) = error.into_parts();
         Self::io(path, "inspect root", source)
@@ -91,12 +92,12 @@ mod tests {
         let path = f.original.join("missing");
         let observed = diff_dirs_tree_observe::symlink_metadata(&path).unwrap_err();
         let raw = observed.io_error().raw_os_error();
-        let mapped = crate::PairedRoots::new(&path, &f.target).unwrap_err();
+        let mapped = crate::RouteValidator::new().validate_directory(&path).unwrap_err();
         assert_eq!(mapped.path(), path);
         let Error::Io { operation, source, .. } = &mapped else {
             panic!("physical root observation became a policy error")
         };
-        assert_eq!(*operation, "inspect root");
+        assert_eq!(*operation, "validate inspection route");
         assert_eq!(source.kind(), io::ErrorKind::NotFound);
         assert_eq!(source.raw_os_error(), raw);
         assert!(mapped.source().unwrap().is::<io::Error>());

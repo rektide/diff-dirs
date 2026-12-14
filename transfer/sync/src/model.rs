@@ -50,7 +50,7 @@ impl AddAssign for Progress {
 /// Three distinct results of a declared operation: pre-application comparison,
 /// policy completion, and actual completed filesystem work. Successful scoped
 /// reconciliation may retain target extras and never certifies full-root equality.
-/// No retained/processed per-file catalog is built. See [`crate::Applier::run`].
+/// No retained/processed per-file catalog is built. See [`crate::stream::SyncStream`].
 #[derive(Debug)]
 pub struct Report {
     /// Finalized immediate namespace actions encountered by application,
@@ -159,10 +159,6 @@ impl Failure {
 
     pub(crate) fn invalid(operation: &'static str, path: &Path, reason: &'static str) -> Self {
         Self::io(operation, path, io::Error::new(io::ErrorKind::InvalidInput, reason))
-    }
-
-    pub(crate) fn comparison(cause: diff_dirs_tree_inspect::Error) -> Self {
-        Self::from_check_error("compare", cause)
     }
 
     pub(crate) fn checked(cause: diff_dirs_tree_inspect::Error) -> Self {

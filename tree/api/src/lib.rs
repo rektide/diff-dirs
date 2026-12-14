@@ -3,9 +3,9 @@
 //! `original` is the source of truth: added entries need copying to `target`,
 //! removed entries exist only in `target`. Default walkers never open contents:
 //! files compare by size and exact modification time; symlinks by native target
-//! spelling. Applications can explicitly select [`ComparisonRecipe`] through the
-//! contextual APIs. Its optional `file-comparison` backend adds content/layout
-//! checks without changing default walkers or the CLI.
+//! spelling. Applications can explicitly select [`ComparisonRecipe`] through
+//! [`ObservationPolicy`] and the unified [`Walker`]. Its optional `file-comparison`
+//! backend adds content/layout checks without changing default walkers or the CLI.
 //!
 //! ```no_run
 //! # fn main() -> Result<(), diff_dirs_tree_api::Error> {
@@ -26,52 +26,30 @@
 //! confinement, mutation, and absent/non-directory root dispatch. Symlink leaves
 //! are never followed; symlink roots are rejected.
 
-#[cfg(feature = "parallel-diagnostics")]
-pub use diff_dirs_tree_compare::ParallelDiagnostics;
 #[cfg(feature = "parallel")]
-pub use diff_dirs_tree_compare::{
-    ParallelLimits, ParallelPlanWalk, ParallelPolicyWalk, ParallelWalk, walk_in_pool, walk_in_pool_checked, walk_in_pool_policy, walk_in_pool_scoped,
-    walk_in_pool_visitor,
-};
-#[cfg(feature = "phase-diagnostics")]
-pub use diff_dirs_tree_inspect::PhaseContext;
-#[cfg(feature = "phase-diagnostics")]
-pub use diff_dirs_tree_inspect::{PHASE_WORK_COUNTERS, PhaseWorkCounter};
+pub use diff_dirs_tree_compare::{ParallelLimits, PoolWalk, walk_in_pool, walk_in_pool_checked, walk_in_pool_scoped};
 #[cfg(feature = "phase-diagnostics")]
 pub use diff_dirs_tree_inspect::{
-    PhaseClass, PhaseDenominators, PhaseDomain, PhaseMergeError, PhaseOutcome, PhaseRecorderConfig, PhaseRunRecorder, PhaseSnapshot, PhaseStatus, PhaseValidity,
+    PHASE_WORK_COUNTERS, PhaseClass, PhaseContext, PhaseDenominators, PhaseDomain, PhaseMergeError, PhaseOutcome, PhaseRecorderConfig, PhaseRunRecorder,
+    PhaseSnapshot, PhaseStatus, PhaseValidity, PhaseWorkCounter,
 };
 
-pub use diff_dirs_tree_compare::coordinated;
-#[doc(hidden)]
-#[cfg(feature = "parallel-bench")]
-pub use diff_dirs_tree_compare::walk_per_frame;
-pub use diff_dirs_tree_compare::{Audit, AuditFailure, ScanState, Summary, WalkOptions, audit, audit_scoped, audit_with_visitor};
+pub use diff_dirs_tree_compare::{Audit, AuditFailure, ScanState, Summary, WalkOptions, audit, audit_scoped};
 pub use diff_dirs_tree_compare::{
-    ChildChoice, CleanupFrame, CommitPlan, Coverage, DirFinish, GroupVisit, LaneCommit, LaneError, LaneOutcome, LaneSpec, PlanWalk, PolicyWalk,
-    PrefetchMetrics, Step, Walk, Walker, WalkerConfig, WalkerError, WalkerMetrics, walk, walk_checked, walk_scoped, walk_with_options,
-    walk_with_options_checked, walk_with_options_scoped, walk_with_options_visitor, walk_with_policy, walk_with_source, walk_with_visitor,
+    ChildChoice, CleanupFrame, CommitPlan, Coverage, DirFinish, GroupVisit, LaneCommit, LaneError, LaneOutcome, LaneSpec, PrefetchMetrics, SnapshotFrame,
+    SnapshotLane, SnapshotPendingChild, Step, Walk, Walker, WalkerConfig, WalkerError, WalkerMetrics, walk, walk_checked, walk_scoped, walk_with_options,
+    walk_with_options_checked, walk_with_options_scoped,
 };
 pub use diff_dirs_tree_inspect::observation;
 pub use diff_dirs_tree_inspect::{
-    AdmittedRoute, ChildDescent, DeclaredDirectory, DeclaredEntry, DirectoryInput, EarlyHints, EarlySidePresence, EnrichableLane, EntrySummary, EntryView,
-    GroupLaneFailure, GroupLaneRequest, GroupObservation, LaneCountersSnapshot, NameAdmission, ObservationCounters, ObservationCountersSnapshot,
-    ObservationPolicy, ObserveAll, ObservedGroup, ObservedLane, PolicyError, RootAdmission, RootBinding, RouteValidation, RouteValidator, ShapeDecision,
-    ShapeInput, SidePresence, SideView, Sides, observe_group,
-};
-pub use diff_dirs_tree_inspect::{
-    Action, AddedRemoved, Admission, ChangedAddedRemoved, Check, CheckError, CheckRef, CheckedScope, Container, DirDiff, DirectoryPlan, EarlyFacts, Entry,
-    EntryCounts, Error, Execution, FactOrigin, Facts, FileKind, Name, Names, NoCheck, NoScope, NoVisitor, Operation, Operations, Presence, Purpose, Scope,
-    ScopeRef, Side, Visit, Visitor, VisitorRef, inspect_directory, inspect_root, inspect_single_root, scope_includes,
-};
-pub use diff_dirs_tree_inspect::{
-    ApplicationNeed, Assessment, Available, BatchInfo, Choices, Comparator, Comparison, ComparisonInput, ComparisonRecipe, ContentCheck, ContextSite,
-    Coordinate, Demand, DesiredInput, DestinationGrant, DirectoryAdmission, DirectoryCoverage, DirectoryRequest, DirectorySelection, EntryFacts, EntryParts,
-    EntrySelection, EntrySelectionRef, ExecutionDemand, FileComparisonFacts, FullDigest, FullVisitor, InspectionEpoch, InstallAuthority, InstallIntent,
-    Interior, InteriorInput, InteriorRole, Kind, LayoutBinding, LayoutCheck, LayoutDomain, LeafExpectation, LeafId, LeafKind, ManifestId, Mirror,
-    NativePlatform, NoExecutionDemand, NodeId, ObjectStamp, ObservationBackend, ObservationConfig, ObservationProfile, ObservationResources, Observed,
-    PairComparisonFacts, Policy, PreparedDirectory, PreparedEntries, PreparedIter, PreparedOperation, PreparedOperations, RecipeComparator, RecipeTerminal,
-    RemovalAuthority, ResourceError, SampleBytes, SampleDigest, SelectionChoice, SelectionDomain, SelectionError, SelectionParts, SemanticId, Shape,
-    ShapeChoice, ShapeChoices, SideDemands, SideFacts, SizeAndLink, SlotId, SourceCacheLimits, SourceObservation, SourceSession, StatChecks, StatComparator,
-    StatKey, TargetInspection, inspect_group,
+    AddedRemoved, AdmittedRoute, Assessment, Available, ChangedAddedRemoved, Check, CheckError, CheckRef, ChildDescent, Comparator, Comparison,
+    ComparisonInput, ComparisonRecipe, ContentCheck, DeclaredDirectory, DeclaredEntry, Demand, DesiredInput, DirDiff, DirectoryInput, EarlyFacts,
+    EarlyHints, EarlySidePresence, EnrichableLane, Entry, EntryCounts, EntryFacts, EntrySummary, EntryView, Error, Execution, FactOrigin, FileComparisonFacts,
+    FileKind, FullDigest, GroupLaneFailure, GroupLaneRequest, GroupObservation, Kind, LaneCountersSnapshot, LayoutBinding, LayoutCheck, LayoutDomain,
+    LeafExpectation, LeafId, LeafKind, ManifestId, NameAdmission, NativePlatform, NoCheck, NoScope, NodeId, ObjectStamp, ObservationBackend,
+    ObservationConfig, ObservationCounters, ObservationCountersSnapshot, ObservationPolicy, ObservationResources, ObserveAll, Observed, ObservedGroup,
+    ObservedLane, PairComparisonFacts, PolicyError, Purpose, RecipeComparator, RecipeTerminal, ResourceError, RootAdmission, RootBinding, RouteValidation,
+    RouteValidator, SampleBytes, SampleDigest, Scope, ScopeRef, SemanticId, Shape, ShapeDecision, ShapeInput, Side, SideDemands, SideFacts, SidePresence,
+    SideView, Sides, SizeAndLink, SourceCacheLimits, SourceDiagnostics, SourceObservation, SourceSession, SourceWork, SourceWorkDiagnostics, StatChecks,
+    StatComparator, StatKey, Visit, observe_group, scope_includes,
 };
