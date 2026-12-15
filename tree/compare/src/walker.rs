@@ -19,8 +19,8 @@ use diff_dirs_tree_inspect::observation::observe_group_with_phases;
 #[cfg(not(feature = "phase-diagnostics"))]
 use diff_dirs_tree_inspect::observation::observe_group;
 use diff_dirs_tree_inspect::observation::{
-    DirectoryInput, EnrichableLane, GroupLaneFailure, GroupLaneRequest, ObservationCounters, ObservationCountersSnapshot, ObservationPolicy, ObservedGroup,
-    ObservedLane, PolicyError, RootAdmission, RootBinding, Sides,
+    CorrespondenceScratch, Correspondences, DirectoryInput, EnrichableLane, GroupLaneFailure, GroupLaneRequest, ObservationCounters,
+    ObservationCountersSnapshot, ObservationPolicy, ObservedGroup, ObservedLane, PolicyError, RootAdmission, RootBinding, Sides, SourceObservation,
 };
 use diff_dirs_tree_inspect::{AdmittedRoute, Error, Execution, Kind, ObservationResources, RouteValidation, RouteValidator};
 
@@ -430,6 +430,32 @@ impl<P: ObservationPolicy, S, A> GroupVisit<'_, P, S, A> {
         self.walker.live_group.as_mut().expect("live group").lane_mut(lane)
     }
 
+    /// Iterate sparse integer-slot-ID-merged correspondence rows across `participants`
+    /// in native basename order, reusing caller-owned lifetime-free `scratch`.
+    ///
+    /// See [`ObservedGroup::correspondences_with`] for missing-member and demand-mask semantics.
+    pub fn correspondences_with<'g, 's>(
+        &'g self,
+        participants: &[usize],
+        scratch: &'s mut CorrespondenceScratch,
+    ) -> Correspondences<'g, 's, P::Context> {
+        self.walker
+            .live_group
+            .as_ref()
+            .expect("live group")
+            .correspondences_with(participants, scratch)
+    }
+
+    /// Convenience sparse correspondence reader allocating a local [`CorrespondenceScratch`].
+    /// Prefer [`Self::correspondences_with`] inside traversal loops to reuse scratch across visits.
+    pub fn correspondences<'g>(&'g self, participants: &[usize]) -> Correspondences<'g, 'static, P::Context> {
+        self.walker
+            .live_group
+            .as_ref()
+            .expect("live group")
+            .correspondences(participants)
+    }
+
     pub fn lane_state(&self, lane: usize) -> Option<&S> {
         self.walker
             .stack
@@ -560,14 +586,55 @@ impl<P: ObservationPolicy, S, A> GroupVisit<'_, P, S, A> {
     /// Commit descent choices, drop the live observation group immediately
     /// (`active_live_batches -> 0`), and attach compact unentered child edges to the
     /// current frame.
+    ///
+    /// On peer-only walkers ([`Walker::bind_peers`] / [`Walker::bind_peers_with_config`]),
+    /// requesting any child descent with `sides.source == true` is refused: no donor descent
+    /// is enqueued and the next [`Walker::next_step`] returns [`WalkerError::Policy`].
+    /// Call [`Self::try_commit`] to receive that validation error immediately.
     pub fn commit(mut self, plan: CommitPlan<P::Context, S, A>) {
         self.committed = true;
+        if let Err(err) = self.walker.validate_peer_commit(&plan) {
+            if self.walker.live_group.take().is_some() {
+                self.walker.metrics.active_live_batches = self.walker.metrics.active_live_batches.saturating_sub(1);
+            }
+            self.walker.pending_commit_error = Some(err);
+            return;
+        }
         self.walker.commit_current_group(plan);
+    }
+
+    /// Fallible variant of [`Self::commit`] that immediately returns [`WalkerError::Policy`]
+    /// if a peer-only walker requests any child descent with `sides.source == true`.
+    pub fn try_commit(mut self, plan: CommitPlan<P::Context, S, A>) -> Result<(), WalkerError> {
+        self.walker.validate_peer_commit(&plan)?;
+        self.committed = true;
+        self.walker.commit_current_group(plan);
+        Ok(())
     }
 
     /// Zero-boilerplate commit for read-only consumers accepting every policy-suggested
     /// `default_descent` with default `S` and `A`.
     pub fn commit_default(self)
+    where
+        S: Default,
+        A: Default,
+    {
+        let plan = self.build_default_commit_plan();
+        self.commit(plan);
+    }
+
+    /// Fallible variant of [`Self::commit_default`] returning [`WalkerError::Policy`]
+    /// immediately if a peer-only walker's policy requests `sides.source == true`.
+    pub fn try_commit_default(self) -> Result<(), WalkerError>
+    where
+        S: Default,
+        A: Default,
+    {
+        let plan = self.build_default_commit_plan();
+        self.try_commit(plan)
+    }
+
+    fn build_default_commit_plan(&self) -> CommitPlan<P::Context, S, A>
     where
         S: Default,
         A: Default,
@@ -594,7 +661,7 @@ impl<P: ObservationPolicy, S, A> GroupVisit<'_, P, S, A> {
                 extra_pruned_children: 0,
             });
         }
-        self.commit(plan);
+        plan
     }
 }
 
@@ -704,13 +771,14 @@ pub struct Walker<P: ObservationPolicy, S = (), A = ()> {
     resources: Arc<ObservationResources>,
     counters: Arc<ObservationCounters>,
     route_validator: RouteValidator,
-    source_root: PathBuf,
+    source_root: Option<PathBuf>,
     target_roots: Vec<PathBuf>,
     stack: Vec<ActiveFrame<P::Context, S, A>>,
     live_group: Option<ObservedGroup<P::Context>>,
     outcomes: Vec<LaneOutcome>,
     unwinding_lanes: BTreeSet<usize>,
     pending_finish_failure: Option<PendingFinishFailure>,
+    pending_commit_error: Option<WalkerError>,
     metrics: WalkerMetrics,
     #[cfg(feature = "parallel")]
     prefetch: Option<crate::walker_prefetch::WalkerPrefetch<P::Context>>,
@@ -777,6 +845,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                 target_kind,
                 source_metadata: source_meta.as_ref(),
                 target_metadata: target_meta.as_ref(),
+                source: SourceObservation::Observed(source_kind),
             })?;
             target_roots.push(spec.target_root);
             match admission {
@@ -830,13 +899,134 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             resources,
             counters,
             route_validator,
-            source_root,
+            source_root: Some(source_root),
             target_roots,
             stack,
             live_group: None,
             outcomes,
             unwinding_lanes: BTreeSet::new(),
             pending_finish_failure: None,
+            pending_commit_error: None,
+            metrics: WalkerMetrics::default(),
+            #[cfg(feature = "parallel")]
+            prefetch,
+            #[cfg(feature = "parallel")]
+            pending_prefetched_top: None,
+        };
+        walker.recompute_active_routes();
+        Ok(walker)
+    }
+
+    /// Explicit peer-only root binding with NO donor root (zero donor probes or syscalls),
+    /// defaulting to [`DirectoryInput::TargetCensus`].
+    ///
+    /// Every peer lane MUST enter with `sides.source == false` (typically [`Sides::TARGET_ONLY`]);
+    /// requesting `sides.source == true` at either `bind_root` or `commit` returns
+    /// [`WalkerError::Policy`].
+    pub fn bind_peers(policy: P, peers: Vec<LaneSpec<S, A>>) -> Result<Self, WalkerError> {
+        Self::bind_peers_with_config(
+            policy,
+            peers,
+            WalkerConfig {
+                input: DirectoryInput::TargetCensus,
+                ..WalkerConfig::default()
+            },
+        )
+    }
+
+    /// Explicit peer-only root binding with NO donor root and an explicit [`WalkerConfig`].
+    ///
+    /// Performs zero donor filesystem probes on disk, passes
+    /// `RootBinding { source: SourceObservation::NotRequested, source_kind: None, .. }` to
+    /// [`ObservationPolicy::bind_root`], and enforces `!sides.source` at both `bind_root`
+    /// and `commit`.
+    pub fn bind_peers_with_config(policy: P, peers: Vec<LaneSpec<S, A>>, config: WalkerConfig) -> Result<Self, WalkerError> {
+        let resources = config
+            .resources
+            .clone()
+            .unwrap_or_else(|| Arc::new(ObservationResources::default()));
+        let counters = Arc::new(ObservationCounters::new(peers.len()));
+        let route_validator = RouteValidator::new();
+
+        let mut target_roots = Vec::with_capacity(peers.len());
+        let mut outcomes = Vec::with_capacity(peers.len());
+        let mut root_lanes = Vec::new();
+
+        for (idx, spec) in peers.into_iter().enumerate() {
+            let target_meta = probe_root_optional(&spec.target_root)?;
+            let target_kind = target_meta.as_ref().map(Kind::from_metadata);
+            let admission = policy.bind_root(RootBinding {
+                lane: idx,
+                source_root: Path::new(""),
+                target_root: &spec.target_root,
+                source_kind: None,
+                target_kind,
+                source_metadata: None,
+                target_metadata: target_meta.as_ref(),
+                source: SourceObservation::NotRequested,
+            })?;
+            target_roots.push(spec.target_root);
+            match admission {
+                RootAdmission::Enter { context, sides } => {
+                    if sides.source {
+                        return Err(WalkerError::Policy(PolicyError::new(format!(
+                            "peer lane {idx} requested sides.source == true in peer-only Walker::bind_peers"
+                        ))));
+                    }
+                    let target_route = if sides.target {
+                        Some(route_validator.admit_root(&target_roots[idx], config.route_validation)?)
+                    } else {
+                        None
+                    };
+                    outcomes.push(LaneOutcome::Active);
+                    root_lanes.push(OpenLaneFrame {
+                        lane: idx,
+                        sides,
+                        context,
+                        state: spec.root_state,
+                        acc: spec.root_acc,
+                        target_route,
+                        pruned_children: 0,
+                        focused_scope: false,
+                        visited: false,
+                    });
+                }
+                RootAdmission::Prune => {
+                    outcomes.push(LaneOutcome::PrunedAtRoot);
+                }
+            }
+        }
+
+        let mut stack = Vec::new();
+        if !root_lanes.is_empty() {
+            stack.push(ActiveFrame {
+                relative: PathBuf::new(),
+                source_route: None,
+                unvisited: true,
+                lanes: root_lanes,
+                pending_children: Vec::new(),
+            });
+        }
+
+        #[cfg(feature = "parallel")]
+        let prefetch = config.prefetch.map(|limits| {
+            crate::walker_prefetch::WalkerPrefetch::new(limits, config.prefetch_pool.clone(), config.seal_target_prefetch)
+        });
+
+        let mut walker = Self {
+            policy,
+            config,
+            resources,
+            counters,
+            route_validator,
+            source_root: None,
+            target_roots,
+            stack,
+            live_group: None,
+            outcomes,
+            unwinding_lanes: BTreeSet::new(),
+            pending_finish_failure: None,
+            pending_commit_error: None,
             metrics: WalkerMetrics::default(),
             #[cfg(feature = "parallel")]
             prefetch,
@@ -851,8 +1041,15 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         &self.policy
     }
 
-    pub fn source_root(&self) -> &Path {
-        &self.source_root
+    /// Donor root bound via [`Self::bind_roots`] / [`Self::bind_roots_with_config`], or `None`
+    /// for peer-only walkers created via [`Self::bind_peers`] / [`Self::bind_peers_with_config`].
+    pub fn source_root(&self) -> Option<&Path> {
+        self.source_root.as_deref()
+    }
+
+    /// Returns `true` when this walker was bound without a donor root via [`Self::bind_peers`].
+    pub fn is_peer_only(&self) -> bool {
+        self.source_root.is_none()
     }
 
     pub fn target_root(&self, lane: usize) -> Option<&Path> {
@@ -1157,13 +1354,14 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             resources,
             counters,
             route_validator,
-            source_root,
+            source_root: Some(source_root),
             target_roots,
             stack,
             live_group: None,
             outcomes,
             unwinding_lanes: BTreeSet::new(),
             pending_finish_failure: None,
+            pending_commit_error: None,
             metrics: WalkerMetrics::default(),
             #[cfg(feature = "parallel")]
             prefetch,
@@ -1305,6 +1503,9 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
     /// 4. Once all children of the top frame are complete, emit postorder [`Step::Finish`]
     ///    for each remaining healthy lane and pop the frame (releasing its `AdmittedRoute`s).
     pub fn next_step(&mut self) -> Result<Option<Step<'_, P, S, A>>, WalkerError> {
+        if let Some(err) = self.pending_commit_error.take() {
+            return Err(err);
+        }
         self.apply_pending_finish_failure();
 
         loop {
@@ -1598,9 +1799,15 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         let child_source_result: Option<Result<Arc<AdmittedRoute>, Arc<Error>>> = if any_source {
             let admitted = match &parent_source_route {
                 Some(parent_route) => self.route_validator.admit_child(parent_route, &child.name),
-                None => self
-                    .route_validator
-                    .admit_root(&join_rel(&self.source_root, &child.relative), self.config.route_validation),
+                None => self.route_validator.admit_root(
+                    &join_rel(
+                        self.source_root
+                            .as_deref()
+                            .expect("source_root must exist when sides.source is true"),
+                        &child.relative,
+                    ),
+                    self.config.route_validation,
+                ),
             };
             Some(admitted.map_err(Arc::new))
         } else {
@@ -1714,7 +1921,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             if let Some(prefetch) = &mut self.prefetch {
                 return prefetch.run_epoch(
                     &self.policy,
-                    &self.source_root,
+                    self.source_root.as_deref(),
                     &self.target_roots,
                     &self.config.input,
                     self.config.route_validation,
@@ -1746,11 +1953,12 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             })
             .collect();
 
+        let source_root_path = self.source_root.as_deref().unwrap_or_else(|| Path::new(""));
         #[cfg(feature = "phase-diagnostics")]
         {
             observe_group_with_phases(
                 &self.policy,
-                &self.source_root,
+                source_root_path,
                 &relative,
                 source_route,
                 requests,
@@ -1765,7 +1973,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         {
             observe_group(
                 &self.policy,
-                &self.source_root,
+                source_root_path,
                 &relative,
                 source_route,
                 requests,
@@ -1775,6 +1983,26 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                 Arc::clone(&self.counters),
             )
         }
+    }
+
+    fn validate_peer_commit(&self, plan: &CommitPlan<P::Context, S, A>) -> Result<(), WalkerError> {
+        if self.source_root.is_some() {
+            return Ok(());
+        }
+        for lane_commit in &plan.lanes {
+            if !matches!(self.outcomes.get(lane_commit.lane), Some(LaneOutcome::Active)) {
+                continue;
+            }
+            for child in &lane_commit.child_descents {
+                if child.sides.source {
+                    return Err(WalkerError::Policy(PolicyError::new(format!(
+                        "peer lane {} requested child descent {:?} with sides.source == true in peer-only Walker",
+                        lane_commit.lane, child.name
+                    ))));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn commit_current_group(&mut self, plan: CommitPlan<P::Context, S, A>) {

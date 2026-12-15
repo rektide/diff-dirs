@@ -1,5 +1,6 @@
 //! Program 2 — *Directory Linker* multi-layer peer union and contested-only Round 2
-//! resolution built strictly against `diff-dirs` `0.13.0` public APIs.
+//! resolution built on `Walker::bind_peers_with_config`, sparse slot-cursor
+//! `GroupVisit::correspondences_with`, and focused Round 2 manifests (`DeclaredDirectory::Focused`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -7,12 +8,12 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use diff_dirs_tree_api::{
-    Available, ChildChoice, CommitPlan, Comparison, ComparisonRecipe, Demand, DirectoryInput, EarlyHints, Execution, Kind, LaneCommit, LaneOutcome, LaneSpec,
-    NameAdmission, ObservationPolicy, PolicyError, RootAdmission, RootBinding, ShapeDecision, ShapeInput, SideDemands, SidePresence, Sides, SourceObservation,
-    Step, Walker, WalkerConfig, WalkerError,
+    Available, ChildChoice, CommitPlan, Comparison, ComparisonRecipe, CorrespondenceScratch, DeclaredRole, Demand, DirectoryInput, EarlyHints, Execution, Kind,
+    LaneCommit, LaneOutcome, LaneSpec, NameAdmission, ObservationPolicy, PolicyError, RootAdmission, RootBinding, ShapeDecision, ShapeInput, SideDemands,
+    SidePresence, Sides, SourceObservation, Step, Walker, WalkerConfig, WalkerError,
 };
 
-use crate::{RowCursor, RowMember, build_declared_exact_map, exact_comparison_bytes};
+use crate::{build_focused_manifest, exact_comparison_bytes};
 
 /// One peer layer (e.g., SDK, compiler tools, or sysroot) to link under a single prefix.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,8 +128,8 @@ pub struct LinkerCensusMetrics {
     pub comparison_bytes: u64,
     pub groups_presented: usize,
     pub rows_visited: usize,
-    pub row_head_probes: usize,
-    pub emitted_row_members: usize,
+    pub slot_probes: u64,
+    pub emitted_row_members: u64,
     pub total_pruned_names: usize,
 }
 
@@ -240,11 +241,9 @@ pub fn census_layers(layers: &[LayerSpec], options: LinkerOptions) -> Result<Lin
 /// Returning `false` from `expose` causes `ObservationPolicy::names()` to prune that name on that
 /// layer before `lstat`, exercising the missing-member vs. declined-exposure completeness boundary.
 ///
-/// ### `0.13.0` Friction Note — Dummy `source_root`
-/// `Walker::bind_roots_with_config` unconditionally takes and probes `source_root` even when every
-/// lane enters with `Sides::TARGET_ONLY` under `DirectoryInput::TargetCensus`. Because a peer
-/// directory linker has no canonical donor, we supply `&layers[0].root` as a dummy real directory
-/// `source_root`. `TargetCensus` still guarantees 0 donor `readdir` and 0 donor `lstat` calls.
+/// Uses [`Walker::bind_peers_with_config`] (zero donor root probes or syscalls) and
+/// [`diff_dirs_tree_api::GroupVisit::correspondences_with`] with a single reused
+/// [`CorrespondenceScratch`] across the entire traversal.
 pub fn census_layers_with_filter<F>(layers: &[LayerSpec], options: LinkerOptions, expose: F) -> Result<LinkerCensus, LinkerError>
 where
     F: Fn(&str, &Path) -> bool + Sync,
@@ -265,9 +264,6 @@ where
         expose,
     };
 
-    // 0.13.0 workaround: `Walker::bind_roots_with_config` requires a `source_root` even for
-    // pure `Sides::TARGET_ONLY` + `DirectoryInput::TargetCensus` peer unions.
-    let dummy_source_root = &layers[0].root;
     let lane_specs: Vec<LaneSpec<(), ()>> = layers.iter().map(|l| LaneSpec::new(&l.root)).collect();
     let config = WalkerConfig {
         execution: Execution::Sequential,
@@ -275,7 +271,8 @@ where
         ..WalkerConfig::default()
     };
 
-    let mut walker = Walker::bind_roots_with_config(policy, dummy_source_root, lane_specs, config)?;
+    let mut walker = Walker::bind_peers_with_config(policy, lane_specs, config)?;
+    let mut scratch = CorrespondenceScratch::new();
 
     // Track per-directory whether any required layer declined/pruned at least one name here
     // or at an enclosing ancestor directory.
@@ -288,8 +285,6 @@ where
     let mut failed_map: BTreeMap<usize, String> = BTreeMap::new();
 
     let mut rows_visited = 0usize;
-    let mut row_head_probes = 0usize;
-    let mut emitted_row_members = 0usize;
     let mut total_pruned_names = 0usize;
 
     while let Some(step) = walker.next_step()? {
@@ -318,23 +313,24 @@ where
                     participating.iter().map(|&id| (id, Vec::new())).collect();
 
                 {
-                    let mut row_scratch: Vec<RowMember<'_>> = Vec::with_capacity(participating.len());
-                    let mut cursor = RowCursor::from_group(&g, &participating);
-                    while let Some((name, entry_rel)) = cursor.next_row(&mut row_scratch) {
+                    let mut rows = g.correspondences_with(&participating, &mut scratch);
+                    while let Some(row) = rows.next_row() {
                         rows_visited += 1;
+                        let name = row.name();
+                        let entry_rel = row.relative();
 
                         let mut dir_lanes: Vec<usize> = Vec::new();
                         let mut non_dir_lanes: Vec<(usize, Kind)> = Vec::new();
 
-                        for member in &row_scratch {
-                            let kind = match member.entry.target_kind() {
+                        for (lane_id, entry) in row.members() {
+                            let kind = match entry.target_kind() {
                                 Available::Present(k) => k,
                                 _ => continue,
                             };
                             if kind == Kind::Directory {
-                                dir_lanes.push(member.lane);
+                                dir_lanes.push(lane_id);
                             } else {
-                                non_dir_lanes.push((member.lane, kind));
+                                non_dir_lanes.push((lane_id, kind));
                             }
                         }
 
@@ -403,9 +399,6 @@ where
                             }
                         }
                     }
-
-                    row_head_probes += cursor.head_probes();
-                    emitted_row_members += cursor.emitted_members();
                 }
 
                 let plan = CommitPlan {
@@ -418,7 +411,7 @@ where
                         })
                         .collect(),
                 };
-                g.commit(plan);
+                g.try_commit(plan)?;
             }
             Step::Finish(_) => {}
             Step::Cleanup(c) => {
@@ -487,8 +480,8 @@ where
         comparison_bytes: 0,
         groups_presented: wm.groups_presented,
         rows_visited,
-        row_head_probes,
-        emitted_row_members,
+        slot_probes: scratch.slot_probes(),
+        emitted_row_members: scratch.emitted_members(),
         total_pruned_names,
     };
 
@@ -508,8 +501,9 @@ where
 /// Run Round 2 exact-byte classification strictly on contested regular files discovered in Round 1.
 ///
 /// Groups contested regular paths by `(reference_layer, contender_layer)` (choosing the first
-/// claimant of each contested path as reference), constructs a `DirectoryInput::DeclaredExact`
-/// map containing only those contested leaves and their routing prefixes, and compares them with
+/// claimant of each contested path as reference), constructs a `DirectoryInput::Manifest`
+/// (`DeclaredDirectory::Focused`) map with `FocusedEntry::route_only` ancestor prefixes and
+/// `FocusedEntry::endpoint` contested leaves, and compares them with
 /// `ComparisonRecipe::exact_bytes()`. Single-owner leaves are NEVER opened.
 pub fn resolve_contested_round2(census: &LinkerCensus, layers: &[LayerSpec]) -> Result<ContestedResolutionReport, LinkerError> {
     let layer_roots: BTreeMap<&str, &Path> = layers.iter().map(|l| (l.name.as_str(), l.root.as_path())).collect();
@@ -541,13 +535,13 @@ pub fn resolve_contested_round2(census: &LinkerCensus, layers: &[LayerSpec]) -> 
             .get(cont_name.as_str())
             .ok_or_else(|| LinkerError::InvalidInput(format!("missing root for contender layer '{cont_name}'")))?;
 
-        let declared_map = build_declared_exact_map(paths.iter().cloned());
+        let focused_manifest = build_focused_manifest(paths.iter().cloned());
         let policy = ContestedExactPolicy {
             target_leaves: paths.clone(),
         };
         let config = WalkerConfig {
             execution: Execution::Sequential,
-            input: DirectoryInput::DeclaredExact(declared_map),
+            input: DirectoryInput::Manifest(focused_manifest),
             ..WalkerConfig::default()
         };
 
@@ -571,7 +565,7 @@ pub fn resolve_contested_round2(census: &LinkerCensus, layers: &[LayerSpec]) -> 
                         if let Some(obs) = g.lane(0) {
                             for i in 0..obs.len() {
                                 let entry = obs.entry(i);
-                                if !paths.contains(entry.rel) {
+                                if entry.declared_role != Some(DeclaredRole::Endpoint) || !paths.contains(entry.rel) {
                                     continue;
                                 }
                                 report.comparison_bytes = report.comparison_bytes.saturating_add(exact_comparison_bytes(&entry));

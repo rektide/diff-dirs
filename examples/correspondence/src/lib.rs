@@ -1,163 +1,69 @@
-//! Wave 2 correspondence specimens against `diff-dirs` `0.13.0` public crates:
+//! Correspondence specimens built on `diff-dirs` `0.13.0` RFC2 seams:
 //! - [`pick_two`]: multi-drive field survey with dense carrier, sparse base-retiring
-//!   reader, post-unplug `seed_leaves` supplement construction, and decisive-unknown
-//!   Round 2 `DeclaredExact` queries.
-//! - [`linker`]: multi-layer peer directory linker using `TargetCensus`, shadow
-//!   conflict detection, missing-member completeness semantics, and contested-only
-//!   Round 2 `exact_bytes()` resolution.
+//!   reader (keeping the 22-line `CoordFoldFrame` DFS stack in example code),
+//!   post-unplug `seed_leaves` supplement construction, and decisive-unknown Round 2
+//!   focused manifest queries (`DeclaredDirectory::Focused`).
+//! - [`linker`]: multi-layer peer directory linker using [`diff_dirs_tree_api::Walker::bind_peers`],
+//!   sparse slot-cursor [`diff_dirs_tree_api::GroupVisit::correspondences_with`] with a
+//!   reused [`diff_dirs_tree_api::CorrespondenceScratch`], shadow conflict detection,
+//!   missing-member completeness semantics, and contested-only Round 2 `exact_bytes()`
+//!   resolution over `DeclaredDirectory::Focused`.
 
-use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use diff_dirs_tree_api::{DeclaredEntry, EntryView, GroupVisit, ObservationPolicy, ObservedLane};
+use diff_dirs_tree_api::{DeclaredDirectory, DeclaredRole, EntryView, FocusedEntry};
 
 pub mod linker;
 pub mod pick_two;
 
-/// One participating lane's demand-masked view of the current merged row name.
-#[derive(Clone, Copy, Debug)]
-pub struct RowMember<'a> {
-    pub lane: usize,
-    pub entry: EntryView<'a>,
-}
-
-/// User-space borrowed multi-lane row cursor over `0.13.0` [`ObservedLane`] views.
-///
-/// Merges lane-local entries in native byte order (`OsStr::as_encoded_bytes`) without
-/// copying the directory or cloning any `OsString`/`PathBuf`. Callers reuse one
-/// `Vec<RowMember<'a>>` across rows so row iteration performs zero per-row heap
-/// allocations after warm-up.
-pub struct RowCursor<'a, C> {
-    lanes: Vec<ObservedLane<'a, C>>,
-    heads: Vec<usize>,
-    head_probes: usize,
-    emitted_members: usize,
-}
-
-impl<'a, C> RowCursor<'a, C> {
-    /// Borrow the requested participating lanes simultaneously from a live [`GroupVisit`].
-    pub fn from_group<P, S, A>(group: &'a GroupVisit<'_, P, S, A>, lane_ids: &[usize]) -> Self
-    where
-        P: ObservationPolicy<Context = C>,
-    {
-        let mut lanes = Vec::with_capacity(lane_ids.len());
-        for &lane_id in lane_ids {
-            if let Some(obs) = group.lane(lane_id) {
-                lanes.push(obs);
-            }
-        }
-        let heads = vec![0; lanes.len()];
-        Self {
-            lanes,
-            heads,
-            head_probes: 0,
-            emitted_members: 0,
-        }
-    }
-
-    /// Borrow all currently participating lanes in binding order.
-    pub fn all_participating<P, S, A>(group: &'a GroupVisit<'_, P, S, A>) -> Self
-    where
-        P: ObservationPolicy<Context = C>,
-    {
-        let ids = group.participating_lanes();
-        Self::from_group(group, &ids)
-    }
-
-    /// Number of head comparisons/probes performed across all rows so far.
-    pub fn head_probes(&self) -> usize {
-        self.head_probes
-    }
-
-    /// Number of row members emitted across all rows so far.
-    pub fn emitted_members(&self) -> usize {
-        self.emitted_members
-    }
-
-    /// Advance to the next native-sorted basename present in at least one borrowed lane.
-    ///
-    /// Clears and fills `out_members` with all participating lanes exposing that name,
-    /// in the cursor's binding order.
-    pub fn next_row(&mut self, out_members: &mut Vec<RowMember<'a>>) -> Option<(&'a OsStr, &'a Path)> {
-        out_members.clear();
-        let mut min_name: Option<&'a OsStr> = None;
-
-        for (pos, lane) in self.lanes.iter().enumerate() {
-            let head = self.heads[pos];
-            if head >= lane.len() {
-                continue;
-            }
-            self.head_probes += 1;
-            let name = lane.entry(head).name;
-            match min_name {
-                None => min_name = Some(name),
-                Some(best) if name.as_encoded_bytes().cmp(best.as_encoded_bytes()) == Ordering::Less => {
-                    min_name = Some(name);
-                }
-                _ => {}
-            }
-        }
-
-        let target_name = min_name?;
-        let mut rel: Option<&'a Path> = None;
-
-        for (pos, lane) in self.lanes.iter().enumerate() {
-            let head = self.heads[pos];
-            if head >= lane.len() {
-                continue;
-            }
-            let entry = lane.entry(head);
-            if entry.name.as_encoded_bytes() == target_name.as_encoded_bytes() {
-                if rel.is_none() {
-                    rel = Some(entry.rel);
-                }
-                out_members.push(RowMember { lane: lane.lane(), entry });
-                self.heads[pos] += 1;
-                self.emitted_members += 1;
-            }
-        }
-
-        Some((target_name, rel.expect("at least one member matched min_name")))
-    }
-}
-
-/// Build a [`diff_dirs_tree_api::DirectoryInput::DeclaredExact`] directory map covering
-/// every requested leaf path and all of its routing ancestor prefixes.
+/// Build a [`diff_dirs_tree_api::DirectoryInput::Manifest`] map using
+/// [`DeclaredDirectory::Focused`] covering every requested leaf path as
+/// [`FocusedEntry::endpoint`] and all of its ancestor prefixes as
+/// [`FocusedEntry::route_only`].
 ///
 /// Every entry requests both source and target lookup (`source_requested: true`,
 /// `target_requested: true`) and is deduplicated in native byte order per directory.
-pub fn build_declared_exact_map(paths: impl IntoIterator<Item = PathBuf>) -> BTreeMap<PathBuf, Vec<DeclaredEntry>> {
-    let mut per_dir: BTreeMap<PathBuf, BTreeSet<Vec<u8>>> = BTreeMap::new();
-    let mut name_store: BTreeMap<(PathBuf, Vec<u8>), OsString> = BTreeMap::new();
+pub fn build_focused_manifest(paths: impl IntoIterator<Item = PathBuf>) -> BTreeMap<PathBuf, DeclaredDirectory> {
+    let mut per_dir: BTreeMap<PathBuf, BTreeMap<Vec<u8>, (OsString, DeclaredRole)>> = BTreeMap::new();
 
     for path in paths {
+        let comps: Vec<OsString> = path.components().map(|c| c.as_os_str().to_os_string()).collect();
+        let last_idx = comps.len().saturating_sub(1);
         let mut cur = PathBuf::new();
-        for comp in path.components() {
-            let name = comp.as_os_str().to_os_string();
+        for (idx, name) in comps.into_iter().enumerate() {
+            let role = if idx == last_idx {
+                DeclaredRole::Endpoint
+            } else {
+                DeclaredRole::RouteOnly
+            };
             let key = name.as_encoded_bytes().to_vec();
-            per_dir.entry(cur.clone()).or_default().insert(key.clone());
-            name_store.entry((cur.clone(), key)).or_insert_with(|| name.clone());
+            per_dir
+                .entry(cur.clone())
+                .or_default()
+                .entry(key)
+                .and_modify(|(_, existing_role)| {
+                    if role == DeclaredRole::Endpoint {
+                        *existing_role = DeclaredRole::Endpoint;
+                    }
+                })
+                .or_insert_with(|| (name.clone(), role));
             cur.push(name);
         }
     }
 
     per_dir
         .into_iter()
-        .map(|(dir, keys)| {
-            let entries = keys
-                .into_iter()
-                .map(|key| {
-                    let name = name_store.remove(&(dir.clone(), key)).expect("stored name");
-                    DeclaredEntry {
-                        name,
-                        source_requested: true,
-                        target_requested: true,
-                    }
+        .map(|(dir, entries_map)| {
+            let entries = entries_map
+                .into_values()
+                .map(|(name, role)| match role {
+                    DeclaredRole::Endpoint => FocusedEntry::endpoint(name, true, true),
+                    DeclaredRole::RouteOnly => FocusedEntry::route_only(name, true, true),
                 })
                 .collect();
-            (dir, entries)
+            (dir, DeclaredDirectory::Focused(entries))
         })
         .collect()
 }

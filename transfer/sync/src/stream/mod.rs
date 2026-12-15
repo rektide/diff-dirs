@@ -1188,7 +1188,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
     }
 
     pub(crate) fn source_root(&self) -> &Path {
-        self.walker.source_root()
+        self.walker.source_root().expect("SyncStream walker always binds a donor source_root")
     }
 
     pub(crate) fn lanes(&self) -> &[StreamLaneState] {

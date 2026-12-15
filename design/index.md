@@ -5,12 +5,14 @@ description: Reading paths through consumer fit, I/O research, implementation de
 resource: /design/index.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-14" }
+updated: { by: "model:google/gemini-4-carbon#medium", at: "2026-12-15" }
 sources:
+  - resource: "agy://70799d95-ee96-4029-af2d-abbcd2916bed"
+    title: "Updated index for completed RFC2 Waves 1–5 (Entry 11 20-tree benchmarks, Walker::bind_peers, sparse slot-cursor correspondences_with, and upgraded examples/correspondence)."
   - resource: "agy://2cb2c4a3-ae8f-4486-9781-76c2409565b0"
     title: "Linked Wave 2 correspondence-013-findings0.gem4cm.md and examples/correspondence specimens."
   - resource: "agy://3edb1ee5-c520-4893-a0cd-058d4d7fda3c"
-    title: "Connected RFC1, Slice 1 experiment, Slices 2–3 audit, stream-guard cutover log, Slice 5B handoff, zoomed-out paths-not-taken review, JW native-evidence RFC, and post-0.13 RFC2."
+    title: "Connected RFC1, Slice 1 experiment, Slices 2–3 audit, stream-guard cutover log, Slice 5B handoff, zoomed-out paths-not-taken review, JW native-evidence RFC, post-0.13 RFC2, and completed Waves 1–5."
   - resource: "opencode://ses_d91e561fcffexje7cNrE7ZXVJa"
     title: Connect both annealing reviews, cutover evidence, the library-first inquiry, JW editorial preface and last-call response to Carbon.
   - resource: "opencode://ses_dbcc9638affefZGBdTPog9KFRu"
@@ -105,11 +107,13 @@ The [root specification](../README.md) owns the current public contract.
   `correspondences` yes; `CoordinateFold` kept in example code).
 - [RFC2 acceptance: correspondence specimens first, focused traversal, and truthful internal receipts](architecture/rfc2-acceptance0.gem4ch.md):
   records operator approval of [`post-013-fronts-response0.gpt63a.md`](architecture/post-013-fronts-response0.gpt63a.md)
-  and commissions the five-wave build (`recipe_tests` + `0.13` doc repair,
-  *Pick Two* & *Directory Linker* multi-round residual queries on `0.13`,
-  per-admitting-target early admission + focused traversal, truthful internal
-  publication receipts for `facade` and stream reports, and evidence-earned
-  promotion of `bind_peers` and `correspondences`).
+  and commissions the five-wave build — now landed across Waves 1–5 (`recipe_tests`
+  + `0.13` doc repair, *Pick Two* & *Directory Linker* multi-round residual
+  queries, per-admitting-target early admission + focused traversal, truthful
+  internal publication receipts & `facade` parity, and evidence-earned promotion
+  of `Walker::bind_peers` and sparse slot-cursor `correspondences_with`; see
+  [maintained architecture](/doc/architecture/README.md#post-013-rfc2-extensions-waves-15-landed)
+  and [cutover log Entries 9–11](performance/cutover-log0.gem4nh.md)).
 - [Last call on RFC2: what does a smaller walk still let us say?](architecture/post-013-fronts-response0.gpt63a.md)
   responds to Carbon's leans with counterexamples for focused traversal,
   sparse correspondence and publication reporting, and suggests which
@@ -330,8 +334,8 @@ implementation completion.
 
 ## Current execution and state
 
-- [Coordinated comparison](/tree/compare/README.md#coordinated-comparison),
-  [production coordinated sync](/transfer/sync/README.md#coordinated-reconciliation-and-continuation)
+- [Coordinated comparison](/tree/compare/README.md#unified-walker-pull-traversal),
+  [production coordinated sync](/transfer/sync/README.md#streaming-synchronization-syncstream-and-effectpolicy)
   and [fresh-process reconciliation](/examples/reconcile/README.md): delivered
   source sharing, lane-specific partial heads, exact saved decisions and opaque
   production effects. The process consumer is the runnable starting point for
@@ -516,7 +520,7 @@ implementation completion.
 
 - [Unified observation and streaming execution](../README.md#unified-observation--streaming-execution-0130)
   and [streaming witnesses](../transfer/sync/tests/streaming_sync.rs) supersede
-  the [earlier visitor synchronization](../transfer/sync/README.md#visitor-steered-synchronization).
+  the [earlier visitor synchronization](../transfer/sync/README.md#streaming-synchronization-syncstream-and-effectpolicy).
   For the retired mutable admission and operation contract, see `README.md`
   under “Visitor-steered planning” and `tree/api/tests/visitor.rs` and
   `transfer/sync/tests/visitor.rs` at `8e3f705e`.

@@ -1494,3 +1494,177 @@ fn focused_traversal_physical_shallow_vs_subtree_and_exact_override_inheritance(
         Some(&Coverage::Partial { pruned_children: 0 })
     );
 }
+
+#[test]
+fn bind_peers_zero_donor_probes_enforces_target_only_and_matches_target_census_and_physical() {
+    let f = Fixture::new();
+    let p0 = f.root.join("peer_a");
+    let p1 = f.root.join("peer_b");
+    fs::create_dir_all(p0.join("sub")).unwrap();
+    fs::create_dir_all(p1.join("sub")).unwrap();
+    file(&p0.join("shared.txt"), b"a");
+    file(&p1.join("shared.txt"), b"b");
+    file(&p0.join("sub/only_a.txt"), b"only-a");
+    file(&p1.join("sub/only_b.txt"), b"only-b");
+
+    // 1. Refuse `sides.source == true` at `bind_root`!
+    struct BadBindSourcePolicy;
+    impl ObservationPolicy for BadBindSourcePolicy {
+        type Context = ();
+        fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            assert!(root.is_peer_only());
+            assert_eq!(root.donor_root(), None);
+            assert_eq!(root.source, SourceObservation::NotRequested);
+            assert_eq!(root.source_kind, None);
+            assert!(root.source_metadata.is_none());
+            Ok(RootAdmission::Enter {
+                context: (),
+                sides: Sides::BOTH,
+            })
+        }
+        fn shape(&self, _ctx: &(), _input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            Ok(ShapeDecision::omit())
+        }
+    }
+
+    let err = Walker::bind_peers(BadBindSourcePolicy, vec![LaneSpec::new(&p0), LaneSpec::new(&p1)]).unwrap_err();
+    assert!(
+        matches!(err, WalkerError::Policy(ref p) if p.0.contains("sides.source")),
+        "bind_peers must refuse sides.source == true at bind_root, got {err:?}"
+    );
+
+    // 2. Refuse `sides.source == true` at both `try_commit` and `commit`!
+    struct PeerPolicy;
+    impl ObservationPolicy for PeerPolicy {
+        type Context = ();
+        fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            assert!(root.is_peer_only());
+            assert_eq!(root.donor_root(), None);
+            assert_eq!(root.source, SourceObservation::NotRequested);
+            Ok(RootAdmission::Enter {
+                context: (),
+                sides: Sides::TARGET_ONLY,
+            })
+        }
+        fn shape(&self, _ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            let mut d = ShapeDecision::omit();
+            if input.target_kind == Available::Present(Kind::Directory) {
+                d = d.with_descent(Sides::TARGET_ONLY, ());
+            }
+            Ok(d)
+        }
+    }
+
+    // 2a: `try_commit` immediately rejects `sides.source == true`.
+    let mut w_try = Walker::bind_peers(PeerPolicy, vec![LaneSpec::new(&p0), LaneSpec::new(&p1)]).unwrap();
+    assert!(w_try.is_peer_only());
+    assert_eq!(w_try.source_root(), None);
+    let Some(Step::Group(visit)) = w_try.next_step().unwrap() else {
+        panic!("expected root group");
+    };
+    let bad_plan = CommitPlan {
+        lanes: vec![LaneCommit {
+            lane: 0,
+            child_descents: vec![ChildChoice {
+                name: OsString::from("sub"),
+                sides: Sides::BOTH,
+                context: (),
+                state: (),
+                acc: (),
+            }],
+            extra_pruned_children: 0,
+        }],
+    };
+    let try_err = visit.try_commit(bad_plan).unwrap_err();
+    assert!(
+        matches!(try_err, WalkerError::Policy(ref p) if p.0.contains("sides.source")),
+        "try_commit must refuse sides.source == true, got {try_err:?}"
+    );
+
+    // 2b: `commit` (and `commit_default`) refuses `sides.source == true` on next_step without descending!
+    let mut w_commit = Walker::bind_peers(PeerPolicy, vec![LaneSpec::new(&p0), LaneSpec::new(&p1)]).unwrap();
+    let Some(Step::Group(visit)) = w_commit.next_step().unwrap() else {
+        panic!("expected root group");
+    };
+    visit.commit(CommitPlan {
+        lanes: vec![LaneCommit {
+            lane: 0,
+            child_descents: vec![ChildChoice {
+                name: OsString::from("sub"),
+                sides: Sides::SOURCE_ONLY,
+                context: (),
+                state: (),
+                acc: (),
+            }],
+            extra_pruned_children: 0,
+        }],
+    });
+    let step_err = match w_commit.next_step() {
+        Err(e) => e,
+        Ok(_) => panic!("expected PolicyError from next_step after peer commit with sides.source == true"),
+    };
+    assert!(
+        matches!(step_err, WalkerError::Policy(ref p) if p.0.contains("sides.source")),
+        "commit must surface PolicyError on next_step, got {step_err:?}"
+    );
+
+    // 3. Full walk parity between `bind_peers` (`TargetCensus`) and `bind_peers_with_config` (`Physical`),
+    //    reusing a single lifetime-free `CorrespondenceScratch` across root and `sub/`!
+    let mut scratch = crate::CorrespondenceScratch::new();
+
+    let mut run_peer_walk = |input: DirectoryInput| -> (Vec<(PathBuf, Vec<usize>)>, crate::WalkerMetrics, u64, u64) {
+        scratch.reset_stats();
+        let mut w = Walker::bind_peers_with_config(
+            PeerPolicy,
+            vec![LaneSpec::new(&p0), LaneSpec::new(&p1)],
+            WalkerConfig {
+                input,
+                ..WalkerConfig::default()
+            },
+        )
+        .unwrap();
+        let mut seen_rows = Vec::new();
+        while let Some(step) = w.next_step().unwrap() {
+            match step {
+                Step::Group(visit) => {
+                    let participating = visit.participating_lanes();
+                    {
+                        let mut rows = visit.correspondences_with(&participating, &mut scratch);
+                        while let Some(row) = rows.next_row() {
+                            let lanes: Vec<usize> = row.members().map(|(l, _)| l).collect();
+                            seen_rows.push((row.relative().to_path_buf(), lanes));
+                        }
+                    }
+                    visit.try_commit_default().unwrap();
+                }
+                Step::Finish(_) => {}
+                Step::Cleanup(c) => panic!("unexpected cleanup: {}", c.primary_error),
+            }
+        }
+        assert_eq!(w.outcomes(), &[LaneOutcome::Completed, LaneOutcome::Completed]);
+        (seen_rows, w.metrics(), scratch.slot_probes(), scratch.emitted_members())
+    };
+
+    let (rows_tc, m_tc, probes_tc, emitted_tc) = run_peer_walk(DirectoryInput::TargetCensus);
+    let (rows_phys, m_phys, probes_phys, emitted_phys) = run_peer_walk(DirectoryInput::Physical);
+
+    let expected_rows = vec![
+        (PathBuf::from("shared.txt"), vec![0, 1]),
+        (PathBuf::from("sub"), vec![0, 1]),
+        (PathBuf::from("sub/only_a.txt"), vec![0]),
+        (PathBuf::from("sub/only_b.txt"), vec![1]),
+    ];
+    assert_eq!(rows_tc, expected_rows);
+    assert_eq!(rows_phys, expected_rows);
+    assert_eq!(emitted_tc, 6);
+    assert_eq!(emitted_phys, 6);
+    assert!(probes_tc > 0 && probes_tc == probes_phys);
+
+    // Zero donor work in both modes!
+    assert_eq!(m_tc.observation.donor_listings, 0);
+    assert_eq!(m_tc.observation.donor_metadata_acquisitions, 0);
+    assert_eq!(m_phys.observation.donor_listings, 0);
+    assert_eq!(m_phys.observation.donor_metadata_acquisitions, 0);
+    assert_eq!(m_tc.observation.target_listings, 4);
+    assert_eq!(m_phys.observation.target_listings, 4);
+}

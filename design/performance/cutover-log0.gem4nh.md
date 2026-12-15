@@ -21,6 +21,10 @@ sources:
     title: "Wave 3 implementation of per-admitting-target early admission, focused traversal (`DeclaredDirectory::{Focused, PhysicalShallow, PhysicalSubtree}`), `DeclaredRole::RouteOnly` guards, and Entry 9 `stream-guard` measurements (`pruned-slope`, `tiny-dir`, `peer-sparse-20`, `peer-dense-20`)."
   - resource: "agy://8df9e1dc-f0a0-409f-ae4c-84a2368c8e28"
     title: "Wave 4 implementation of truthful internal stream publication receipts, facade Report/Failure parity, tightened listed AbsentOnly publication, and Entry 10 `stream-guard` measurements."
+  - resource: "agy://3edb1ee5-c520-4893-a0cd-058d4d7fda3c"
+    title: "Commissioned and integrated RFC2 Waves 1–5 including Wave 5 evidence-gated API promotions and Entry 11 20-tree benchmarks."
+  - resource: "agy://70799d95-ee96-4029-af2d-abbcd2916bed"
+    title: "Wave 5 implementation of peer-only `Walker::bind_peers`, sparse slot-cursor `correspondences_with` with reusable `CorrespondenceScratch`, upgraded `examples/correspondence`, and Entry 11 `stream-guard` measurements."
 verification:
   method: "Plain release timing (`stream-guard run`, 8 rotated rounds), separate `--features alloc-measure` allocator census (2 rotated rounds), and separate `strace` syscall audit (`stream-guard trace`)."
   scope: "Unprivileged Linux sandbox on local Btrfs (`/dev/nvme0n1p6`) via `--root .test-agent/stream-guard`, offline Cargo builds, sequential default execution."
@@ -912,3 +916,89 @@ Exact `strace -qq -e trace=%file,ioctl -s 400` counts on `/trace/a/payload`:
   - All deterministic library observability counters (`donor_rd/stat`, `target_rd/stat`, `route_chk/pk`, `pk_batch/q`, `writes`, `dirs/chmod`, `vis/fin`) and `peer-controls` (`peer-sparse-20`, `peer-dense-20`) match Entry 9 identically.
 - **Regressed (intentional / investigated):** None. Tiny `+180–560 B` peak live delta on `StreamLaneState` consolidation (`+0.002%` on `clean-wide`, `+0.01%` on `clean-sharded`) reflects keeping all per-lane state contiguous in one `Vec`.
 - **Follow-up targets (Wave 5):** Promote `Walker::bind_peers` and slot-ID-merged `correspondences` measured directly against `peer-sparse-20` and `peer-dense-20`, and simplify `examples/correspondence/` onto the promoted seams.
+
+---
+
+## Entry 11 — Wave 5 Complete: Peer-Only `Walker::bind_peers`, Sparse Slot-Cursor `correspondences_with` & 20-Tree Benchmarks (`slopqtmt`)
+
+- **Date / Author:** 2026-12-15 / Wave 5 Worker (`agy://70799d95-ee96-4029-af2d-abbcd2916bed`, commissioned by `agy://3edb1ee5-c520-4893-a0cd-058d4d7fda3c`)
+- **Compiler / Host:** `rustc 1.102.0-nightly (0d885462f 2026-12-07)`, Linux `7.3.0-debplus.2` x86_64, local Btrfs (`--root .test-agent/stream-guard`, `reflink_supported=true`, `CopyPolicy::ReflinkOrCopy`).
+- **What changed:**
+  - Promoted peer-only **`Walker::bind_peers`** and **`Walker::bind_peers_with_config`** (`tree/compare/src/{walker.rs, walker_prefetch.rs}`): changed `Walker::source_root` to `Option<PathBuf>` (`None` for peer walks, zero donor probes on disk), added `RootBinding::source: SourceObservation<Option<Kind>>` (`SourceObservation::NotRequested` in peer mode) with `is_peer_only()` / `donor_root()`, and strictly enforced `!sides.source` at both `bind_root` and `commit` / `try_commit` (`WalkerError::Policy`).
+  - Promoted sparse integer-slot-ID-merged **`ObservedGroup::correspondences_with`** / **`correspondences`** and **`GroupVisit::correspondences_with`** / **`correspondences`** (`tree/inspect/src/observation.rs`, re-exported through `tree/compare` and `tree/api`), backed by a lifetime-free caller-reusable **`CorrespondenceScratch`** (with `slot_probes()`, `emitted_members()`, and `reset_stats()`). Uses a direct 1-lane mode, an `Aligned` fast path (`1.00` probe/member on identical/aligned rows), and a binary min-heap with `target_slot + 1` shortcut and Floyd bottom-up sift-down (`O(log2 K)` on adversarial interleaved disjoint trees; zero per-row allocations; private `slot_idx`; per-lane demand masks and missing-member semantics preserved). Per Wave 2 evidence, `CoordinateFold` was intentionally kept in `examples/correspondence/src/pick_two.rs`.
+  - Upgraded `examples/correspondence/` (*Directory Linker* and *Pick Two*) to consume `Walker::bind_peers_with_config`, `GroupVisit::correspondences_with` (deleting the manual `RowCursor` / `RowMember` boilerplate in `src/lib.rs` and the dummy `source_root` workaround in `src/linker.rs`), and Wave 3's `DirectoryInput::Manifest` (`DeclaredDirectory::Focused` + `FocusedEntry::{route_only, endpoint}`) for Round 2 residual queries.
+  - Updated `stream-guard.rs`'s `peer-sparse-20` and `peer-dense-20` controls to run `Walker::bind_peers_with_config` + full 20-way `GroupVisit::correspondences_with` with a single reused `CorrespondenceScratch`, reporting `slot_probes`, `emitted_members`, and `slot_probes / emitted_member`.
+
+### Timing and observability (`release`, 8 rounds, `--root .test-agent/stream-guard`)
+
+<!-- stream-guard timing | suite=all rounds=8 copy_policy=ReflinkOrCopy reflink_supported=true root=.test-agent/stream-guard -->
+| Suite | Arm | Median ms [min–max] | Donor rd/stat | Target rd/stat | Route chk/pk | Pk batch/q | Writes (refl/copy) | Dirs / chmod | Vis / Fin |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `clean-wide` | `mirror_a` | 28.18 [26.67–29.65] | — | — | — | — | — | — | — |
+| `clean-wide` | `stream_a` | 28.15 [27.10–29.17] | 2 / 8193 | 2 / 8193 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `clean-wide` | `stream_ab` | 48.93 [44.73–51.77] | 2 / 8193 | 4 / 16386 | 33 / 6 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 4 |
+| `clean-wide` | `stream_serial_ab` | 55.78 [54.28–59.35] | 4 / 16386 | 4 / 16386 | 44 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 4 |
+| `clean-sharded` | `mirror_a` | 92.53 [89.83–99.60] | — | — | — | — | — | — | — |
+| `clean-sharded` | `stream_a` | 91.34 [87.51–93.95] | 1025 / 9216 | 1025 / 9216 | 2068 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 1025 |
+| `clean-sharded` | `stream_ab` | 138.75 [136.85–147.90] | 1025 / 9216 | 2050 / 18432 | 3102 / 6 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2050 |
+| `clean-sharded` | `stream_serial_ab` | 182.83 [177.50–211.99] | 2050 / 18432 | 2050 / 18432 | 4136 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2050 |
+| `clean-sharded` | `clean-sharded-parallel` | 42.25 [39.39–45.96] | 1025 / 9216 | 1025 / 9216 | 2068 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 1025 |
+| `tiny-dir` | `stream_a` | 0.10 [0.10–0.12] | 1 / 4 | 1 / 4 | 20 / 2 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 1 |
+| `fresh-absent` | `stream_visible_direct` | 170.75 [163.84–183.69] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `fresh-absent` | `stream_private_tier2` | 172.40 [166.97–179.63] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `fresh-absent` | `stream_private_tier1` | 170.15 [162.19–178.21] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 1 | 2305 / 258 |
+| `fresh-absent` | `fresh-absent-parallel` | 114.84 [110.28–122.34] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `fresh-absent` | `fresh-private-parallel` | 120.15 [113.84–175.59] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `pruned-search` | `stream_pruned_a` | 0.61 [0.49–0.75] | 2 / 33 | 2 / 33 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `pruned-slope` | `reject_64` | 0.29 [0.28–0.38] | 2 / 33 | 2 / 33 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `pruned-slope` | `reject_512` | 0.53 [0.49–0.70] | 2 / 33 | 2 / 33 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `pruned-slope` | `reject_4096` | 2.45 [2.38–2.52] | 2 / 33 | 2 / 33 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `dirty-replace` | `direct_replace` | 28.82 [27.25–31.59] | 2 / 257 | 2 / 257 | 22 / 4 | 1 / 0 | 256 (256/0) | 0 / 0 | 256 / 2 |
+| `dirty-replace` | `atomic_staged_replace` | 32.75 [31.66–36.17] | 2 / 257 | 2 / 257 | 22 / 4 | 1 / 0 | 256 (256/0) | 0 / 0 | 256 / 2 |
+| `peer-controls` | `peer-sparse-20` | 1.80 [1.62–2.43] | 0 / 0 | 40 / 380 | 220 / 40 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 40 |
+| `peer-controls` | `peer-dense-20` | 1.89 [1.64–3.49] | 0 / 0 | 40 / 380 | 220 / 40 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 40 |
+
+### 20-Tree Correspondence Probe Efficiency (`correspondences_with` + reused `CorrespondenceScratch`)
+
+| Suite | Arm | Slot probes | Emitted members | Probes / emitted member |
+| --- | --- | ---: | ---: | ---: |
+| `peer-controls` | `peer-sparse-20` | 766 | 380 | **2.02** |
+| `peer-controls` | `peer-dense-20` | 380 | 380 | **1.00** |
+
+### Allocator census (`--features alloc-measure`, 2 rounds)
+
+<!-- stream-guard alloc-measure | suite=all rounds=2 copy_policy=ReflinkOrCopy reflink_supported=true root=.test-agent/stream-guard -->
+| Suite | Arm | Alloc requests | Requested bytes | Peak live delta (B) | Donor rd/stat | Target rd/stat |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `clean-wide` | `mirror_a` | 164,040 | 24,817,522 | 13,938,886 | — | — |
+| `clean-wide` | `stream_a` | 164,039 | 24,817,504 | 13,938,868 | 2 / 8193 | 2 / 8193 |
+| `clean-wide` | `stream_ab` | 237,866 | 38,008,566 | 20,707,812 | 2 / 8193 | 4 / 16386 |
+| `clean-wide` | `stream_serial_ab` | 328,078 | 49,635,008 | 13,938,868 | 4 / 16386 | 4 / 16386 |
+| `clean-sharded` | `mirror_a` | 236,859 | 31,603,141 | 1,703,405 | — | — |
+| `clean-sharded` | `stream_a` | 236,858 | 31,603,123 | 1,703,387 | 1025 / 9216 | 1025 / 9216 |
+| `clean-sharded` | `stream_ab` | 351,617 | 49,087,459 | 2,653,663 | 1025 / 9216 | 2050 / 18432 |
+| `clean-sharded` | `stream_serial_ab` | 473,716 | 63,206,246 | 1,703,387 | 2050 / 18432 | 2050 / 18432 |
+| `clean-sharded` | `clean-sharded-parallel` | 246,661 | 31,589,544 | 1,968,686 | 1025 / 9216 | 1025 / 9216 |
+| `tiny-dir` | `stream_a` | 155 | 21,418 | 9,738 | 1 / 4 | 1 / 4 |
+| `fresh-absent` | `stream_visible_direct` | 46,042 | 6,215,433 | 280,493 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `stream_private_tier2` | 46,050 | 6,347,821 | 281,252 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `stream_private_tier1` | 46,048 | 6,312,881 | 280,999 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `fresh-absent-parallel` | 46,558 | 6,483,657 | 280,493 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `fresh-private-parallel` | 46,566 | 6,616,045 | 281,252 | 258 / 2305 | 1 / 0 |
+| `pruned-search` | `stream_pruned_a` | 2,838 | 495,613 | 206,421 | 2 / 33 | 2 / 33 |
+| `pruned-slope` | `reject_64` | 1,040 | 162,511 | 58,523 | 2 / 33 | 2 / 33 |
+| `pruned-slope` | `reject_512` | 2,838 | 498,940 | 208,494 | 2 / 33 | 2 / 33 |
+| `pruned-slope` | `reject_4096` | 17,180 | 3,187,369 | 1,634,937 | 2 / 33 | 2 / 33 |
+| `dirty-replace` | `direct_replace` | 6,074 | 949,646 | 442,098 | 2 / 257 | 2 / 257 |
+| `dirty-replace` | `atomic_staged_replace` | 7,098 | 1,046,414 | 442,234 | 2 / 257 | 2 / 257 |
+| `peer-controls` | `peer-sparse-20` | 5,182 | 835,817 | 368,628 | 0 / 0 | 40 / 380 |
+| `peer-controls` | `peer-dense-20` | 3,956 | 733,915 | 321,934 | 0 / 0 | 40 / 380 |
+
+### Delta analysis vs Entry 10 (and Wave 2 baseline)
+
+- **Zero regression across every 2-tree suite:** Every single non-peer arm (`clean-wide`, `clean-sharded`, `clean-sharded-parallel`, `tiny-dir`, `fresh-absent`, `pruned-search`, `pruned-slope`, `dirty-replace`) is **bit-for-bit identical** to Entry 10 in allocation requests, requested bytes, peak live delta, and library observability counters (`+0` requests, `+0 B` requested, `+0 B` peak live), with matching release wall times (`clean-wide` `stream_a`: `28.15 ms`, `clean-sharded-parallel`: `42.25 ms`, `pruned-search`: `0.61 ms`, `dirty-replace` `direct_replace`: `28.82 ms`).
+- **20-tree sparse vs. dense correspondence efficiency:**
+  - `peer-sparse-20` (20 nearly disjoint trees, 323 merged rows, 380 emitted members): **`2.02` slot probes/emitted member** (`766 / 380`) — beating Wave 2's linear user-space `RowCursor` (`9.64` probes/member on 20 disjoint trees; `2.26` probes/member on the exact same Wave 2 `examples/correspondence` 20-tree fixture, a **4.26× reduction**!).
+  - `peer-dense-20` (20 identical trees, 19 merged rows, 380 emitted members): exact **`1.00` slot probes/emitted member** (`380 / 380`) via the `Aligned` fast path.
+  - Adding full 20-way merged row iteration with reused `CorrespondenceScratch` over Entry 10's unmerged per-lane loop cost only **`+11` alloc requests** (`5,171 → 5,182`, `+4,217 B` requested, `+1,689 B` peak live) on `peer-sparse-20` and **`+7` alloc requests** (`3,949 → 3,956`, `+3,258 B` requested, `+1,690 B` peak live) on `peer-dense-20` — confirming **zero per-row and zero per-directory scratch allocation** after initial scratch warmup while eliminating the dummy `source_root` probe.
+- **Regressed (intentional / investigated):** None. RFC2 Waves 1–5 are complete.

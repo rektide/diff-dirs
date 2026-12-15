@@ -1,20 +1,25 @@
-# Correspondence Specimens on `diff-dirs` `0.13.0`
+# Correspondence Specimens on `diff-dirs` `0.13.0` (RFC2 Seams)
 
 Standalone example workspace exercising multi-tree **correspondence** and
-**multi-round residual queries** strictly against `diff-dirs` `0.13.0` public
-APIs (`diff-dirs-tree-api` with `file-comparison`, and `diff-dirs-transfer-sync`
-for `seed_leaves`) — with zero changes to `tree/*` or `transfer/*`.
+**multi-round residual queries** against the promoted `diff-dirs` `0.13.0` RFC2
+public seams (`Walker::bind_peers_with_config`, sparse slot-cursor
+`GroupVisit::correspondences_with` with a reused lifetime-free
+`CorrespondenceScratch`, and `DirectoryInput::Manifest` with
+`DeclaredDirectory::Focused` + `FocusedEntry::{route_only, endpoint}`, plus
+`diff-dirs-transfer-sync::seed_leaves`).
 
-See the companion findings report in
-[`/design/execution/correspondence-013-findings0.gem4cm.md`](/design/execution/correspondence-013-findings0.gem4cm.md)
-for exact measurements and API promotion recommendations for Waves 3 and 5.
+Per the evidence-gated Wave 2 findings in
+[`/design/execution/correspondence-013-findings0.gem4cm.md`](/design/execution/correspondence-013-findings0.gem4cm.md),
+the 22-line `CoordFoldFrame` DFS stack for sparse *Pick Two* stays in example
+code (`src/pick_two.rs`) rather than adding a generic core `CoordinateFold` API.
 
 ## Programs
 
 ### 1. *Pick Two* (`src/pick_two.rs`, `tests/pick_two.rs`)
 
 Surveys a master tree `S` against `N` candidate drives (`A`, `B`, `C`) in one
-traversal, pricing both:
+traversal using `GroupVisit::correspondences_with` with a single reused
+`CorrespondenceScratch`, pricing both:
 
 - **`PricingRule::FreeMixing`**: `2^N`-bucket good-copy bitmask histogram over
   checked `(bytes, files)` costs.
@@ -40,19 +45,20 @@ Key capabilities verified in `tests/pick_two.rs`:
   trees byte-for-byte.
 - **Strict failure invalidation**: unreadable directory or file on any required
   drive voids the quote and discards the tentative witness spool.
-- **Decisive-unknown Round 2 (`DirectoryInput::DeclaredExact`)**: computes
-  `(lower, upper)` bounds from `(definite_mask, possible_mask)` when selected
+- **Decisive-unknown Round 2 (`DirectoryInput::Manifest` + `DeclaredDirectory::Focused`)**:
+  computes `(lower, upper)` bounds from `(definite_mask, possible_mask)` when selected
   comparisons are withheld in Round 1, settles winners immediately when bounds
-  separate, and queries only decisive unknown cells in Round 2.
+  separate, and queries only decisive unknown cells as `FocusedEntry::endpoint`
+  under `FocusedEntry::route_only` prefixes in Round 2 (0 `readdir` calls).
 - **Dense carrier vs. sparse base-retiring reader** on a wide absent branch
   (`200` absent files across `10` subdirectories plus a partially absent branch).
 
 ### 2. *Directory Linker* (`src/linker.rs`, `tests/linker.rs`)
 
 Links peer directory layers (`sdk`, `compiler`, `sysroot`) without a canonical
-donor using `Sides::TARGET_ONLY` and `DirectoryInput::TargetCensus` (documenting
-the `0.13.0` dummy `source_root` workaround), merging exposed rows in user
-space via [`RowCursor`](src/lib.rs).
+donor using **`Walker::bind_peers_with_config`** (zero dummy `source_root`, zero
+donor probes) and merges exposed rows with **`GroupVisit::correspondences_with`**
+and a single reused **`CorrespondenceScratch`**.
 
 Key capabilities verified in `tests/linker.rs`:
 
@@ -65,12 +71,14 @@ Key capabilities verified in `tests/linker.rs`:
   layers succeeded) from `UniquenessClaim::UniqueAmongExposedClaimsOnly` (same
   sparse row `{A}` when `B` pruned/declined `lib/z`, pruned ancestor `lib`, or
   failed as a required layer).
-- **Contested-only Round 2 (`DirectoryInput::DeclaredExact`)**: groups only
-  contested regular files (`>= 2` claimants) by `(reference_layer, contender_layer)`
-  and runs `ComparisonRecipe::exact_bytes()` with zero `readdir` calls, never
-  opening single-owner files.
-- **20-tree disjoint vs. identical `RowCursor` probe control** measuring head
-  probes per emitted member.
+- **Contested-only Round 2 (`DirectoryInput::Manifest` + `DeclaredDirectory::Focused`)**:
+  groups only contested regular files (`>= 2` claimants) by
+  `(reference_layer, contender_layer)` with `FocusedEntry::route_only` prefixes
+  and `FocusedEntry::endpoint` leaves, running `ComparisonRecipe::exact_bytes()`
+  with zero `readdir` calls and never opening single-owner files.
+- **20-tree disjoint vs. identical `correspondences_with` probe control**:
+  verifies `1.00` slot probes/member on 20 identical trees and `<= 3.0` on 20
+  disjoint trees (down from `9.64` with Wave 2's linear user-space `RowCursor`).
 
 ## Running Offline
 

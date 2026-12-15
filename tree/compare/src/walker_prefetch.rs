@@ -220,7 +220,7 @@ impl<C: Clone + Eq + Send + Sync> WalkerPrefetch<C> {
     pub(crate) fn run_epoch<P: ObservationPolicy<Context = C>>(
         &mut self,
         policy: &P,
-        source_root: &Path,
+        source_root: Option<&Path>,
         target_roots: &[PathBuf],
         input: &DirectoryInput,
         route_validation: RouteValidation,
@@ -319,7 +319,7 @@ impl<C: Clone + Eq + Send + Sync> WalkerPrefetch<C> {
 
 struct ExecContext<'a, P: ObservationPolicy> {
     policy: &'a P,
-    source_root: &'a Path,
+    source_root: Option<&'a Path>,
     target_roots: &'a [PathBuf],
     input: &'a DirectoryInput,
     route_validation: RouteValidation,
@@ -535,9 +535,13 @@ fn execute_job<P: ObservationPolicy>(ctx: &ExecContext<'_, P>, job: PrefetchJob<
         let src_res: Option<Result<Arc<AdmittedRoute>, Arc<Error>>> = if any_source {
             let admitted = match &job.parent_source_route {
                 Some(parent_route) => ctx.route_validator.admit_child(parent_route, child_name),
-                None => ctx
-                    .route_validator
-                    .admit_root(&join_rel(ctx.source_root, &job.relative), ctx.route_validation),
+                None => ctx.route_validator.admit_root(
+                    &join_rel(
+                        ctx.source_root.expect("source_root must exist when sides.source is true"),
+                        &job.relative,
+                    ),
+                    ctx.route_validation,
+                ),
             };
             Some(admitted.map_err(Arc::new))
         } else {
@@ -611,10 +615,11 @@ fn execute_job<P: ObservationPolicy>(ctx: &ExecContext<'_, P>, job: PrefetchJob<
 
     // 3. Observe directory with Execution::Sequential inside the worker (avoiding nested
     //    rayon oversubscription across J directory workers, matching Frontier).
+    let source_root_path = ctx.source_root.unwrap_or_else(|| Path::new(""));
     #[cfg(feature = "phase-diagnostics")]
     let obs = observe_group_with_phases(
         ctx.policy,
-        ctx.source_root,
+        source_root_path,
         &job.relative,
         source_route.clone(),
         requests,
@@ -627,7 +632,7 @@ fn execute_job<P: ObservationPolicy>(ctx: &ExecContext<'_, P>, job: PrefetchJob<
     #[cfg(not(feature = "phase-diagnostics"))]
     let obs = observe_group(
         ctx.policy,
-        ctx.source_root,
+        source_root_path,
         &job.relative,
         source_route.clone(),
         requests,

@@ -5,8 +5,18 @@ description: Delivered 0.13.0 RFC1 architecture (ObservationPolicy, lending pull
 resource: /doc/architecture/README.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-20 }
-updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-14" }
+updated: { by: "model:google/gemini-4-carbon#medium", at: "2026-12-15" }
 sources:
+  - resource: "agy://3edb1ee5-c520-4893-a0cd-058d4d7fda3c"
+    title: "Operator approved RFC2 acceptance plan and integrated Waves 1–5 into diff-dirs 0.13.0."
+  - resource: "agy://70799d95-ee96-4029-af2d-abbcd2916bed"
+    title: "Completed Wave 5 API promotions (Walker::bind_peers, sparse slot-cursor correspondences_with), upgraded examples/correspondence, recorded Entry 11 20-tree benchmarks, and updated maintained architecture docs."
+  - resource: /design/architecture/rfc2-acceptance0.gem4ch.md
+    title: "Accepted five-wave RFC2 build plan and binding refinements."
+  - resource: /design/execution/correspondence-013-findings0.gem4cm.md
+    title: "Wave 2 empirical friction, probe-ratio, and evidence-gated API promotion verdicts."
+  - resource: /design/performance/cutover-log0.gem4nh.md
+    title: "Entries 0–11 stream-guard release timing, allocator census, and 20-tree correspondence probe ledger."
   - resource: "opencode://ses_d91e561fcffexje7cNrE7ZXVJa"
     title: "Review the pre-Slice-4 and post-Slice-5 implementations and connect measured JW adoption to the provider architecture."
   - resource: /design/architecture/assessment-first-rfc1.gem4nh.md
@@ -151,6 +161,20 @@ distinguishes successful integration from remaining gaps in checked collapse,
 permission restoration and reporting. [Measured command costs](/perf/results/assessment-first-013/README.md)
 show different outcomes for small and large ignored trees.
 
+### Post-`0.13` RFC2 extensions (Waves 1–5 landed)
+
+Following the accepted five-wave plan in [RFC2 acceptance](/design/architecture/rfc2-acceptance0.gem4ch.md),
+all five waves have landed on `0.13.0` (verified in Entries 9–11 of the
+[cutover performance ledger](/design/performance/cutover-log0.gem4nh.md)):
+
+| Landed RFC2 capability | Owner & verified contract |
+| --- | --- |
+| Recovered `recipe_tests` invariants & `0.13` doc hygiene (Wave 1) | `tree/inspect/src/recipe_observation_tests.rs` restores actual-EOF probing, shrinking/changing `Unresolved`, disabled-backend `Unsupported`, sample-vs-full, and cross-lane isolation invariants directly onto `observe_group`; active crate READMEs and excluded examples (`cursor`, `walk`, `assessment-first`) are aligned with `0.13.0`. |
+| Correspondence specimens & multi-round residual queries (Wave 2, upgraded in Wave 5) | [`examples/correspondence/`](/examples/correspondence/README.md) provides runnable **Pick Two** (dense carrier, sparse base-retiring reader, post-unplug `seed_leaves` supplement, decisive-unknown Round 2) and **Directory Linker** (peer census, immediate shadow detection, missing-member completeness distinction, contested-only `exact_bytes()` Round 2). Per [Wave 2 findings](/design/execution/correspondence-013-findings0.gem4cm.md), the 22-line `CoordFoldFrame` DFS stack stays in example code rather than core. |
+| Per-admitting-target early admission & focused traversal (Wave 3) | `tree/inspect/src/observation.rs` sorts lightweight `observe::Entry` listings by borrowed name and evaluates `ObservationPolicy::names()` before cell/path construction (cutting `pruned-search` allocations by **-65.1%** and holding rejected-width slope to `0.00` inspect allocations per rejected sibling). `DeclaredRole::{Endpoint, RouteOnly}`, `FocusedEntry`, and `DeclaredDirectory::{Focused, PhysicalShallow, PhysicalSubtree}` separate routing prefixes from endpoint authority with nearest-mapped-ancestor inheritance and honest `Coverage::Partial` reporting. |
+| Truthful internal publication receipts, `facade` `Report` parity & `listed` `AbsentOnly` (Wave 4) | `transfer/sync/src/stream/` lends live `SealedLaneSelection::planned_actions()` without a second vector, separates local/provisional/visible/aborted disposition (`local_completed == visible_completed + provisional_completed + unpublished_aborted`), credits shared lazy `CreateIfNeeded` ancestors once at the owning coordinate, restores full `facade::mirror`/`update` `Report` (`observed`, `planned`, `applied`, `policy`) parity at zero regression, and enforces kernel `atomic_noreplace_rename` (`RENAME_NOREPLACE`/`RENAME_EXCL`) on `listed` `AbsentOnly` publication with an explicit stable-tree fallback contract. |
+| Peer-only `Walker::bind_peers` & sparse slot-cursor `correspondences_with` (Wave 5) | `Walker::bind_peers` / `bind_peers_with_config` bind peer unions with `source_root: None` (zero donor probes, `RootBinding::source == SourceObservation::NotRequested`, strict `!sides.source` enforcement at `bind_root` and `commit`/`try_commit`). `ObservedGroup::correspondences_with` and `GroupVisit::correspondences_with` merge lane cursors by private integer slot ID using lifetime-free reusable `CorrespondenceScratch` (preserving per-lane demand masks and missing-member semantics; `1.00` slot probes/member on `peer-dense-20`, `2.02` on `peer-sparse-20`, zero per-row allocations, zero regression on 2-tree suites). |
+
 ---
 
 ## Historical design archive (`diffdir-tree-coordinated`, retired in `0.13.0`)
@@ -191,7 +215,7 @@ contextual/grouped implementation, native adoption and remaining manifest/cutove
 | Paired and coordinated traversal | Delivered in [comparison](/tree/compare/README.md): paired walks plus the coordinated membership frontier. |
 | Coordinated comparison continuation | Delivered: validated owned parts, partial heads, independent returns, control-token restoration and explicit runtime binding. |
 | Ordinary production filesystem effects | Delivered in [sync](/transfer/sync/README.md): staging, replacement, copy policy, timestamps, recursive policy and joined failures. |
-| Coordinated production sync and process transport | Delivered: [sync cursor/runtime](/transfer/sync/README.md#coordinated-reconciliation-and-continuation) and [fresh-process consumer](/examples/reconcile/README.md). |
+| Coordinated production sync and process transport | Delivered: [sync runtime](/transfer/sync/README.md#streaming-synchronization-syncstream-and-effectpolicy) and [fresh-process consumer](/examples/reconcile/README.md). |
 | Grouped opaque execution and bounded source reuse | Delivered at 0.6, with independent lane effects and truthful schema3 deviation/retention. [Receipt](/design/architecture/execution3.sol61x.md). |
 | Complete desired/owned manifest execution | Delivered at 0.7: Exact/TargetCensus inspection, independent EffectBinding, coupled native-owned renewal and explicit complete coverage. [Receipt](/design/architecture/execution4.sol61x.md). |
 | Generated inputs and native workspace adapters | Wider research and bounded specimens, linked below; their standing is separate from the delivered comparison APIs. |
@@ -258,7 +282,7 @@ binding and the shared physical kernel. JW has adopted the contextual ordinary
 cohort and retains ordered fail-fast application; both native routes and public
 cutover are now delivered in JW0.11. Its [consumer account](/doc/consumer/jj-waltz.md)
 links public integration evidence and the remaining bounded route comparison.
-The [inspection guide](/tree/inspect/README.md#contextual-inspection-and-shared-selections)
+The [inspection guide](/tree/inspect/README.md#neutral-observationpolicy-and-observe_group)
 owns the delivered API; the wider design also selects grouped opaque execution and
 complete desired/owned manifest renewal, now available for native integration.
 

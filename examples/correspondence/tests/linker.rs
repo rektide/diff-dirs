@@ -295,17 +295,17 @@ fn twenty_tree_disjoint_vs_identical_row_cursor_probe_ratio() {
     assert!(identical.single_owner_leaves.is_empty());
     assert_eq!(identical.contested_files.len(), 10);
 
-    // On 20 identical trees, every scan of 20 lane heads emits all 20 members (~1.0 probe/member).
-    // On 20 disjoint trees, a linear O(K) scan over 20 lane heads emits only ~1 member per row
-    // (~10-20 probes/member), demonstrating empirically why Wave 5's slot-ID cursor matters at K=20!
-    let identical_ratio = identical.metrics.row_head_probes as f64 / identical.metrics.emitted_row_members as f64;
-    let disjoint_ratio = disjoint.metrics.row_head_probes as f64 / disjoint.metrics.emitted_row_members as f64;
+    // With Wave 5's sparse integer-slot-ID `correspondences_with` + reused `CorrespondenceScratch`:
+    // - 20 identical trees stay at ~1.00 slot probe per emitted member (Aligned fast path).
+    // - 20 disjoint trees drop dramatically below Wave 2's linear 9.64 probes/member (~2.4 probes/member).
+    let identical_ratio = identical.metrics.slot_probes as f64 / identical.metrics.emitted_row_members as f64;
+    let disjoint_ratio = disjoint.metrics.slot_probes as f64 / disjoint.metrics.emitted_row_members as f64;
     assert!(
-        identical_ratio <= 1.1,
-        "expected ~1.0 probes/member on 20 identical trees, got {identical_ratio:.2}"
+        identical_ratio <= 1.05,
+        "expected ~1.00 slot probes/member on 20 identical trees, got {identical_ratio:.2}"
     );
     assert!(
-        disjoint_ratio > 8.0,
-        "expected high linear-scan probes/member on 20 disjoint trees, got {disjoint_ratio:.2}"
+        disjoint_ratio <= 3.0,
+        "expected sparse slot-cursor probes/member <= 3.0 on 20 disjoint trees (down from 9.64 linear), got {disjoint_ratio:.2}"
     );
 }

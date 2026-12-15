@@ -1,4 +1,4 @@
-//! Runnable demonstration of *Pick Two* and *Directory Linker* on `diff-dirs` `0.13.0`.
+//! Runnable demonstration of *Pick Two* and *Directory Linker* on `diff-dirs` `0.13.0` RFC2 seams.
 
 use std::fs::{self, File};
 use std::io::Write;
@@ -108,7 +108,7 @@ fn main() {
         .choose_with_tie_break(2, PricingRule::OneBasePerProject, &TieBreak::PreferDrive("C".to_owned()))
         .unwrap();
     println!(
-        "  Round 2 (DeclaredExact): donor_listings={} target_listings={} comparisons={} bytes={} -> prefer-C settled={} chosen={:?}",
+        "  Round 2 (Focused Manifest): donor_listings={} target_listings={} comparisons={} bytes={} -> prefer-C settled={} chosen={:?}",
         r2_report.donor_listings,
         r2_report.target_listings,
         r2_report.comparisons_evaluated,
@@ -222,7 +222,7 @@ fn main() {
         census.contested_files.len(),
     );
     println!(
-        "  Round 2 (Contested DeclaredExact): pairs={} donor_listings={} target_listings={} comparisons={} bytes={} verdicts={:?}",
+        "  Round 2 (Contested Focused Manifest): pairs={} donor_listings={} target_listings={} comparisons={} bytes={} verdicts={:?}",
         r2_linker.pairs_walked,
         r2_linker.donor_listings,
         r2_linker.target_listings,
@@ -276,14 +276,14 @@ fn main() {
         .collect();
     let identical = census_layers(&identical_layers, LinkerOptions::default()).unwrap();
     println!(
-        "  20-tree RowCursor probes: disjoint rows={} members={} probes={} ({:.2} probes/member) | identical rows={} members={} probes={} ({:.2} probes/member)",
+        "  20-tree correspondences_with probes: disjoint rows={} members={} slot_probes={} ({:.2} probes/member) | identical rows={} members={} slot_probes={} ({:.2} probes/member)",
         disjoint.metrics.rows_visited,
         disjoint.metrics.emitted_row_members,
-        disjoint.metrics.row_head_probes,
-        disjoint.metrics.row_head_probes as f64 / disjoint.metrics.emitted_row_members as f64,
+        disjoint.metrics.slot_probes,
+        disjoint.metrics.slot_probes as f64 / disjoint.metrics.emitted_row_members as f64,
         identical.metrics.rows_visited,
         identical.metrics.emitted_row_members,
-        identical.metrics.row_head_probes,
-        identical.metrics.row_head_probes as f64 / identical.metrics.emitted_row_members as f64,
+        identical.metrics.slot_probes,
+        identical.metrics.slot_probes as f64 / identical.metrics.emitted_row_members as f64,
     );
 }

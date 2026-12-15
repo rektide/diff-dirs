@@ -182,12 +182,36 @@ impl std::error::Error for PolicyError {}
 #[derive(Clone, Copy, Debug)]
 pub struct RootBinding<'a> {
     pub lane: usize,
+    /// Donor root path, or empty (`""`) when bound via peer-only `Walker::bind_peers`.
+    /// Prefer [`Self::donor_root`] when a policy handles both paired and peer-only walks.
     pub source_root: &'a Path,
     pub target_root: &'a Path,
+    /// Donor root kind when a donor root was bound and exists on disk; `None` when absent
+    /// or in a peer-only walk. Inspect [`Self::source`] to distinguish
+    /// [`SourceObservation::NotRequested`] (peer-only) from [`SourceObservation::Observed(None)`] (absent).
     pub source_kind: Option<Kind>,
     pub target_kind: Option<Kind>,
     pub source_metadata: Option<&'a Metadata>,
     pub target_metadata: Option<&'a Metadata>,
+    /// Explicit donor observation state: [`SourceObservation::Observed`] for donor-to-target
+    /// bindings, or [`SourceObservation::NotRequested`] for peer-only bindings (zero donor probes).
+    pub source: SourceObservation<Option<Kind>>,
+}
+
+impl<'a> RootBinding<'a> {
+    /// Returns `true` when this binding originates from a peer-only walk with no donor root.
+    pub fn is_peer_only(&self) -> bool {
+        self.source.is_not_requested()
+    }
+
+    /// Returns the bound donor root path, or `None` in peer-only mode.
+    pub fn donor_root(&self) -> Option<&'a Path> {
+        if self.source.is_not_requested() {
+            None
+        } else {
+            Some(self.source_root)
+        }
+    }
 }
 
 /// Result of explicit root binding (replaces synthetic 1-slot `RootGated`).
@@ -1018,6 +1042,34 @@ impl<C> ObservedGroup<C> {
         &self.counters
     }
 
+    /// Iterate merged correspondence rows across the requested `participants` in exact native
+    /// basename order (ascending internal slot ID), reusing caller-owned lifetime-free `scratch`.
+    ///
+    /// # Semantics & Missing-Member Contract
+    /// - Emits **only** rows admitted by at least one requested participating lane, preserving
+    ///   each lane's individual demand mask and `EntryView` isolation.
+    /// - Yields `(lane_id, EntryView)` members in the caller's stable `participants` order
+    ///   (deduplicating repeated lane IDs and skipping lanes not participating in this directory).
+    /// - **Absence of a participant from a row means "this lane exposed no view here"**, NOT a
+    ///   proof of absence on disk unless the lane listed the directory completely (`!is_focused()`),
+    ///   pruned zero names (`pruned_names() == 0`), and completed without error.
+    /// - Internal slot IDs remain private to this borrow.
+    pub fn correspondences_with<'g, 's>(
+        &'g self,
+        participants: &[usize],
+        scratch: &'s mut CorrespondenceScratch,
+    ) -> Correspondences<'g, 's, C> {
+        Correspondences::new(self, participants, ScratchRef::Borrowed(scratch))
+    }
+
+    /// Convenience sparse correspondence reader allocating a local [`CorrespondenceScratch`]
+    /// for small lane counts or one-off directory visits. Prefer [`Self::correspondences_with`]
+    /// inside traversal loops to reuse scratch buffers across directories with zero per-directory
+    /// allocations after warm-up.
+    pub fn correspondences<'g>(&'g self, participants: &[usize]) -> Correspondences<'g, 'static, C> {
+        Correspondences::new(self, participants, ScratchRef::Owned(CorrespondenceScratch::new()))
+    }
+
     #[cfg(test)]
     pub(crate) fn slot_count(&self) -> usize {
         self.slots.len()
@@ -1028,6 +1080,555 @@ impl<C> ObservedGroup<C> {
         self.slots.get(slot_idx).and_then(|s| s.target_cell(lane)).is_some()
     }
 }
+
+#[derive(Clone, Copy, Debug)]
+struct CursorLane {
+    lane_id: usize,
+    lane_pos: usize,
+    head: usize,
+    len: usize,
+    cur_slot: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct HeapNode {
+    slot_idx: usize,
+    part_idx: usize,
+}
+
+/// Lifetime-free reusable scratch buffer and probe diagnostics for
+/// [`ObservedGroup::correspondences_with`].
+///
+/// Allocate once outside a `Walker::next_step()` loop and pass `&mut scratch` to each
+/// directory visit to avoid per-row and per-directory scratch heap allocations after warm-up.
+#[derive(Clone, Debug, Default)]
+pub struct CorrespondenceScratch {
+    cursors: Vec<CursorLane>,
+    heap: Vec<HeapNode>,
+    match_indices: Vec<usize>,
+    row_members: Vec<(usize, usize)>,
+    slot_probes: u64,
+    emitted_members: u64,
+}
+
+impl CorrespondenceScratch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Cumulative slot-index probes and heap key comparisons performed while reusing this scratch.
+    pub fn slot_probes(&self) -> u64 {
+        self.slot_probes
+    }
+
+    /// Cumulative `(lane, EntryView)` row members emitted while reusing this scratch.
+    pub fn emitted_members(&self) -> u64 {
+        self.emitted_members
+    }
+
+    /// Reset `slot_probes` and `emitted_members` counters to zero while retaining allocated
+    /// scratch capacities.
+    pub fn reset_stats(&mut self) {
+        self.slot_probes = 0;
+        self.emitted_members = 0;
+    }
+}
+
+enum ScratchRef<'s> {
+    Borrowed(&'s mut CorrespondenceScratch),
+    Owned(CorrespondenceScratch),
+}
+
+impl ScratchRef<'_> {
+    #[inline]
+    fn as_ref(&self) -> &CorrespondenceScratch {
+        match self {
+            Self::Borrowed(s) => s,
+            Self::Owned(s) => s,
+        }
+    }
+
+    #[inline]
+    fn as_mut(&mut self) -> &mut CorrespondenceScratch {
+        match self {
+            Self::Borrowed(s) => s,
+            Self::Owned(s) => s,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MergeMode {
+    Done,
+    Single(usize),
+    Aligned(usize),
+    Heap,
+}
+
+/// Lending sparse integer-slot-ID-merged row reader over an [`ObservedGroup`].
+///
+/// Created by [`ObservedGroup::correspondences_with`] or [`ObservedGroup::correspondences`].
+/// Call [`Self::next_row`] in a `while let Some(row) = rows.next_row()` loop to inspect each
+/// native-sorted basename exposed by at least one requested participant with zero per-row
+/// heap allocations.
+pub struct Correspondences<'g, 's, C> {
+    group: &'g ObservedGroup<C>,
+    scratch: ScratchRef<'s>,
+    mode: MergeMode,
+}
+
+impl<'g, 's, C> Correspondences<'g, 's, C> {
+    fn new(group: &'g ObservedGroup<C>, participants: &[usize], mut scratch: ScratchRef<'s>) -> Self {
+        let s = scratch.as_mut();
+        s.cursors.clear();
+        s.heap.clear();
+        s.match_indices.clear();
+        s.row_members.clear();
+
+        for &lane_id in participants {
+            let Some(lane_pos) = group.lanes.iter().position(|l| l.lane == lane_id) else {
+                continue;
+            };
+            if s.cursors.iter().any(|c| c.lane_pos == lane_pos) {
+                continue;
+            }
+            let len = group.lanes[lane_pos].entries.len();
+            if len == 0 {
+                continue;
+            }
+            let first_slot = group.lanes[lane_pos].entries[0].slot_idx;
+            s.slot_probes += 1;
+            s.cursors.push(CursorLane {
+                lane_id,
+                lane_pos,
+                head: 0,
+                len,
+                cur_slot: first_slot,
+            });
+        }
+
+        let mode = match s.cursors.len() {
+            0 => MergeMode::Done,
+            1 => MergeMode::Single(0),
+            _ => {
+                let first = s.cursors[0].cur_slot;
+                if s.cursors[1..].iter().all(|c| c.cur_slot == first) {
+                    MergeMode::Aligned(first)
+                } else {
+                    s.heap.extend(s.cursors.iter().enumerate().map(|(part_idx, c)| HeapNode {
+                        slot_idx: c.cur_slot,
+                        part_idx,
+                    }));
+                    build_heap(&mut s.heap, &mut s.slot_probes);
+                    MergeMode::Heap
+                }
+            }
+        };
+
+        Self { group, scratch, mode }
+    }
+
+    /// Cumulative slot probes recorded on the underlying [`CorrespondenceScratch`].
+    pub fn slot_probes(&self) -> u64 {
+        self.scratch.as_ref().slot_probes()
+    }
+
+    /// Cumulative emitted row members recorded on the underlying [`CorrespondenceScratch`].
+    pub fn emitted_members(&self) -> u64 {
+        self.scratch.as_ref().emitted_members()
+    }
+
+    /// Advance to the next native-sorted basename exposed by at least one requested participant.
+    pub fn next_row(&mut self) -> Option<CorrespondenceRow<'g, '_, C>> {
+        let s = self.scratch.as_mut();
+        let target_slot = match self.mode {
+            MergeMode::Done => return None,
+            MergeMode::Single(part_idx) => {
+                let c = &mut s.cursors[part_idx];
+                let slot_idx = c.cur_slot;
+                s.row_members.clear();
+                s.row_members.push((part_idx, c.head));
+                s.emitted_members += 1;
+                c.head += 1;
+                if c.head < c.len {
+                    c.cur_slot = self.group.lanes[c.lane_pos].entries[c.head].slot_idx;
+                    s.slot_probes += 1;
+                } else {
+                    c.cur_slot = usize::MAX;
+                    self.mode = MergeMode::Done;
+                }
+                slot_idx
+            }
+            MergeMode::Aligned(target_slot) => {
+                s.row_members.clear();
+                let mut next_common: Option<usize> = None;
+                let mut still_aligned = true;
+                let mut active_count = 0usize;
+                let mut last_active_part = 0usize;
+
+                for (part_idx, c) in s.cursors.iter_mut().enumerate() {
+                    if c.head >= c.len {
+                        continue;
+                    }
+                    s.row_members.push((part_idx, c.head));
+                    s.emitted_members += 1;
+                    c.head += 1;
+                    if c.head < c.len {
+                        let next_slot = self.group.lanes[c.lane_pos].entries[c.head].slot_idx;
+                        c.cur_slot = next_slot;
+                        s.slot_probes += 1;
+                        active_count += 1;
+                        last_active_part = part_idx;
+                        match next_common {
+                            None => next_common = Some(next_slot),
+                            Some(existing) if existing == next_slot => {}
+                            Some(_) => still_aligned = false,
+                        }
+                    } else {
+                        c.cur_slot = usize::MAX;
+                    }
+                }
+
+                if active_count == 0 {
+                    self.mode = MergeMode::Done;
+                } else if active_count == 1 {
+                    self.mode = MergeMode::Single(last_active_part);
+                } else if still_aligned && active_count == s.cursors.len() {
+                    self.mode = MergeMode::Aligned(next_common.expect("active_count >= 2"));
+                } else {
+                    s.heap.clear();
+                    for (part_idx, c) in s.cursors.iter().enumerate() {
+                        if c.head < c.len {
+                            s.heap.push(HeapNode {
+                                slot_idx: c.cur_slot,
+                                part_idx,
+                            });
+                        }
+                    }
+                    build_heap(&mut s.heap, &mut s.slot_probes);
+                    self.mode = MergeMode::Heap;
+                }
+                target_slot
+            }
+            MergeMode::Heap => {
+                let len = s.heap.len();
+                if len == 0 {
+                    self.mode = MergeMode::Done;
+                    return None;
+                }
+                let target_slot = s.heap[0].slot_idx;
+                s.row_members.clear();
+
+                let left_slot = if len > 1 {
+                    s.slot_probes += 1;
+                    Some(s.heap[1].slot_idx)
+                } else {
+                    None
+                };
+                let right_slot = if len > 2 {
+                    s.slot_probes += 1;
+                    Some(s.heap[2].slot_idx)
+                } else {
+                    None
+                };
+                let left_matches = left_slot == Some(target_slot);
+                let right_matches = right_slot == Some(target_slot);
+
+                if !left_matches && !right_matches {
+                    let part_idx = s.heap[0].part_idx;
+                    let c = &mut s.cursors[part_idx];
+                    s.row_members.push((part_idx, c.head));
+                    s.emitted_members += 1;
+                    c.head += 1;
+                    if c.head < c.len {
+                        let next_slot = self.group.lanes[c.lane_pos].entries[c.head].slot_idx;
+                        c.cur_slot = next_slot;
+                        s.heap[0].slot_idx = next_slot;
+                        if next_slot != target_slot + 1 {
+                            let smaller_child = match (left_slot, right_slot) {
+                                (Some(l), Some(r)) => Some(if r < l { (2, r) } else { (1, l) }),
+                                (Some(l), None) => Some((1, l)),
+                                _ => None,
+                            };
+                            if let Some((child_idx, child_slot)) = smaller_child
+                                && next_slot > child_slot
+                            {
+                                s.heap.swap(0, child_idx);
+                                sift_down_bottom_up(&mut s.heap, child_idx, &mut s.slot_probes);
+                            }
+                        }
+                    } else {
+                        c.cur_slot = usize::MAX;
+                        let last = s.heap.pop().expect("non-empty heap");
+                        if s.heap.is_empty() {
+                            self.mode = MergeMode::Done;
+                        } else if s.heap.len() == 1 {
+                            self.mode = MergeMode::Single(last.part_idx);
+                            s.heap.clear();
+                        } else {
+                            s.heap[0] = last;
+                            sift_down_bottom_up(&mut s.heap, 0, &mut s.slot_probes);
+                        }
+                    }
+                } else {
+                    s.match_indices.clear();
+                    s.match_indices.push(0);
+                    if left_matches {
+                        s.match_indices.push(1);
+                    }
+                    if right_matches {
+                        s.match_indices.push(2);
+                    }
+                    let mut scan = 1;
+                    while scan < s.match_indices.len() {
+                        let idx = s.match_indices[scan];
+                        scan += 1;
+                        let left = 2 * idx + 1;
+                        if left < len {
+                            s.slot_probes += 1;
+                            if s.heap[left].slot_idx == target_slot {
+                                s.match_indices.push(left);
+                            }
+                        }
+                        let right = left + 1;
+                        if right < len {
+                            s.slot_probes += 1;
+                            if s.heap[right].slot_idx == target_slot {
+                                s.match_indices.push(right);
+                            }
+                        }
+                    }
+
+                    let mut any_exhausted = false;
+                    for &h_idx in &s.match_indices {
+                        let part_idx = s.heap[h_idx].part_idx;
+                        let c = &mut s.cursors[part_idx];
+                        s.row_members.push((part_idx, c.head));
+                        s.emitted_members += 1;
+                        c.head += 1;
+                        if c.head < c.len {
+                            let next_slot = self.group.lanes[c.lane_pos].entries[c.head].slot_idx;
+                            c.cur_slot = next_slot;
+                            s.heap[h_idx].slot_idx = next_slot;
+                        } else {
+                            c.cur_slot = usize::MAX;
+                            s.heap[h_idx].slot_idx = usize::MAX;
+                            any_exhausted = true;
+                        }
+                    }
+
+                    s.row_members.sort_unstable_by_key(|&(part_idx, _)| part_idx);
+
+                    if any_exhausted {
+                        s.heap.retain(|n| n.slot_idx != usize::MAX);
+                        if s.heap.is_empty() {
+                            self.mode = MergeMode::Done;
+                        } else if s.heap.len() == 1 {
+                            self.mode = MergeMode::Single(s.heap[0].part_idx);
+                            s.heap.clear();
+                        } else {
+                            build_heap(&mut s.heap, &mut s.slot_probes);
+                        }
+                    } else if s.match_indices.len() == len {
+                        let first = s.heap[0].slot_idx;
+                        if len == s.cursors.len() && s.heap[1..].iter().all(|n| n.slot_idx == first) {
+                            self.mode = MergeMode::Aligned(first);
+                            s.heap.clear();
+                        } else {
+                            build_heap(&mut s.heap, &mut s.slot_probes);
+                        }
+                    } else if s.match_indices.len() * 4 >= len {
+                        build_heap(&mut s.heap, &mut s.slot_probes);
+                    } else {
+                        for i in (0..s.match_indices.len()).rev() {
+                            let h_idx = s.match_indices[i];
+                            sift_down_standard(&mut s.heap, h_idx, &mut s.slot_probes);
+                        }
+                    }
+                }
+                target_slot
+            }
+        };
+
+        let s = self.scratch.as_ref();
+        Some(CorrespondenceRow {
+            group: self.group,
+            slot_idx: target_slot,
+            cursors: &s.cursors,
+            members: &s.row_members,
+        })
+    }
+}
+
+fn build_heap(heap: &mut [HeapNode], probes: &mut u64) {
+    let len = heap.len();
+    if len <= 1 {
+        return;
+    }
+    for start in (0..len / 2).rev() {
+        sift_down_standard(heap, start, probes);
+    }
+}
+
+fn sift_down_standard(heap: &mut [HeapNode], mut pos: usize, probes: &mut u64) {
+    let len = heap.len();
+    let item = heap[pos];
+    loop {
+        let left = 2 * pos + 1;
+        if left >= len {
+            break;
+        }
+        let right = left + 1;
+        let smallest = if right < len {
+            *probes += 1;
+            if heap[right].slot_idx < heap[left].slot_idx {
+                right
+            } else {
+                left
+            }
+        } else {
+            left
+        };
+        *probes += 1;
+        if item.slot_idx <= heap[smallest].slot_idx {
+            break;
+        }
+        heap[pos] = heap[smallest];
+        pos = smallest;
+    }
+    heap[pos] = item;
+}
+
+fn sift_down_bottom_up(heap: &mut [HeapNode], start: usize, probes: &mut u64) {
+    let len = heap.len();
+    if len <= 1 {
+        return;
+    }
+    let item = heap[start];
+    let mut pos = start;
+    loop {
+        let left = 2 * pos + 1;
+        if left >= len {
+            break;
+        }
+        let right = left + 1;
+        let smallest = if right < len {
+            *probes += 1;
+            if heap[right].slot_idx < heap[left].slot_idx {
+                right
+            } else {
+                left
+            }
+        } else {
+            left
+        };
+        heap[pos] = heap[smallest];
+        pos = smallest;
+    }
+    while pos > start {
+        let parent = (pos - 1) / 2;
+        *probes += 1;
+        if item.slot_idx < heap[parent].slot_idx {
+            heap[pos] = heap[parent];
+            pos = parent;
+        } else {
+            break;
+        }
+    }
+    heap[pos] = item;
+}
+
+/// Borrowed view of one merged basename across all requested participants that admitted it.
+///
+/// Internal slot IDs are strictly private to this borrow. Absence of a participant from
+/// [`Self::members`] means that participant exposed no view here (not proven physical absence
+/// unless complete listing with zero pruning and successful lane completion also hold).
+pub struct CorrespondenceRow<'g, 'r, C> {
+    group: &'g ObservedGroup<C>,
+    slot_idx: usize,
+    cursors: &'r [CursorLane],
+    members: &'r [(usize, usize)],
+}
+
+impl<'g, 'r, C> CorrespondenceRow<'g, 'r, C> {
+    /// Native entry basename (ordered ascending across consecutive rows).
+    pub fn name(&self) -> &'g OsStr {
+        &self.group.slots[self.slot_idx].name
+    }
+
+    /// Relative path from the traversal root for this entry.
+    pub fn relative(&self) -> &'g Path {
+        &self.group.slots[self.slot_idx].rel
+    }
+
+    /// Number of requested participants exposing this name.
+    pub fn len(&self) -> usize {
+        self.members.len()
+    }
+
+    /// Always `false` for rows yielded by [`Correspondences::next_row`].
+    pub fn is_empty(&self) -> bool {
+        self.members.is_empty()
+    }
+
+    /// Iterate `(lane_id, EntryView<'g>)` for every requested participant that admitted this
+    /// name, in stable caller-supplied participant order, preserving each lane's demand mask.
+    pub fn members(&self) -> CorrespondenceMembers<'g, 'r, C> {
+        CorrespondenceMembers {
+            group: self.group,
+            cursors: self.cursors,
+            iter: self.members.iter(),
+        }
+    }
+}
+
+/// Exact-size double-ended iterator over `(lane_id, EntryView<'g>)` members of a
+/// [`CorrespondenceRow`].
+pub struct CorrespondenceMembers<'g, 'r, C> {
+    group: &'g ObservedGroup<C>,
+    cursors: &'r [CursorLane],
+    iter: std::slice::Iter<'r, (usize, usize)>,
+}
+
+impl<'g, C> Iterator for CorrespondenceMembers<'g, '_, C> {
+    type Item = (usize, EntryView<'g>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let &(part_idx, entry_idx) = self.iter.next()?;
+        let cursor = &self.cursors[part_idx];
+        let view = ObservedLane {
+            group: self.group,
+            lane_pos: cursor.lane_pos,
+        }
+        .entry(entry_idx);
+        Some((cursor.lane_id, view))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.iter.size_hint()
+    }
+}
+
+impl<C> DoubleEndedIterator for CorrespondenceMembers<'_, '_, C> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        let &(part_idx, entry_idx) = self.iter.next_back()?;
+        let cursor = &self.cursors[part_idx];
+        let view = ObservedLane {
+            group: self.group,
+            lane_pos: cursor.lane_pos,
+        }
+        .entry(entry_idx);
+        Some((cursor.lane_id, view))
+    }
+}
+
+impl<C> ExactSizeIterator for CorrespondenceMembers<'_, '_, C> {
+    fn len(&self) -> usize {
+        self.iter.len()
+    }
+}
+
+impl<C> std::iter::FusedIterator for CorrespondenceMembers<'_, '_, C> {}
 
 /// Immutable, demand-masked view of one participating lane inside [`ObservedGroup`].
 pub struct ObservedLane<'a, C> {

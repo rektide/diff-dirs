@@ -29,7 +29,7 @@ use diff_dirs_tree_api::observation::{
     RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides, SourceObservation,
 };
 use diff_dirs_tree_api::{
-    Comparison, ComparisonRecipe, Demand, Kind, LaneOutcome, LaneSpec, ParallelLimits, SideDemands, Step, Walker, WalkerConfig,
+    Comparison, ComparisonRecipe, CorrespondenceScratch, Demand, Kind, LaneOutcome, LaneSpec, ParallelLimits, SideDemands, Step, Walker, WalkerConfig,
 };
 use serde::Serialize;
 
@@ -299,6 +299,8 @@ struct StreamMetricsSnapshot {
     dir_chmod_set: u64,
     finished_dirs: usize,
     staging_slots_created: usize,
+    slot_probes: u64,
+    emitted_members: u64,
 }
 
 impl StreamMetricsSnapshot {
@@ -340,6 +342,8 @@ impl StreamMetricsSnapshot {
             dir_chmod_set,
             finished_dirs,
             staging_slots_created,
+            slot_probes: 0,
+            emitted_members: 0,
         }
     }
 
@@ -361,6 +365,8 @@ impl StreamMetricsSnapshot {
             dir_chmod_set: self.dir_chmod_set + next.dir_chmod_set,
             finished_dirs: self.finished_dirs + next.finished_dirs,
             staging_slots_created: self.staging_slots_created + next.staging_slots_created,
+            slot_probes: self.slot_probes + next.slot_probes,
+            emitted_members: self.emitted_members + next.emitted_members,
         }
     }
 }
@@ -885,6 +891,8 @@ fn run_clean_suite(
                     dir_chmod_set: 0,
                     finished_dirs,
                     staging_slots_created: 0,
+                    slot_probes: 0,
+                    emitted_members: 0,
                 };
                 black_box(walker);
                 Ok(Some(snap))
@@ -1448,9 +1456,8 @@ impl ObservationPolicy for PeerCensusPolicy {
 
 fn run_peer_control_once(peers: &[PathBuf], expected_files_per_peer: usize) -> Result<StreamMetricsSnapshot, String> {
     let specs: Vec<LaneSpec<(), ()>> = peers.iter().map(LaneSpec::new).collect();
-    let mut walker: Walker<PeerCensusPolicy, (), ()> = Walker::bind_roots_with_config(
+    let mut walker: Walker<PeerCensusPolicy, (), ()> = Walker::bind_peers_with_config(
         PeerCensusPolicy,
-        &peers[0],
         specs,
         WalkerConfig {
             input: DirectoryInput::TargetCensus,
@@ -1459,17 +1466,25 @@ fn run_peer_control_once(peers: &[PathBuf], expected_files_per_peer: usize) -> R
     )
     .map_err(|e| format!("peer control bind failed: {e}"))?;
 
+    let mut scratch = CorrespondenceScratch::new();
     let mut finished_dirs = 0usize;
     let mut entries_seen = 0usize;
     while let Some(step) = walker.next_step().map_err(|e| format!("peer control step failed: {e}"))? {
         match step {
             Step::Group(visit) => {
-                for lane_id in visit.participating_lanes() {
-                    if let Some(obs) = visit.lane(lane_id) {
-                        entries_seen += obs.len();
+                let participating = visit.participating_lanes();
+                {
+                    let mut rows = visit.correspondences_with(&participating, &mut scratch);
+                    while let Some(row) = rows.next_row() {
+                        for (_lane, entry) in row.members() {
+                            black_box(entry.name);
+                            entries_seen += 1;
+                        }
                     }
                 }
-                visit.commit_default();
+                visit
+                    .try_commit_default()
+                    .map_err(|e| format!("peer control commit failed: {e}"))?;
             }
             Step::Finish(_) => {
                 finished_dirs += 1;
@@ -1502,9 +1517,10 @@ fn run_peer_control_once(peers: &[PathBuf], expected_files_per_peer: usize) -> R
             m.observation.target_metadata_acquisitions
         ));
     }
-    if finished_dirs != n * 2 || entries_seen != n * (1 + expected_files_per_peer) {
+    if finished_dirs != n * 2 || entries_seen != n * (1 + expected_files_per_peer) || scratch.emitted_members() as usize != entries_seen {
         return Err(format!(
-            "peer control finish/entry mismatch: finished={finished_dirs} entries={entries_seen}"
+            "peer control finish/entry mismatch: finished={finished_dirs} entries={entries_seen} emitted={}",
+            scratch.emitted_members()
         ));
     }
     let snap = StreamMetricsSnapshot {
@@ -1524,8 +1540,10 @@ fn run_peer_control_once(peers: &[PathBuf], expected_files_per_peer: usize) -> R
         dir_chmod_set: 0,
         finished_dirs,
         staging_slots_created: 0,
+        slot_probes: scratch.slot_probes(),
+        emitted_members: scratch.emitted_members(),
     };
-    black_box(walker);
+    black_box((walker, scratch));
     Ok(snap)
 }
 
@@ -1989,6 +2007,28 @@ fn render_run_output(output: &RunOutput, format: OutputFormat) -> Result<(), Str
                     );
                 }
             }
+            let peer_rows: Vec<&ArmSummary> = output
+                .results
+                .iter()
+                .filter(|r| r.observability.is_some_and(|m| m.emitted_members > 0))
+                .collect();
+            if !peer_rows.is_empty() {
+                println!();
+                println!("| Suite | Arm | Slot probes | Emitted members | Probes / emitted member |");
+                println!("| --- | --- | ---: | ---: | ---: |");
+                for row in peer_rows {
+                    let m = row.observability.expect("peer observability");
+                    let ratio = m.slot_probes as f64 / m.emitted_members as f64;
+                    println!(
+                        "| `{}` | `{}` | {} | {} | {:.2} |",
+                        row.suite,
+                        row.arm,
+                        fmt_u64_commas(m.slot_probes),
+                        fmt_u64_commas(m.emitted_members),
+                        ratio,
+                    );
+                }
+            }
         }
         OutputFormat::Table => {
             println!(
@@ -2082,6 +2122,31 @@ fn render_run_output(output: &RunOutput, format: OutputFormat) -> Result<(), Str
                         writes,
                         dirs,
                         vis_fin
+                    );
+                }
+            }
+            let peer_rows: Vec<&ArmSummary> = output
+                .results
+                .iter()
+                .filter(|r| r.observability.is_some_and(|m| m.emitted_members > 0))
+                .collect();
+            if !peer_rows.is_empty() {
+                println!();
+                println!(
+                    "{:<15} {:<22} {:>14} {:>16} {:>14}",
+                    "SUITE", "ARM", "SLOT_PROBES", "EMITTED_MEMBERS", "PROBES/MEMBER"
+                );
+                println!("{}", "-".repeat(86));
+                for row in peer_rows {
+                    let m = row.observability.expect("peer observability");
+                    let ratio = m.slot_probes as f64 / m.emitted_members as f64;
+                    println!(
+                        "{:<15} {:<22} {:>14} {:>16} {:>14.2}",
+                        row.suite,
+                        row.arm,
+                        fmt_u64_commas(m.slot_probes),
+                        fmt_u64_commas(m.emitted_members),
+                        ratio,
                     );
                 }
             }

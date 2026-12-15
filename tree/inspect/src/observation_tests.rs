@@ -909,3 +909,434 @@ fn per_admitting_target_early_admission_skips_pruned_lane_cells_and_stats() {
     assert_eq!(snap_f.donor_listings, 0, "Focused directory must perform 0 donor readdirs");
     assert_eq!(snap_f.target_listings, 0, "Focused directory must perform 0 target readdirs");
 }
+
+#[test]
+fn correspondences_dense_three_lane_participant_order_and_pruned_skip() {
+    let f = Fixture::new();
+    let t0 = f.root.join("p0");
+    let t1 = f.root.join("p1");
+    let t2 = f.root.join("p2");
+    std::fs::create_dir_all(&t0).unwrap();
+    std::fs::create_dir_all(&t1).unwrap();
+    std::fs::create_dir_all(&t2).unwrap();
+
+    // Shared across all 3: "alpha"
+    // Present in p0 & p2 only: "beta"
+    // Present in p1 only: "gamma"
+    // Present in p2 only, and we will query &[1, 0] to verify unrequested lane rows are omitted!
+    // Present in all 3, but pruned by names() on all lanes: "hidden"
+    file(&t0.join("alpha"), b"a0");
+    file(&t1.join("alpha"), b"a1");
+    file(&t2.join("alpha"), b"a2");
+    file(&t0.join("beta"), b"b0");
+    file(&t2.join("beta"), b"b2");
+    file(&t1.join("gamma"), b"g1");
+    file(&t2.join("only_p2"), b"o2");
+    file(&t0.join("hidden"), b"h0");
+    file(&t1.join("hidden"), b"h1");
+    file(&t2.join("hidden"), b"h2");
+
+    struct HideHiddenPolicy;
+    impl ObservationPolicy for HideHiddenPolicy {
+        type Context = usize;
+        fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<usize>, PolicyError> {
+            Ok(RootAdmission::Enter {
+                context: root.lane,
+                sides: Sides::TARGET_ONLY,
+            })
+        }
+        fn names(&self, _lane: &usize, _parent: &Path, name: &OsStr, _p: SidePresence, _e: EarlyHints) -> NameAdmission {
+            if name == "hidden" {
+                NameAdmission::Prune
+            } else {
+                NameAdmission::Observe
+            }
+        }
+        fn shape(&self, _lane: &usize, _input: ShapeInput<'_>) -> Result<ShapeDecision<usize>, PolicyError> {
+            Ok(ShapeDecision::omit())
+        }
+    }
+
+    let resources = Arc::new(ObservationResources::default());
+    let counters = Arc::new(ObservationCounters::new(3));
+    let obs = observe_group(
+        &HideHiddenPolicy,
+        Path::new(""),
+        Path::new(""),
+        None,
+        vec![
+            GroupLaneRequest {
+                lane: 0,
+                sides: Sides::TARGET_ONLY,
+                context: 0,
+                target_root: &t0,
+                target_route: None,
+            },
+            GroupLaneRequest {
+                lane: 1,
+                sides: Sides::TARGET_ONLY,
+                context: 1,
+                target_root: &t1,
+                target_route: None,
+            },
+            GroupLaneRequest {
+                lane: 2,
+                sides: Sides::TARGET_ONLY,
+                context: 2,
+                target_root: &t2,
+                target_route: None,
+            },
+        ],
+        &DirectoryInput::TargetCensus,
+        Execution::Sequential,
+        resources,
+        counters,
+    );
+    assert!(obs.failed_lanes.is_empty());
+
+    // 1. Non-ascending participant order &[2, 0, 1] + duplicate lane ID + non-participating lane 99:
+    //    must yield native-sorted basenames and members in exact stable participant order [2, 0, 1].
+    let mut scratch = crate::CorrespondenceScratch::new();
+    let mut rows_out: Vec<(String, PathBuf, Vec<usize>)> = Vec::new();
+    {
+        let mut rows = obs.group.correspondences_with(&[2, 0, 2, 99, 1], &mut scratch);
+        while let Some(row) = rows.next_row() {
+            let lanes: Vec<usize> = row.members().map(|(l, e)| {
+                assert_eq!(e.name, row.name());
+                assert_eq!(e.rel, row.relative());
+                l
+            }).collect();
+            assert!(!row.is_empty());
+            assert_eq!(row.len(), lanes.len());
+            rows_out.push((
+                row.name().to_string_lossy().into_owned(),
+                row.relative().to_path_buf(),
+                lanes,
+            ));
+        }
+    }
+    assert_eq!(
+        rows_out,
+        vec![
+            ("alpha".to_owned(), PathBuf::from("alpha"), vec![2, 0, 1]),
+            ("beta".to_owned(), PathBuf::from("beta"), vec![2, 0]),
+            ("gamma".to_owned(), PathBuf::from("gamma"), vec![1]),
+            ("only_p2".to_owned(), PathBuf::from("only_p2"), vec![2]),
+        ]
+    );
+    assert_eq!(scratch.emitted_members(), 7);
+    assert!(scratch.slot_probes() > 0);
+
+    // 2. Subset query &[1, 0]: row "only_p2" (exposed ONLY by lane 2) must be completely skipped!
+    scratch.reset_stats();
+    assert_eq!(scratch.slot_probes(), 0);
+    assert_eq!(scratch.emitted_members(), 0);
+    let mut sub_out: Vec<(String, Vec<usize>)> = Vec::new();
+    {
+        let mut rows = obs.group.correspondences_with(&[1, 0], &mut scratch);
+        while let Some(row) = rows.next_row() {
+            let lanes: Vec<usize> = row.members().map(|(l, _)| l).collect();
+            sub_out.push((row.name().to_string_lossy().into_owned(), lanes));
+        }
+    }
+    assert_eq!(
+        sub_out,
+        vec![
+            ("alpha".to_owned(), vec![1, 0]),
+            ("beta".to_owned(), vec![0]),
+            ("gamma".to_owned(), vec![1]),
+        ]
+    );
+    assert_eq!(scratch.emitted_members(), 4);
+
+    // 3. Convenience `correspondences(&[0, 1, 2])` produces identical rows.
+    let mut conv_out: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut conv = obs.group.correspondences(&[0, 1, 2]);
+    while let Some(row) = conv.next_row() {
+        conv_out.push((
+            row.name().to_string_lossy().into_owned(),
+            row.members().map(|(l, _)| l).collect(),
+        ));
+    }
+    assert_eq!(
+        conv_out,
+        vec![
+            ("alpha".to_owned(), vec![0, 1, 2]),
+            ("beta".to_owned(), vec![0, 2]),
+            ("gamma".to_owned(), vec![1]),
+            ("only_p2".to_owned(), vec![2]),
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn correspondences_preserves_per_lane_demand_masks() {
+    let f = Fixture::new();
+    let t0 = f.root.join("mask_a");
+    let t1 = f.root.join("mask_b");
+    std::fs::create_dir_all(&t0).unwrap();
+    std::fs::create_dir_all(&t1).unwrap();
+    std::os::unix::fs::symlink("target_a", t0.join("sym")).unwrap();
+    std::os::unix::fs::symlink("target_b", t1.join("sym")).unwrap();
+
+    struct AsymmetricMaskPolicy;
+    impl ObservationPolicy for AsymmetricMaskPolicy {
+        type Context = usize;
+        fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<usize>, PolicyError> {
+            Ok(RootAdmission::Enter {
+                context: root.lane,
+                sides: Sides::TARGET_ONLY,
+            })
+        }
+        fn shape(&self, lane: &usize, _input: ShapeInput<'_>) -> Result<ShapeDecision<usize>, PolicyError> {
+            let want_link = *lane == 0;
+            Ok(ShapeDecision {
+                assessment: crate::Assessment::Omit,
+                demands: SideDemands {
+                    source: Demand::NONE,
+                    target: Demand {
+                        attributes: want_link,
+                        literal_link: want_link,
+                    },
+                },
+                default_descent: None,
+            })
+        }
+    }
+
+    let resources = Arc::new(ObservationResources::default());
+    let counters = Arc::new(ObservationCounters::new(2));
+    let obs = observe_group(
+        &AsymmetricMaskPolicy,
+        Path::new(""),
+        Path::new(""),
+        None,
+        vec![
+            GroupLaneRequest {
+                lane: 0,
+                sides: Sides::TARGET_ONLY,
+                context: 0,
+                target_root: &t0,
+                target_route: None,
+            },
+            GroupLaneRequest {
+                lane: 1,
+                sides: Sides::TARGET_ONLY,
+                context: 1,
+                target_root: &t1,
+                target_route: None,
+            },
+        ],
+        &DirectoryInput::TargetCensus,
+        Execution::Sequential,
+        resources,
+        counters,
+    );
+    assert!(obs.failed_lanes.is_empty());
+
+    let mut scratch = crate::CorrespondenceScratch::new();
+    let mut rows = obs.group.correspondences_with(&[0, 1], &mut scratch);
+    let row = rows.next_row().expect("sym row");
+    assert_eq!(row.name(), OsStr::new("sym"));
+    let members: Vec<(usize, crate::EntryView<'_>)> = row.members().collect();
+    assert_eq!(members.len(), 2);
+
+    // Lane 0 demanded literal_link & attributes -> Present!
+    let t0_view = members[0].1.target.expect("lane 0 target side");
+    assert_eq!(t0_view.literal_link, Available::Present(Path::new("target_a")));
+    assert!(t0_view.attributes.is_present());
+
+    // Lane 1 did NOT demand literal_link or attributes -> strictly NotRequested!
+    let t1_view = members[1].1.target.expect("lane 1 target side");
+    assert_eq!(t1_view.literal_link, Available::NotRequested);
+    assert!(t1_view.attributes.is_not_requested());
+
+    assert!(rows.next_row().is_none());
+}
+
+#[test]
+fn correspondences_twenty_tree_identical_clustered_and_interleaved_probe_efficiency() {
+    let f = Fixture::new();
+    let resources = Arc::new(ObservationResources::default());
+
+    struct CensusOmitPolicy;
+    impl ObservationPolicy for CensusOmitPolicy {
+        type Context = ();
+        fn bind_root(&self, _root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            Ok(RootAdmission::Enter {
+                context: (),
+                sides: Sides::TARGET_ONLY,
+            })
+        }
+        fn shape(&self, _ctx: &(), _input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            Ok(ShapeDecision::omit())
+        }
+    }
+
+    const K: usize = 20;
+    const FILES_PER_TREE: usize = 16;
+    let participants: Vec<usize> = (0..K).collect();
+    let mut scratch = crate::CorrespondenceScratch::new();
+
+    // 1. 20 identical trees: ~1.00 slot probes per emitted member!
+    let identical_roots: Vec<PathBuf> = (0..K)
+        .map(|i| {
+            let dir = f.root.join(format!("ident_{i:02}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for j in 0..FILES_PER_TREE {
+                file(&dir.join(format!("shared_{j:02}")), b"x");
+            }
+            dir
+        })
+        .collect();
+    let identical_obs = observe_group(
+        &CensusOmitPolicy,
+        Path::new(""),
+        Path::new(""),
+        None,
+        identical_roots
+            .iter()
+            .enumerate()
+            .map(|(lane, root)| GroupLaneRequest {
+                lane,
+                sides: Sides::TARGET_ONLY,
+                context: (),
+                target_root: root,
+                target_route: None,
+            })
+            .collect(),
+        &DirectoryInput::TargetCensus,
+        Execution::Sequential,
+        Arc::clone(&resources),
+        Arc::new(ObservationCounters::new(K)),
+    );
+    let mut ident_rows = 0usize;
+    {
+        let mut rows = identical_obs.group.correspondences_with(&participants, &mut scratch);
+        while let Some(row) = rows.next_row() {
+            assert_eq!(row.len(), K);
+            let lanes: Vec<usize> = row.members().map(|(l, _)| l).collect();
+            assert_eq!(lanes, participants);
+            ident_rows += 1;
+        }
+    }
+    assert_eq!(ident_rows, FILES_PER_TREE);
+    assert_eq!(scratch.emitted_members(), (K * FILES_PER_TREE) as u64);
+    let ident_ratio = scratch.slot_probes() as f64 / scratch.emitted_members() as f64;
+    assert!(
+        ident_ratio <= 1.05,
+        "20 identical trees must stay ~1.00 slot probes/member, got {ident_ratio:.2}"
+    );
+
+    // 2. 20 clustered disjoint trees (reusing the SAME scratch!): beats linear ~9.64 dramatically!
+    scratch.reset_stats();
+    let clustered_roots: Vec<PathBuf> = (0..K)
+        .map(|i| {
+            let dir = f.root.join(format!("clust_{i:02}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for j in 0..FILES_PER_TREE {
+                file(&dir.join(format!("p{i:02}_f{j:02}")), b"x");
+            }
+            dir
+        })
+        .collect();
+    let clustered_obs = observe_group(
+        &CensusOmitPolicy,
+        Path::new(""),
+        Path::new(""),
+        None,
+        clustered_roots
+            .iter()
+            .enumerate()
+            .map(|(lane, root)| GroupLaneRequest {
+                lane,
+                sides: Sides::TARGET_ONLY,
+                context: (),
+                target_root: root,
+                target_route: None,
+            })
+            .collect(),
+        &DirectoryInput::TargetCensus,
+        Execution::Sequential,
+        Arc::clone(&resources),
+        Arc::new(ObservationCounters::new(K)),
+    );
+    let mut clust_rows = 0usize;
+    let mut prev_name: Option<Vec<u8>> = None;
+    {
+        let mut rows = clustered_obs.group.correspondences_with(&participants, &mut scratch);
+        while let Some(row) = rows.next_row() {
+            let bytes = row.name().as_encoded_bytes().to_vec();
+            if let Some(prev) = &prev_name {
+                assert!(prev.as_slice() < bytes.as_slice(), "rows must stay strictly ascending");
+            }
+            prev_name = Some(bytes);
+            assert_eq!(row.len(), 1);
+            clust_rows += 1;
+        }
+    }
+    assert_eq!(clust_rows, K * FILES_PER_TREE);
+    assert_eq!(scratch.emitted_members(), (K * FILES_PER_TREE) as u64);
+    let clust_ratio = scratch.slot_probes() as f64 / scratch.emitted_members() as f64;
+    assert!(
+        clust_ratio <= 3.0,
+        "20 clustered disjoint trees must stay well under log2(20), got {clust_ratio:.2}"
+    );
+
+    // 3. 20 adversarial interleaved disjoint trees (every adjacent filename comes from a different tree!):
+    //    stays O(log2 K) (~5-6 probes/member vs ~19-20 linear!).
+    scratch.reset_stats();
+    let interleaved_roots: Vec<PathBuf> = (0..K)
+        .map(|i| {
+            let dir = f.root.join(format!("inter_{i:02}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for j in 0..FILES_PER_TREE {
+                file(&dir.join(format!("f{j:02}_p{i:02}")), b"x");
+            }
+            dir
+        })
+        .collect();
+    let interleaved_obs = observe_group(
+        &CensusOmitPolicy,
+        Path::new(""),
+        Path::new(""),
+        None,
+        interleaved_roots
+            .iter()
+            .enumerate()
+            .map(|(lane, root)| GroupLaneRequest {
+                lane,
+                sides: Sides::TARGET_ONLY,
+                context: (),
+                target_root: root,
+                target_route: None,
+            })
+            .collect(),
+        &DirectoryInput::TargetCensus,
+        Execution::Sequential,
+        resources,
+        Arc::new(ObservationCounters::new(K)),
+    );
+    let mut inter_rows = 0usize;
+    prev_name = None;
+    {
+        let mut rows = interleaved_obs.group.correspondences_with(&participants, &mut scratch);
+        while let Some(row) = rows.next_row() {
+            let bytes = row.name().as_encoded_bytes().to_vec();
+            if let Some(prev) = &prev_name {
+                assert!(prev.as_slice() < bytes.as_slice(), "interleaved rows must stay strictly ascending");
+            }
+            prev_name = Some(bytes);
+            assert_eq!(row.len(), 1);
+            inter_rows += 1;
+        }
+    }
+    assert_eq!(inter_rows, K * FILES_PER_TREE);
+    assert_eq!(scratch.emitted_members(), (K * FILES_PER_TREE) as u64);
+    let inter_ratio = scratch.slot_probes() as f64 / scratch.emitted_members() as f64;
+    assert!(
+        inter_ratio <= 6.5,
+        "20 adversarial interleaved disjoint trees must stay ~log2(20), got {inter_ratio:.2}"
+    );
+}
