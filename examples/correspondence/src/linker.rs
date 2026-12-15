@@ -740,10 +740,12 @@ impl ObservationPolicy for ContestedExactPolicy {
                     source: Demand {
                         attributes: true,
                         literal_link: false,
+                        xattrs: None,
                     },
                     target: Demand {
                         attributes: true,
                         literal_link: false,
+                        xattrs: None,
                     },
                 },
             )),

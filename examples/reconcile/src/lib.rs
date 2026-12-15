@@ -133,10 +133,12 @@ impl ObservationPolicy for ReconcilePolicy {
             source: Demand {
                 attributes: src_kind.is_some(),
                 literal_link: false,
+                xattrs: None,
             },
             target: Demand {
                 attributes: tgt_kind.is_some(),
                 literal_link: false,
+                xattrs: None,
             },
         };
         let mut decision = ShapeDecision::compare(ComparisonRecipe::stat_key(), demands);

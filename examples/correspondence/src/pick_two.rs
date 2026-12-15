@@ -1608,6 +1608,7 @@ where
                 let src_demand = Demand {
                     attributes: true,
                     literal_link: false,
+                    xattrs: None,
                 };
                 if ctx.base_possible && input.target_kind == Available::Present(Kind::File) {
                     let rel = if input.parent_rel.as_os_str().is_empty() {
@@ -1626,6 +1627,7 @@ where
                                 target: Demand {
                                     attributes: true,
                                     literal_link: false,
+                                    xattrs: None,
                                 },
                             },
                             default_descent: None,
@@ -1638,6 +1640,7 @@ where
                             target: Demand {
                                 attributes: true,
                                 literal_link: false,
+                                xattrs: None,
                             },
                         },
                     ))
@@ -1697,10 +1700,12 @@ impl ObservationPolicy for Round2ExactPolicy {
                     source: Demand {
                         attributes: true,
                         literal_link: false,
+                        xattrs: None,
                     },
                     target: Demand {
                         attributes: true,
                         literal_link: false,
+                        xattrs: None,
                     },
                 },
             )),
