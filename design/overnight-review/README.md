@@ -38,6 +38,8 @@ the evidence holds up.
 | B · Does it fit together? | [Astra · caller model and public-API experiments](architecture0.gpt63a.md#what-a-caller-now-has-to-understand) · `82501cc3` | [GLM · engine map and boundary experiments](architecture0.glm53m.md#boundary-tests-i-ran-and-what-they-showed) · `c45a764c` |
 | A · Can it go wrong? | [Astra · before/after filesystem experiments](correctness0.gpt63a.md) · `7352a3ae` | [GLM · compression, policy and test conditions](correctness0.glm53m.md) · [checks](correctness0.glm53m.md#checks-performed) · `e8ae7078` |
 
+For the conflicting test counts, see the [parent's serial run and controlled rerun](workspace0.gpt63a.md).
+
 ## Round 0 · prompts
 
 Each dispatch assigns one letter and the corresponding output filename above.
