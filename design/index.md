@@ -7,12 +7,14 @@ status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
 updated: { by: "model:google/gemini-4-carbon#medium", at: "2026-12-15" }
 sources:
+  - resource: "agy://b97593d7-caf6-47bb-a005-c95ea886a5ad"
+    title: "Linked overnight-session-assessment0.gem4cm.md (full RFC1/RFC2/overnight commit map, plain-English pairwise Btrfs guide, and keep-or-drop review)."
   - resource: "agy://70799d95-ee96-4029-af2d-abbcd2916bed"
     title: "Updated index for completed RFC2 Waves 1–5 (Entry 11 20-tree benchmarks, Walker::bind_peers, sparse slot-cursor correspondences_with, and upgraded examples/correspondence)."
   - resource: "agy://2cb2c4a3-ae8f-4486-9781-76c2409565b0"
     title: "Linked Wave 2 correspondence-013-findings0.gem4cm.md and examples/correspondence specimens."
   - resource: "agy://3edb1ee5-c520-4893-a0cd-058d4d7fda3c"
-    title: "Connected RFC1, Slice 1 experiment, Slices 2–3 audit, stream-guard cutover log, Slice 5B handoff, zoomed-out paths-not-taken review, JW native-evidence RFC, post-0.13 RFC2, and completed Waves 1–5."
+    title: "Connected RFC1, Slice 1 experiment, Slices 2–3 audit, stream-guard cutover log, Slice 5B handoff, zoomed-out paths-not-taken review, JW native-evidence RFC, post-0.13 RFC2, completed Waves 1–5, and overnight Stages 1–4 (annealing1 hardening, opt-in xattr, pairwise Btrfs sharing, and overnight session assessment)."
   - resource: "opencode://ses_d91e561fcffexje7cNrE7ZXVJa"
     title: Connect both annealing reviews, cutover evidence, the library-first inquiry, JW editorial preface and last-call response to Carbon.
   - resource: "opencode://ses_dbcc9638affefZGBdTPog9KFRu"
@@ -97,6 +99,14 @@ The [root specification](../README.md) owns the current public contract.
 
 ## What the library could enable
 
+- [Overnight session assessment, plain-English pairwise Btrfs guide, and keep-or-drop review](architecture/overnight-session-assessment0.gem4cm.md):
+  morning cap-off mapping the full RFC1 (`0.13.0`), RFC2 (Waves 1–5), and
+  overnight Stages 1–3 (`annealing1` P1–P3 + continuation hardening, opt-in
+  `xattr`, and opt-in pairwise Btrfs extent sharing) commit arc alongside the
+  Entry 8–12 `stream-guard` zero-overhead ledger, a jargon-free guide to
+  pairwise Btrfs `FIEMAP` sharing and `InodeRelation`, an unsentimental
+  keep-or-drop review with exact `jj` rollback recipes, and the remaining
+  `~/src/jj-waltz` track.
 - [Wave 2 correspondence specimens on diff-dirs 0.13.0: friction, measurements, and API promotion evidence](execution/correspondence-013-findings0.gem4cm.md):
   records empirical findings from building **Pick Two** and **Directory Linker**
   strictly against `0.13.0` in [`examples/correspondence/`](/examples/correspondence/README.md)
