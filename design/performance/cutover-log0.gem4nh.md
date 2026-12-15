@@ -17,6 +17,8 @@ sources:
   - resource: /transfer/sync/src/stream/mod.rs
     revision: cb851f62
     title: "Baseline `SyncStream` implementation measured in Entry 0."
+  - resource: "agy://0c2f8105-e432-4c41-8d53-0fba53e8d624"
+    title: "Wave 3 implementation of per-admitting-target early admission, focused traversal (`DeclaredDirectory::{Focused, PhysicalShallow, PhysicalSubtree}`), `DeclaredRole::RouteOnly` guards, and Entry 9 `stream-guard` measurements (`pruned-slope`, `tiny-dir`, `peer-sparse-20`, `peer-dense-20`)."
 verification:
   method: "Plain release timing (`stream-guard run`, 8 rotated rounds), separate `--features alloc-measure` allocator census (2 rotated rounds), and separate `strace` syscall audit (`stream-guard trace`)."
   scope: "Unprivileged Linux sandbox on local Btrfs (`/dev/nvme0n1p6`) via `--root .test-agent/stream-guard`, offline Cargo builds, sequential default execution."
@@ -730,3 +732,98 @@ Exact `strace -qq -e trace=%file,ioctl -s 400` counts on `/trace/a/payload`:
   - Every `stream_*` arm dropped requested bytes and peak live delta vs Entry 7 with **zero** extra alloc requests (`clean-wide` `stream_a`: `-262 KB` requested / `-262 KB` peak live; `clean-sharded` `stream_a`: `-295 KB` requested / `-32.8 KB` peak live; `clean-sharded-parallel`: `-295 KB` requested / `-36.9 KB` peak live; `pruned-search`: `-17.4 KB` requested / `-16.4 KB` peak live).
 - **Regressed (intentional / investigated):** None. All deterministic syscall, route-check, and library observability counters match Entry 7 exactly.
 - **Follow-up target (Slice 5B):** Cut over `~/src/jj-waltz` onto `diff-dirs` `0.13.0` (`Walker`, `SyncStream`, `reconcile_listed`, `seed_leaves`, `clear_with_policy`, `ObservationPolicy`, `EffectPolicy`) and verify integrated JW workloads.
+
+---
+
+## Entry 9 — Wave 3: Per-Admitting-Target Early Admission, Focused Traversal & Routing Guards (`otyrqssv`)
+
+- **Date / Author:** 2026-12-15 / Wave 3 Worker (`agy://0c2f8105-e432-4c41-8d53-0fba53e8d624`)
+- **Compiler / Host:** `rustc 1.102.0-nightly (0d885462f 2026-12-07)`, Linux `7.3.0-debplus.2` x86_64, local Btrfs (`--root .test-agent/stream-guard`, `reflink_supported=true`, `CopyPolicy::ReflinkOrCopy`).
+- **What changed:**
+  - Replaced eager `listed_cells` + `union_map: BTreeMap<NativeName, PhysicalBuild>` in `tree/inspect/src/observation.rs` with raw lightweight `tree/observe::Entry` enumeration sorted in place by borrowed `entry.name().as_encoded_bytes()`, keeping a dedicated 1-way `!any_target` source-only fast path, a tight 2-way (donor + 1 target) merge, and a k-way sorted cursor merge (`Physical` and `TargetCensus`) with compact 24-byte inline `TargetSlots::OneCell` storage.
+  - Evaluated `ObservationPolicy::names()` on borrowed `&OsStr` and raw `Entry::hints()` BEFORE cloning any `OsString`, joining any `PathBuf`, or allocating any `Arc<AcquisitionCell>`: universally pruned names allocate **0** slots/cells; per-admitting-target admission builds donor cells only when an admitting lane uses `sides.source` and target cells ONLY for lanes that both matched and admitted the name. Also eliminated the temporary per-dirent `Vec<OsString>` in `tree/observe`'s optional Linux `native-dirent` backend (`NameTable::push_bytes`) while keeping parent `dirfd` deferred `Entry::metadata()` intact.
+  - Added focused traversal (`DeclaredRole::{Endpoint, RouteOnly}`, `FocusedEntry`, `DeclaredDirectory::{Focused, PhysicalShallow, PhysicalSubtree}`) with nearest-mapped-ancestor inheritance resolution, honest focused `Coverage::Partial` reporting in `Walker`, and `DeclaredRole::RouteOnly` enforcement in `SelectionBuilder` and `MirrorEffectPolicy`.
+  - Extended `stream-guard` with `pruned-slope` (`reject_64`, `reject_512`, `reject_4096` at fixed `32` admitted payload files), `tiny-dir` (`1 × 4`), and read-only 20-tree `TargetCensus` controls (`peer-sparse-20` nearly disjoint vs. `peer-dense-20` identical).
+
+### Timing and observability (`release`, 8 rounds, `--root .test-agent/stream-guard`)
+
+<!-- stream-guard timing | suite=all rounds=8 copy_policy=ReflinkOrCopy reflink_supported=true root=.test-agent/stream-guard -->
+| Suite | Arm | Median ms [min–max] | Donor rd/stat | Target rd/stat | Route chk/pk | Pk batch/q | Writes (refl/copy) | Dirs / chmod | Vis / Fin |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `clean-wide` | `mirror_a` | 39.99 [38.23–48.41] | — | — | — | — | — | — | — |
+| `clean-wide` | `stream_a` | 41.84 [40.80–48.64] | 2 / 8193 | 2 / 8193 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `clean-wide` | `stream_ab` | 70.22 [65.74–77.46] | 2 / 8193 | 4 / 16386 | 33 / 6 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 4 |
+| `clean-wide` | `stream_serial_ab` | 82.94 [77.15–89.27] | 4 / 16386 | 4 / 16386 | 44 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 4 |
+| `clean-sharded` | `mirror_a` | 121.97 [107.45–148.57] | — | — | — | — | — | — | — |
+| `clean-sharded` | `stream_a` | 126.83 [104.97–170.54] | 1025 / 9216 | 1025 / 9216 | 2068 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 1025 |
+| `clean-sharded` | `stream_ab` | 186.65 [159.06–278.35] | 1025 / 9216 | 2050 / 18432 | 3102 / 6 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2050 |
+| `clean-sharded` | `stream_serial_ab` | 232.36 [211.38–301.63] | 2050 / 18432 | 2050 / 18432 | 4136 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2050 |
+| `clean-sharded` | `clean-sharded-parallel` | 60.74 [52.03–88.02] | 1025 / 9216 | 1025 / 9216 | 2068 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 1025 |
+| `tiny-dir` | `stream_a` | 0.17 [0.11–0.19] | 1 / 4 | 1 / 4 | 20 / 2 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 1 |
+| `fresh-absent` | `stream_visible_direct` | 224.14 [175.31–529.80] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `fresh-absent` | `stream_private_tier2` | 244.53 [173.61–290.88] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `fresh-absent` | `stream_private_tier1` | 239.17 [207.03–318.06] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 1 | 2305 / 258 |
+| `fresh-absent` | `fresh-absent-parallel` | 167.61 [125.55–959.93] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `fresh-absent` | `fresh-private-parallel` | 156.28 [132.78–271.76] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `pruned-search` | `stream_pruned_a` | 0.51 [0.50–0.60] | 2 / 33 | 2 / 33 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `pruned-slope` | `reject_64` | 0.32 [0.27–0.63] | 2 / 33 | 2 / 33 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `pruned-slope` | `reject_512` | 0.55 [0.53–0.71] | 2 / 33 | 2 / 33 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `pruned-slope` | `reject_4096` | 2.45 [2.41–2.84] | 2 / 33 | 2 / 33 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `dirty-replace` | `direct_replace` | 29.39 [28.43–30.02] | 2 / 257 | 2 / 257 | 22 / 4 | 1 / 0 | 256 (256/0) | 0 / 0 | 256 / 2 |
+| `dirty-replace` | `atomic_staged_replace` | 36.05 [33.03–36.94] | 2 / 257 | 2 / 257 | 22 / 4 | 1 / 0 | 256 (256/0) | 0 / 0 | 256 / 2 |
+| `peer-controls` | `peer-sparse-20` | 1.85 [1.64–2.12] | 0 / 0 | 40 / 380 | 220 / 40 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 40 |
+| `peer-controls` | `peer-dense-20` | 1.66 [1.51–1.88] | 0 / 0 | 40 / 380 | 220 / 40 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 40 |
+
+### Allocator census (`--features alloc-measure`, 2 rounds)
+
+<!-- stream-guard alloc-measure | suite=all rounds=2 copy_policy=ReflinkOrCopy reflink_supported=true root=.test-agent/stream-guard -->
+| Suite | Arm | Alloc requests | Requested bytes | Peak live delta (B) | Donor rd/stat | Target rd/stat |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `clean-wide` | `mirror_a` | 164,048 | 24,817,212 | 13,938,588 | — | — |
+| `clean-wide` | `stream_a` | 164,048 | 24,817,212 | 13,938,588 | 2 / 8193 | 2 / 8193 |
+| `clean-wide` | `stream_ab` | 237,876 | 38,007,982 | 20,707,252 | 2 / 8193 | 4 / 16386 |
+| `clean-wide` | `stream_serial_ab` | 328,096 | 49,634,424 | 13,938,588 | 4 / 16386 | 4 / 16386 |
+| `clean-sharded` | `mirror_a` | 236,867 | 31,782,882 | 1,703,195 | — | — |
+| `clean-sharded` | `stream_a` | 236,867 | 31,782,882 | 1,703,195 | 1025 / 9216 | 1025 / 9216 |
+| `clean-sharded` | `stream_ab` | 351,627 | 49,446,977 | 2,653,191 | 1025 / 9216 | 2050 / 18432 |
+| `clean-sharded` | `stream_serial_ab` | 473,734 | 63,565,764 | 1,703,195 | 2050 / 18432 | 2050 / 18432 |
+| `clean-sharded` | `clean-sharded-parallel` | 246,661 | 31,589,544 | 1,968,686 | 1025 / 9216 | 1025 / 9216 |
+| `tiny-dir` | `stream_a` | 164 | 20,948 | 9,458 | 1 / 4 | 1 / 4 |
+| `fresh-absent` | `stream_visible_direct` | 46,051 | 6,260,207 | 280,389 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `stream_private_tier2` | 46,058 | 6,392,323 | 280,876 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `stream_private_tier1` | 46,056 | 6,357,382 | 280,623 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `fresh-absent-parallel` | 46,567 | 6,528,431 | 280,389 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `fresh-private-parallel` | 46,574 | 6,660,547 | 280,876 | 258 / 2305 | 1 / 0 |
+| `pruned-search` | `stream_pruned_a` | 2,847 | 495,324 | 206,141 | 2 / 33 | 2 / 33 |
+| `pruned-slope` | `reject_64` | 1,049 | 162,224 | 58,243 | 2 / 33 | 2 / 33 |
+| `pruned-slope` | `reject_512` | 2,847 | 498,654 | 208,214 | 2 / 33 | 2 / 33 |
+| `pruned-slope` | `reject_4096` | 17,189 | 3,187,084 | 1,634,657 | 2 / 33 | 2 / 33 |
+| `dirty-replace` | `direct_replace` | 6,083 | 949,364 | 441,994 | 2 / 257 | 2 / 257 |
+| `dirty-replace` | `atomic_staged_replace` | 7,107 | 1,046,132 | 442,042 | 2 / 257 | 2 / 257 |
+| `peer-controls` | `peer-sparse-20` | 5,171 | 831,600 | 366,939 | 0 / 0 | 40 / 380 |
+| `peer-controls` | `peer-dense-20` | 3,949 | 730,657 | 320,244 | 0 / 0 | 40 / 380 |
+
+### Syscall trace (`trace` + `strace`, 64-file fresh-absent `payload/f00..f63`)
+
+- `mkdir /trace/a/payload"`: **1**
+- `statx /trace/a/payload"`: **0**
+- `openat /trace/a/payload/`: **64**
+- `FICLONE ioctl`: **64**
+- `chmod /trace/a/payload`: **0**
+
+### Delta analysis vs Entry 8
+
+- **Improved:**
+  - **`pruned-search` (`stream_pruned_a`):** alloc requests **8,154 → 2,847 (-65.1%)**, requested bytes **1,166,338 → 495,324 B (-57.5%)**, peak live delta **623,672 → 206,141 B (-66.9%)**, median wall time **0.87 → 0.51 ms (-41.4%)**, with exact `2/33` donor/target readdir/lstat.
+  - **`pruned-slope` rejected-width scaling (`64 → 512 → 4096` rejected siblings at fixed `32` admitted payload files):** exact slope is **4.00 alloc requests per rejected sibling pair** (`(17,189 - 1,049) / (4,096 - 64) = 4.003`), `~750 B` requested / pair, `~391 B` peak live / pair, and `~0.53 µs` wall / pair — literally `2.00` allocs per raw `std::fs::read_dir` `DirEntry` per side (`0.00` allocations in `tree/inspect` per rejected sibling, down from `~15.6` reqs/pair in Entry 8!), with **0** `lstat`s on all rejected siblings (`2/33` across all three widths).
+  - **All-admitted `clean-wide` & `clean-sharded` ALSO improved substantially** by eliminating `BTreeMap<NativeName, PhysicalBuild>`, duplicate `file_name()` clones, and single-target `Vec` heap allocations:
+    - `clean-wide` `stream_a`/`mirror_a`: alloc requests **189,984 → 164,048 (-13.7%)**, requested bytes **-833 KB (-3.2%)**, peak live delta **-139 KB (-1.0%)**.
+    - `clean-wide` `stream_ab`: alloc requests **263,802 → 237,876 (-9.8%)**, requested bytes **-710 KB (-1.8%)**.
+    - `clean-sharded` `stream_a`/`mirror_a`: alloc requests **265,703 → 236,867 (-10.9%)**, requested bytes **-1.06 MB (-3.2%)**, peak live delta **-16.4 KB (-1.0%)**.
+    - `clean-sharded` `stream_ab`: alloc requests **375,338 → 351,627 (-6.3%)**, requested bytes **-742 KB (-1.5%)**.
+    - `clean-sharded-parallel`: alloc requests **275,497 → 246,661 (-10.5%)**, requested bytes **-1.05 MB (-3.2%)**, peak live delta **-18.2 KB (-0.9%)**.
+    - `dirty-replace` `direct_replace`: alloc requests **6,893 → 6,083 (-11.8%)**.
+  - **New Wave 3 controls established:** `tiny-dir` (`164` alloc reqs, `9.5 KB` peak live, `0.17 ms`), `peer-sparse-20` (`5,171` reqs, `367 KB` peak live, `1.85 ms`, `0/0` donor, `40/380` target), and `peer-dense-20` (`3,949` reqs, `320 KB` peak live, `1.66 ms`, `0/0` donor, `40/380` target).
+- **Regressed (intentional / investigated):**
+  - `fresh-absent` `stream_visible_direct` alloc requests stayed essentially flat (`46,048 → 46,051`, `+3` requests across 258 dirs, `+0.006%`); requested bytes increased modestly by `+146 KB` (`+2.4%`) and peak live delta by `+2.0 KB` (`+0.7%`) because `slots` grows geometrically on demand instead of pre-reserving `donor_entries.len()` (protecting pruned directories from over-allocating `slots` capacity). All deterministic observation, route, and `strace` syscall counters match Entry 8 identically. (Absolute wall times on `clean-*`/`fresh-absent` reflect normal sandbox host load variance across runs; relative arm ratios remain consistent.)
+- **Follow-up targets (Waves 4 & 5):** Truthful internal publication receipts and `facade::mirror`/`update` report parity (Wave 4), followed by `Walker::bind_peers` and slot-ID-merged `correspondences` measured directly against Entry 9's `peer-sparse-20` and `peer-dense-20` controls (Wave 5).

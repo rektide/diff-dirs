@@ -14,7 +14,6 @@ mod backend {
     use crate::{NameId, NameTable};
     use std::fs::Dir;
     use std::mem::MaybeUninit;
-    use std::os::unix::ffi::OsStrExt;
     use std::sync::{Arc, OnceLock};
 
     pub(super) struct Parent {
@@ -74,7 +73,7 @@ mod backend {
             names: OnceLock::new(),
         });
         let mut entries = Vec::new();
-        let mut names = Vec::new();
+        let mut names = NameTable::default();
         let mut buffer = resources.buffer();
         // RawDir owns parsing and returns cached d_type/ino without stat fallback.
         // On EINVAL grow up to MAX_BUFFER and continue from the same directory
@@ -84,7 +83,7 @@ mod backend {
             let error = loop {
                 let entry = match raw.next() {
                     None => {
-                        parent.names.set(NameTable::new(names)).expect("native listing finalized once");
+                        parent.names.set(names).expect("native listing finalized once");
                         return Ok(entries);
                     }
                     Some(Err(rustix::io::Errno::INTR)) => continue,
@@ -100,8 +99,7 @@ mod backend {
                     inode: Some(entry.ino()),
                     origin: FactOrigin::Listing,
                 };
-                let name = NameId(names.len());
-                names.push(std::ffi::OsStr::from_bytes(entry.file_name().to_bytes()).to_os_string());
+                let name = names.push_bytes(entry.file_name().to_bytes());
                 let handle = Handle {
                     parent: Arc::clone(&parent),
                     name,

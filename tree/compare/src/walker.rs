@@ -360,6 +360,7 @@ struct OpenLaneFrame<C, S, A> {
     acc: A,
     target_route: Option<Arc<AdmittedRoute>>,
     pruned_children: usize,
+    focused_scope: bool,
     visited: bool,
 }
 
@@ -797,6 +798,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                         acc: spec.root_acc,
                         target_route,
                         pruned_children: 0,
+                        focused_scope: false,
                         visited: false,
                     });
                 }
@@ -1098,6 +1100,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                     acc,
                     target_route,
                     pruned_children: sl.pruned_children,
+                    focused_scope: sl.visited && config.input.is_focused_directory(&snap.relative),
                     visited: sl.visited,
                 });
             }
@@ -1480,7 +1483,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                 self.outcomes[lane] = LaneOutcome::Completed;
             }
 
-            let coverage = if open.pruned_children == 0 {
+            let coverage = if open.pruned_children == 0 && !open.focused_scope {
                 Coverage::Complete
             } else {
                 Coverage::Partial {
@@ -1495,9 +1498,11 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                     .find_map(|f| f.lanes.iter_mut().find(|l| l.lane == lane))
                 {
                     Some(parent) => {
-                        // Fold subtree pruning upward so ancestor `Coverage` accurately reflects
-                        // any pruned descendants rather than reporting a false `Complete`.
+                        // Fold subtree pruning and focused-scope partiality upward so ancestor
+                        // `Coverage` accurately reflects any pruned or unenumerated descendants
+                        // rather than reporting a false `Complete`.
                         parent.pruned_children = parent.pruned_children.saturating_add(open.pruned_children);
+                        parent.focused_scope |= open.focused_scope;
                         (Some(&mut parent.acc), Some(&mut parent.state))
                     }
                     None => (None, None),
@@ -1564,6 +1569,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                         acc: pending.acc,
                         target_route,
                         pruned_children: 0,
+                        focused_scope: false,
                         visited: false,
                     });
                 }
@@ -1648,6 +1654,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                 acc: pending.acc,
                 target_route,
                 pruned_children: 0,
+                focused_scope: false,
                 visited: false,
             });
         }
@@ -1780,9 +1787,11 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         top.unvisited = false;
         let parent_rel = top.relative.clone();
 
+        let group_is_focused = group.is_focused();
         for (lane_id, pruned) in group.pruned_names_by_lane() {
             if let Some(open) = top.lanes.iter_mut().find(|l| l.lane == lane_id) {
                 open.pruned_children += pruned;
+                open.focused_scope |= group_is_focused;
             }
         }
         drop(group);

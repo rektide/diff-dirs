@@ -25,7 +25,7 @@ use diff_dirs_transfer_sync::{
     StreamLaneSpec, StreamSyncReport, SyncStream, SyncStreamConfig,
 };
 use diff_dirs_tree_api::observation::{
-    Available, EarlyHints, NameAdmission, ObservationPolicy, ObserveAll, PolicyError,
+    Available, DirectoryInput, EarlyHints, NameAdmission, ObservationPolicy, ObserveAll, PolicyError,
     RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides, SourceObservation,
 };
 use diff_dirs_tree_api::{
@@ -148,9 +148,12 @@ enum SuiteFilter {
     Clean,
     CleanWide,
     CleanSharded,
+    TinyDir,
     Write,
     Pruned,
+    PrunedSlope,
     Dirty,
+    Peers,
 }
 
 impl SuiteFilter {
@@ -160,11 +163,14 @@ impl SuiteFilter {
             "clean" => Ok(Self::Clean),
             "clean-wide" => Ok(Self::CleanWide),
             "clean-sharded" => Ok(Self::CleanSharded),
+            "tiny" | "tiny-dir" => Ok(Self::TinyDir),
             "write" | "fresh-absent" => Ok(Self::Write),
             "pruned" | "pruned-search" => Ok(Self::Pruned),
+            "pruned-slope" => Ok(Self::PrunedSlope),
             "dirty" | "dirty-replace" => Ok(Self::Dirty),
+            "peers" | "peer-controls" => Ok(Self::Peers),
             other => Err(format!(
-                "unknown --suite value '{other}' (expected: all|clean|clean-wide|clean-sharded|write|pruned|dirty)"
+                "unknown --suite value '{other}' (expected: all|clean|clean-wide|clean-sharded|tiny-dir|write|pruned|pruned-slope|dirty|peers)"
             )),
         }
     }
@@ -175,9 +181,12 @@ impl SuiteFilter {
             Self::Clean => "clean",
             Self::CleanWide => "clean-wide",
             Self::CleanSharded => "clean-sharded",
+            Self::TinyDir => "tiny-dir",
             Self::Write => "write",
             Self::Pruned => "pruned",
+            Self::PrunedSlope => "pruned-slope",
             Self::Dirty => "dirty",
+            Self::Peers => "peers",
         }
     }
 
@@ -189,6 +198,10 @@ impl SuiteFilter {
         matches!(self, Self::All | Self::Clean | Self::CleanSharded)
     }
 
+    fn includes_tiny_dir(self) -> bool {
+        matches!(self, Self::All | Self::Clean | Self::TinyDir)
+    }
+
     fn includes_fresh_absent(self) -> bool {
         matches!(self, Self::All | Self::Write)
     }
@@ -197,8 +210,16 @@ impl SuiteFilter {
         matches!(self, Self::All | Self::Pruned)
     }
 
+    fn includes_pruned_slope(self) -> bool {
+        matches!(self, Self::All | Self::Pruned | Self::PrunedSlope)
+    }
+
     fn includes_dirty_replace(self) -> bool {
         matches!(self, Self::All | Self::Dirty)
+    }
+
+    fn includes_peers(self) -> bool {
+        matches!(self, Self::All | Self::Peers)
     }
 }
 
@@ -1222,6 +1243,357 @@ fn run_pruned_search_suite(
 }
 
 // ============================================================================
+// Suite 4b: pruned-slope (rejected sibling width 64 / 512 / 4096 at fixed 32 admitted entries)
+// ============================================================================
+
+fn build_pruned_slope_fixture(base: &Path, rejected_width: usize, admitted_files: usize) -> Result<(tempfile::TempDir, PathBuf, PathBuf), String> {
+    let fixture = tempfile::Builder::new()
+        .prefix(&format!("pruned-slope-{rejected_width}-"))
+        .tempdir_in(base)
+        .map_err(|e| format!("pruned-slope-{rejected_width} tempdir: {e}"))?;
+    let s = fixture.path().join("s");
+    let a = fixture.path().join("a");
+    let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(FIXED_MTIME_BASE);
+
+    let half = rejected_width / 2;
+    let src_dirs = half.saturating_sub(1); // + .git + .jj = half dirs
+    let unmatched_files = rejected_width - 2 - src_dirs;
+
+    for root in [&s, &a] {
+        fs::create_dir_all(root).map_err(|e| format!("pruned-slope mkdir root: {e}"))?;
+        for admin in [".git", ".jj"] {
+            let adir = root.join(admin);
+            fs::create_dir(&adir).map_err(|e| format!("pruned-slope mkdir {admin}: {e}"))?;
+            fs::write(adir.join("HEAD"), b"admin").map_err(|e| format!("pruned-slope write admin: {e}"))?;
+        }
+        for i in 0..src_dirs {
+            let sdir = root.join(format!("src-{i:04}"));
+            fs::create_dir(&sdir).map_err(|e| format!("pruned-slope mkdir src: {e}"))?;
+        }
+        for i in 0..unmatched_files {
+            fs::write(root.join(format!("unmatched-{i:04}")), b"skip")
+                .map_err(|e| format!("pruned-slope write unmatched: {e}"))?;
+        }
+        let pdir = root.join("payload");
+        fs::create_dir(&pdir).map_err(|e| format!("pruned-slope mkdir payload: {e}"))?;
+        for i in 0..admitted_files {
+            let path = pdir.join(format!("f-{i:02}"));
+            fs::write(&path, b"p").map_err(|e| format!("pruned-slope write payload: {e}"))?;
+            let f = fs::File::open(&path).map_err(|e| format!("pruned-slope open payload: {e}"))?;
+            f.set_modified(mtime).map_err(|e| format!("pruned-slope mtime: {e}"))?;
+        }
+    }
+
+    Ok((fixture, s, a))
+}
+
+fn run_pruned_slope_suite(
+    base: &Path,
+    rounds: usize,
+    copy_policy: CopyPolicy,
+) -> Result<Vec<ArmSummary>, String> {
+    const ADMITTED_FILES: usize = 32;
+    const WIDTHS: [usize; 3] = [64, 512, 4096];
+
+    let mut fixtures = Vec::with_capacity(WIDTHS.len());
+    let mut accs = Vec::with_capacity(WIDTHS.len());
+    for &w in &WIDTHS {
+        fixtures.push(build_pruned_slope_fixture(base, w, ADMITTED_FILES)?);
+        accs.push(ArmAccumulator::new("pruned-slope", &format!("reject_{w}"), rounds));
+    }
+
+    let invoke_arm = |arm_idx: usize| -> Result<Option<StreamMetricsSnapshot>, String> {
+        let (_, ref s, ref a) = fixtures[arm_idx];
+        let (report, snap) = run_stream_once(
+            PrunedSearchPolicy,
+            MirrorEffectPolicy::default(),
+            s,
+            &[a.as_path()],
+            copy_policy,
+        )?;
+        if report.lanes.len() != 1 || report.lanes[0].outcome != LaneOutcome::Completed {
+            return Err(format!(
+                "pruned-slope ({}) failed: {:?}",
+                WIDTHS[arm_idx],
+                report.lanes.first().map(|l| &l.outcome)
+            ));
+        }
+        let expected_stats = (ADMITTED_FILES + 1) as u64;
+        if snap.donor_readdir != 2
+            || snap.target_readdir != 2
+            || snap.donor_lstat != expected_stats
+            || snap.target_lstat != expected_stats
+        {
+            return Err(format!(
+                "pruned-slope ({}) unexpected counters: donor={}/{} target={}/{}",
+                WIDTHS[arm_idx],
+                snap.donor_readdir,
+                snap.donor_lstat,
+                snap.target_readdir,
+                snap.target_lstat
+            ));
+        }
+        black_box(report);
+        Ok(Some(snap))
+    };
+
+    for arm_idx in 0..WIDTHS.len() {
+        let _ = invoke_arm(arm_idx)?;
+    }
+    for r in 0..rounds {
+        for pos in 0..WIDTHS.len() {
+            let arm_idx = (r + pos) % WIDTHS.len();
+            let (obs, wall_us, alloc) = measure_invocation(|| invoke_arm(arm_idx))?;
+            accs[arm_idx].record(wall_us, obs, alloc);
+        }
+    }
+
+    Ok(accs.into_iter().map(ArmAccumulator::finish).collect())
+}
+
+// ============================================================================
+// Suite 4c: tiny-dir control (1 dir x 4 clean files)
+// ============================================================================
+
+fn run_tiny_dir_suite(
+    base: &Path,
+    rounds: usize,
+    copy_policy: CopyPolicy,
+) -> Result<Vec<ArmSummary>, String> {
+    const FILES: usize = 4;
+    let fixture = tempfile::Builder::new()
+        .prefix("tiny-dir-")
+        .tempdir_in(base)
+        .map_err(|e| format!("tiny-dir tempdir: {e}"))?;
+    let s = fixture.path().join("s");
+    let a = fixture.path().join("a");
+    let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(FIXED_MTIME_BASE);
+    for root in [&s, &a] {
+        fs::create_dir_all(root).map_err(|e| format!("tiny-dir mkdir: {e}"))?;
+        for i in 0..FILES {
+            let path = root.join(format!("f-{i}"));
+            fs::write(&path, b"tiny").map_err(|e| format!("tiny-dir write: {e}"))?;
+            let f = fs::File::open(&path).map_err(|e| format!("tiny-dir open: {e}"))?;
+            f.set_modified(mtime).map_err(|e| format!("tiny-dir mtime: {e}"))?;
+        }
+    }
+
+    let mut acc = ArmAccumulator::new("tiny-dir", "stream_a", rounds);
+    for iter in 0..=rounds {
+        let ((report, snap), wall_us, alloc) = measure_invocation(|| {
+            run_stream_once(
+                ObserveAll::including_one_sided(),
+                MirrorEffectPolicy::default(),
+                &s,
+                &[&a],
+                copy_policy,
+            )
+        })?;
+        if report.lanes.len() != 1 || report.lanes[0].outcome != LaneOutcome::Completed {
+            return Err(format!("tiny-dir failed: {:?}", report.lanes.first().map(|l| &l.outcome)));
+        }
+        if snap.donor_readdir != 1 || snap.target_readdir != 1 || snap.donor_lstat != FILES as u64 || snap.target_lstat != FILES as u64 {
+            return Err(format!(
+                "tiny-dir unexpected counters: donor={}/{} target={}/{}",
+                snap.donor_readdir, snap.donor_lstat, snap.target_readdir, snap.target_lstat
+            ));
+        }
+        black_box(report);
+        if iter > 0 {
+            acc.record(wall_us, Some(snap), alloc);
+        }
+    }
+    Ok(vec![acc.finish()])
+}
+
+// ============================================================================
+// Suite 6: peer-sparse-20 (20 nearly disjoint trees) & peer-dense-20 (20 identical trees)
+// ============================================================================
+
+struct PeerCensusPolicy;
+
+impl ObservationPolicy for PeerCensusPolicy {
+    type Context = ();
+
+    fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+        if root.target_kind == Some(Kind::Directory) {
+            Ok(RootAdmission::Enter {
+                context: (),
+                sides: Sides::TARGET_ONLY,
+            })
+        } else {
+            Ok(RootAdmission::Prune)
+        }
+    }
+
+    fn shape(&self, _ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+        let tgt_present = matches!(input.target_kind, Available::Present(_));
+        let tgt_dir = input.target_kind == Available::Present(Kind::Directory);
+        let mut decision = ShapeDecision::compare(
+            ComparisonRecipe::stat_key(),
+            SideDemands {
+                source: Demand::NONE,
+                target: Demand {
+                    attributes: tgt_present,
+                    literal_link: false,
+                },
+            },
+        );
+        if tgt_dir {
+            decision = decision.with_descent(Sides::TARGET_ONLY, ());
+        }
+        Ok(decision)
+    }
+}
+
+fn run_peer_control_once(peers: &[PathBuf], expected_files_per_peer: usize) -> Result<StreamMetricsSnapshot, String> {
+    let specs: Vec<LaneSpec<(), ()>> = peers.iter().map(LaneSpec::new).collect();
+    let mut walker: Walker<PeerCensusPolicy, (), ()> = Walker::bind_roots_with_config(
+        PeerCensusPolicy,
+        &peers[0],
+        specs,
+        WalkerConfig {
+            input: DirectoryInput::TargetCensus,
+            ..WalkerConfig::default()
+        },
+    )
+    .map_err(|e| format!("peer control bind failed: {e}"))?;
+
+    let mut finished_dirs = 0usize;
+    let mut entries_seen = 0usize;
+    while let Some(step) = walker.next_step().map_err(|e| format!("peer control step failed: {e}"))? {
+        match step {
+            Step::Group(visit) => {
+                for lane_id in visit.participating_lanes() {
+                    if let Some(obs) = visit.lane(lane_id) {
+                        entries_seen += obs.len();
+                    }
+                }
+                visit.commit_default();
+            }
+            Step::Finish(_) => {
+                finished_dirs += 1;
+            }
+            Step::Cleanup(c) => {
+                return Err(format!("peer control unexpected cleanup: {}", c.primary_error));
+            }
+        }
+    }
+
+    let n = peers.len();
+    for lane_id in 0..n {
+        if walker.lane_outcome(lane_id) != Some(&LaneOutcome::Completed) {
+            return Err(format!("peer lane {lane_id} did not complete: {:?}", walker.lane_outcome(lane_id)));
+        }
+    }
+    let m = walker.metrics();
+    let expected_listings = (n * 2) as u64;
+    let expected_stats = (n * (1 + expected_files_per_peer)) as u64;
+    if m.observation.donor_listings != 0
+        || m.observation.donor_metadata_acquisitions != 0
+        || m.observation.target_listings != expected_listings
+        || m.observation.target_metadata_acquisitions != expected_stats
+    {
+        return Err(format!(
+            "peer control counter mismatch: donor={}/{} target={}/{} (expected 0/0 and {expected_listings}/{expected_stats})",
+            m.observation.donor_listings,
+            m.observation.donor_metadata_acquisitions,
+            m.observation.target_listings,
+            m.observation.target_metadata_acquisitions
+        ));
+    }
+    if finished_dirs != n * 2 || entries_seen != n * (1 + expected_files_per_peer) {
+        return Err(format!(
+            "peer control finish/entry mismatch: finished={finished_dirs} entries={entries_seen}"
+        ));
+    }
+    let snap = StreamMetricsSnapshot {
+        donor_readdir: m.observation.donor_listings,
+        donor_lstat: m.observation.donor_metadata_acquisitions,
+        target_readdir: m.observation.target_listings,
+        target_lstat: m.observation.target_metadata_acquisitions,
+        route_checks: m.route_checks,
+        peak_route_nodes: m.peak_route_nodes,
+        peak_live_batches: m.peak_live_batches,
+        peak_queued_prepared: m.peak_queued_prepared_batches,
+        visible_completed: 0,
+        files_written: 0,
+        files_reflinked: 0,
+        files_copied: 0,
+        dirs_created: 0,
+        dir_chmod_set: 0,
+        finished_dirs,
+        staging_slots_created: 0,
+    };
+    black_box(walker);
+    Ok(snap)
+}
+
+fn run_peer_controls_suite(base: &Path, rounds: usize) -> Result<Vec<ArmSummary>, String> {
+    const PEERS: usize = 20;
+    const FILES_PER_PEER: usize = 18;
+
+    let fixture = tempfile::Builder::new()
+        .prefix("peer-controls-")
+        .tempdir_in(base)
+        .map_err(|e| format!("peer-controls tempdir: {e}"))?;
+
+    let mut sparse_peers = Vec::with_capacity(PEERS);
+    let mut dense_peers = Vec::with_capacity(PEERS);
+    for p in 0..PEERS {
+        let sp = fixture.path().join(format!("sparse-{p:02}"));
+        let sp_pkg = sp.join("pkg");
+        fs::create_dir_all(&sp_pkg).map_err(|e| format!("peer-sparse mkdir: {e}"))?;
+        // 16 unique files + 2 shared files = 18 files per peer (nearly disjoint across 20 peers).
+        for f in 0..16 {
+            fs::write(sp_pkg.join(format!("p{p:02}-f-{f:02}")), b"u")
+                .map_err(|e| format!("peer-sparse write: {e}"))?;
+        }
+        for f in 0..2 {
+            fs::write(sp_pkg.join(format!("common-{f:02}")), b"c")
+                .map_err(|e| format!("peer-sparse write common: {e}"))?;
+        }
+        sparse_peers.push(sp);
+
+        let dp = fixture.path().join(format!("dense-{p:02}"));
+        let dp_pkg = dp.join("pkg");
+        fs::create_dir_all(&dp_pkg).map_err(|e| format!("peer-dense mkdir: {e}"))?;
+        // 18 identical file names across all 20 peers.
+        for f in 0..FILES_PER_PEER {
+            fs::write(dp_pkg.join(format!("f-{f:02}")), b"d")
+                .map_err(|e| format!("peer-dense write: {e}"))?;
+        }
+        dense_peers.push(dp);
+    }
+
+    let mut accs = [
+        ArmAccumulator::new("peer-controls", "peer-sparse-20", rounds),
+        ArmAccumulator::new("peer-controls", "peer-dense-20", rounds),
+    ];
+
+    let invoke_arm = |arm_idx: usize| -> Result<Option<StreamMetricsSnapshot>, String> {
+        let snap = if arm_idx == 0 {
+            run_peer_control_once(&sparse_peers, FILES_PER_PEER)?
+        } else {
+            run_peer_control_once(&dense_peers, FILES_PER_PEER)?
+        };
+        Ok(Some(snap))
+    };
+
+    let _ = invoke_arm(0)?;
+    let _ = invoke_arm(1)?;
+    for r in 0..rounds {
+        for pos in 0..2 {
+            let arm_idx = (r + pos) % 2;
+            let (obs, wall_us, alloc) = measure_invocation(|| invoke_arm(arm_idx))?;
+            accs[arm_idx].record(wall_us, obs, alloc);
+        }
+    }
+
+    Ok(accs.into_iter().map(ArmAccumulator::finish).collect())
+}
+
+// ============================================================================
 // Suite 5: dirty-replace (256 existing changed files: DirectReplace vs AtomicStagedReplace)
 // ============================================================================
 
@@ -1733,7 +2105,7 @@ SUBCOMMANDS:
 
 OPTIONS (run):
   --rounds N              Measured rounds per suite (default: 8 timing, 2 alloc-measure)
-  --suite NAME            all|clean|clean-wide|clean-sharded|write|pruned|dirty (default: all)
+  --suite NAME            all|clean|clean-wide|clean-sharded|tiny-dir|write|pruned|pruned-slope|dirty|peers (default: all)
   --format FMT            table|md|json (default: table)
   --root DIR              Base directory for temporary fixtures (default: TMPDIR / system temp; use .test-agent/stream-guard for local Btrfs)
   --reflink-required      Require CoW reflinks (fails loudly if --root does not support FICLONE)
@@ -1887,14 +2259,23 @@ fn run_suites(
             copy_policy,
         )?);
     }
+    if suite.includes_tiny_dir() {
+        results.extend(run_tiny_dir_suite(temp.path(), rounds, copy_policy)?);
+    }
     if suite.includes_fresh_absent() {
         results.extend(run_fresh_absent_suite(temp.path(), rounds, copy_policy)?);
     }
     if suite.includes_pruned_search() {
         results.extend(run_pruned_search_suite(temp.path(), rounds, copy_policy)?);
     }
+    if suite.includes_pruned_slope() {
+        results.extend(run_pruned_slope_suite(temp.path(), rounds, copy_policy)?);
+    }
     if suite.includes_dirty_replace() {
         results.extend(run_dirty_replace_suite(temp.path(), rounds, copy_policy)?);
+    }
+    if suite.includes_peers() {
+        results.extend(run_peer_controls_suite(temp.path(), rounds)?);
     }
 
     let output = RunOutput {

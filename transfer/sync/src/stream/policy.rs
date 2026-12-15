@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use diff_dirs_tree_compare::LaneError;
 use diff_dirs_tree_inspect::observation::{
-    Available, ChildDescent, EnrichableLane, EntrySummary, EntryView, Sides, SourceObservation,
+    Available, ChildDescent, DeclaredRole, EnrichableLane, EntrySummary, EntryView, Sides, SourceObservation,
 };
 use diff_dirs_tree_inspect::{Comparison, Error as InspectError, Kind};
 use serde::{Deserialize, Serialize};
@@ -625,6 +625,26 @@ impl<'a, C> SelectionBuilder<'a, C> {
         Ok(meta.as_deref().map_or(0o755, |m| mode_bits(m, 0o755)))
     }
 
+    #[inline]
+    fn reject_if_route_only(&self, slot_idx: usize, action: &str) -> Result<(), EffectError> {
+        let len = self.lane.len();
+        if slot_idx >= len {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.relative(),
+                format!("slot index {slot_idx} out of bounds (len={len})"),
+            ));
+        }
+        if self.lane.entry_summary(slot_idx).declared_role == Some(DeclaredRole::RouteOnly) {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.entry(slot_idx).rel,
+                format!("cannot select `{action}` on a DeclaredRole::RouteOnly slot"),
+            ));
+        }
+        Ok(())
+    }
+
     /// Leave this slot untouched. Zero heap allocations!
     #[inline]
     pub fn keep(&mut self, slot_idx: usize) -> Result<(), EffectError> {
@@ -635,6 +655,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
 
     /// Create an absent donor file or symlink directly (`O_CREAT | O_EXCL` or symlink).
     pub fn create_leaf(&mut self, slot_idx: usize) -> Result<(), EffectError> {
+        self.reject_if_route_only(slot_idx, "create_leaf")?;
         let summary = self.claim_slot(slot_idx)?;
         let src_kind = match summary.source_kind {
             SourceObservation::Observed(Available::Present(k @ (Kind::File | Kind::Symlink))) => k,
@@ -673,6 +694,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
     /// `Assessment::Omit` to unconditionally overwrite without comparing), while always
     /// failing closed on `Comparison::Unsupported` and `Comparison::Unresolved`.
     pub fn replace_leaf(&mut self, slot_idx: usize, mode: ReplaceMode) -> Result<(), EffectError> {
+        self.reject_if_route_only(slot_idx, "replace_leaf")?;
         let summary = self.claim_slot_inner(slot_idx, true)?;
         let src_kind = match summary.source_kind {
             SourceObservation::Observed(Available::Present(k @ (Kind::File | Kind::Symlink))) => k,
@@ -710,6 +732,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
 
     /// Explicitly renew a `Comparison::Equal` owned leaf without falsifying `Comparison::Equal`.
     pub fn renew_owned(&mut self, slot_idx: usize, mode: ReplaceMode, reason: &'static str) -> Result<(), EffectError> {
+        self.reject_if_route_only(slot_idx, "renew_owned")?;
         let summary = self.claim_slot(slot_idx)?;
         let src_kind = match summary.source_kind {
             SourceObservation::Observed(Available::Present(k @ (Kind::File | Kind::Symlink))) => k,
@@ -759,6 +782,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
 
     /// Conform in-place executable metadata on a retained target regular file.
     pub fn conform_metadata(&mut self, slot_idx: usize, executable: bool) -> Result<(), EffectError> {
+        self.reject_if_route_only(slot_idx, "conform_metadata")?;
         let summary = self.claim_slot(slot_idx)?;
         if summary.target_kind != Available::Present(Kind::File) {
             return Err(EffectError::invalid_choice(
@@ -791,6 +815,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
 
     /// Remove a target-only file or symlink. Refuses `SourceObservation::NotRequested` or present donor.
     pub fn remove_leaf(&mut self, slot_idx: usize) -> Result<(), EffectError> {
+        self.reject_if_route_only(slot_idx, "remove_leaf")?;
         let summary = self.claim_slot(slot_idx)?;
         if !matches!(summary.source_kind, SourceObservation::Observed(Available::Absent)) {
             return Err(EffectError::invalid_choice(
@@ -822,6 +847,25 @@ impl<'a, C> SelectionBuilder<'a, C> {
 
     /// Descend into an existing target directory (deriving legal `Sides` from the live slot).
     pub fn keep_dir(&mut self, slot_idx: usize, child_context: C, desired_mode: Option<u32>) -> Result<(), EffectError> {
+        if slot_idx < self.lane.len() && self.lane.entry_summary(slot_idx).declared_role == Some(DeclaredRole::RouteOnly) {
+            let summary = self.lane.entry_summary(slot_idx);
+            let paired_dirs = matches!(summary.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory)))
+                && summary.target_kind == Available::Present(Kind::Directory);
+            if !paired_dirs {
+                return Err(EffectError::invalid_choice(
+                    "select",
+                    self.lane.entry(slot_idx).rel,
+                    "keep_dir on a DeclaredRole::RouteOnly slot requires paired real directories",
+                ));
+            }
+            if desired_mode.is_some() {
+                return Err(EffectError::invalid_choice(
+                    "select",
+                    self.lane.entry(slot_idx).rel,
+                    "keep_dir on a DeclaredRole::RouteOnly slot cannot modify directory permissions",
+                ));
+            }
+        }
         let summary = self.claim_slot(slot_idx)?;
         if summary.target_kind != Available::Present(Kind::Directory) {
             return Err(EffectError::invalid_choice(
@@ -863,6 +907,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
 
     /// Create an absent donor directory subtree (`Default`, `VisibleDirect`, `PrivateStaged`, or `RequirePrivate`).
     pub fn create_dir(&mut self, slot_idx: usize, mode: CreateMode, child_context: C) -> Result<(), EffectError> {
+        self.reject_if_route_only(slot_idx, "create_dir")?;
         let summary = self.claim_slot(slot_idx)?;
         if !matches!(summary.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory))) {
             return Err(EffectError::invalid_choice(
@@ -940,6 +985,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
 
     /// Remove a target-only directory subtree bottom-up. Refuses `NotRequested` or present donor.
     pub fn remove_dir(&mut self, slot_idx: usize, child_context: C) -> Result<(), EffectError> {
+        self.reject_if_route_only(slot_idx, "remove_dir")?;
         let summary = self.claim_slot(slot_idx)?;
         if !matches!(summary.source_kind, SourceObservation::Observed(Available::Absent)) {
             return Err(EffectError::invalid_choice(
@@ -976,6 +1022,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
 
     /// Non-destructive leaf -> directory replacement via private `ExpandStage`.
     pub fn expand(&mut self, slot_idx: usize, child_context: C) -> Result<(), EffectError> {
+        self.reject_if_route_only(slot_idx, "expand")?;
         let summary = self.claim_slot(slot_idx)?;
         if !matches!(summary.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory))) {
             return Err(EffectError::invalid_choice(
@@ -1018,6 +1065,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
 
     /// Directory -> leaf replacement guarded by a bounded read-only preflight on `Walker`.
     pub fn collapse(&mut self, slot_idx: usize, child_context: C) -> Result<(), EffectError> {
+        self.reject_if_route_only(slot_idx, "collapse")?;
         let summary = self.claim_slot(slot_idx)?;
         let src_kind = match summary.source_kind {
             SourceObservation::Observed(Available::Present(k @ (Kind::File | Kind::Symlink))) => k,
@@ -1205,6 +1253,74 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
         let count = builder.len();
         for idx in 0..count {
             let summary = builder.entry_summary(idx);
+            if summary.declared_role == Some(DeclaredRole::RouteOnly) {
+                if summary.omitted {
+                    if matches!(summary.target_kind, Available::Present(Kind::File | Kind::Symlink | Kind::Other)) {
+                        return Err(EffectError::refused(
+                            "prepare",
+                            builder.entry(idx).rel,
+                            "routing-only prefix blocked by non-directory target entry",
+                        ));
+                    }
+                    continue;
+                }
+                match (summary.source_kind, summary.target_kind) {
+                    (
+                        SourceObservation::Observed(Available::Present(Kind::Directory)),
+                        Available::Present(Kind::Directory),
+                    ) => {
+                        let child_context = builder
+                            .default_descent(idx)
+                            .map(|d| d.context.clone())
+                            .unwrap_or_else(|| builder.context().clone());
+                        builder.keep_dir(idx, child_context, None)?;
+                    }
+                    (
+                        SourceObservation::Observed(Available::Present(Kind::Directory)),
+                        Available::Absent,
+                    ) => {
+                        let child_context = builder
+                            .default_descent(idx)
+                            .map(|d| d.context.clone())
+                            .unwrap_or_else(|| builder.context().clone());
+                        builder.create_if_needed(idx, child_context)?;
+                    }
+                    (
+                        SourceObservation::Observed(Available::Absent) | SourceObservation::NotRequested,
+                        Available::Absent | Available::NotRequested | Available::Present(Kind::Directory),
+                    )
+                    | (
+                        SourceObservation::Observed(Available::Present(Kind::Directory)),
+                        Available::NotRequested,
+                    ) => {
+                        // Missing on both, target not requested, or non-traversed clean dir:
+                        // NEVER delete unlisted siblings or remove a routing-only prefix!
+                        builder.keep(idx)?;
+                    }
+                    (_, Available::Present(Kind::File | Kind::Symlink | Kind::Other)) => {
+                        return Err(EffectError::refused(
+                            "prepare",
+                            builder.entry(idx).rel,
+                            "routing-only prefix blocked by non-directory target entry",
+                        ));
+                    }
+                    (SourceObservation::Observed(Available::Present(Kind::File | Kind::Symlink | Kind::Other)), _) => {
+                        return Err(EffectError::refused(
+                            "prepare",
+                            builder.entry(idx).rel,
+                            "routing-only prefix requires a donor directory, not a leaf",
+                        ));
+                    }
+                    _ => {
+                        return Err(EffectError::unsupported(
+                            "prepare",
+                            builder.entry(idx).rel,
+                            "routing-only prefix kind unavailable",
+                        ));
+                    }
+                }
+                continue;
+            }
             if summary.omitted {
                 // Paired leaves whose `ObservationPolicy::shape()` returned `Assessment::Omit`
                 // carry `Comparison::NotAssessed` with `omitted == true`. Route them through

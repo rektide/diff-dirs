@@ -4902,3 +4902,352 @@ fn explicit_visible_direct_overrides_scope_prefer_private_and_require_private() 
     assert_eq!(fs::read(absent_root.join("sub/nested/leaf.txt")).unwrap(), b"visible-payload");
     assert_no_stage_artifacts(&absent_parent);
 }
+
+// ============================================================================
+// Wave 3b: Focused Traversal (`DeclaredDirectory::{Focused, PhysicalShallow,
+// PhysicalSubtree}`) and `DeclaredRole::RouteOnly` Routing Guards
+// ============================================================================
+
+/// Wave 3b Witness 1: Astra's 2-receiver focused-traversal counterexample.
+///
+/// S, A, and B start agreeing on `docs/a` and `cache/base`. S changes `docs/a` (and adds
+/// `docs/new.txt`); B independently acquires `cache/local` outside the focus.
+/// A focused walk (`"" -> Focused([route_only("docs")])`, `"docs" -> PhysicalSubtree`):
+/// - refreshes `docs/` on BOTH A and B with only 1 donor readdir and 2 target readdirs,
+/// - leaves B's `cache/local` completely untouched (never listed or deleted),
+/// - reports `Coverage::Partial { pruned_children: 0 }` at root (never falsely claiming whole-tree `Complete`).
+#[test]
+fn wave3_astra_two_receiver_focused_traversal_refreshes_docs_preserves_b_cache_and_marks_partial_coverage() {
+    use std::collections::BTreeMap;
+    use diff_dirs_tree_inspect::observation::{DeclaredDirectory, FocusedEntry};
+
+    let s = Scratch::new("w3-astra-focused-2rx");
+    let donor = s.path("s");
+    let target_a = s.path("a");
+    let target_b = s.path("b");
+
+    // Initial agreement across S, A, B.
+    for root in [&donor, &target_a, &target_b] {
+        write_file(root.join("docs/a"), b"v1-docs");
+        write_file(root.join("cache/base"), b"base-cache");
+    }
+    // S updates `docs/a` and adds `docs/new.txt`.
+    write_file(donor.join("docs/a"), b"v2-updated-docs");
+    write_file(donor.join("docs/new.txt"), b"fresh-doc");
+    // B independently acquires `cache/local` outside the focus.
+    write_file(target_b.join("cache/local"), b"b-only-unfocused-cache");
+
+    let mut manifest = BTreeMap::new();
+    manifest.insert(
+        PathBuf::new(),
+        DeclaredDirectory::Focused(vec![FocusedEntry::route_only("docs", true, true)]),
+    );
+    manifest.insert(PathBuf::from("docs"), DeclaredDirectory::PhysicalSubtree);
+
+    let cfg = SyncStreamConfig {
+        walker: WalkerConfig {
+            input: DirectoryInput::Manifest(manifest),
+            ..WalkerConfig::default()
+        },
+        ..SyncStreamConfig::default()
+    };
+
+    let report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![
+            StreamLaneSpec::writer(&target_a, ScopeOptions::default()),
+            StreamLaneSpec::writer(&target_b, ScopeOptions::default()),
+        ],
+        cfg,
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    assert_eq!(report.lanes.len(), 2);
+    for lane in &report.lanes {
+        assert_eq!(lane.outcome, LaneOutcome::Completed);
+        assert_eq!(
+            lane.last_coverage,
+            Some(Coverage::Partial { pruned_children: 0 }),
+            "focused root MUST report Partial coverage, never falsely claiming whole-tree Complete"
+        );
+    }
+
+    // Both A and B refreshed `docs/`.
+    for root in [&target_a, &target_b] {
+        assert_eq!(fs::read(root.join("docs/a")).unwrap(), b"v2-updated-docs");
+        assert_eq!(fs::read(root.join("docs/new.txt")).unwrap(), b"fresh-doc");
+    }
+    // B's `cache/local` outside the focus stayed completely untouched.
+    assert_eq!(fs::read(target_b.join("cache/local")).unwrap(), b"b-only-unfocused-cache");
+    assert_eq!(fs::read(target_b.join("cache/base")).unwrap(), b"base-cache");
+
+    // Exact physical readdir count: 0 at root, 1 on donor `docs/`, 2 on targets `docs/`.
+    assert_eq!(report.metrics.observation.donor_listings, 1);
+    assert_eq!(report.metrics.observation.target_listings, 2);
+}
+
+/// Wave 3b Witness 2: `RouteOnly` prefix blocked by a file at `packages` refuses cleanly without
+/// deleting or expanding `packages`; and `RouteOnly` prefix with absent `packages` and a clean/no-op
+/// deeper endpoint creates 0 target directories (while a real deeper write lazily creates it).
+#[test]
+fn wave3_route_only_prefix_refuses_blocking_leaf_and_avoids_empty_dir_creation_on_noop() {
+    use std::collections::BTreeMap;
+    use diff_dirs_tree_inspect::observation::{DeclaredDirectory, FocusedEntry};
+
+    let s = Scratch::new("w3-route-only-guards");
+    let donor = s.path("donor");
+    write_file(donor.join("packages/app/index.js"), b"console.log('ok');");
+
+    // 1. Target has a blocking regular file at `packages`: MUST refuse with EffectErrorKind::Refused
+    //    without deleting or expanding `packages`!
+    let target_blocked = s.path("target_blocked");
+    fs::create_dir_all(&target_blocked).unwrap();
+    write_file(target_blocked.join("packages"), b"blocking-file-must-survive");
+
+    let mut manifest = BTreeMap::new();
+    manifest.insert(
+        PathBuf::new(),
+        DeclaredDirectory::Focused(vec![FocusedEntry::route_only("packages", true, true)]),
+    );
+    manifest.insert(
+        PathBuf::from("packages"),
+        DeclaredDirectory::Focused(vec![FocusedEntry::route_only("app", true, true)]),
+    );
+    manifest.insert(PathBuf::from("packages/app"), DeclaredDirectory::PhysicalSubtree);
+
+    let blocked_report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(&target_blocked, ScopeOptions::default())],
+        SyncStreamConfig {
+            walker: WalkerConfig {
+                input: DirectoryInput::Manifest(manifest.clone()),
+                ..WalkerConfig::default()
+            },
+            ..SyncStreamConfig::default()
+        },
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    assert!(
+        matches!(blocked_report.lanes[0].outcome, LaneOutcome::Failed { .. }),
+        "blocking file at RouteOnly prefix must fail lane closed"
+    );
+    assert_eq!(
+        blocked_report.lanes[0].primary_effect_error.as_ref().map(|e| &e.kind),
+        Some(&EffectErrorKind::Refused),
+        "blocking file at RouteOnly prefix must emit EffectErrorKind::Refused"
+    );
+    assert_eq!(
+        fs::read(target_blocked.join("packages")).unwrap(),
+        b"blocking-file-must-survive",
+        "blocking file at RouteOnly prefix must remain untouched"
+    );
+    assert_eq!(blocked_report.lanes[0].accounting.progress.files_removed, 0);
+    assert_eq!(blocked_report.lanes[0].accounting.progress.directories_created, 0);
+
+    // 2. Absent `packages` with clean/no-op deeper endpoint (e.g. non-existent focused leaf):
+    //    MUST create 0 target directories!
+    let target_noop = s.path("target_noop");
+    fs::create_dir_all(&target_noop).unwrap();
+
+    let mut noop_manifest = BTreeMap::new();
+    noop_manifest.insert(
+        PathBuf::new(),
+        DeclaredDirectory::Focused(vec![FocusedEntry::route_only("packages", true, true)]),
+    );
+    noop_manifest.insert(
+        PathBuf::from("packages"),
+        DeclaredDirectory::Focused(vec![FocusedEntry::route_only("app", true, true)]),
+    );
+    noop_manifest.insert(
+        PathBuf::from("packages/app"),
+        DeclaredDirectory::Exact(vec![DeclaredEntry {
+            name: "does-not-exist.txt".into(),
+            source_requested: true,
+            target_requested: true,
+        }]),
+    );
+
+    let noop_report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(&target_noop, ScopeOptions::default())],
+        SyncStreamConfig {
+            walker: WalkerConfig {
+                input: DirectoryInput::Manifest(noop_manifest),
+                ..WalkerConfig::default()
+            },
+            ..SyncStreamConfig::default()
+        },
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    assert_eq!(noop_report.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(
+        noop_report.lanes[0].accounting.progress.directories_created, 0,
+        "RouteOnly prefix with zero deeper writes MUST create 0 target directories"
+    );
+    assert!(
+        !target_noop.join("packages").exists(),
+        "empty RouteOnly prefix directory must NOT be materialized on no-op"
+    );
+    assert_eq!(noop_report.metrics.observation.donor_listings, 0);
+    assert_eq!(noop_report.metrics.observation.target_listings, 0);
+
+    // 3. Absent `packages` with an actual deeper write lazily materializes `packages/app` and writes `index.js`.
+    let target_write = s.path("target_write");
+    fs::create_dir_all(&target_write).unwrap();
+    let write_report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(&target_write, ScopeOptions::default())],
+        SyncStreamConfig {
+            walker: WalkerConfig {
+                input: DirectoryInput::Manifest(manifest),
+                ..WalkerConfig::default()
+            },
+            ..SyncStreamConfig::default()
+        },
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    assert_eq!(write_report.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(fs::read(target_write.join("packages/app/index.js")).unwrap(), b"console.log('ok');");
+}
+
+/// Wave 3b Witness 3: `SelectionBuilder` directly rejects all forbidden mutations on `RouteOnly`
+/// slots (`remove_leaf`, `remove_dir`, `replace_leaf`, `renew_owned`, `conform_metadata`,
+/// `create_leaf`, `expand`, `collapse`, unconditional `create_dir`, and `keep_dir` with mode or
+/// unpaired sides) with `EffectErrorKind::InvalidChoice`, while allowing `keep`, paired `keep_dir`
+/// (`desired_mode: None`), and `create_if_needed`.
+#[test]
+fn wave3_selection_builder_enforces_route_only_guards_directly() {
+    use std::collections::BTreeMap;
+    use diff_dirs_tree_inspect::observation::{DeclaredDirectory, FocusedEntry};
+
+    struct ProbeRouteOnlyPolicy;
+
+    impl EffectPolicy<()> for ProbeRouteOnlyPolicy {
+        fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+            for idx in 0..builder.len() {
+                let name = builder.entry(idx).name.to_os_string();
+                let s = builder.entry_summary(idx);
+                assert_eq!(
+                    s.declared_role,
+                    Some(diff_dirs_tree_inspect::DeclaredRole::RouteOnly),
+                    "expected RouteOnly on {name:?}"
+                );
+
+                // Every forbidden mutating method MUST fail with InvalidChoice!
+                assert_eq!(builder.create_leaf(idx).unwrap_err().kind, EffectErrorKind::InvalidChoice);
+                assert_eq!(
+                    builder.replace_leaf(idx, ReplaceMode::DirectReplace).unwrap_err().kind,
+                    EffectErrorKind::InvalidChoice
+                );
+                assert_eq!(
+                    builder
+                        .renew_owned(idx, ReplaceMode::DirectReplace, "probe")
+                        .unwrap_err()
+                        .kind,
+                    EffectErrorKind::InvalidChoice
+                );
+                assert_eq!(
+                    builder.conform_metadata(idx, true).unwrap_err().kind,
+                    EffectErrorKind::InvalidChoice
+                );
+                assert_eq!(builder.remove_leaf(idx).unwrap_err().kind, EffectErrorKind::InvalidChoice);
+                assert_eq!(builder.remove_dir(idx, ()).unwrap_err().kind, EffectErrorKind::InvalidChoice);
+                assert_eq!(
+                    builder.create_dir(idx, CreateMode::VisibleDirect, ()).unwrap_err().kind,
+                    EffectErrorKind::InvalidChoice
+                );
+                assert_eq!(builder.expand(idx, ()).unwrap_err().kind, EffectErrorKind::InvalidChoice);
+                assert_eq!(builder.collapse(idx, ()).unwrap_err().kind, EffectErrorKind::InvalidChoice);
+
+                if name == OsStr::new("paired") {
+                    // Modifying permissions via keep_dir is also forbidden on RouteOnly!
+                    assert_eq!(
+                        builder.keep_dir(idx, (), Some(0o755)).unwrap_err().kind,
+                        EffectErrorKind::InvalidChoice
+                    );
+                    builder.keep_dir(idx, (), None)?;
+                } else if name == OsStr::new("absent_tgt") {
+                    // Unpaired keep_dir forbidden; create_if_needed allowed!
+                    assert_eq!(
+                        builder.keep_dir(idx, (), None).unwrap_err().kind,
+                        EffectErrorKind::InvalidChoice
+                    );
+                    builder.create_if_needed(idx, ())?;
+                } else {
+                    // Target-only directory cannot use keep_dir on RouteOnly; keep is allowed!
+                    assert_eq!(
+                        builder.keep_dir(idx, (), None).unwrap_err().kind,
+                        EffectErrorKind::InvalidChoice
+                    );
+                    builder.keep(idx)?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let s = Scratch::new("w3-selection-builder-route-only");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    fs::create_dir_all(donor.join("paired")).unwrap();
+    fs::create_dir_all(donor.join("absent_tgt")).unwrap();
+    fs::create_dir_all(target.join("paired")).unwrap();
+    fs::create_dir_all(target.join("target_only")).unwrap();
+
+    let mut manifest = BTreeMap::new();
+    manifest.insert(
+        PathBuf::new(),
+        DeclaredDirectory::Focused(vec![
+            FocusedEntry::route_only("paired", true, true),
+            FocusedEntry::route_only("absent_tgt", true, true),
+            FocusedEntry::route_only("target_only", true, true),
+        ]),
+    );
+
+    let mut walker: Walker<ObserveAll, (), ()> = Walker::bind_roots_with_config(
+        ObserveAll::including_one_sided(),
+        &donor,
+        vec![LaneSpec::new(&target)],
+        WalkerConfig {
+            input: DirectoryInput::Manifest(manifest),
+            ..WalkerConfig::default()
+        },
+    )
+    .unwrap();
+
+    let mut previewed_root = false;
+    while let Some(step) = walker.next_step().unwrap() {
+        if let Step::Group(mut visit) = step {
+            if visit.relative() == Path::new("") {
+                let enrichable = visit.lane_mut(0).unwrap();
+                let preview = SelectionBuilder::preview(enrichable, &ProbeRouteOnlyPolicy).unwrap();
+                assert_eq!(preview.kept_leaves, 1, "target_only kept");
+                assert_eq!(preview.ops.len(), 2, "paired keep_dir + absent_tgt create_if_needed");
+                assert!(preview.ops.iter().any(|(_, a)| matches!(a, PlannedAction::KeepDir { desired_mode: None })));
+                assert!(preview.ops.iter().any(|(_, a)| matches!(a, PlannedAction::CreateIfNeeded)));
+                previewed_root = true;
+            }
+            visit.commit_default();
+        }
+    }
+    assert!(previewed_root);
+}

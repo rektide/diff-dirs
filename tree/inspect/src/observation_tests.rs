@@ -674,3 +674,238 @@ fn disabled_backend_terminal_evidence_replays_all_recipes() {
         assert_eq!(pure, expected, "{recipe:?}");
     }
 }
+
+/// Wave 3a Witness: Per-admitting-target early admission builds 0 target cells and issues 0 target
+/// stats for a lane that prunes `x`, even when a peer lane admits `x` in the same group (both
+/// `Physical` and `TargetCensus`), and allocates 0 slots for entries pruned by all lanes.
+#[test]
+fn per_admitting_target_early_admission_skips_pruned_lane_cells_and_stats() {
+    use std::collections::BTreeMap;
+
+    struct LaneNameFilter;
+
+    impl ObservationPolicy for LaneNameFilter {
+        type Context = Vec<&'static str>;
+
+        fn bind_root(&self, _root: RootBinding<'_>) -> Result<RootAdmission<Self::Context>, PolicyError> {
+            Ok(RootAdmission::Enter {
+                context: Vec::new(),
+                sides: Sides::BOTH,
+            })
+        }
+
+        fn names(&self, allowed: &Self::Context, _parent: &Path, name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+            if allowed.iter().any(|&a| OsStr::new(a) == name) {
+                NameAdmission::Observe
+            } else {
+                NameAdmission::Prune
+            }
+        }
+
+        fn shape(&self, _ctx: &Self::Context, input: ShapeInput<'_>) -> Result<ShapeDecision<Self::Context>, PolicyError> {
+            let src_present = matches!(input.source_kind, SourceObservation::Observed(Available::Present(_)));
+            let tgt_present = matches!(input.target_kind, Available::Present(_));
+            Ok(ShapeDecision::compare(
+                ComparisonRecipe::stat_key(),
+                SideDemands {
+                    source: Demand {
+                        attributes: src_present,
+                        literal_link: false,
+                    },
+                    target: Demand {
+                        attributes: tgt_present,
+                        literal_link: false,
+                    },
+                },
+            ))
+        }
+    }
+
+    let f = Fixture::new();
+    let target_b = f.root.join("target-b");
+    std::fs::create_dir(&target_b).unwrap();
+
+    // `x` exists on donor, target A, and target B.
+    // `z0`..`z15` exist on all three and are pruned by BOTH lanes.
+    file(&f.original.join("x"), b"hello-x");
+    file(&f.target.join("x"), b"hello-x");
+    file(&target_b.join("x"), b"hello-x-different");
+    for i in 0..16 {
+        let name = format!("z{i:02}");
+        file(&f.original.join(&name), b"skip");
+        file(&f.target.join(&name), b"skip");
+        file(&target_b.join(&name), b"skip");
+    }
+
+    // 1. Physical k-way merge: Lane 0 admits ONLY `x`; Lane 1 prunes everything (including `x`).
+    let resources = Arc::new(ObservationResources::default());
+    let counters = Arc::new(ObservationCounters::new(2));
+    let obs = observe_group(
+        &LaneNameFilter,
+        &f.original,
+        Path::new(""),
+        None,
+        vec![
+            GroupLaneRequest {
+                lane: 0,
+                sides: Sides::BOTH,
+                context: vec!["x"],
+                target_root: &f.target,
+                target_route: None,
+            },
+            GroupLaneRequest {
+                lane: 1,
+                sides: Sides::BOTH,
+                context: vec![],
+                target_root: &target_b,
+                target_route: None,
+            },
+        ],
+        &DirectoryInput::Physical,
+        Execution::Sequential,
+        Arc::clone(&resources),
+        Arc::clone(&counters),
+    );
+    assert!(obs.failed_lanes.is_empty());
+    assert_eq!(obs.group.slot_count(), 1, "all 16 universally pruned names must allocate 0 slots");
+    assert!(obs.group.slot_has_target_cell(0, 0), "admitting Lane 0 must have target cell for `x`");
+    assert!(
+        !obs.group.slot_has_target_cell(0, 1),
+        "pruning Lane 1 MUST build 0 target cell for `x` even though Lane 0 admitted `x`"
+    );
+
+    let l0 = obs.group.lane(0).unwrap();
+    let l1 = obs.group.lane(1).unwrap();
+    assert_eq!(l0.len(), 1);
+    assert_eq!(l0.entry(0).name, OsStr::new("x"));
+    assert_eq!(l0.entry(0).comparison, Comparison::Equal);
+    assert_eq!(l0.pruned_names(), 16);
+    assert!(l1.is_empty());
+    assert_eq!(l1.pruned_names(), 17);
+
+    let snap = counters.snapshot();
+    assert_eq!(snap.donor_listings, 1);
+    assert_eq!(snap.donor_metadata_acquisitions, 1, "only `x` stat'd on donor");
+    assert_eq!(snap.lanes[0].target_metadata_acquisitions, 1, "Lane 0 stat'd only `x`");
+    assert_eq!(
+        snap.lanes[1].target_metadata_acquisitions, 0,
+        "Lane 1 pruned `x` and all `z*`, so it MUST perform 0 target stats"
+    );
+
+    // 2. TargetCensus k-way merge: same guarantee with 0 donor listings and 0 donor stats.
+    let counters_tc = Arc::new(ObservationCounters::new(2));
+    let obs_tc = observe_group(
+        &LaneNameFilter,
+        &f.original,
+        Path::new(""),
+        None,
+        vec![
+            GroupLaneRequest {
+                lane: 0,
+                sides: Sides::TARGET_ONLY,
+                context: vec!["x"],
+                target_root: &f.target,
+                target_route: None,
+            },
+            GroupLaneRequest {
+                lane: 1,
+                sides: Sides::TARGET_ONLY,
+                context: vec![],
+                target_root: &target_b,
+                target_route: None,
+            },
+        ],
+        &DirectoryInput::TargetCensus,
+        Execution::Sequential,
+        Arc::clone(&resources),
+        Arc::clone(&counters_tc),
+    );
+    assert!(obs_tc.failed_lanes.is_empty());
+    assert_eq!(obs_tc.group.slot_count(), 1);
+    assert!(obs_tc.group.slot_has_target_cell(0, 0));
+    assert!(!obs_tc.group.slot_has_target_cell(0, 1));
+    let snap_tc = counters_tc.snapshot();
+    assert_eq!(snap_tc.donor_listings, 0);
+    assert_eq!(snap_tc.donor_metadata_acquisitions, 0);
+    assert_eq!(snap_tc.lanes[0].target_metadata_acquisitions, 1);
+    assert_eq!(snap_tc.lanes[1].target_metadata_acquisitions, 0);
+
+    // 3. Nearest-mapped-ancestor resolution for Focused, PhysicalShallow, PhysicalSubtree, and Exact override.
+    use crate::observation::{DeclaredDirectory, DeclaredEntry, DeclaredRole, FocusedEntry};
+    let mut manifest = BTreeMap::new();
+    manifest.insert(
+        PathBuf::new(),
+        DeclaredDirectory::Focused(vec![
+            FocusedEntry::route_only("shallow", true, true),
+            FocusedEntry::route_only("subtree", true, true),
+            FocusedEntry::endpoint("leaf.txt", true, true),
+        ]),
+    );
+    manifest.insert(PathBuf::from("shallow"), DeclaredDirectory::PhysicalShallow);
+    manifest.insert(PathBuf::from("subtree"), DeclaredDirectory::PhysicalSubtree);
+    manifest.insert(
+        PathBuf::from("subtree/override"),
+        DeclaredDirectory::Exact(vec![DeclaredEntry {
+            name: "pinned".into(),
+            source_requested: true,
+            target_requested: true,
+        }]),
+    );
+    let input = DirectoryInput::Manifest(manifest);
+    assert!(input.is_focused_directory(Path::new("")));
+    assert!(!input.is_focused_directory(Path::new("shallow")));
+    assert!(
+        input.is_focused_directory(Path::new("shallow/child")),
+        "PhysicalShallow must not inherit into unmentioned descendants"
+    );
+    assert!(!input.is_focused_directory(Path::new("subtree")));
+    assert!(
+        !input.is_focused_directory(Path::new("subtree/open/deep")),
+        "PhysicalSubtree must inherit into unmentioned descendants"
+    );
+    assert!(
+        input.is_focused_directory(Path::new("subtree/override")),
+        "Explicit Exact override must narrow back to focused"
+    );
+    assert!(
+        input.is_focused_directory(Path::new("subtree/override/deep")),
+        "Explicit Exact override must reset PhysicalSubtree inheritance for its descendants"
+    );
+
+    // Verify `DeclaredRole` is exposed accurately on both `EntrySummary` and `EntryView` with 0 readdir.
+    let counters_f = Arc::new(ObservationCounters::new(1));
+    let obs_f = observe_group(
+        &ObserveAll::including_one_sided(),
+        &f.original,
+        Path::new(""),
+        None,
+        vec![GroupLaneRequest {
+            lane: 0,
+            sides: Sides::BOTH,
+            context: (),
+            target_root: &f.target,
+            target_route: None,
+        }],
+        &input,
+        Execution::Sequential,
+        resources,
+        Arc::clone(&counters_f),
+    );
+    assert!(obs_f.failed_lanes.is_empty());
+    assert!(obs_f.group.is_focused());
+    let lane_f = obs_f.group.lane(0).unwrap();
+    assert_eq!(lane_f.len(), 3);
+    // Native byte sorted order: "leaf.txt", "shallow", "subtree"
+    assert_eq!(lane_f.entry(0).name, OsStr::new("leaf.txt"));
+    assert_eq!(lane_f.entry(0).declared_role, Some(DeclaredRole::Endpoint));
+    assert_eq!(lane_f.entry_summary(0).declared_role, Some(DeclaredRole::Endpoint));
+    assert_eq!(lane_f.entry(1).name, OsStr::new("shallow"));
+    assert_eq!(lane_f.entry(1).declared_role, Some(DeclaredRole::RouteOnly));
+    assert_eq!(lane_f.entry_summary(1).declared_role, Some(DeclaredRole::RouteOnly));
+    assert_eq!(lane_f.entry(2).name, OsStr::new("subtree"));
+    assert_eq!(lane_f.entry(2).declared_role, Some(DeclaredRole::RouteOnly));
+    assert_eq!(lane_f.entry_summary(2).declared_role, Some(DeclaredRole::RouteOnly));
+    let snap_f = counters_f.snapshot();
+    assert_eq!(snap_f.donor_listings, 0, "Focused directory must perform 0 donor readdirs");
+    assert_eq!(snap_f.target_listings, 0, "Focused directory must perform 0 target readdirs");
+}

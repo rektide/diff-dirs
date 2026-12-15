@@ -1347,3 +1347,150 @@ fn slice4_walker_prefetch_demand_reserve_divergence_seal_and_target_seal() {
     assert_eq!(m_sealed.prefetch.peak_speculative, 0, "sealed target walk MUST perform 0 target speculation");
     assert_eq!(m_sealed.prefetch.cache_hits, 0);
 }
+
+/// Wave 3b Witness: `PhysicalShallow` vs `PhysicalSubtree` inheritance + deeper `Exact` override
+/// resetting inheritance, plus honest `Coverage` reporting on focused walks.
+#[test]
+fn focused_traversal_physical_shallow_vs_subtree_and_exact_override_inheritance() {
+    use std::collections::BTreeMap;
+    use crate::Coverage;
+    use diff_dirs_tree_inspect::observation::{DeclaredDirectory, DeclaredEntry, FocusedEntry};
+
+    let f = Fixture::new();
+    for root in [&f.original, &f.target] {
+        std::fs::create_dir_all(root.join("shallow/nested")).unwrap();
+        std::fs::create_dir_all(root.join("subtree/open/deep")).unwrap();
+        std::fs::create_dir_all(root.join("subtree/narrow/deep")).unwrap();
+        std::fs::create_dir_all(root.join("outside")).unwrap();
+    }
+    // Under `shallow/`: `top.txt` (enumerated) and `nested/hidden.txt` (NOT enumerated because PhysicalShallow stops at 1 level).
+    file(&f.original.join("shallow/top.txt"), b"top");
+    file(&f.target.join("shallow/top.txt"), b"top");
+    file(&f.original.join("shallow/nested/hidden.txt"), b"hidden");
+    file(&f.target.join("shallow/nested/hidden.txt"), b"hidden");
+
+    // Under `subtree/`:
+    // - `open/deep/leaf.txt` (enumerated via PhysicalSubtree inheritance!)
+    // - `narrow/picked.txt` (enumerated via explicit Exact override)
+    // - `narrow/ignored.txt` (NOT enumerated because Exact override narrows `subtree/narrow`)
+    // - `narrow/deep/unvisited.txt` (NOT enumerated because Exact override resets PhysicalSubtree inheritance!)
+    file(&f.original.join("subtree/open/deep/leaf.txt"), b"leaf");
+    file(&f.target.join("subtree/open/deep/leaf.txt"), b"leaf");
+    file(&f.original.join("subtree/narrow/picked.txt"), b"picked");
+    file(&f.target.join("subtree/narrow/picked.txt"), b"picked");
+    file(&f.original.join("subtree/narrow/ignored.txt"), b"ignored");
+    file(&f.target.join("subtree/narrow/ignored.txt"), b"ignored");
+    file(&f.original.join("subtree/narrow/deep/unvisited.txt"), b"unvisited");
+    file(&f.target.join("subtree/narrow/deep/unvisited.txt"), b"unvisited");
+
+    // Unmentioned sibling at root (must NOT be listed).
+    file(&f.original.join("outside/secret.txt"), b"outside");
+    file(&f.target.join("outside/secret.txt"), b"outside");
+
+    let mut manifest = BTreeMap::new();
+    manifest.insert(
+        PathBuf::new(),
+        DeclaredDirectory::Focused(vec![
+            FocusedEntry::route_only("shallow", true, true),
+            FocusedEntry::route_only("subtree", true, true),
+        ]),
+    );
+    manifest.insert(PathBuf::from("shallow"), DeclaredDirectory::PhysicalShallow);
+    manifest.insert(PathBuf::from("subtree"), DeclaredDirectory::PhysicalSubtree);
+    manifest.insert(
+        PathBuf::from("subtree/narrow"),
+        DeclaredDirectory::Exact(vec![
+            DeclaredEntry {
+                name: OsString::from("deep"),
+                source_requested: true,
+                target_requested: true,
+            },
+            DeclaredEntry {
+                name: OsString::from("picked.txt"),
+                source_requested: true,
+                target_requested: true,
+            },
+        ]),
+    );
+
+    let mut walker: Walker<ObserveAll, (), ()> = Walker::bind_roots_with_config(
+        ObserveAll::including_one_sided(),
+        &f.original,
+        vec![LaneSpec::new(&f.target)],
+        WalkerConfig {
+            input: DirectoryInput::Manifest(manifest),
+            ..WalkerConfig::default()
+        },
+    )
+    .unwrap();
+
+    let mut observed_paths: Vec<PathBuf> = Vec::new();
+    let mut finish_cov: BTreeMap<PathBuf, Coverage> = BTreeMap::new();
+
+    while let Some(step) = walker.next_step().unwrap() {
+        match step {
+            Step::Group(visit) => {
+                let obs = visit.lane(0).unwrap();
+                for e in obs.entries() {
+                    observed_paths.push(e.rel.to_path_buf());
+                }
+                visit.commit_default();
+            }
+            Step::Finish(fin) => {
+                finish_cov.insert(fin.relative, fin.coverage);
+            }
+            Step::Cleanup(c) => panic!("unexpected cleanup: {}", c.primary_error),
+        }
+    }
+
+    // `shallow` listed `nested` and `top.txt`, entered `shallow/nested` which resolved to `Exact(&[])` (0 children observed).
+    assert!(observed_paths.contains(&PathBuf::from("shallow/top.txt")));
+    assert!(observed_paths.contains(&PathBuf::from("shallow/nested")));
+    assert!(
+        !observed_paths.contains(&PathBuf::from("shallow/nested/hidden.txt")),
+        "PhysicalShallow must NOT enumerate unmentioned child directories"
+    );
+
+    // `subtree/open/deep/leaf.txt` WAS enumerated by PhysicalSubtree inheritance!
+    assert!(observed_paths.contains(&PathBuf::from("subtree/open/deep/leaf.txt")));
+
+    // `subtree/narrow` overrode inheritance with `Exact([deep, picked.txt])`!
+    assert!(observed_paths.contains(&PathBuf::from("subtree/narrow/picked.txt")));
+    assert!(
+        !observed_paths.contains(&PathBuf::from("subtree/narrow/ignored.txt")),
+        "Explicit Exact override must narrow `subtree/narrow`"
+    );
+    assert!(
+        !observed_paths.contains(&PathBuf::from("subtree/narrow/deep/unvisited.txt")),
+        "Explicit Exact override must reset PhysicalSubtree inheritance for descendants"
+    );
+    assert!(
+        !observed_paths.iter().any(|p| p.starts_with("outside")),
+        "Unmentioned root sibling must never be listed"
+    );
+
+    // Physical listings: ONLY `shallow`, `subtree`, `subtree/open`, `subtree/open/deep` = 4 per side!
+    let m = walker.metrics();
+    assert_eq!(m.observation.donor_listings, 4, "exact 4 reopened physical donor listings");
+    assert_eq!(m.observation.target_listings, 4, "exact 4 reopened physical target listings");
+
+    // Honest Coverage:
+    // - `subtree/open` and `subtree/open/deep` were completely walked -> Complete!
+    // - `shallow` had focused child `shallow/nested` (`Exact(&[])`) -> Partial!
+    // - `subtree` had focused child `subtree/narrow` (`Exact`) -> Partial!
+    // - root `""` was Focused -> Partial!
+    assert_eq!(finish_cov.get(Path::new("subtree/open/deep")), Some(&Coverage::Complete));
+    assert_eq!(finish_cov.get(Path::new("subtree/open")), Some(&Coverage::Complete));
+    assert_eq!(
+        finish_cov.get(Path::new("shallow")),
+        Some(&Coverage::Partial { pruned_children: 0 })
+    );
+    assert_eq!(
+        finish_cov.get(Path::new("subtree")),
+        Some(&Coverage::Partial { pruned_children: 0 })
+    );
+    assert_eq!(
+        finish_cov.get(Path::new("")),
+        Some(&Coverage::Partial { pruned_children: 0 })
+    );
+}

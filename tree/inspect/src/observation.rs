@@ -406,13 +406,90 @@ pub struct DeclaredEntry {
     pub target_requested: bool,
 }
 
+/// Authority role of an entry declared inside [`DeclaredDirectory::Focused`].
+///
+/// Separates a **routing-only prefix** (used solely to navigate to a deeper focused
+/// endpoint or reopened physical subtree) from a **requested endpoint**.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DeclaredRole {
+    /// A requested endpoint subject to normal observation and policy authority.
+    #[default]
+    Endpoint,
+    /// A structural routing-only prefix navigating to a deeper focused region.
+    ///
+    /// Routing-only prefixes never authorize deleting unlisted siblings, replacing
+    /// a blocking non-directory leaf, or unconditionally creating empty directories
+    /// when deeper endpoints perform zero writes.
+    RouteOnly,
+}
+
+/// One entry in a [`DeclaredDirectory::Focused`] directory with an explicit [`DeclaredRole`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FocusedEntry {
+    pub entry: DeclaredEntry,
+    pub role: DeclaredRole,
+}
+
+impl FocusedEntry {
+    pub fn endpoint(name: impl Into<OsString>, source_requested: bool, target_requested: bool) -> Self {
+        Self {
+            entry: DeclaredEntry {
+                name: name.into(),
+                source_requested,
+                target_requested,
+            },
+            role: DeclaredRole::Endpoint,
+        }
+    }
+
+    pub fn route_only(name: impl Into<OsString>, source_requested: bool, target_requested: bool) -> Self {
+        Self {
+            entry: DeclaredEntry {
+                name: name.into(),
+                source_requested,
+                target_requested,
+            },
+            role: DeclaredRole::RouteOnly,
+        }
+    }
+}
+
 /// Per-directory input mode inside a [`DirectoryInput::Manifest`].
+///
+/// # Honest Focused-Traversal Pricing and Coverage Boundaries
+///
+/// Focused traversal (`Exact`, `Focused`, `PhysicalShallow`, `PhysicalSubtree`)
+/// prices work as:
+/// `routing + exact lookups + reopened physical listings + requested evidence/effects`.
+///
+/// Selecting a focused manifest **never** proves whole-tree `O(dirty)` equivalence
+/// across unvisited regions:
+/// - Unmentioned siblings and unvisited subtrees are *out of question*, not proven clean.
+/// - Changes on any receiver outside the focus (for example, an extra file acquired by
+///   receiver `B` outside a donor-derived dirty list) remain unobserved unless that
+///   region is entered.
+/// - Reopening a directory via [`Self::PhysicalShallow`] or [`Self::PhysicalSubtree`]
+///   enumerates that physical directory in full (and for `PhysicalSubtree`, all
+///   unmentioned descendants until a deeper explicit manifest entry overrides inheritance).
+/// - Callers claiming full-tree satisfaction must independently account for changes on
+///   each side, membership/policy changes, deletions, and both ends of moves from a
+///   valid baseline — or widen the focus and treat unvisited regions as unknown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeclaredDirectory {
-    /// Exact declared names (no `readdir` on unlisted names).
+    /// Exact declared names (no `readdir` on unlisted names; implicit [`DeclaredRole::Endpoint`]).
     Exact(Vec<DeclaredEntry>),
     /// Complete target-only census (`readdir` on target only, 0 donor syscalls).
     TargetCensus,
+    /// Exact declared names with explicit per-entry [`DeclaredRole`] (`Endpoint` vs
+    /// `RouteOnly`), performing zero `readdir` calls on unlisted names.
+    Focused(Vec<FocusedEntry>),
+    /// Reopens physical enumeration (`readdir`) for **this directory level only**;
+    /// unmentioned descendants fall back to `Exact(&[])`.
+    PhysicalShallow,
+    /// Reopens physical enumeration (`readdir`) for **this directory and all unmentioned
+    /// descendants**; any deeper explicit entry in [`DirectoryInput::Manifest`] overrides
+    /// inheritance from that deeper prefix downward via nearest-mapped-ancestor lookup.
+    PhysicalSubtree,
 }
 
 /// How a directory's child names are discovered: physical union `readdir`,
@@ -427,16 +504,45 @@ pub enum DirectoryInput {
 }
 
 impl DirectoryInput {
+    /// Returns `true` when `rel` is observed via a focused/exact subset (`Exact` or
+    /// `Focused`, including unmentioned descendants outside a `PhysicalSubtree`) rather
+    /// than a complete physical or target-census listing.
+    pub fn is_focused_directory(&self, rel: &Path) -> bool {
+        matches!(
+            self.for_directory(rel),
+            ResolvedDirectoryInput::Exact(_) | ResolvedDirectoryInput::Focused(_)
+        )
+    }
+
     pub(crate) fn for_directory<'a>(&'a self, rel: &Path) -> ResolvedDirectoryInput<'a> {
         match self {
             Self::Physical => ResolvedDirectoryInput::Physical,
             Self::DeclaredExact(map) => ResolvedDirectoryInput::Exact(map.get(rel).map(Vec::as_slice).unwrap_or(&[])),
             Self::TargetCensus => ResolvedDirectoryInput::TargetCensus,
-            Self::Manifest(map) => match map.get(rel) {
-                Some(DeclaredDirectory::Exact(entries)) => ResolvedDirectoryInput::Exact(entries.as_slice()),
-                Some(DeclaredDirectory::TargetCensus) => ResolvedDirectoryInput::TargetCensus,
-                None => ResolvedDirectoryInput::Exact(&[]),
-            },
+            Self::Manifest(map) => {
+                if let Some(dir) = map.get(rel) {
+                    return match dir {
+                        DeclaredDirectory::Exact(entries) => ResolvedDirectoryInput::Exact(entries.as_slice()),
+                        DeclaredDirectory::TargetCensus => ResolvedDirectoryInput::TargetCensus,
+                        DeclaredDirectory::Focused(entries) => ResolvedDirectoryInput::Focused(entries.as_slice()),
+                        DeclaredDirectory::PhysicalShallow | DeclaredDirectory::PhysicalSubtree => ResolvedDirectoryInput::Physical,
+                    };
+                }
+                let mut ancestor = rel.parent();
+                while let Some(anc) = ancestor {
+                    if let Some(dir) = map.get(anc) {
+                        return match dir {
+                            DeclaredDirectory::PhysicalSubtree => ResolvedDirectoryInput::Physical,
+                            DeclaredDirectory::Exact(_)
+                            | DeclaredDirectory::TargetCensus
+                            | DeclaredDirectory::Focused(_)
+                            | DeclaredDirectory::PhysicalShallow => ResolvedDirectoryInput::Exact(&[]),
+                        };
+                    }
+                    ancestor = anc.parent();
+                }
+                ResolvedDirectoryInput::Exact(&[])
+            }
         }
     }
 }
@@ -444,6 +550,7 @@ impl DirectoryInput {
 pub(crate) enum ResolvedDirectoryInput<'a> {
     Physical,
     Exact(&'a [DeclaredEntry]),
+    Focused(&'a [FocusedEntry]),
     TargetCensus,
 }
 
@@ -681,6 +788,7 @@ pub struct EntryView<'a> {
     pub paired_comparison: Available<&'a PairComparisonFacts>,
     pub terminal_comparison: Available<&'a RecipeTerminal>,
     pub omitted: bool,
+    pub declared_role: Option<DeclaredRole>,
 }
 
 impl EntryView<'_> {
@@ -724,6 +832,7 @@ pub struct EntrySummary {
     pub target_kind: Available<Kind>,
     pub comparison: Comparison,
     pub omitted: bool,
+    pub declared_role: Option<DeclaredRole>,
 }
 
 impl EntrySummary {
@@ -772,19 +881,53 @@ enum TargetSlot {
     Deferred(Option<Result<Option<Arc<AcquisitionCell>>, Arc<Error>>>),
 }
 
+enum TargetSlots {
+    Empty,
+    OneCell(usize, Arc<AcquisitionCell>),
+    Many(Vec<(usize, TargetSlot)>),
+}
+
+impl TargetSlots {
+    #[inline]
+    fn get_cell(&self, lane: usize) -> Option<&Arc<AcquisitionCell>> {
+        match self {
+            Self::Empty => None,
+            Self::OneCell(id, cell) => (*id == lane).then_some(cell),
+            Self::Many(vec) => vec.iter().find_map(|(id, slot)| {
+                (*id == lane).then_some(slot).and_then(|s| match s {
+                    TargetSlot::Cell(c) => Some(c),
+                    TargetSlot::Deferred(Some(Ok(Some(c)))) => Some(c),
+                    _ => None,
+                })
+            }),
+        }
+    }
+
+    #[inline]
+    fn get_mut(&mut self, lane: usize) -> Option<&mut TargetSlot> {
+        match self {
+            Self::Empty | Self::OneCell(_, _) => None,
+            Self::Many(vec) => vec.iter_mut().find_map(|(id, slot)| (*id == lane).then_some(slot)),
+        }
+    }
+}
+
 struct LiveEntrySlot {
     name: OsString,
-    /// Lazily materialized only for entries admitted by at least one lane's `policy.names()`.
+    /// Materialized only for entries admitted by at least one lane's `policy.names()`.
     rel: PathBuf,
     donor: DonorSlot,
-    /// Inline compact target list (zero heap allocation on source-only lanes; avoids per-entry BTreeMap).
-    targets: Vec<(usize, TargetSlot)>,
+    /// Inline compact target storage: exact 24 bytes (same as `Vec`), zero heap allocation
+    /// for 0 or 1 physical target lane.
+    targets: TargetSlots,
+    target_not_requested: bool,
+    declared_role: Option<DeclaredRole>,
 }
 
 impl LiveEntrySlot {
     #[inline]
-    fn target(&self, lane: usize) -> Option<&TargetSlot> {
-        self.targets.iter().find_map(|(id, slot)| (*id == lane).then_some(slot))
+    fn target_cell(&self, lane: usize) -> Option<&Arc<AcquisitionCell>> {
+        self.targets.get_cell(lane)
     }
 }
 
@@ -825,6 +968,7 @@ pub struct ObservedGroup<C> {
     source_route: Option<Arc<AdmittedRoute>>,
     slots: Vec<LiveEntrySlot>,
     lanes: Vec<LiveLaneData<C>>,
+    is_focused: bool,
     resources: Arc<ObservationResources>,
     counters: Arc<ObservationCounters>,
 }
@@ -832,6 +976,12 @@ pub struct ObservedGroup<C> {
 impl<C> ObservedGroup<C> {
     pub fn relative(&self) -> &Path {
         &self.relative
+    }
+
+    /// Returns `true` when this directory was observed through a focused/exact
+    /// subset (`Exact` or `Focused`) rather than a complete physical or target-census listing.
+    pub fn is_focused(&self) -> bool {
+        self.is_focused
     }
 
     pub fn source_route(&self) -> Option<&Arc<AdmittedRoute>> {
@@ -866,6 +1016,16 @@ impl<C> ObservedGroup<C> {
 
     pub fn counters(&self) -> &Arc<ObservationCounters> {
         &self.counters
+    }
+
+    #[cfg(test)]
+    pub(crate) fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn slot_has_target_cell(&self, slot_idx: usize, lane: usize) -> bool {
+        self.slots.get(slot_idx).and_then(|s| s.target_cell(lane)).is_some()
     }
 }
 
@@ -904,6 +1064,10 @@ impl<'a, C> ObservedLane<'a, C> {
         self.group.lanes[self.lane_pos].pruned_names
     }
 
+    pub fn is_focused(&self) -> bool {
+        self.group.is_focused
+    }
+
     pub fn len(&self) -> usize {
         self.group.lanes[self.lane_pos].entries.len()
     }
@@ -914,12 +1078,14 @@ impl<'a, C> ObservedLane<'a, C> {
 
     pub fn entry_summary(&self, idx: usize) -> EntrySummary {
         let le = &self.group.lanes[self.lane_pos].entries[idx];
+        let slot = &self.group.slots[le.slot_idx];
         EntrySummary {
             index: idx,
             source_kind: le.source_kind,
             target_kind: le.target_kind,
             comparison: le.comparison,
             omitted: le.omitted,
+            declared_role: slot.declared_role,
         }
     }
 
@@ -978,11 +1144,7 @@ impl<'a, C> ObservedLane<'a, C> {
         let target = match le.target_kind {
             Available::Absent | Available::NotRequested => None,
             kind => {
-                let cell = slot.target(lane_data.lane).and_then(|t| match t {
-                    TargetSlot::Cell(c) => Some(c),
-                    TargetSlot::Deferred(Some(Ok(Some(c)))) => Some(c),
-                    _ => None,
-                });
+                let cell = slot.target_cell(lane_data.lane);
                 cell.map(|c| {
                     let attributes = if !le.demand.target.attributes {
                         Available::NotRequested
@@ -1035,6 +1197,7 @@ impl<'a, C> ObservedLane<'a, C> {
                 .as_deref()
                 .map_or(Available::NotRequested, Available::Present),
             omitted: le.omitted,
+            declared_role: slot.declared_role,
         }
     }
 
@@ -1088,6 +1251,10 @@ impl<C> EnrichableLane<'_, C> {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    pub fn is_focused(&self) -> bool {
+        self.group.is_focused
     }
 
     pub fn as_observed(&self) -> ObservedLane<'_, C> {
@@ -1217,11 +1384,7 @@ impl<C> EnrichableLane<'_, C> {
         let entry = &mut lane_data.entries[entry_idx];
         entry.demand.target.literal_link = true;
         let slot = &self.group.slots[entry.slot_idx];
-        let cell = slot.target(lane_id).and_then(|t| match t {
-            TargetSlot::Cell(c) => Some(c),
-            TargetSlot::Deferred(Some(Ok(Some(c)))) => Some(c),
-            _ => None,
-        });
+        let cell = slot.target_cell(lane_id);
         let Some(cell) = cell else {
             let err = Arc::new(Error::Io {
                 path: slot.rel.clone(),
@@ -1256,11 +1419,7 @@ impl<C> EnrichableLane<'_, C> {
         let entry = &mut lane_data.entries[entry_idx];
         entry.demand.target.attributes = true;
         let slot = &self.group.slots[entry.slot_idx];
-        let cell = slot.target(lane_id).and_then(|t| match t {
-            TargetSlot::Cell(c) => Some(c),
-            TargetSlot::Deferred(Some(Ok(Some(c)))) => Some(c),
-            _ => None,
-        });
+        let cell = slot.target_cell(lane_id);
         let Some(cell) = cell else {
             return Ok(None);
         };
@@ -1373,6 +1532,7 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                 source_route,
                 slots: Vec::new(),
                 lanes: Vec::new(),
+                is_focused: false,
                 resources,
                 counters,
             },
@@ -1395,25 +1555,21 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
         }
     }
 
-    const SLOT_SOURCE_PRESENT: u8 = 0b0001;
-    const SLOT_SOURCE_REQUESTED: u8 = 0b0010;
-    const SLOT_TARGET_REQUESTED: u8 = 0b0100;
-    const SLOT_IS_DECLARED_EXACT: u8 = 0b1000;
-
     let mut slots: Vec<LiveEntrySlot> = Vec::new();
-    let mut slot_flags: Vec<u8> = Vec::new();
-    let mut healthy_lanes: Vec<GroupLaneRequest<'_, P::Context>> = Vec::with_capacity(lanes.len());
+    let mut healthy_lanes: Vec<HealthyLaneState<'_, P::Context>> = Vec::with_capacity(lanes.len());
+    let is_focused: bool;
 
     match input.for_directory(relative) {
         ResolvedDirectoryInput::Physical => {
+            is_focused = false;
             let any_source = lanes.iter().any(|l| l.sides.source);
             let any_target = lanes.iter().any(|l| l.sides.target);
 
             if !any_target {
-                // Source-only fast path (e.g. `jw add` / `CreateDir` / `Expand`):
-                // bypass `union_map: BTreeMap` completely — `listed_cells` is already sorted
-                // by `as_encoded_bytes()`! Zero per-entry target vectors and zero pre-prune `PathBuf`s.
-                let mut donor_items = Vec::new();
+                // Dedicated 1-way source-only fast path (e.g. `jw add` / `CreateDir` / `Expand`):
+                // sort raw `observe::Entry` by borrowed name and run `policy.names()` BEFORE
+                // allocating any `OsString`, `PathBuf`, or `Arc<AcquisitionCell>`!
+                let mut donor_entries = Vec::new();
                 let mut donor_err: Option<Arc<Error>> = None;
                 if any_source {
                     let donor_dir = join_rel(source_root, relative);
@@ -1422,8 +1578,8 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                         counters: &counters,
                         side: CountSide::Donor,
                     };
-                    match listed_cells(&donor_dir, &donor_acq) {
-                        Ok(items) => donor_items = items,
+                    match listed_entries(&donor_dir, &donor_acq) {
+                        Ok(items) => donor_entries = items,
                         Err(e) => donor_err = Some(Arc::new(e)),
                     }
                 }
@@ -1439,27 +1595,277 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                         });
                     } else {
                         // Source-only lane: ZERO target readdir!
-                        healthy_lanes.push(lane);
+                        healthy_lanes.push(HealthyLaneState {
+                            req: lane,
+                            admitted: Vec::new(),
+                            pruned: 0,
+                        });
                     }
                 }
-                slots.reserve(donor_items.len());
-                slot_flags.reserve(donor_items.len());
-                for (name, cell) in donor_items {
-                    slots.push(LiveEntrySlot {
-                        name,
-                        rel: PathBuf::new(),
-                        donor: DonorSlot::Cell(cell),
-                        targets: Vec::new(),
-                    });
-                    slot_flags.push(SLOT_SOURCE_PRESENT | SLOT_SOURCE_REQUESTED | SLOT_TARGET_REQUESTED);
-                }
-            } else {
-                struct PhysicalBuild {
-                    donor: Option<Arc<AcquisitionCell>>,
-                    targets: Vec<(usize, Arc<AcquisitionCell>)>,
+                if any_source {
+                    if healthy_lanes.iter().any(|l| l.req.sides.target) {
+                        counters.record_donor_paired_listing();
+                    } else {
+                        counters.record_donor_opaque_listing();
+                    }
                 }
 
-                let mut union_map: BTreeMap<NativeName, PhysicalBuild> = BTreeMap::new();
+                if healthy_lanes.len() == 1 {
+                    let h_lane = &mut healthy_lanes[0];
+                    if h_lane.req.sides.source {
+                        for entry in donor_entries {
+                            let presence = SidePresence {
+                                source: true,
+                                target: false,
+                                source_requested: true,
+                                target_requested: false,
+                                source_state: EarlySidePresence::Present,
+                                target_state: EarlySidePresence::Absent,
+                            };
+                            let early = EarlyHints {
+                                source: Some(entry.hints()),
+                                target: None,
+                            };
+                            if policy.names(&h_lane.req.context, relative, entry.name(), presence, early) == NameAdmission::Prune {
+                                h_lane.pruned += 1;
+                                continue;
+                            }
+                            let slot_idx = slots.len();
+                            let name = entry.file_name();
+                            let rel = join_rel_name(relative, &name);
+                            slots.push(LiveEntrySlot {
+                                name,
+                                rel,
+                                donor: DonorSlot::Cell(Arc::new(AcquisitionCell::listed(entry))),
+                                targets: TargetSlots::Empty,
+                                target_not_requested: false,
+                                declared_role: None,
+                            });
+                            h_lane.admitted.push(slot_idx);
+                        }
+                    }
+                } else if !healthy_lanes.is_empty() {
+                    let mut admitting_lanes: Vec<usize> = Vec::with_capacity(healthy_lanes.len());
+                    for entry in donor_entries {
+                        admitting_lanes.clear();
+                        let hints = entry.hints();
+                        let name_ref = entry.name();
+                        for (h_idx, h_lane) in healthy_lanes.iter_mut().enumerate() {
+                            if !h_lane.req.sides.source {
+                                continue;
+                            }
+                            let presence = SidePresence {
+                                source: true,
+                                target: false,
+                                source_requested: true,
+                                target_requested: false,
+                                source_state: EarlySidePresence::Present,
+                                target_state: EarlySidePresence::Absent,
+                            };
+                            let early = EarlyHints {
+                                source: Some(hints),
+                                target: None,
+                            };
+                            if policy.names(&h_lane.req.context, relative, name_ref, presence, early) == NameAdmission::Prune {
+                                h_lane.pruned += 1;
+                            } else {
+                                admitting_lanes.push(h_idx);
+                            }
+                        }
+                        if admitting_lanes.is_empty() {
+                            continue;
+                        }
+                        let slot_idx = slots.len();
+                        let name = entry.file_name();
+                        let rel = join_rel_name(relative, &name);
+                        slots.push(LiveEntrySlot {
+                            name,
+                            rel,
+                            donor: DonorSlot::Cell(Arc::new(AcquisitionCell::listed(entry))),
+                            targets: TargetSlots::Empty,
+                            target_not_requested: false,
+                            declared_role: None,
+                        });
+                        for &h_idx in &admitting_lanes {
+                            healthy_lanes[h_idx].admitted.push(slot_idx);
+                        }
+                    }
+                }
+            } else if lanes.len() == 1 && lanes[0].sides.target {
+                // Tight 2-way merge (donor + 1 target lane): zero BTreeMap, zero auxiliary Vecs,
+                // zero pre-prune allocations!
+                let lane = lanes.into_iter().next().expect("single lane");
+                let mut donor_entries: Vec<observe::Entry> = Vec::new();
+                let mut donor_err: Option<Arc<Error>> = None;
+                if lane.sides.source {
+                    let donor_dir = join_rel(source_root, relative);
+                    let donor_acq = CountingAcquire {
+                        inner: acquire,
+                        counters: &counters,
+                        side: CountSide::Donor,
+                    };
+                    match listed_entries(&donor_dir, &donor_acq) {
+                        Ok(items) => donor_entries = items,
+                        Err(e) => donor_err = Some(Arc::new(e)),
+                    }
+                }
+                let mut target_iter: Option<std::vec::IntoIter<observe::Entry>> = None;
+                if lane.sides.source
+                    && let Some(err) = donor_err
+                {
+                    failed_lanes.push(GroupLaneFailure {
+                        lane: lane.lane,
+                        stage: "read_dir(donor)",
+                        relative: relative.to_owned(),
+                        error: err,
+                    });
+                } else {
+                    let target_dir = join_rel(lane.target_root, relative);
+                    let target_acq = CountingAcquire {
+                        inner: acquire,
+                        counters: &counters,
+                        side: CountSide::Target(lane.lane),
+                    };
+                    match listed_entries(&target_dir, &target_acq) {
+                        Ok(items) => {
+                            healthy_lanes.push(HealthyLaneState {
+                                req: lane,
+                                admitted: Vec::new(),
+                                pruned: 0,
+                            });
+                            target_iter = Some(items.into_iter());
+                        }
+                        Err(e) => {
+                            failed_lanes.push(GroupLaneFailure {
+                                lane: lane.lane,
+                                stage: "read_dir(target)",
+                                relative: relative.to_owned(),
+                                error: Arc::new(e),
+                            });
+                        }
+                    }
+                }
+                if any_source {
+                    if healthy_lanes.iter().any(|l| l.req.sides.target) {
+                        counters.record_donor_paired_listing();
+                    } else {
+                        counters.record_donor_opaque_listing();
+                    }
+                }
+                if let Some(mut target_iter) = target_iter {
+                    let h_lane = &mut healthy_lanes[0];
+                    let sides = h_lane.req.sides;
+                    let mut donor_iter = if sides.source {
+                        donor_entries.into_iter()
+                    } else {
+                        Vec::new().into_iter()
+                    };
+                    loop {
+                        let cmp = match (donor_iter.as_slice().first(), target_iter.as_slice().first()) {
+                            (Some(d), Some(t)) => d.name().as_encoded_bytes().cmp(t.name().as_encoded_bytes()),
+                            (Some(_), None) => std::cmp::Ordering::Less,
+                            (None, Some(_)) => std::cmp::Ordering::Greater,
+                            (None, None) => break,
+                        };
+                        let (src_present, tgt_present, admitted) = {
+                            let (src_present, tgt_present, name_ref, early) = match cmp {
+                                std::cmp::Ordering::Less => {
+                                    let d = donor_iter.as_slice().first().expect("donor head");
+                                    (
+                                        true,
+                                        false,
+                                        d.name(),
+                                        EarlyHints {
+                                            source: Some(d.hints()),
+                                            target: None,
+                                        },
+                                    )
+                                }
+                                std::cmp::Ordering::Greater => {
+                                    let t = target_iter.as_slice().first().expect("target head");
+                                    (
+                                        false,
+                                        true,
+                                        t.name(),
+                                        EarlyHints {
+                                            source: None,
+                                            target: Some(t.hints()),
+                                        },
+                                    )
+                                }
+                                std::cmp::Ordering::Equal => {
+                                    let d = donor_iter.as_slice().first().expect("donor head");
+                                    let t = target_iter.as_slice().first().expect("target head");
+                                    (
+                                        true,
+                                        true,
+                                        d.name(),
+                                        EarlyHints {
+                                            source: Some(d.hints()),
+                                            target: Some(t.hints()),
+                                        },
+                                    )
+                                }
+                            };
+                            let presence = SidePresence {
+                                source: src_present,
+                                target: tgt_present,
+                                source_requested: sides.source,
+                                target_requested: true,
+                                source_state: if src_present {
+                                    EarlySidePresence::Present
+                                } else {
+                                    EarlySidePresence::Absent
+                                },
+                                target_state: if tgt_present {
+                                    EarlySidePresence::Present
+                                } else {
+                                    EarlySidePresence::Absent
+                                },
+                            };
+                            let ok = policy.names(&h_lane.req.context, relative, name_ref, presence, early) == NameAdmission::Observe;
+                            (src_present, tgt_present, ok)
+                        };
+                        if !admitted {
+                            h_lane.pruned += 1;
+                            if src_present {
+                                let _ = donor_iter.next();
+                            }
+                            if tgt_present {
+                                let _ = target_iter.next();
+                            }
+                            continue;
+                        }
+                        let d_entry = src_present.then(|| donor_iter.next().expect("donor head"));
+                        let t_entry = tgt_present.then(|| target_iter.next().expect("target head"));
+                        let name = d_entry
+                            .as_ref()
+                            .or(t_entry.as_ref())
+                            .expect("at least one present")
+                            .file_name();
+                        let rel = join_rel_name(relative, &name);
+                        let donor = match d_entry {
+                            Some(e) => DonorSlot::Cell(Arc::new(AcquisitionCell::listed(e))),
+                            None => DonorSlot::Absent,
+                        };
+                        let targets = match t_entry {
+                            Some(e) => TargetSlots::OneCell(h_lane.req.lane, Arc::new(AcquisitionCell::listed(e))),
+                            None => TargetSlots::Empty,
+                        };
+                        let slot_idx = slots.len();
+                        slots.push(LiveEntrySlot {
+                            name,
+                            rel,
+                            donor,
+                            targets,
+                            target_not_requested: false,
+                            declared_role: None,
+                        });
+                        h_lane.admitted.push(slot_idx);
+                    }
+                }
+            } else {
+                let mut donor_entries: Vec<observe::Entry> = Vec::new();
                 let mut donor_err: Option<Arc<Error>> = None;
                 if any_source {
                     let donor_dir = join_rel(source_root, relative);
@@ -1468,24 +1874,13 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                         counters: &counters,
                         side: CountSide::Donor,
                     };
-                    match listed_cells(&donor_dir, &donor_acq) {
-                        Ok(items) => {
-                            for (name, cell) in items {
-                                union_map.insert(
-                                    NativeName(name),
-                                    PhysicalBuild {
-                                        donor: Some(cell),
-                                        targets: Vec::new(),
-                                    },
-                                );
-                            }
-                        }
-                        Err(e) => {
-                            donor_err = Some(Arc::new(e));
-                        }
+                    match listed_entries(&donor_dir, &donor_acq) {
+                        Ok(items) => donor_entries = items,
+                        Err(e) => donor_err = Some(Arc::new(e)),
                     }
                 }
 
+                let mut healthy_target_iters: Vec<Option<std::vec::IntoIter<observe::Entry>>> = Vec::with_capacity(lanes.len());
                 for lane in lanes {
                     if lane.sides.source
                         && let Some(err) = &donor_err
@@ -1505,22 +1900,14 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                             counters: &counters,
                             side: CountSide::Target(lane.lane),
                         };
-                        match listed_cells(&target_dir, &target_acq) {
+                        match listed_entries(&target_dir, &target_acq) {
                             Ok(items) => {
-                                for (name, cell) in items {
-                                    match union_map.entry(NativeName(name)) {
-                                        std::collections::btree_map::Entry::Vacant(v) => {
-                                            v.insert(PhysicalBuild {
-                                                donor: None,
-                                                targets: vec![(lane.lane, cell)],
-                                            });
-                                        }
-                                        std::collections::btree_map::Entry::Occupied(mut o) => {
-                                            o.get_mut().targets.push((lane.lane, cell));
-                                        }
-                                    }
-                                }
-                                healthy_lanes.push(lane);
+                                healthy_lanes.push(HealthyLaneState {
+                                    req: lane,
+                                    admitted: Vec::new(),
+                                    pruned: 0,
+                                });
+                                healthy_target_iters.push(Some(items.into_iter()));
                             }
                             Err(e) => {
                                 failed_lanes.push(GroupLaneFailure {
@@ -1533,40 +1920,45 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                         }
                     } else {
                         // Source-only lane: ZERO target readdir!
-                        healthy_lanes.push(lane);
+                        healthy_lanes.push(HealthyLaneState {
+                            req: lane,
+                            admitted: Vec::new(),
+                            pruned: 0,
+                        });
+                        healthy_target_iters.push(None);
                     }
                 }
 
-                slots.reserve(union_map.len());
-                slot_flags.reserve(union_map.len());
-                for (NativeName(name), build) in union_map {
-                    let flags = SLOT_SOURCE_REQUESTED
-                        | SLOT_TARGET_REQUESTED
-                        | if build.donor.is_some() { SLOT_SOURCE_PRESENT } else { 0 };
-                    let targets = build
-                        .targets
-                        .into_iter()
-                        .map(|(lane_id, cell)| (lane_id, TargetSlot::Cell(cell)))
-                        .collect();
-                    slot_flags.push(flags);
-                    slots.push(LiveEntrySlot {
-                        name,
-                        rel: PathBuf::new(),
-                        donor: build.donor.map_or(DonorSlot::Absent, DonorSlot::Cell),
-                        targets,
-                    });
+                if any_source {
+                    if healthy_lanes.iter().any(|l| l.req.sides.target) {
+                        counters.record_donor_paired_listing();
+                    } else {
+                        counters.record_donor_opaque_listing();
+                    }
                 }
-            }
-            if any_source {
-                if healthy_lanes.iter().any(|l| l.sides.target) {
-                    counters.record_donor_paired_listing();
-                } else {
-                    counters.record_donor_opaque_listing();
+
+                if !healthy_lanes.is_empty() {
+                    let any_healthy_source = healthy_lanes.iter().any(|l| l.req.sides.source);
+                    let donor_iter = if any_healthy_source {
+                        donor_entries.into_iter()
+                    } else {
+                        Vec::new().into_iter()
+                    };
+                    merge_k_way_early_admission(
+                        policy,
+                        relative,
+                        &mut healthy_lanes,
+                        donor_iter,
+                        &mut healthy_target_iters,
+                        false,
+                        &mut slots,
+                    );
                 }
             }
         }
         ResolvedDirectoryInput::Exact(declared_entries) => {
-            let mut union_map: BTreeMap<NativeName, (bool, bool)> = BTreeMap::new();
+            is_focused = true;
+            let mut union_map: BTreeMap<NativeName, (bool, bool, DeclaredRole)> = BTreeMap::new();
             for decl in declared_entries {
                 if !native_name(&decl.name) {
                     let err = Arc::new(Error::Io {
@@ -1588,54 +1980,90 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                             source_route,
                             slots: Vec::new(),
                             lanes: Vec::new(),
+                            is_focused: true,
                             resources,
                             counters,
                         },
                         failed_lanes,
                     };
                 }
-                union_map.insert(NativeName(decl.name.clone()), (decl.source_requested, decl.target_requested));
+                union_map.insert(
+                    NativeName(decl.name.clone()),
+                    (decl.source_requested, decl.target_requested, DeclaredRole::Endpoint),
+                );
             }
-            healthy_lanes = lanes;
-            let target_lane_ids: Vec<usize> = healthy_lanes
-                .iter()
-                .filter(|l| l.sides.target)
-                .map(|l| l.lane)
-                .collect();
-
-            slots.reserve(union_map.len());
-            slot_flags.reserve(union_map.len());
-            for (NativeName(name), (source_requested, target_requested)) in union_map {
-                let donor = if source_requested {
-                    DonorSlot::Deferred(None)
-                } else {
-                    // CRITICAL: `NotRequested` never performs any donor syscall!
-                    DonorSlot::NotRequested
-                };
-                let targets = if target_requested {
-                    target_lane_ids.iter().map(|&id| (id, TargetSlot::Deferred(None))).collect()
-                } else {
-                    Vec::new()
-                };
-                let mut flags = SLOT_IS_DECLARED_EXACT;
-                if source_requested {
-                    flags |= SLOT_SOURCE_REQUESTED;
+            healthy_lanes.extend(lanes.into_iter().map(|req| HealthyLaneState {
+                req,
+                admitted: Vec::new(),
+                pruned: 0,
+            }));
+            admit_declared_entries(
+                policy,
+                relative,
+                &mut healthy_lanes,
+                union_map.into_iter().map(|(NativeName(n), (s, t, r))| (n, s, t, r)),
+                &mut slots,
+            );
+        }
+        ResolvedDirectoryInput::Focused(focused_entries) => {
+            is_focused = true;
+            let mut union_map: BTreeMap<NativeName, (bool, bool, DeclaredRole)> = BTreeMap::new();
+            for focused in focused_entries {
+                let decl = &focused.entry;
+                if !native_name(&decl.name) {
+                    let err = Arc::new(Error::Io {
+                        path: join_rel(relative, Path::new(&decl.name)),
+                        operation: "validate declared entry",
+                        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "declared name must be a single normal basename"),
+                    });
+                    for lane in lanes {
+                        failed_lanes.push(GroupLaneFailure {
+                            lane: lane.lane,
+                            stage: "declared",
+                            relative: relative.to_owned(),
+                            error: err.clone(),
+                        });
+                    }
+                    return GroupObservation {
+                        group: ObservedGroup {
+                            relative: relative.to_owned(),
+                            source_route,
+                            slots: Vec::new(),
+                            lanes: Vec::new(),
+                            is_focused: true,
+                            resources,
+                            counters,
+                        },
+                        failed_lanes,
+                    };
                 }
-                if target_requested {
-                    flags |= SLOT_TARGET_REQUESTED;
-                }
-                slot_flags.push(flags);
-                slots.push(LiveEntrySlot {
-                    name,
-                    rel: PathBuf::new(),
-                    donor,
-                    targets,
-                });
+                union_map
+                    .entry(NativeName(decl.name.clone()))
+                    .and_modify(|(src, tgt, role)| {
+                        *src |= decl.source_requested;
+                        *tgt |= decl.target_requested;
+                        if focused.role == DeclaredRole::Endpoint {
+                            *role = DeclaredRole::Endpoint;
+                        }
+                    })
+                    .or_insert((decl.source_requested, decl.target_requested, focused.role));
             }
+            healthy_lanes.extend(lanes.into_iter().map(|req| HealthyLaneState {
+                req,
+                admitted: Vec::new(),
+                pruned: 0,
+            }));
+            admit_declared_entries(
+                policy,
+                relative,
+                &mut healthy_lanes,
+                union_map.into_iter().map(|(NativeName(n), (s, t, r))| (n, s, t, r)),
+                &mut slots,
+            );
         }
         ResolvedDirectoryInput::TargetCensus => {
+            is_focused = false;
             // Complete target-only census: ZERO donor readdir and ZERO donor lstat!
-            let mut union_map: BTreeMap<NativeName, Vec<(usize, Arc<AcquisitionCell>)>> = BTreeMap::new();
             let single_target_fast_path = lanes.len() == 1 && lanes[0].sides.target;
             if single_target_fast_path {
                 let lane = lanes.into_iter().next().expect("single lane");
@@ -1645,20 +2073,44 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                     counters: &counters,
                     side: CountSide::Target(lane.lane),
                 };
-                match listed_cells(&target_dir, &target_acq) {
+                match listed_entries(&target_dir, &target_acq) {
                     Ok(items) => {
                         let lane_id = lane.lane;
-                        healthy_lanes.push(lane);
-                        slots.reserve(items.len());
-                        slot_flags.reserve(items.len());
-                        for (name, cell) in items {
-                            slot_flags.push(SLOT_TARGET_REQUESTED);
+                        healthy_lanes.push(HealthyLaneState {
+                            req: lane,
+                            admitted: Vec::new(),
+                            pruned: 0,
+                        });
+                        let h_lane = &mut healthy_lanes[0];
+                        for entry in items {
+                            let presence = SidePresence {
+                                source: false,
+                                target: true,
+                                source_requested: false,
+                                target_requested: true,
+                                source_state: EarlySidePresence::NotRequested,
+                                target_state: EarlySidePresence::Present,
+                            };
+                            let early = EarlyHints {
+                                source: None,
+                                target: Some(entry.hints()),
+                            };
+                            if policy.names(&h_lane.req.context, relative, entry.name(), presence, early) == NameAdmission::Prune {
+                                h_lane.pruned += 1;
+                                continue;
+                            }
+                            let slot_idx = slots.len();
+                            let name = entry.file_name();
+                            let rel = join_rel_name(relative, &name);
                             slots.push(LiveEntrySlot {
                                 name,
-                                rel: PathBuf::new(),
+                                rel,
                                 donor: DonorSlot::NotRequested,
-                                targets: vec![(lane_id, TargetSlot::Cell(cell))],
+                                targets: TargetSlots::OneCell(lane_id, Arc::new(AcquisitionCell::listed(entry))),
+                                target_not_requested: false,
+                                declared_role: None,
                             });
+                            h_lane.admitted.push(slot_idx);
                         }
                     }
                     Err(e) => {
@@ -1671,6 +2123,7 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                     }
                 }
             } else {
+                let mut healthy_target_iters: Vec<Option<std::vec::IntoIter<observe::Entry>>> = Vec::with_capacity(lanes.len());
                 for lane in lanes {
                     if !lane.sides.target {
                         failed_lanes.push(GroupLaneFailure {
@@ -1691,12 +2144,14 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                         counters: &counters,
                         side: CountSide::Target(lane.lane),
                     };
-                    match listed_cells(&target_dir, &target_acq) {
+                    match listed_entries(&target_dir, &target_acq) {
                         Ok(items) => {
-                            for (name, cell) in items {
-                                union_map.entry(NativeName(name)).or_default().push((lane.lane, cell));
-                            }
-                            healthy_lanes.push(lane);
+                            healthy_lanes.push(HealthyLaneState {
+                                req: lane,
+                                admitted: Vec::new(),
+                                pruned: 0,
+                            });
+                            healthy_target_iters.push(Some(items.into_iter()));
                         }
                         Err(e) => {
                             failed_lanes.push(GroupLaneFailure {
@@ -1708,20 +2163,16 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                         }
                     }
                 }
-                slots.reserve(union_map.len());
-                slot_flags.reserve(union_map.len());
-                for (NativeName(name), targets_vec) in union_map {
-                    let targets = targets_vec
-                        .into_iter()
-                        .map(|(lane_id, cell)| (lane_id, TargetSlot::Cell(cell)))
-                        .collect();
-                    slot_flags.push(SLOT_TARGET_REQUESTED);
-                    slots.push(LiveEntrySlot {
-                        name,
-                        rel: PathBuf::new(),
-                        donor: DonorSlot::NotRequested,
-                        targets,
-                    });
+                if !healthy_lanes.is_empty() {
+                    merge_k_way_early_admission(
+                        policy,
+                        relative,
+                        &mut healthy_lanes,
+                        Vec::new().into_iter(),
+                        &mut healthy_target_iters,
+                        true,
+                        &mut slots,
+                    );
                 }
             }
         }
@@ -1735,7 +2186,10 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
     let scratch = crate::recipe_acquire::Scratch::default();
     let mut live_lanes = Vec::with_capacity(healthy_lanes.len());
 
-    for lane_req in healthy_lanes {
+    for h_lane in healthy_lanes {
+        let lane_req = h_lane.req;
+        let admitted_slots = h_lane.admitted;
+        let pruned_names = h_lane.pruned;
         let lane = lane_req.lane;
         let sides = lane_req.sides;
         let ctx = lane_req.context;
@@ -1746,128 +2200,45 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
             side: CountSide::Target(lane),
         };
 
-        // Stage 1: pre-stat borrowed `&OsStr` admission (ZERO stats & ZERO PathBuf allocations on pruned names!).
-        let mut admitted_slots: Vec<usize> = Vec::new();
-        let mut pruned_names = 0usize;
-
-        for (slot_idx, slot) in slots.iter().enumerate() {
-            let flags = slot_flags[slot_idx];
-            let is_declared = (flags & SLOT_IS_DECLARED_EXACT) != 0;
-            let src_req = sides.source && (flags & SLOT_SOURCE_REQUESTED) != 0;
-            let tgt_req = sides.target && (flags & SLOT_TARGET_REQUESTED) != 0;
-            let src_present = sides.source && (flags & SLOT_SOURCE_PRESENT) != 0;
-            let target_slot = if sides.target { slot.target(lane) } else { None };
-            let tgt_present = !is_declared && target_slot.is_some();
-
-            if is_declared {
-                if !src_req && !tgt_req {
-                    continue;
-                }
-            } else if !src_present && !tgt_present {
-                continue;
-            }
-
-            let source_state = if is_declared {
-                if src_req {
-                    EarlySidePresence::Requested
-                } else {
-                    EarlySidePresence::NotRequested
-                }
-            } else if (flags & SLOT_SOURCE_REQUESTED) == 0 {
-                EarlySidePresence::NotRequested
-            } else if src_present {
-                EarlySidePresence::Present
-            } else {
-                EarlySidePresence::Absent
-            };
-
-            let target_state = if is_declared {
-                if tgt_req {
-                    EarlySidePresence::Requested
-                } else {
-                    EarlySidePresence::NotRequested
-                }
-            } else if tgt_present {
-                EarlySidePresence::Present
-            } else {
-                EarlySidePresence::Absent
-            };
-
-            let presence = SidePresence {
-                source: src_present,
-                target: tgt_present,
-                source_requested: src_req,
-                target_requested: tgt_req,
-                source_state,
-                target_state,
-            };
-            let early = EarlyHints {
-                source: if sides.source {
-                    match &slot.donor {
-                        DonorSlot::Cell(c) => Some(c.hints()),
-                        _ => None,
+        // Resolve any deferred declared slots ONCE before parallel/sequential evaluation.
+        if is_focused {
+            let mut deferred_failure: Option<GroupLaneFailure> = None;
+            for &slot_idx in &admitted_slots {
+                let slot = &mut slots[slot_idx];
+                if sides.source
+                    && let DonorSlot::Deferred(resolved) = &mut slot.donor
+                {
+                    let res = resolved.get_or_insert_with(|| lookup_optional(&join_rel(source_root, &slot.rel), &donor_acq));
+                    if let Err(err) = res {
+                        deferred_failure = Some(GroupLaneFailure {
+                            lane,
+                            stage: "lstat(donor)",
+                            relative: slot.rel.clone(),
+                            error: err.clone(),
+                        });
+                        break;
                     }
-                } else {
-                    None
-                },
-                target: target_slot.and_then(|t| match t {
-                    TargetSlot::Cell(c) => Some(c.hints()),
-                    _ => None,
-                }),
-            };
-
-            if policy.names(&ctx, relative, &slot.name, presence, early) == NameAdmission::Prune {
-                pruned_names += 1;
+                }
+                if sides.target {
+                    let rel_ref = &slot.rel;
+                    if let Some(TargetSlot::Deferred(resolved)) = slot.targets.get_mut(lane) {
+                        let res = resolved.get_or_insert_with(|| lookup_optional(&join_rel(target_root, rel_ref), &target_acq));
+                        if let Err(err) = res {
+                            deferred_failure = Some(GroupLaneFailure {
+                                lane,
+                                stage: "lstat(target)",
+                                relative: rel_ref.clone(),
+                                error: err.clone(),
+                            });
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some(fail) = deferred_failure {
+                failed_lanes.push(fail);
                 continue;
             }
-            admitted_slots.push(slot_idx);
-        }
-
-        // Materialize `slot.rel` ONLY for entries admitted by `policy.names()`, and resolve any
-        // deferred declared slots ONCE before parallel/sequential evaluation.
-        let mut deferred_failure: Option<GroupLaneFailure> = None;
-        for &slot_idx in &admitted_slots {
-            let slot = &mut slots[slot_idx];
-            if slot.rel.as_os_str().is_empty() {
-                slot.rel = if relative.as_os_str().is_empty() {
-                    PathBuf::from(&slot.name)
-                } else {
-                    relative.join(&slot.name)
-                };
-            }
-            if sides.source
-                && let DonorSlot::Deferred(resolved) = &mut slot.donor
-            {
-                let res = resolved.get_or_insert_with(|| lookup_optional(&join_rel(source_root, &slot.rel), &donor_acq));
-                if let Err(err) = res {
-                    deferred_failure = Some(GroupLaneFailure {
-                        lane,
-                        stage: "lstat(donor)",
-                        relative: slot.rel.clone(),
-                        error: err.clone(),
-                    });
-                    break;
-                }
-            }
-            if sides.target
-                && let Some((_, TargetSlot::Deferred(resolved))) = slot.targets.iter_mut().find(|(id, _)| *id == lane)
-            {
-                let rel = &slot.rel;
-                let res = resolved.get_or_insert_with(|| lookup_optional(&join_rel(target_root, rel), &target_acq));
-                if let Err(err) = res {
-                    deferred_failure = Some(GroupLaneFailure {
-                        lane,
-                        stage: "lstat(target)",
-                        relative: rel.clone(),
-                        error: err.clone(),
-                    });
-                    break;
-                }
-            }
-        }
-        if let Some(fail) = deferred_failure {
-            failed_lanes.push(fail);
-            continue;
         }
 
         // Stage 2 & 3: kind resolution, `shape()`, demanded acquisition, and recipe comparison.
@@ -1876,8 +2247,6 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
         let results: Vec<Result<LiveLaneEntry<P::Context>, GroupLaneFailure>> =
             indexed_map(&admitted_slots, execution, |&slot_idx| {
                 let slot = &slots[slot_idx];
-                let flags = slot_flags[slot_idx];
-                let target_not_requested = (flags & SLOT_IS_DECLARED_EXACT) != 0 && (flags & SLOT_TARGET_REQUESTED) == 0;
                 evaluate_lane_slot(
                     policy,
                     &ctx,
@@ -1886,7 +2255,7 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                     relative,
                     slot_idx,
                     slot,
-                    target_not_requested,
+                    slot.target_not_requested,
                     &donor_acq,
                     &target_acq,
                     &counters,
@@ -1925,6 +2294,7 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
         source_route,
         slots,
         lanes: live_lanes,
+        is_focused,
         resources,
         counters,
     };
@@ -1978,15 +2348,7 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
         None
     };
 
-    let target_cell: Option<&Arc<AcquisitionCell>> = if sides.target {
-        slot.target(lane).and_then(|t| match t {
-            TargetSlot::Cell(c) => Some(c),
-            TargetSlot::Deferred(Some(Ok(Some(c)))) => Some(c),
-            _ => None,
-        })
-    } else {
-        None
-    };
+    let target_cell: Option<&Arc<AcquisitionCell>> = if sides.target { slot.target_cell(lane) } else { None };
 
     let early = EarlyHints {
         source: donor_cell.map(|c| c.hints()),
@@ -2248,14 +2610,343 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
     })
 }
 
-fn listed_cells(path: &Path, acquire: &impl Acquire) -> Result<Vec<(OsString, Arc<AcquisitionCell>)>, Error> {
-    let mut entries: Vec<_> = acquire
-        .list(path)?
-        .into_iter()
-        .map(|e| (e.file_name(), Arc::new(AcquisitionCell::listed(e))))
+struct HealthyLaneState<'a, C> {
+    req: GroupLaneRequest<'a, C>,
+    admitted: Vec<usize>,
+    pruned: usize,
+}
+
+/// Clean k-way sorted cursor merge with per-admitting-target early admission.
+///
+/// Evaluates `policy.names()` directly on borrowed `Entry::name()` and `Entry::hints()`
+/// BEFORE cloning any `OsString`, joining any `PathBuf`, or building any `AcquisitionCell`.
+/// - If 0 lanes admit a name: all raw `Entry` handles are dropped in place (0 allocations).
+/// - If >= 1 lane admits a name:
+///   - A donor `AcquisitionCell` is built ONLY if `donor_matches` AND at least one admitting
+///     lane has `sides.source == true`.
+///   - A target `AcquisitionCell` is built ONLY for each lane that BOTH had a matching target
+///     `Entry` AND admitted the name (non-admitting lanes' target `Entry`s are dropped in place).
+#[allow(clippy::too_many_arguments)]
+fn merge_k_way_early_admission<P: ObservationPolicy>(
+    policy: &P,
+    relative: &Path,
+    healthy_lanes: &mut [HealthyLaneState<'_, P::Context>],
+    mut donor_iter: std::vec::IntoIter<observe::Entry>,
+    target_iters: &mut [Option<std::vec::IntoIter<observe::Entry>>],
+    is_target_census: bool,
+    slots: &mut Vec<LiveEntrySlot>,
+) {
+    let mut active_targets: Vec<usize> = target_iters
+        .iter()
+        .enumerate()
+        .filter_map(|(i, it)| it.as_ref().is_some_and(|v| !v.as_slice().is_empty()).then_some(i))
         .collect();
-    entries.sort_unstable_by(|a, b| a.0.as_encoded_bytes().cmp(b.0.as_encoded_bytes()));
-    if entries.windows(2).any(|p| p[0].0 == p[1].0) {
+    let mut matched_targets: Vec<usize> = Vec::with_capacity(active_targets.len());
+    let mut admitting_lanes: Vec<usize> = Vec::with_capacity(healthy_lanes.len());
+    let mut admitting_matched_targets: Vec<usize> = Vec::with_capacity(active_targets.len());
+
+    loop {
+        matched_targets.clear();
+        let mut min_name: Option<&OsStr> = None;
+        let mut donor_matches = false;
+
+        if let Some(d) = donor_iter.as_slice().first() {
+            min_name = Some(d.name());
+            donor_matches = true;
+        }
+        for &h_idx in &active_targets {
+            if let Some(t) = target_iters[h_idx].as_ref().and_then(|it| it.as_slice().first()) {
+                let t_name = t.name();
+                match min_name {
+                    None => {
+                        min_name = Some(t_name);
+                        donor_matches = false;
+                        matched_targets.clear();
+                        matched_targets.push(h_idx);
+                    }
+                    Some(cur) => match t_name.as_encoded_bytes().cmp(cur.as_encoded_bytes()) {
+                        std::cmp::Ordering::Less => {
+                            min_name = Some(t_name);
+                            donor_matches = false;
+                            matched_targets.clear();
+                            matched_targets.push(h_idx);
+                        }
+                        std::cmp::Ordering::Equal => {
+                            matched_targets.push(h_idx);
+                        }
+                        std::cmp::Ordering::Greater => {}
+                    },
+                }
+            }
+        }
+
+        let Some(name_ref) = min_name else {
+            break;
+        };
+
+        admitting_lanes.clear();
+        admitting_matched_targets.clear();
+        let mut need_donor_cell = false;
+
+        if donor_matches {
+            let donor_hints = donor_iter.as_slice().first().expect("donor head").hints();
+            let mut m_pos = 0usize;
+            for (h_idx, h_lane) in healthy_lanes.iter_mut().enumerate() {
+                let tgt_present = if m_pos < matched_targets.len() && matched_targets[m_pos] == h_idx {
+                    m_pos += 1;
+                    true
+                } else {
+                    false
+                };
+                let src_present = h_lane.req.sides.source;
+                if !src_present && !tgt_present {
+                    continue;
+                }
+                let target_hints = if tgt_present {
+                    target_iters[h_idx]
+                        .as_ref()
+                        .and_then(|it| it.as_slice().first())
+                        .map(observe::Entry::hints)
+                } else {
+                    None
+                };
+                let presence = SidePresence {
+                    source: src_present,
+                    target: tgt_present,
+                    source_requested: h_lane.req.sides.source,
+                    target_requested: h_lane.req.sides.target,
+                    source_state: if src_present {
+                        EarlySidePresence::Present
+                    } else {
+                        EarlySidePresence::Absent
+                    },
+                    target_state: if tgt_present {
+                        EarlySidePresence::Present
+                    } else {
+                        EarlySidePresence::Absent
+                    },
+                };
+                let early = EarlyHints {
+                    source: if src_present { Some(donor_hints) } else { None },
+                    target: target_hints,
+                };
+                if policy.names(&h_lane.req.context, relative, name_ref, presence, early) == NameAdmission::Prune {
+                    h_lane.pruned += 1;
+                } else {
+                    admitting_lanes.push(h_idx);
+                    if src_present {
+                        need_donor_cell = true;
+                    }
+                    if tgt_present {
+                        admitting_matched_targets.push(h_idx);
+                    }
+                }
+            }
+        } else {
+            // Donor does not have `name_ref`: ONLY lanes in `matched_targets` have `tgt_present == true`!
+            for &h_idx in &matched_targets {
+                let h_lane = &mut healthy_lanes[h_idx];
+                let target_hints = target_iters[h_idx]
+                    .as_ref()
+                    .and_then(|it| it.as_slice().first())
+                    .map(observe::Entry::hints);
+                let presence = SidePresence {
+                    source: false,
+                    target: true,
+                    source_requested: !is_target_census && h_lane.req.sides.source,
+                    target_requested: true,
+                    source_state: if is_target_census {
+                        EarlySidePresence::NotRequested
+                    } else {
+                        EarlySidePresence::Absent
+                    },
+                    target_state: EarlySidePresence::Present,
+                };
+                let early = EarlyHints {
+                    source: None,
+                    target: target_hints,
+                };
+                if policy.names(&h_lane.req.context, relative, name_ref, presence, early) == NameAdmission::Prune {
+                    h_lane.pruned += 1;
+                } else {
+                    admitting_lanes.push(h_idx);
+                    admitting_matched_targets.push(h_idx);
+                }
+            }
+        }
+
+        // Borrow of `name_ref` ends here; pop and consume or drop matched heads.
+        let mut any_exhausted = false;
+        if admitting_lanes.is_empty() {
+            if donor_matches {
+                let _ = donor_iter.next();
+            }
+            for &h_idx in &matched_targets {
+                let it = target_iters[h_idx].as_mut().expect("matched target iter");
+                let _ = it.next();
+                if it.as_slice().is_empty() {
+                    any_exhausted = true;
+                }
+            }
+        } else {
+            let mut slot_name: Option<OsString> = None;
+            let donor = if is_target_census {
+                DonorSlot::NotRequested
+            } else if donor_matches {
+                let d_entry = donor_iter.next().expect("donor head");
+                slot_name = Some(d_entry.file_name());
+                if need_donor_cell {
+                    DonorSlot::Cell(Arc::new(AcquisitionCell::listed(d_entry)))
+                } else {
+                    // No admitting lane uses source; drop donor `Entry` without allocating a cell.
+                    DonorSlot::Absent
+                }
+            } else {
+                DonorSlot::Absent
+            };
+
+            let target_count = admitting_matched_targets.len();
+            let mut targets = if target_count <= 1 {
+                TargetSlots::Empty
+            } else {
+                TargetSlots::Many(Vec::with_capacity(target_count))
+            };
+            let mut adm_pos = 0usize;
+            for &h_idx in &matched_targets {
+                let it = target_iters[h_idx].as_mut().expect("matched target iter");
+                let t_entry = it.next().expect("matched target head");
+                if it.as_slice().is_empty() {
+                    any_exhausted = true;
+                }
+                let lane_admitted_this = if adm_pos < admitting_matched_targets.len() && admitting_matched_targets[adm_pos] == h_idx {
+                    adm_pos += 1;
+                    true
+                } else {
+                    false
+                };
+                if lane_admitted_this {
+                    if slot_name.is_none() {
+                        slot_name = Some(t_entry.file_name());
+                    }
+                    let lane_id = healthy_lanes[h_idx].req.lane;
+                    let cell = Arc::new(AcquisitionCell::listed(t_entry));
+                    match &mut targets {
+                        TargetSlots::Empty => targets = TargetSlots::OneCell(lane_id, cell),
+                        TargetSlots::OneCell(_, _) => unreachable!("target_count <= 1 already handled"),
+                        TargetSlots::Many(vec) => vec.push((lane_id, TargetSlot::Cell(cell))),
+                    }
+                }
+                // Non-admitting matched target `Entry` is dropped right here with 0 allocations!
+            }
+
+            let name = slot_name.expect("at least one admitting entry provides name");
+            let rel = join_rel_name(relative, &name);
+            let slot_idx = slots.len();
+            slots.push(LiveEntrySlot {
+                name,
+                rel,
+                donor,
+                targets,
+                target_not_requested: false,
+                declared_role: None,
+            });
+            for &h_idx in &admitting_lanes {
+                healthy_lanes[h_idx].admitted.push(slot_idx);
+            }
+        }
+
+        if any_exhausted {
+            active_targets.retain(|&h_idx| target_iters[h_idx].as_ref().is_some_and(|it| !it.as_slice().is_empty()));
+        }
+    }
+}
+
+fn admit_declared_entries<P: ObservationPolicy>(
+    policy: &P,
+    relative: &Path,
+    healthy_lanes: &mut [HealthyLaneState<'_, P::Context>],
+    entries: impl IntoIterator<Item = (OsString, bool, bool, DeclaredRole)>,
+    slots: &mut Vec<LiveEntrySlot>,
+) {
+    let mut admitting_lanes: Vec<usize> = Vec::with_capacity(healthy_lanes.len());
+    for (name, source_requested, target_requested, role) in entries {
+        admitting_lanes.clear();
+        let mut target_admitting_count = 0usize;
+        for (h_idx, h_lane) in healthy_lanes.iter_mut().enumerate() {
+            let src_req = h_lane.req.sides.source && source_requested;
+            let tgt_req = h_lane.req.sides.target && target_requested;
+            if !src_req && !tgt_req {
+                continue;
+            }
+            let presence = SidePresence {
+                source: false,
+                target: false,
+                source_requested: src_req,
+                target_requested: tgt_req,
+                source_state: if src_req {
+                    EarlySidePresence::Requested
+                } else {
+                    EarlySidePresence::NotRequested
+                },
+                target_state: if tgt_req {
+                    EarlySidePresence::Requested
+                } else {
+                    EarlySidePresence::NotRequested
+                },
+            };
+            if policy.names(&h_lane.req.context, relative, &name, presence, EarlyHints::default()) == NameAdmission::Prune {
+                h_lane.pruned += 1;
+            } else {
+                admitting_lanes.push(h_idx);
+                if tgt_req {
+                    target_admitting_count += 1;
+                }
+            }
+        }
+        if admitting_lanes.is_empty() {
+            continue;
+        }
+        let donor = if source_requested {
+            DonorSlot::Deferred(None)
+        } else {
+            // CRITICAL: `NotRequested` never performs any donor syscall!
+            DonorSlot::NotRequested
+        };
+        let targets = if target_requested && target_admitting_count > 0 {
+            let mut vec = Vec::with_capacity(target_admitting_count);
+            for &h_idx in &admitting_lanes {
+                let lane_req = &healthy_lanes[h_idx].req;
+                if lane_req.sides.target {
+                    vec.push((lane_req.lane, TargetSlot::Deferred(None)));
+                }
+            }
+            TargetSlots::Many(vec)
+        } else {
+            TargetSlots::Empty
+        };
+        let rel = join_rel_name(relative, &name);
+        let slot_idx = slots.len();
+        slots.push(LiveEntrySlot {
+            name,
+            rel,
+            donor,
+            targets,
+            target_not_requested: !target_requested,
+            declared_role: Some(role),
+        });
+        for &h_idx in &admitting_lanes {
+            healthy_lanes[h_idx].admitted.push(slot_idx);
+        }
+    }
+}
+
+fn listed_entries(path: &Path, acquire: &impl Acquire) -> Result<Vec<observe::Entry>, Error> {
+    let mut entries = acquire.list(path)?;
+    entries.sort_unstable_by(|a, b| a.name().as_encoded_bytes().cmp(b.name().as_encoded_bytes()));
+    if entries
+        .windows(2)
+        .any(|p| p[0].name().as_encoded_bytes() == p[1].name().as_encoded_bytes())
+    {
         return Err(Error::io(
             path.to_owned(),
             "read directory entry",
@@ -2263,6 +2954,14 @@ fn listed_cells(path: &Path, acquire: &impl Acquire) -> Result<Vec<(OsString, Ar
         ));
     }
     Ok(entries)
+}
+
+fn join_rel_name(relative: &Path, name: &OsStr) -> PathBuf {
+    if relative.as_os_str().is_empty() {
+        PathBuf::from(name)
+    } else {
+        relative.join(name)
+    }
 }
 
 fn lookup_optional(path: &Path, acquire: &impl Acquire) -> Result<Option<Arc<AcquisitionCell>>, Arc<Error>> {

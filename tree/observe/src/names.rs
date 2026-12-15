@@ -34,6 +34,15 @@ mod tests {
 }
 
 impl NameTable {
+    #[cfg(all(target_os = "linux", feature = "native-dirent"))]
+    pub(crate) fn push_bytes(&mut self, bytes: &[u8]) -> NameId {
+        let id = NameId(self.ranges.len());
+        let start = self.bytes.len();
+        self.bytes.extend_from_slice(bytes);
+        self.ranges.push(start..self.bytes.len());
+        id
+    }
+
     pub fn new(names: impl IntoIterator<Item = OsString>) -> Self {
         let mut table = Self::default();
         for name in names {

@@ -43,10 +43,10 @@ pub use diff_dirs_tree_compare::{
 pub use diff_dirs_tree_inspect::observation;
 pub use diff_dirs_tree_inspect::{
     AddedRemoved, AdmittedRoute, Assessment, Available, ChangedAddedRemoved, Check, CheckError, CheckRef, ChildDescent, Comparator, Comparison,
-    ComparisonInput, ComparisonRecipe, ContentCheck, DeclaredDirectory, DeclaredEntry, Demand, DesiredInput, DirDiff, DirectoryInput, EarlyFacts,
+    ComparisonInput, ComparisonRecipe, ContentCheck, DeclaredDirectory, DeclaredEntry, DeclaredRole, Demand, DesiredInput, DirDiff, DirectoryInput, EarlyFacts,
     EarlyHints, EarlySidePresence, EnrichableLane, Entry, EntryCounts, EntryFacts, EntrySummary, EntryView, Error, Execution, FactOrigin, FileComparisonFacts,
-    FileKind, FullDigest, GroupLaneFailure, GroupLaneRequest, GroupObservation, Kind, LaneCountersSnapshot, LayoutBinding, LayoutCheck, LayoutDomain,
-    LeafExpectation, LeafId, LeafKind, ManifestId, NameAdmission, NativePlatform, NoCheck, NoScope, NodeId, ObjectStamp, ObservationBackend,
+    FileKind, FocusedEntry, FullDigest, GroupLaneFailure, GroupLaneRequest, GroupObservation, Kind, LaneCountersSnapshot, LayoutBinding, LayoutCheck,
+    LayoutDomain, LeafExpectation, LeafId, LeafKind, ManifestId, NameAdmission, NativePlatform, NoCheck, NoScope, NodeId, ObjectStamp, ObservationBackend,
     ObservationConfig, ObservationCounters, ObservationCountersSnapshot, ObservationPolicy, ObservationResources, ObserveAll, Observed, ObservedGroup,
     ObservedLane, PairComparisonFacts, PolicyError, Purpose, RecipeComparator, RecipeTerminal, ResourceError, RootAdmission, RootBinding, RouteValidation,
     RouteValidator, SampleBytes, SampleDigest, Scope, ScopeRef, SemanticId, Shape, ShapeDecision, ShapeInput, Side, SideDemands, SideFacts, SidePresence,
