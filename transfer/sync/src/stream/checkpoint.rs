@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::{CopyPolicy, Policy, Progress};
 use crate::Postcheck;
 
-use super::policy::{CreateMode, EffectPolicy, FailPolicy, PublicationPolicy};
+use super::policy::{CreateMode, DesiredXattrs, EffectPolicy, FailPolicy, PublicationPolicy, XattrSyncPolicy};
 use super::scope::{ChildOpenIntent, LaneFrame, ScopeAccounting, ScopeOptions, StreamFaults, StreamScope};
 use super::{LaneMode, ReadOnlyCounts, StreamLaneSpec, StreamLaneState, StreamSyncReport, SyncStream, SyncStreamConfig};
 
@@ -249,6 +249,8 @@ pub struct QuiescentLaneState {
     #[serde(default)]
     pub publication: PublicationPolicy,
     pub postcheck: SavedPostcheck,
+    #[serde(default)]
+    pub xattr_policy: XattrSyncPolicy,
     pub outcome: SavedLaneOutcome,
     pub progress: SavedProgress,
     #[serde(default)]
@@ -271,6 +273,8 @@ pub struct QuiescentLaneState {
     pub renewed_owned: usize,
     pub staging_slots_created: usize,
     pub retained_permissions_set: u64,
+    #[serde(default)]
+    pub xattrs_conformed: u64,
     pub read_only_counts: ReadOnlyCounts,
     #[serde(default)]
     pub finished_dirs: usize,
@@ -311,33 +315,93 @@ impl From<SavedLeafKind> for Kind {
     }
 }
 
+/// Serializable mirror of [`DesiredXattrs`] stored on pending child edges in [`PartsV6`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedDesiredXattrs {
+    pub policy: XattrSyncPolicy,
+    pub entries: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+impl From<&DesiredXattrs> for SavedDesiredXattrs {
+    fn from(d: &DesiredXattrs) -> Self {
+        Self {
+            policy: d.policy,
+            entries: d.xattrs.iter().map(|(k, v)| (k.to_vec(), v.to_vec())).collect(),
+        }
+    }
+}
+
+impl From<SavedDesiredXattrs> for DesiredXattrs {
+    fn from(d: SavedDesiredXattrs) -> Self {
+        Self {
+            policy: d.policy,
+            xattrs: std::sync::Arc::new(diff_dirs_tree_inspect::XattrSet::new(d.entries)),
+        }
+    }
+}
+
 /// Serializable mirror of inert [`ChildOpenIntent`] stored on pending child edges in [`PartsV6`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SavedOpenIntent {
-    Visible { desired_mode: Option<u32> },
-    CreateDir { create_mode: CreateMode, desired_mode: u32 },
-    CreateIfNeeded { desired_mode: u32 },
-    Expand { desired_mode: u32, old_kind: SavedLeafKind },
+    Visible {
+        desired_mode: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        desired_xattrs: Option<SavedDesiredXattrs>,
+    },
+    CreateDir {
+        create_mode: CreateMode,
+        desired_mode: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        desired_xattrs: Option<SavedDesiredXattrs>,
+    },
+    CreateIfNeeded {
+        desired_mode: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        desired_xattrs: Option<SavedDesiredXattrs>,
+    },
+    Expand {
+        desired_mode: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        desired_xattrs: Option<SavedDesiredXattrs>,
+        old_kind: SavedLeafKind,
+    },
     RemoveDir,
 }
 
 impl From<&ChildOpenIntent> for SavedOpenIntent {
     fn from(intent: &ChildOpenIntent) -> Self {
         match intent {
-            ChildOpenIntent::Visible { desired_mode } => Self::Visible { desired_mode: *desired_mode },
+            ChildOpenIntent::Visible {
+                desired_mode,
+                desired_xattrs,
+            } => Self::Visible {
+                desired_mode: *desired_mode,
+                desired_xattrs: desired_xattrs.as_deref().map(SavedDesiredXattrs::from),
+            },
             ChildOpenIntent::CreateDir {
                 create_mode,
                 desired_mode,
+                desired_xattrs,
                 ..
             } => Self::CreateDir {
                 create_mode: *create_mode,
                 desired_mode: *desired_mode,
+                desired_xattrs: desired_xattrs.as_deref().map(SavedDesiredXattrs::from),
             },
-            ChildOpenIntent::CreateIfNeeded { desired_mode } => Self::CreateIfNeeded {
+            ChildOpenIntent::CreateIfNeeded {
+                desired_mode,
+                desired_xattrs,
+            } => Self::CreateIfNeeded {
                 desired_mode: *desired_mode,
+                desired_xattrs: desired_xattrs.as_deref().map(SavedDesiredXattrs::from),
             },
-            ChildOpenIntent::Expand { desired_mode, old_kind } => Self::Expand {
+            ChildOpenIntent::Expand {
+                desired_mode,
+                desired_xattrs,
+                old_kind,
+            } => Self::Expand {
                 desired_mode: *desired_mode,
+                desired_xattrs: desired_xattrs.as_deref().map(SavedDesiredXattrs::from),
                 old_kind: (*old_kind).into(),
             },
             ChildOpenIntent::RemoveDir => Self::RemoveDir,
@@ -348,15 +412,37 @@ impl From<&ChildOpenIntent> for SavedOpenIntent {
 impl From<SavedOpenIntent> for ChildOpenIntent {
     fn from(intent: SavedOpenIntent) -> Self {
         match intent {
-            SavedOpenIntent::Visible { desired_mode } => Self::Visible { desired_mode },
-            SavedOpenIntent::CreateDir { create_mode, desired_mode } => Self::CreateDir {
+            SavedOpenIntent::Visible {
+                desired_mode,
+                desired_xattrs,
+            } => Self::Visible {
+                desired_mode,
+                desired_xattrs: desired_xattrs.map(|d| Box::new(DesiredXattrs::from(d))),
+            },
+            SavedOpenIntent::CreateDir {
                 create_mode,
                 desired_mode,
+                desired_xattrs,
+            } => Self::CreateDir {
+                create_mode,
+                desired_mode,
+                desired_xattrs: desired_xattrs.map(|d| Box::new(DesiredXattrs::from(d))),
                 avoid_stage_names: None,
             },
-            SavedOpenIntent::CreateIfNeeded { desired_mode } => Self::CreateIfNeeded { desired_mode },
-            SavedOpenIntent::Expand { desired_mode, old_kind } => Self::Expand {
+            SavedOpenIntent::CreateIfNeeded {
                 desired_mode,
+                desired_xattrs,
+            } => Self::CreateIfNeeded {
+                desired_mode,
+                desired_xattrs: desired_xattrs.map(|d| Box::new(DesiredXattrs::from(d))),
+            },
+            SavedOpenIntent::Expand {
+                desired_mode,
+                desired_xattrs,
+                old_kind,
+            } => Self::Expand {
+                desired_mode,
+                desired_xattrs: desired_xattrs.map(|d| Box::new(DesiredXattrs::from(d))),
                 old_kind: old_kind.into(),
             },
             SavedOpenIntent::RemoveDir => Self::RemoveDir,
@@ -595,6 +681,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                         copy_policy: l.copy_policy.into(),
                         publication: l.publication,
                         postcheck: l.postcheck.into(),
+                        xattr_policy: l.xattr_policy,
                         faults: StreamFaults::none(),
                     })
                 } else {
@@ -627,6 +714,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                     renewed_owned: l.renewed_owned,
                     staging_slots_created: l.staging_slots_created,
                     retained_permissions_set: l.retained_permissions_set,
+                    xattrs_conformed: l.xattrs_conformed,
                 },
                 ro_counts: l.read_only_counts.clone(),
                 finished_dirs: l.finished_dirs.max(l.finishes.len()),
@@ -732,7 +820,10 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                         .and_then(|lanes| lanes.iter().find(|(id, _)| *id == lane))
                         .and_then(|(_, intent)| intent.clone())
                         .map(ChildOpenIntent::from)
-                        .unwrap_or(ChildOpenIntent::Visible { desired_mode: None });
+                        .unwrap_or(ChildOpenIntent::Visible {
+                            desired_mode: None,
+                            desired_xattrs: None,
+                        });
                     LaneFrame::pending_writer(intent)
                 }
             },
@@ -773,9 +864,15 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 ro.merge_from(frame_ro);
             }
 
-            let (is_writer, copy_policy, publication, postcheck) = match &lane_state.mode {
-                LaneMode::ReadOnly => (false, SavedCopyPolicy::Copy, PublicationPolicy::VisibleDirect, SavedPostcheck::None),
-                LaneMode::Writer(opts) => (true, opts.copy_policy.into(), opts.publication, opts.postcheck.into()),
+            let (is_writer, copy_policy, publication, postcheck, xattr_policy) = match &lane_state.mode {
+                LaneMode::ReadOnly => (
+                    false,
+                    SavedCopyPolicy::Copy,
+                    PublicationPolicy::VisibleDirect,
+                    SavedPostcheck::None,
+                    XattrSyncPolicy::Disabled,
+                ),
+                LaneMode::Writer(opts) => (true, opts.copy_policy.into(), opts.publication, opts.postcheck.into(), opts.xattr_policy),
             };
 
             lanes.push(QuiescentLaneState {
@@ -784,6 +881,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 copy_policy,
                 publication,
                 postcheck,
+                xattr_policy,
                 outcome: (&outcomes[lane]).into(),
                 progress: (&acc.progress).into(),
                 local_completed: acc.local_completed,
@@ -798,6 +896,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 renewed_owned: acc.renewed_owned,
                 staging_slots_created: acc.staging_slots_created,
                 retained_permissions_set: acc.retained_permissions_set,
+                xattrs_conformed: acc.xattrs_conformed,
                 read_only_counts: ro,
                 finished_dirs: lane_state.finished_dirs,
                 finishes: lane_state.finishes.clone(),

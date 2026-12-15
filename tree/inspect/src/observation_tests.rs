@@ -95,10 +95,12 @@ impl ObservationPolicy for AttrOnlyPolicy {
                 source: Demand {
                     attributes: src_present,
                     literal_link: false,
+                    xattrs: None,
                 },
                 target: Demand {
                     attributes: tgt_present,
                     literal_link: false,
+                    xattrs: None,
                 },
             },
         ))
@@ -273,10 +275,12 @@ fn acquisition_cell_cross_lane_isolation_file_comparison_never_poisons_or_leaks_
                     source: Demand {
                         attributes: true,
                         literal_link: false,
+                        xattrs: None,
                     },
                     target: Demand {
                         attributes: true,
                         literal_link: false,
+                        xattrs: None,
                     },
                 },
             ))
@@ -711,10 +715,12 @@ fn per_admitting_target_early_admission_skips_pruned_lane_cells_and_stats() {
                     source: Demand {
                         attributes: src_present,
                         literal_link: false,
+                        xattrs: None,
                     },
                     target: Demand {
                         attributes: tgt_present,
                         literal_link: false,
+                        xattrs: None,
                     },
                 },
             ))
@@ -1098,6 +1104,7 @@ fn correspondences_preserves_per_lane_demand_masks() {
                     target: Demand {
                         attributes: want_link,
                         literal_link: want_link,
+                        xattrs: None,
                     },
                 },
                 default_descent: None,
@@ -1339,4 +1346,380 @@ fn correspondences_twenty_tree_identical_clustered_and_interleaved_probe_efficie
         inter_ratio <= 6.5,
         "20 adversarial interleaved disjoint trees must stay ~log2(20), got {inter_ratio:.2}"
     );
+}
+
+#[test]
+fn xattr_demand_union_and_equality_semantics() {
+    use crate::{XattrNamespace, XattrObservation, XattrSet, xattrs_equal};
+
+    assert_eq!(Demand::NONE.xattrs, None);
+    assert_eq!(Demand::FULL.xattrs, None);
+
+    let u = Demand::NONE.with_xattrs(XattrNamespace::UserOnly);
+    let a = Demand::NONE.with_xattrs(XattrNamespace::All);
+    assert_eq!(Demand::NONE.union(u).xattrs, Some(XattrNamespace::UserOnly));
+    assert_eq!(u.union(Demand::NONE).xattrs, Some(XattrNamespace::UserOnly));
+    assert_eq!(u.union(a).xattrs, Some(XattrNamespace::All));
+    assert_eq!(a.union(u).xattrs, Some(XattrNamespace::All));
+
+    let s1 = XattrObservation::Supported(XattrSet::new([(b"user.a".as_slice(), b"1".as_slice())]));
+    let s2 = XattrObservation::Supported(XattrSet::new([(b"user.a".as_slice(), b"1".as_slice())]));
+    let s3 = XattrObservation::Supported(XattrSet::new([(b"user.a".as_slice(), b"2".as_slice())]));
+    assert_eq!(xattrs_equal(&s1, &s2), Some(true));
+    assert_eq!(xattrs_equal(&s1, &s3), Some(false));
+    assert_eq!(xattrs_equal(&s1, &XattrObservation::Unsupported), None);
+    assert_eq!(xattrs_equal(&XattrObservation::Unsupported, &s1), None);
+    assert_eq!(xattrs_equal(&XattrObservation::Unsupported, &XattrObservation::Unsupported), None);
+}
+
+#[test]
+fn acquisition_cell_xattr_cross_lane_isolation_upgrade_filter_and_zero_undemanded_calls() {
+    use crate::{XattrNamespace, XattrObservation, XattrSet};
+
+    struct SyntheticXattrAcquire<'a> {
+        inner: Physical<'a>,
+        xattr_calls: AtomicU64,
+        fail_xattrs: AtomicBool,
+    }
+
+    impl<'a> SyntheticXattrAcquire<'a> {
+        fn new(resources: &'a ObservationResources) -> Self {
+            Self {
+                inner: Physical::new(resources),
+                xattr_calls: AtomicU64::new(0),
+                fail_xattrs: AtomicBool::new(false),
+            }
+        }
+    }
+
+    impl Acquire for SyntheticXattrAcquire<'_> {
+        fn list(&self, path: &Path) -> Result<Vec<observe::Entry>, Error> {
+            self.inner.list(path)
+        }
+        fn metadata(&self, entry: observe::Entry) -> Result<Metadata, Error> {
+            self.inner.metadata(entry)
+        }
+        fn root_metadata(&self, path: &Path) -> Result<Metadata, Error> {
+            self.inner.root_metadata(path)
+        }
+        fn path_metadata(&self, path: &Path) -> Result<Metadata, Error> {
+            self.inner.path_metadata(path)
+        }
+        fn link(&self, path: &Path) -> Result<PathBuf, Error> {
+            self.inner.link(path)
+        }
+        fn xattrs(&self, path: &Path, ns: XattrNamespace) -> Result<XattrObservation, Error> {
+            self.xattr_calls.fetch_add(1, Ordering::Relaxed);
+            if self.fail_xattrs.load(Ordering::Relaxed) {
+                return Err(Error::Io {
+                    path: path.to_owned(),
+                    operation: "list xattrs",
+                    source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "injected xattr failure"),
+                });
+            }
+            let full = XattrSet::new([
+                (b"user.test".as_slice(), b"alpha".as_slice()),
+                (b"security.label".as_slice(), b"sys".as_slice()),
+            ]);
+            Ok(XattrObservation::Supported(full.filter_namespace(ns)))
+        }
+    }
+
+    struct PerLaneXattrPolicy {
+        lane0: Option<XattrNamespace>,
+        lane1: Option<XattrNamespace>,
+    }
+
+    impl ObservationPolicy for PerLaneXattrPolicy {
+        type Context = ();
+        fn bind_root(&self, _root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            Ok(RootAdmission::Enter {
+                context: (),
+                sides: Sides::BOTH,
+            })
+        }
+        fn shape(&self, _ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            let xattr_ns = if input.lane == 0 { self.lane0 } else { self.lane1 };
+            let src_present = matches!(input.source_kind, SourceObservation::Observed(Available::Present(_)));
+            let tgt_present = matches!(input.target_kind, Available::Present(_));
+            Ok(ShapeDecision::compare(
+                ComparisonRecipe::stat_key(),
+                SideDemands {
+                    source: Demand {
+                        attributes: src_present,
+                        literal_link: false,
+                        xattrs: if src_present { xattr_ns } else { None },
+                    },
+                    target: Demand {
+                        attributes: tgt_present,
+                        literal_link: false,
+                        xattrs: None,
+                    },
+                },
+            ))
+        }
+    }
+
+    let f = Fixture::new();
+    let target_b = f.root.join("target-b");
+    std::fs::create_dir(&target_b).unwrap();
+    file(&f.original.join("item.txt"), b"payload");
+    file(&f.target.join("item.txt"), b"payload");
+    file(&target_b.join("item.txt"), b"payload");
+    let ts = crate::test_support::timestamp();
+    crate::test_support::set_time(&f.original.join("item.txt"), ts);
+    crate::test_support::set_time(&f.target.join("item.txt"), ts);
+    crate::test_support::set_time(&target_b.join("item.txt"), ts);
+
+    let resources = Arc::new(ObservationResources::default());
+
+    // 1. Default undemanded path: ZERO xattr calls!
+    let counters_none = Arc::new(ObservationCounters::new(2));
+    let acq_none = SyntheticXattrAcquire::new(&resources);
+    let obs_none = observe_group_using(
+        &PerLaneXattrPolicy { lane0: None, lane1: None },
+        &f.original,
+        Path::new(""),
+        None,
+        vec![
+            GroupLaneRequest {
+                lane: 0,
+                sides: Sides::BOTH,
+                context: (),
+                target_root: &f.target,
+                target_route: None,
+            },
+            GroupLaneRequest {
+                lane: 1,
+                sides: Sides::BOTH,
+                context: (),
+                target_root: &target_b,
+                target_route: None,
+            },
+        ],
+        &DirectoryInput::Physical,
+        Execution::Sequential,
+        Arc::clone(&resources),
+        Arc::clone(&counters_none),
+        &acq_none,
+    );
+    assert!(obs_none.failed_lanes.is_empty());
+    assert_eq!(acq_none.xattr_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(counters_none.snapshot().donor_xattr_acquisitions, 0);
+    assert_eq!(counters_none.snapshot().target_xattr_acquisitions, 0);
+    assert_eq!(
+        obs_none.group.lane(0).unwrap().entry(0).source_xattrs(),
+        SourceObservation::Observed(Available::NotRequested)
+    );
+    assert_eq!(
+        obs_none.group.lane(1).unwrap().entry(0).source_xattrs(),
+        SourceObservation::Observed(Available::NotRequested)
+    );
+
+    // 2. Lane 0 demands UserOnly, Lane 1 demands None -> Lane 1 stays NotRequested (0 leakage)!
+    let counters_iso = Arc::new(ObservationCounters::new(2));
+    let acq_iso = SyntheticXattrAcquire::new(&resources);
+    let obs_iso = observe_group_using(
+        &PerLaneXattrPolicy {
+            lane0: Some(XattrNamespace::UserOnly),
+            lane1: None,
+        },
+        &f.original,
+        Path::new(""),
+        None,
+        vec![
+            GroupLaneRequest {
+                lane: 0,
+                sides: Sides::BOTH,
+                context: (),
+                target_root: &f.target,
+                target_route: None,
+            },
+            GroupLaneRequest {
+                lane: 1,
+                sides: Sides::BOTH,
+                context: (),
+                target_root: &target_b,
+                target_route: None,
+            },
+        ],
+        &DirectoryInput::Physical,
+        Execution::Sequential,
+        Arc::clone(&resources),
+        Arc::clone(&counters_iso),
+        &acq_iso,
+    );
+    assert!(obs_iso.failed_lanes.is_empty());
+    assert_eq!(acq_iso.xattr_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(counters_iso.snapshot().donor_xattr_acquisitions, 1);
+
+    let l0_x = obs_iso
+        .group
+        .lane(0)
+        .unwrap()
+        .entry(0)
+        .source_xattrs()
+        .observed()
+        .unwrap()
+        .present()
+        .unwrap()
+        .as_set()
+        .unwrap();
+    assert_eq!(l0_x.len(), 1);
+    assert_eq!(l0_x.get(b"user.test"), Some(b"alpha".as_slice()));
+    assert_eq!(l0_x.get(b"security.label"), None);
+    assert_eq!(
+        obs_iso.group.lane(1).unwrap().entry(0).source_xattrs(),
+        SourceObservation::Observed(Available::NotRequested),
+        "Lane 0's demanded xattrs must NEVER leak into Lane 1"
+    );
+
+    // 3. Upgrade UserOnly -> All via Lane 1 late enrichment: upgrades shared cell to All
+    //    (2nd call), Lane 1 sees All, while Lane 0's existing view stays UserOnly!
+    let mut group_iso = obs_iso.group;
+    let upgraded = group_iso
+        .lane_mut(1)
+        .unwrap()
+        .enrich_donor_xattrs_using(0, XattrNamespace::All, &acq_iso)
+        .unwrap()
+        .unwrap();
+    assert_eq!(acq_iso.xattr_calls.load(Ordering::Relaxed), 2);
+    assert_eq!(upgraded.as_set().unwrap().len(), 2);
+    assert_eq!(upgraded.as_set().unwrap().get(b"security.label"), Some(b"sys".as_slice()));
+
+    // Lane 0 still sees ONLY UserOnly!
+    let l0_after = group_iso
+        .lane(0)
+        .unwrap()
+        .entry(0)
+        .source_xattrs()
+        .observed()
+        .unwrap()
+        .present()
+        .unwrap()
+        .as_set()
+        .unwrap();
+    assert_eq!(l0_after.len(), 1);
+    assert_eq!(l0_after.get(b"security.label"), None);
+
+    // 4. Reverse direction: Lane 0 demands All first, Lane 1 demands UserOnly ->
+    //    filtered down to UserOnly with ZERO extra xattr acquisitions!
+    let counters_filter = Arc::new(ObservationCounters::new(2));
+    let acq_filter = SyntheticXattrAcquire::new(&resources);
+    let obs_filter = observe_group_using(
+        &PerLaneXattrPolicy {
+            lane0: Some(XattrNamespace::All),
+            lane1: Some(XattrNamespace::UserOnly),
+        },
+        &f.original,
+        Path::new(""),
+        None,
+        vec![
+            GroupLaneRequest {
+                lane: 0,
+                sides: Sides::BOTH,
+                context: (),
+                target_root: &f.target,
+                target_route: None,
+            },
+            GroupLaneRequest {
+                lane: 1,
+                sides: Sides::BOTH,
+                context: (),
+                target_root: &target_b,
+                target_route: None,
+            },
+        ],
+        &DirectoryInput::Physical,
+        Execution::Sequential,
+        Arc::clone(&resources),
+        Arc::clone(&counters_filter),
+        &acq_filter,
+    );
+    assert!(obs_filter.failed_lanes.is_empty());
+    assert_eq!(
+        acq_filter.xattr_calls.load(Ordering::Relaxed),
+        1,
+        "Lane 1 demanding UserOnly after Lane 0 demanded All must reuse cached All with 0 extra syscalls"
+    );
+    let f0 = obs_filter
+        .group
+        .lane(0)
+        .unwrap()
+        .entry(0)
+        .source_xattrs()
+        .observed()
+        .unwrap()
+        .present()
+        .unwrap()
+        .as_set()
+        .unwrap();
+    let f1 = obs_filter
+        .group
+        .lane(1)
+        .unwrap()
+        .entry(0)
+        .source_xattrs()
+        .observed()
+        .unwrap()
+        .present()
+        .unwrap()
+        .as_set()
+        .unwrap();
+    assert_eq!(f0.len(), 2);
+    assert_eq!(f1.len(), 1);
+    assert_eq!(f1.get(b"user.test"), Some(b"alpha".as_slice()));
+    assert_eq!(f1.get(b"security.label"), None);
+
+    // 5. Failed late xattr enrichment on Lane 0 MUST NOT poison Lane 0's kind/attributes or Lane 1!
+    let counters_err = Arc::new(ObservationCounters::new(2));
+    let acq_err = SyntheticXattrAcquire::new(&resources);
+    acq_err.fail_xattrs.store(true, Ordering::Relaxed);
+    let obs_err = observe_group_using(
+        &PerLaneXattrPolicy { lane0: None, lane1: None },
+        &f.original,
+        Path::new(""),
+        None,
+        vec![
+            GroupLaneRequest {
+                lane: 0,
+                sides: Sides::BOTH,
+                context: (),
+                target_root: &f.target,
+                target_route: None,
+            },
+            GroupLaneRequest {
+                lane: 1,
+                sides: Sides::BOTH,
+                context: (),
+                target_root: &target_b,
+                target_route: None,
+            },
+        ],
+        &DirectoryInput::Physical,
+        Execution::Sequential,
+        Arc::clone(&resources),
+        Arc::clone(&counters_err),
+        &acq_err,
+    );
+    let mut group_err = obs_err.group;
+    let err = group_err
+        .lane_mut(0)
+        .unwrap()
+        .enrich_donor_xattrs_using(0, XattrNamespace::UserOnly, &acq_err)
+        .unwrap_err();
+    assert!(err.to_string().contains("injected xattr failure"));
+
+    let e0 = group_err.lane(0).unwrap().entry(0);
+    let s0 = e0.source.observed().unwrap().unwrap();
+    assert_eq!(s0.kind, Available::Present(Kind::File));
+    assert!(s0.attributes.is_present());
+    assert_eq!(s0.xattrs, Available::Failed("read_xattrs"));
+
+    let e1 = group_err.lane(1).unwrap().entry(0);
+    let s1 = e1.source.observed().unwrap().unwrap();
+    assert_eq!(s1.kind, Available::Present(Kind::File));
+    assert!(s1.attributes.is_present());
+    assert_eq!(s1.xattrs, Available::NotRequested);
+    assert_eq!(e1.comparison, Comparison::Equal);
 }

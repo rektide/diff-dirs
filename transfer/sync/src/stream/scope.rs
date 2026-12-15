@@ -20,12 +20,15 @@ use diff_dirs_tree_compare::{CommitPlan, LaneCommit, LaneError, LaneOutcome, Lan
 use diff_dirs_tree_inspect::observation::{
     Available, EarlyHints, NameAdmission, ObservationPolicy, PolicyError, RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides,
 };
-use diff_dirs_tree_inspect::{AdmittedRoute, Kind, RouteValidation};
+use diff_dirs_tree_inspect::{AdmittedRoute, Kind, RouteValidation, XattrSet};
 
 use crate::model::{CopyPolicy, Policy, Progress};
 use crate::{Postcheck, kernel, platform};
 
-use super::policy::{BoundAction, CreateMode, EffectError, EffectPolicy, LeafPayload, PublicationPolicy, ReplaceMode, SelectionReceipt};
+use super::policy::{
+    BoundAction, CreateMode, DesiredXattrs, EffectError, EffectPolicy, LeafPayload, PublicationPolicy, ReplaceMode, SelectionReceipt,
+    XattrSyncPolicy,
+};
 
 /// Optional deterministic fault-injection hooks for streaming tests.
 ///
@@ -151,6 +154,7 @@ pub struct ScopeOptions {
     pub copy_policy: CopyPolicy,
     pub publication: PublicationPolicy,
     pub postcheck: Postcheck,
+    pub xattr_policy: XattrSyncPolicy,
     pub faults: StreamFaults,
 }
 
@@ -160,8 +164,16 @@ impl Default for ScopeOptions {
             copy_policy: CopyPolicy::Copy,
             publication: PublicationPolicy::VisibleDirect,
             postcheck: Postcheck::None,
+            xattr_policy: XattrSyncPolicy::Disabled,
             faults: StreamFaults::none(),
         }
+    }
+}
+
+impl ScopeOptions {
+    pub fn with_xattr_policy(mut self, policy: XattrSyncPolicy) -> Self {
+        self.xattr_policy = policy;
+        self
     }
 }
 
@@ -200,6 +212,7 @@ pub struct ScopeAccounting {
     pub renewed_owned: usize,
     pub staging_slots_created: usize,
     pub retained_permissions_set: u64,
+    pub xattrs_conformed: u64,
 }
 
 impl ScopeAccounting {
@@ -216,6 +229,7 @@ impl ScopeAccounting {
         self.renewed_owned += other.renewed_owned;
         self.staging_slots_created += other.staging_slots_created;
         self.retained_permissions_set += other.retained_permissions_set;
+        self.xattrs_conformed += other.xattrs_conformed;
     }
 
     /// Merge only non-visible disposition receipts (`local_completed`, `unpublished_aborted`,
@@ -278,6 +292,7 @@ pub struct LazyAncestor {
     pub parent_route: Option<Arc<AdmittedRoute>>,
     pub physical_path: PathBuf,
     pub desired_mode: u32,
+    pub desired_xattrs: Option<Box<DesiredXattrs>>,
     pub materialized: bool,
     pub attempted: bool,
     pub materialized_used_chmod: bool,
@@ -295,15 +310,17 @@ impl LazyAncestor {
         desired_mode: u32,
         inside_private: bool,
     ) -> Arc<Mutex<Self>> {
-        Self::new_with_umask(parent, None, parent_route, physical_path, desired_mode, inside_private, read_process_umask())
+        Self::new_with_umask(parent, None, parent_route, physical_path, desired_mode, None, inside_private, read_process_umask())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn new_with_umask(
         parent: Option<Arc<Mutex<LazyAncestor>>>,
         parent_lease: Option<Arc<Mutex<SharedWriteLease>>>,
         parent_route: Option<Arc<AdmittedRoute>>,
         physical_path: PathBuf,
         desired_mode: u32,
+        desired_xattrs: Option<Box<DesiredXattrs>>,
         inside_private: bool,
         cached_umask: Option<u32>,
     ) -> Arc<Mutex<Self>> {
@@ -313,6 +330,7 @@ impl LazyAncestor {
             parent_route,
             physical_path,
             desired_mode,
+            desired_xattrs,
             materialized: false,
             attempted: false,
             materialized_used_chmod: false,
@@ -353,6 +371,9 @@ impl LazyAncestor {
                 lease.lock().expect("parent write lease lock").ensure_writable()?;
             }
             let (used_chmod, deferred) = create_dir_direct(&guard.physical_path, guard.desired_mode, guard.cached_umask)?;
+            if let Some(desired) = guard.desired_xattrs.as_deref() {
+                apply_xattrs_with_policy(&guard.physical_path, &guard.physical_path, &desired.xattrs, desired.policy, false)?;
+            }
             guard.materialized_used_chmod = used_chmod;
             guard.needs_deferred_finalize = deferred;
             guard.materialized = true;
@@ -432,12 +453,16 @@ pub struct ExpandStageState {
 /// Physical scope kind attached to a walker frame.
 #[derive(Clone, Debug)]
 pub enum ScopeKind {
-    /// Paired existing directory (quiescent!).
-    Visible { desired_mode: Option<u32> },
+    /// Paired existing directory (quiescent when `desired_mode` and `desired_xattrs` are `None`!).
+    Visible {
+        desired_mode: Option<u32>,
+        desired_xattrs: Option<Box<DesiredXattrs>>,
+    },
     /// Newly created absent directory (`VisibleDirect`).
     VisibleDirect {
         desired_mode: u32,
         needs_deferred_finalize: bool,
+        desired_xattrs: Option<Box<DesiredXattrs>>,
     },
     /// Lazy conditional ancestor (`CreateIfNeeded`).
     LazyConditional {
@@ -459,18 +484,29 @@ pub enum ScopeKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChildOpenIntent {
     /// Existing paired directory (`KeepDir`).
-    Visible { desired_mode: Option<u32> },
+    Visible {
+        desired_mode: Option<u32>,
+        desired_xattrs: Option<Box<DesiredXattrs>>,
+    },
     /// Absent source-only directory to create on entry (`CreateDir`).
     CreateDir {
         create_mode: CreateMode,
         desired_mode: u32,
+        desired_xattrs: Option<Box<DesiredXattrs>>,
         /// Observed `.diff-dirs-stage-*` sibling names in the parent directory (None in the common case).
         avoid_stage_names: Option<Arc<[OsString]>>,
     },
     /// Lazy conditional ancestor to open on entry (`CreateIfNeeded`).
-    CreateIfNeeded { desired_mode: u32 },
+    CreateIfNeeded {
+        desired_mode: u32,
+        desired_xattrs: Option<Box<DesiredXattrs>>,
+    },
     /// Non-destructive leaf -> directory replacement (`Expand`), opening an `ExpandStage` on entry.
-    Expand { desired_mode: u32, old_kind: Kind },
+    Expand {
+        desired_mode: u32,
+        desired_xattrs: Option<Box<DesiredXattrs>>,
+        old_kind: Kind,
+    },
     /// Target-only directory to remove bottom-up (`RemoveDir`).
     RemoveDir,
 }
@@ -478,9 +514,15 @@ pub enum ChildOpenIntent {
 impl ChildOpenIntent {
     /// Returns `true` if entering this pending child will materialize a pinned scope
     /// (`CreateDir`, `CreateIfNeeded`, `Expand`, `RemoveDir`, or `Visible` with a pending
-    /// `desired_mode`) that cannot pause inside without draining.
+    /// `desired_mode` / `desired_xattrs`) that cannot pause inside without draining.
     pub fn opens_pinned_scope(&self) -> bool {
-        !matches!(self, Self::Visible { desired_mode: None })
+        !matches!(
+            self,
+            Self::Visible {
+                desired_mode: None,
+                desired_xattrs: None,
+            }
+        )
     }
 }
 
@@ -577,6 +619,7 @@ impl Drop for StreamScope {
             ScopeKind::VisibleDirect {
                 desired_mode,
                 needs_deferred_finalize,
+                ..
             } => {
                 if !self.inside_private && *needs_deferred_finalize && self.physical_path.exists() {
                     let _ = set_unix_mode(&self.physical_path, *desired_mode, &self.relative);
@@ -677,11 +720,23 @@ impl StreamScope {
     }
 
     pub(crate) fn visible_root_with_umask(target_root: PathBuf, options: ScopeOptions, cached_umask: Option<u32>) -> Self {
+        Self::visible_root_with_umask_and_xattrs(target_root, None, options, cached_umask)
+    }
+
+    pub(crate) fn visible_root_with_umask_and_xattrs(
+        target_root: PathBuf,
+        desired_xattrs: Option<Box<DesiredXattrs>>,
+        options: ScopeOptions,
+        cached_umask: Option<u32>,
+    ) -> Self {
         Self {
             relative: PathBuf::new(),
             physical_path: target_root.clone(),
             final_path: target_root,
-            kind: ScopeKind::Visible { desired_mode: None },
+            kind: ScopeKind::Visible {
+                desired_mode: None,
+                desired_xattrs,
+            },
             inside_private: false,
             target_route: None,
             write_access: WriteAccess::Unchecked,
@@ -713,6 +768,16 @@ impl StreamScope {
     }
 
     pub(crate) fn absent_root_with_umask(target_root: PathBuf, desired_mode: u32, options: ScopeOptions, cached_umask: Option<u32>) -> Self {
+        Self::absent_root_with_umask_and_xattrs(target_root, desired_mode, None, options, cached_umask)
+    }
+
+    pub(crate) fn absent_root_with_umask_and_xattrs(
+        target_root: PathBuf,
+        desired_mode: u32,
+        desired_xattrs: Option<Box<DesiredXattrs>>,
+        options: ScopeOptions,
+        cached_umask: Option<u32>,
+    ) -> Self {
         Self {
             relative: PathBuf::new(),
             physical_path: target_root.clone(),
@@ -720,6 +785,7 @@ impl StreamScope {
             kind: ScopeKind::VisibleDirect {
                 desired_mode,
                 needs_deferred_finalize: needs_deferred_dir_mode(desired_mode),
+                desired_xattrs,
             },
             inside_private: false,
             target_route: None,
@@ -749,7 +815,10 @@ impl StreamScope {
             relative,
             physical_path: target_abs.clone(),
             final_path: target_abs,
-            kind: ScopeKind::Visible { desired_mode: None },
+            kind: ScopeKind::Visible {
+                desired_mode: None,
+                desired_xattrs: None,
+            },
             inside_private: false,
             target_route: None,
             write_access: WriteAccess::Unchecked,
@@ -837,7 +906,13 @@ impl StreamScope {
             .is_some_and(|g| matches!(g.access, WriteAccess::Relaxed(_)));
         matches!(self.write_access, WriteAccess::Relaxed(_))
             || lease_relaxed
-            || !matches!(self.kind, ScopeKind::Visible { desired_mode: None })
+            || !matches!(
+                self.kind,
+                ScopeKind::Visible {
+                    desired_mode: None,
+                    desired_xattrs: None,
+                }
+            )
     }
 
     /// Returns `true` when this scope is inside an unpublished `ExpandStage`, `PrivateStage`,
@@ -935,10 +1010,19 @@ impl StreamScope {
 
     /// Materialize the root directory if this scope started as an absent root and hasn't been created yet.
     pub fn ensure_root_exists(&mut self) -> Result<(), EffectError> {
-        if self.relative.as_os_str().is_empty()
-            && let ScopeKind::VisibleDirect { desired_mode, .. } = self.kind
-            && !self.physical_path.exists()
-        {
+        let absent_root_params = if self.relative.as_os_str().is_empty() && !self.physical_path.exists() {
+            match &mut self.kind {
+                ScopeKind::VisibleDirect {
+                    desired_mode,
+                    desired_xattrs,
+                    ..
+                } => Some((*desired_mode, desired_xattrs.take())),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some((desired_mode, desired_xattrs)) = absent_root_params {
             let policy = self.options.publication;
             if policy != PublicationPolicy::VisibleDirect {
                 let parent_dir = self.final_path.parent().ok_or_else(|| {
@@ -957,6 +1041,12 @@ impl StreamScope {
                             &[],
                             self.cached_umask,
                         )?;
+                        if let Some(desired) = desired_xattrs.as_deref()
+                            && let Err(err) = apply_xattrs_with_policy(&stage_path, &self.relative, &desired.xattrs, desired.policy, false)
+                        {
+                            let _ = fs::remove_dir(&stage_path);
+                            return Err(err);
+                        }
                         self.accounting.planned += 1;
                         self.accounting.staging_slots_created += 1;
                         let mut staged = ScopeAccounting::default();
@@ -994,6 +1084,13 @@ impl StreamScope {
                                     return Err(err);
                                 }
                             };
+                        if let Some(desired) = desired_xattrs.as_deref()
+                            && let Err(err) = apply_xattrs_with_policy(&root_path, &self.relative, &desired.xattrs, desired.policy, false)
+                        {
+                            let _ = fs::remove_dir(&root_path);
+                            let _ = fs::remove_dir(&wrapper_path);
+                            return Err(err);
+                        }
                         self.accounting.planned += 1;
                         self.accounting.staging_slots_created += 1;
                         let mut staged = ScopeAccounting::default();
@@ -1032,6 +1129,9 @@ impl StreamScope {
 
             self.accounting.planned += 1;
             let (used_chmod, deferred) = create_dir_direct(&self.physical_path, desired_mode, self.cached_umask)?;
+            if let Some(desired) = desired_xattrs.as_deref() {
+                apply_xattrs_with_policy(&self.physical_path, &self.relative, &desired.xattrs, desired.policy, false)?;
+            }
             if let ScopeKind::VisibleDirect {
                 needs_deferred_finalize,
                 ..
@@ -1187,31 +1287,56 @@ impl StreamScope {
     /// `Walker` actually enters that child directory.
     pub fn open_child_from_intent(&mut self, name: &OsStr, rel: PathBuf, intent: ChildOpenIntent) -> Result<Self, EffectError> {
         match intent {
-            ChildOpenIntent::Visible { desired_mode } => Ok(self.open_paired_child(name, rel, desired_mode)),
+            ChildOpenIntent::Visible {
+                desired_mode,
+                desired_xattrs,
+            } => Ok(self.open_paired_child_with_xattrs(name, rel, desired_mode, desired_xattrs)),
             ChildOpenIntent::CreateDir {
                 create_mode,
                 desired_mode,
+                desired_xattrs,
                 avoid_stage_names,
             } => self.open_created_child_with_avoid(
                 name,
                 rel,
                 create_mode,
                 desired_mode,
+                desired_xattrs,
                 avoid_stage_names.as_deref().unwrap_or(&[]),
             ),
-            ChildOpenIntent::CreateIfNeeded { desired_mode } => Ok(self.open_conditional_child(name, rel, desired_mode)),
-            ChildOpenIntent::Expand { desired_mode, old_kind } => self.open_expand_child(name, rel, desired_mode, old_kind),
+            ChildOpenIntent::CreateIfNeeded {
+                desired_mode,
+                desired_xattrs,
+            } => Ok(self.open_conditional_child_with_xattrs(name, rel, desired_mode, desired_xattrs)),
+            ChildOpenIntent::Expand {
+                desired_mode,
+                desired_xattrs,
+                old_kind,
+            } => self.open_expand_child_with_xattrs(name, rel, desired_mode, desired_xattrs, old_kind),
             ChildOpenIntent::RemoveDir => Ok(self.open_remove_dir_child(name, rel)),
         }
     }
 
     /// Open a paired existing child directory scope (`KeepDir`).
     pub fn open_paired_child(&self, name: &OsStr, rel: PathBuf, desired_mode: Option<u32>) -> Self {
+        self.open_paired_child_with_xattrs(name, rel, desired_mode, None)
+    }
+
+    fn open_paired_child_with_xattrs(
+        &self,
+        name: &OsStr,
+        rel: PathBuf,
+        desired_mode: Option<u32>,
+        desired_xattrs: Option<Box<DesiredXattrs>>,
+    ) -> Self {
         Self {
             relative: rel,
             physical_path: self.physical_path.join(name),
             final_path: self.final_path.join(name),
-            kind: ScopeKind::Visible { desired_mode },
+            kind: ScopeKind::Visible {
+                desired_mode,
+                desired_xattrs,
+            },
             inside_private: self.inside_private,
             target_route: None,
             write_access: WriteAccess::Unchecked,
@@ -1233,7 +1358,7 @@ impl StreamScope {
     /// Open a newly created child directory scope (`CreateDir`: `VisibleDirect` or two-tier
     /// `PrivateStage` according to `CreateMode` / `ScopeOptions::publication`).
     pub fn open_created_child(&mut self, name: &OsStr, rel: PathBuf, mode: CreateMode, desired_mode: u32) -> Result<Self, EffectError> {
-        self.open_created_child_with_avoid(name, rel, mode, desired_mode, &[])
+        self.open_created_child_with_avoid(name, rel, mode, desired_mode, None, &[])
     }
 
     fn open_created_child_with_avoid(
@@ -1242,6 +1367,7 @@ impl StreamScope {
         rel: PathBuf,
         mode: CreateMode,
         desired_mode: u32,
+        desired_xattrs: Option<Box<DesiredXattrs>>,
         avoid_stage_names: &[OsString],
     ) -> Result<Self, EffectError> {
         self.options.faults.check_write(&rel)?;
@@ -1261,6 +1387,12 @@ impl StreamScope {
                         avoid_stage_names,
                         self.cached_umask,
                     )?;
+                    if let Some(desired) = desired_xattrs.as_deref()
+                        && let Err(err) = apply_xattrs_with_policy(&stage_path, &rel, &desired.xattrs, desired.policy, false)
+                    {
+                        let _ = fs::remove_dir(&stage_path);
+                        return Err(err);
+                    }
                     self.note_child_mutation();
                     self.accounting.staging_slots_created += 1;
                     let mut staged = ScopeAccounting::default();
@@ -1315,6 +1447,13 @@ impl StreamScope {
                                 return Err(err);
                             }
                         };
+                    if let Some(desired) = desired_xattrs.as_deref()
+                        && let Err(err) = apply_xattrs_with_policy(&root_path, &rel, &desired.xattrs, desired.policy, false)
+                    {
+                        let _ = fs::remove_dir(&root_path);
+                        let _ = fs::remove_dir(&wrapper_path);
+                        return Err(err);
+                    }
                     self.note_child_mutation();
                     self.accounting.staging_slots_created += 1;
                     let mut staged = ScopeAccounting::default();
@@ -1371,6 +1510,12 @@ impl StreamScope {
         self.ensure_writable()?;
         let physical_path = self.physical_path.join(name);
         let (used_chmod, needs_deferred_finalize) = create_dir_direct(&physical_path, desired_mode, self.cached_umask)?;
+        if let Some(desired) = desired_xattrs.as_deref()
+            && let Err(err) = apply_xattrs_with_policy(&physical_path, &rel, &desired.xattrs, desired.policy, false)
+        {
+            let _ = fs::remove_dir(&physical_path);
+            return Err(err);
+        }
         self.note_child_mutation();
         let delta = Progress {
             directories_created: 1,
@@ -1385,6 +1530,7 @@ impl StreamScope {
             kind: ScopeKind::VisibleDirect {
                 desired_mode,
                 needs_deferred_finalize,
+                desired_xattrs: None,
             },
             inside_private: self.inside_private,
             target_route: None,
@@ -1406,6 +1552,16 @@ impl StreamScope {
 
     /// Open a lazy `CreateIfNeeded` child scope without touching the filesystem yet.
     pub fn open_conditional_child(&mut self, name: &OsStr, rel: PathBuf, desired_mode: u32) -> Self {
+        self.open_conditional_child_with_xattrs(name, rel, desired_mode, None)
+    }
+
+    fn open_conditional_child_with_xattrs(
+        &mut self,
+        name: &OsStr,
+        rel: PathBuf,
+        desired_mode: u32,
+        desired_xattrs: Option<Box<DesiredXattrs>>,
+    ) -> Self {
         let physical_path = self.physical_path.join(name);
         let final_path = self.final_path.join(name);
         let (parent_lazy, parent_lease) = match &self.kind {
@@ -1432,6 +1588,7 @@ impl StreamScope {
             self.target_route.clone(),
             physical_path.clone(),
             desired_mode,
+            desired_xattrs,
             self.inside_private,
             self.cached_umask,
         );
@@ -1460,11 +1617,28 @@ impl StreamScope {
 
     /// Open an `ExpandStage` private directory for non-destructive leaf -> directory replacement.
     pub fn open_expand_child(&mut self, name: &OsStr, rel: PathBuf, desired_mode: u32, old_kind: Kind) -> Result<Self, EffectError> {
+        self.open_expand_child_with_xattrs(name, rel, desired_mode, None, old_kind)
+    }
+
+    fn open_expand_child_with_xattrs(
+        &mut self,
+        name: &OsStr,
+        rel: PathBuf,
+        desired_mode: u32,
+        desired_xattrs: Option<Box<DesiredXattrs>>,
+        old_kind: Kind,
+    ) -> Result<Self, EffectError> {
         self.options.faults.check_write(&rel)?;
         self.ensure_writable()?;
 
         let final_path = self.final_path.join(name);
         let stage_path = create_exclusive_stage_dir(&self.physical_path, ".diff-dirs-expand-", &rel, &[], self.cached_umask)?;
+        if let Some(desired) = desired_xattrs.as_deref()
+            && let Err(err) = apply_xattrs_with_policy(&stage_path, &rel, &desired.xattrs, desired.policy, false)
+        {
+            let _ = fs::remove_dir(&stage_path);
+            return Err(err);
+        }
         self.note_child_mutation();
         self.accounting.staging_slots_created += 1;
 
@@ -1681,6 +1855,16 @@ impl StreamScope {
                 Ok(())
             }
 
+            BoundAction::ConformXattrs { policy, desired, .. } => {
+                self.options.faults.check_write(rel)?;
+                let dst = self.physical_path.join(name);
+                let changed = apply_xattrs_in_place(&dst, rel, desired, *policy)?;
+                if changed {
+                    self.accounting.xattrs_conformed += 1;
+                }
+                Ok(())
+            }
+
             BoundAction::RemoveLeaf { old_kind } => {
                 self.options.faults.check_write(rel)?;
                 self.ensure_writable()?;
@@ -1809,8 +1993,22 @@ impl StreamScope {
         // ancestor coordinate before finalizing permissions (idempotent if cleanup also runs).
         self.credit_lazy_self();
 
+        // Conform paired `Visible` directory xattrs before restoring relaxed permissions or
+        // applying read-only `desired_mode` (0 syscalls when `desired_xattrs` is `None`).
+        let visible_xattrs = match &mut self.kind {
+            ScopeKind::Visible { desired_xattrs, .. } => desired_xattrs.take(),
+            _ => None,
+        };
+        if let Some(desired) = visible_xattrs {
+            self.ensure_writable()?;
+            let changed = apply_xattrs_with_policy(&self.physical_path, &self.relative, &desired.xattrs, desired.policy, true)?;
+            if changed {
+                self.accounting.xattrs_conformed += 1;
+            }
+        }
+
         match &mut self.kind {
-            ScopeKind::Visible { desired_mode } => {
+            ScopeKind::Visible { desired_mode, .. } => {
                 // Retain `WriteAccess::Relaxed` until restoration actually succeeds so failed
                 // restoration still leaves the lease intact for `cleanup_on_failure` / `Drop`.
                 if let Some(orig) = self.write_access.relaxed_clone()
@@ -1829,6 +2027,7 @@ impl StreamScope {
             ScopeKind::VisibleDirect {
                 desired_mode,
                 needs_deferred_finalize,
+                ..
             } => {
                 if *needs_deferred_finalize {
                     set_unix_mode(&self.physical_path, *desired_mode, &self.relative)?;
@@ -2052,6 +2251,7 @@ impl StreamScope {
             ScopeKind::VisibleDirect {
                 desired_mode,
                 needs_deferred_finalize,
+                ..
             } => {
                 if !self.inside_private && *needs_deferred_finalize && self.physical_path.exists() {
                     set_unix_mode(&self.physical_path, *desired_mode, &self.relative)
@@ -2414,17 +2614,39 @@ fn install_staged_sibling_leaf(
 /// Direct leaf installation (`O_CREAT | O_EXCL` + clone/copy/symlink respecting `CopyPolicy` & `Postcheck`).
 fn install_leaf_direct(dst: &Path, rel: &Path, payload: &LeafPayload, options: &ScopeOptions) -> Result<Progress, EffectError> {
     match payload {
-        LeafPayload::Symlink { link_target, metadata } => {
+        LeafPayload::Symlink {
+            link_target,
+            metadata,
+            xattrs,
+        } => {
             platform::symlink(link_target, dst, metadata.as_deref())
                 .map_err(|e| EffectError::from_io("create_symlink", rel, &e))?;
+            if let Some(desired) = xattrs.as_deref()
+                && let Err(err) = apply_xattrs_with_policy(dst, rel, &desired.xattrs, desired.policy, false)
+            {
+                let _ = remove_target_leaf(dst, Kind::Symlink, metadata.as_deref());
+                return Err(err);
+            }
             Ok(Progress {
                 symlinks_created: 1,
                 ..Progress::default()
             })
         }
-        LeafPayload::File { source_abs, metadata } => {
+        LeafPayload::File {
+            source_abs,
+            metadata,
+            xattrs,
+        } => {
             options.faults.check_clone(rel)?;
-            install_file_direct(source_abs, dst, rel, metadata, options.copy_policy, options.postcheck)
+            install_file_direct(
+                source_abs,
+                dst,
+                rel,
+                metadata,
+                xattrs.as_deref(),
+                options.copy_policy,
+                options.postcheck,
+            )
         }
     }
 }
@@ -2434,6 +2656,7 @@ fn install_file_direct(
     dst: &Path,
     rel: &Path,
     metadata: &Metadata,
+    xattrs: Option<&DesiredXattrs>,
     policy: CopyPolicy,
     postcheck: Postcheck,
 ) -> Result<Progress, EffectError> {
@@ -2482,6 +2705,9 @@ fn install_file_direct(
                     #[cfg(not(target_os = "linux"))]
                     unreachable!()
                 };
+                if let Some(desired) = xattrs {
+                    apply_xattrs_with_policy(dst, rel, &desired.xattrs, desired.policy, false)?;
+                }
                 preserve_direct_file(&output, metadata, rel, postcheck)?;
                 Ok(copied)
             })();
@@ -2505,6 +2731,9 @@ fn install_file_direct(
             let res: Result<(), EffectError> = (|| {
                 fs::set_permissions(dst, platform::writable(metadata.permissions(), false))
                     .map_err(|e| EffectError::from_io("chmod_file", rel, &e))?;
+                if let Some(desired) = xattrs {
+                    apply_xattrs_with_policy(dst, rel, &desired.xattrs, desired.policy, true)?;
+                }
                 let output = OpenOptions::new()
                     .read(true)
                     .write(true)
@@ -2532,6 +2761,77 @@ fn install_file_direct(
             ..Progress::default()
         },
     })
+}
+
+/// Apply `desired` xattrs on `dst` according to `policy` (`Disabled` / `BestEffort` / `Require`).
+/// Returns `Ok(true)` if any xattr was written or removed, `Ok(false)` if unchanged or ignored.
+fn apply_xattrs_with_policy(
+    dst: &Path,
+    rel: &Path,
+    desired: &XattrSet,
+    policy: XattrSyncPolicy,
+    remove_stale: bool,
+) -> Result<bool, EffectError> {
+    let Some(ns) = policy.namespace() else {
+        return Ok(false);
+    };
+    if !remove_stale && desired.is_empty() {
+        return Ok(false);
+    }
+    match platform::apply_xattrs_nofollow(dst, desired, ns, remove_stale) {
+        Ok(platform::XattrApplyOutcome::Applied { set, removed }) => Ok(set > 0 || removed > 0),
+        Ok(platform::XattrApplyOutcome::Unsupported) => {
+            if policy.is_required() {
+                Err(EffectError::unsupported(
+                    "apply_xattrs",
+                    rel,
+                    "extended attributes are unsupported on target entry or filesystem",
+                ))
+            } else {
+                Ok(false)
+            }
+        }
+        Err(err) => Err(EffectError::from_io("apply_xattrs", rel, &err)),
+    }
+}
+
+/// Apply xattrs in-place on a retained target entry (`BoundAction::ConformXattrs`), temporarily
+/// relaxing a private (`nlink == 1`) read-only regular file's write bit if Linux `MAY_WRITE`
+/// denies `lsetxattr` / `lremovexattr` on a `0o444` file.
+fn apply_xattrs_in_place(dst: &Path, rel: &Path, desired: &XattrSet, policy: XattrSyncPolicy) -> Result<bool, EffectError> {
+    match apply_xattrs_with_policy(dst, rel, desired, policy, true) {
+        Ok(changed) => Ok(changed),
+        #[cfg(unix)]
+        Err(err)
+            if matches!(
+                err.kind,
+                super::policy::EffectErrorKind::Io {
+                    kind: io::ErrorKind::PermissionDenied,
+                    ..
+                }
+            ) =>
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            if let Ok(meta) = fs::symlink_metadata(dst)
+                && meta.file_type().is_file()
+                && meta.nlink() == 1
+                && (meta.mode() & 0o200) == 0
+            {
+                let orig = meta.permissions();
+                let writable = Permissions::from_mode((meta.mode() & 0o7777) | 0o200);
+                if fs::set_permissions(dst, writable).is_ok() {
+                    let res = apply_xattrs_with_policy(dst, rel, desired, policy, true);
+                    let restore_res = fs::set_permissions(dst, orig)
+                        .map_err(|e| EffectError::from_io("restore_file_permissions", rel, &e));
+                    let changed = res?;
+                    restore_res?;
+                    return Ok(changed);
+                }
+            }
+            Err(err)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 fn preserve_direct_file(output: &File, metadata: &Metadata, rel: &Path, postcheck: Postcheck) -> Result<(), EffectError> {
@@ -2960,5 +3260,45 @@ mod tests {
             "published ExpandStage must count renewed_owned exactly once"
         );
         assert_eq!(parent.accounting.renewed_owned, 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn apply_xattrs_with_policy_distinguishes_best_effort_vs_require_on_symlink() {
+        use std::os::unix::fs::symlink;
+        use diff_dirs_tree_inspect::XattrNamespace;
+
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.test-agent/scope-xattr-test");
+        fs::create_dir_all(&base).unwrap();
+        let dir = tempfile::tempdir_in(fs::canonicalize(&base).unwrap()).unwrap();
+        let target = dir.path().join("referent.txt");
+        fs::write(&target, b"ref").unwrap();
+        let link = dir.path().join("sym");
+        symlink(&target, &link).unwrap();
+
+        let desired = XattrSet::new([(b"user.test".as_slice(), b"val".as_slice())]);
+        let be = apply_xattrs_with_policy(
+            &link,
+            Path::new("sym"),
+            &desired,
+            XattrSyncPolicy::BestEffort(XattrNamespace::UserOnly),
+            false,
+        )
+        .unwrap();
+        assert!(!be, "BestEffort must ignore Unsupported on Linux symlink user.* xattr");
+
+        let req_err = apply_xattrs_with_policy(
+            &link,
+            Path::new("sym"),
+            &desired,
+            XattrSyncPolicy::Require(XattrNamespace::UserOnly),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(
+            req_err.kind,
+            super::super::policy::EffectErrorKind::Unsupported,
+            "Require must fail closed with EffectErrorKind::Unsupported on Linux symlink user.* xattr"
+        );
     }
 }

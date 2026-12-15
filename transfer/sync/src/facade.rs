@@ -160,6 +160,7 @@ impl<C: Check, S: Scope> ObservationPolicy for FacadeObservePolicy<C, S> {
                 target: Demand {
                     attributes: C::ENABLED && tgt_present,
                     literal_link: C::ENABLED && tgt_kind == Some(Kind::Symlink),
+                    xattrs: None,
                 },
             };
             let mut decision = ShapeDecision::compare(self.recipe, demands);
@@ -175,10 +176,12 @@ impl<C: Check, S: Scope> ObservationPolicy for FacadeObservePolicy<C, S> {
             source: Demand {
                 attributes: src_present,
                 literal_link: C::ENABLED && src_kind == Some(Kind::Symlink),
+                xattrs: None,
             },
             target: Demand {
                 attributes: tgt_present,
                 literal_link: C::ENABLED && tgt_kind == Some(Kind::Symlink),
+                xattrs: None,
             },
         };
         let mut decision = ShapeDecision::compare(self.recipe, demands);

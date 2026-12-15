@@ -9,13 +9,13 @@ use std::fmt::Debug;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicU64, Ordering},
 };
 
 use diff_dirs_tree_observe as observe;
 
-use crate::acquire::{Acquire, AcquisitionCell, EntryRuntime, LiveFacts, Physical};
+use crate::acquire::{Acquire, AcquisitionCell, EntryRuntime, LiveFacts, Physical, union_xattr_namespace};
 use crate::epoch::AdmittedRoute;
 use crate::selection::{native_name, normal_relative};
 use crate::{
@@ -345,6 +345,7 @@ impl<P: ObservationPolicy + ?Sized> ObservationPolicy for &P {
 pub struct ObserveAll {
     pub descend_one_sided: bool,
     pub recipe: ComparisonRecipe,
+    pub xattrs: Option<observe::XattrNamespace>,
 }
 
 impl Default for ObserveAll {
@@ -352,6 +353,7 @@ impl Default for ObserveAll {
         Self {
             descend_one_sided: false,
             recipe: ComparisonRecipe::stat_key(),
+            xattrs: None,
         }
     }
 }
@@ -365,11 +367,17 @@ impl ObserveAll {
         Self {
             descend_one_sided: true,
             recipe: ComparisonRecipe::stat_key(),
+            xattrs: None,
         }
     }
 
     pub fn with_recipe(mut self, recipe: ComparisonRecipe) -> Self {
         self.recipe = recipe;
+        self
+    }
+
+    pub fn with_xattrs(mut self, ns: observe::XattrNamespace) -> Self {
+        self.xattrs = Some(ns);
         self
     }
 }
@@ -399,10 +407,12 @@ impl ObservationPolicy for ObserveAll {
             source: Demand {
                 attributes: src_present,
                 literal_link: false,
+                xattrs: if src_present { self.xattrs } else { None },
             },
             target: Demand {
                 attributes: tgt_present,
                 literal_link: false,
+                xattrs: if tgt_present { self.xattrs } else { None },
             },
         };
 
@@ -584,6 +594,7 @@ pub struct LaneCountersSnapshot {
     pub target_listings: u64,
     pub target_metadata_acquisitions: u64,
     pub target_link_acquisitions: u64,
+    pub target_xattr_acquisitions: u64,
     pub comparisons_evaluated: u64,
 }
 
@@ -592,6 +603,7 @@ struct LaneAtomics {
     target_listings: AtomicU64,
     target_metadata: AtomicU64,
     target_links: AtomicU64,
+    target_xattrs: AtomicU64,
     comparisons: AtomicU64,
 }
 
@@ -601,6 +613,7 @@ impl LaneAtomics {
             target_listings: self.target_listings.load(Ordering::Relaxed),
             target_metadata_acquisitions: self.target_metadata.load(Ordering::Relaxed),
             target_link_acquisitions: self.target_links.load(Ordering::Relaxed),
+            target_xattr_acquisitions: self.target_xattrs.load(Ordering::Relaxed),
             comparisons_evaluated: self.comparisons.load(Ordering::Relaxed),
         }
     }
@@ -617,6 +630,8 @@ pub struct ObservationCounters {
     target_metadata: AtomicU64,
     donor_links: AtomicU64,
     target_links: AtomicU64,
+    donor_xattrs: AtomicU64,
+    target_xattrs: AtomicU64,
     comparisons: AtomicU64,
     lanes: Vec<LaneAtomics>,
 }
@@ -632,6 +647,8 @@ pub struct ObservationCountersSnapshot {
     pub target_metadata_acquisitions: u64,
     pub donor_link_acquisitions: u64,
     pub target_link_acquisitions: u64,
+    pub donor_xattr_acquisitions: u64,
+    pub target_xattr_acquisitions: u64,
     pub comparisons_evaluated: u64,
     pub lanes: Vec<LaneCountersSnapshot>,
 }
@@ -651,6 +668,8 @@ impl ObservationCounters {
             target_metadata: AtomicU64::new(0),
             donor_links: AtomicU64::new(0),
             target_links: AtomicU64::new(0),
+            donor_xattrs: AtomicU64::new(0),
+            target_xattrs: AtomicU64::new(0),
             comparisons: AtomicU64::new(0),
             lanes,
         }
@@ -666,6 +685,8 @@ impl ObservationCounters {
             target_metadata_acquisitions: self.target_metadata.load(Ordering::Relaxed),
             donor_link_acquisitions: self.donor_links.load(Ordering::Relaxed),
             target_link_acquisitions: self.target_links.load(Ordering::Relaxed),
+            donor_xattr_acquisitions: self.donor_xattrs.load(Ordering::Relaxed),
+            target_xattr_acquisitions: self.target_xattrs.load(Ordering::Relaxed),
             comparisons_evaluated: self.comparisons.load(Ordering::Relaxed),
             lanes: self.lanes.iter().map(LaneAtomics::snapshot).collect(),
         }
@@ -716,6 +737,20 @@ impl ObservationCounters {
                 self.target_links.fetch_add(1, Ordering::Relaxed);
                 if let Some(l) = self.lanes.get(lane) {
                     l.target_links.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    fn record_xattrs(&self, side: CountSide) {
+        match side {
+            CountSide::Donor => {
+                self.donor_xattrs.fetch_add(1, Ordering::Relaxed);
+            }
+            CountSide::Target(lane) => {
+                self.target_xattrs.fetch_add(1, Ordering::Relaxed);
+                if let Some(l) = self.lanes.get(lane) {
+                    l.target_xattrs.fetch_add(1, Ordering::Relaxed);
                 }
             }
         }
@@ -786,6 +821,10 @@ impl<A: Acquire> Acquire for CountingAcquire<'_, A> {
         self.counters.record_link(self.side);
         self.inner.link(path)
     }
+    fn xattrs(&self, path: &Path, ns: observe::XattrNamespace) -> Result<observe::XattrObservation, Error> {
+        self.counters.record_xattrs(self.side);
+        self.inner.xattrs(path, ns)
+    }
 }
 
 /// Demand-masked borrowed view of one physical side of an observed entry.
@@ -796,6 +835,7 @@ pub struct SideView<'a> {
     pub kind: Available<Kind>,
     pub attributes: Available<&'a Metadata>,
     pub literal_link: Available<&'a Path>,
+    pub xattrs: Available<&'a observe::XattrObservation>,
     pub comparison: Available<&'a FileComparisonFacts>,
 }
 
@@ -815,7 +855,7 @@ pub struct EntryView<'a> {
     pub declared_role: Option<DeclaredRole>,
 }
 
-impl EntryView<'_> {
+impl<'a> EntryView<'a> {
     /// Physical directory sides actually present on disk for this entry.
     pub fn directory_sides(&self) -> Sides {
         let source = matches!(
@@ -840,6 +880,24 @@ impl EntryView<'_> {
         }
         match self.target {
             Some(t) => t.kind,
+            None => Available::Absent,
+        }
+    }
+
+    pub fn source_xattrs(&self) -> SourceObservation<Available<&'a observe::XattrObservation>> {
+        match self.source {
+            SourceObservation::NotRequested => SourceObservation::NotRequested,
+            SourceObservation::Observed(None) => SourceObservation::Observed(Available::Absent),
+            SourceObservation::Observed(Some(s)) => SourceObservation::Observed(s.xattrs),
+        }
+    }
+
+    pub fn target_xattrs(&self) -> Available<&'a observe::XattrObservation> {
+        if !self.target_requested {
+            return Available::NotRequested;
+        }
+        match self.target {
+            Some(t) => t.xattrs,
             None => Available::Absent,
         }
     }
@@ -973,12 +1031,22 @@ struct LiveLaneEntry<C> {
     default_descent: Option<ChildDescent<C>>,
 }
 
+type XattrOutcome = Result<Arc<observe::XattrObservation>, Arc<Error>>;
+
+#[derive(Default)]
+struct EntryXattrSlot {
+    source: Option<XattrOutcome>,
+    target: Option<XattrOutcome>,
+}
+
 struct LiveLaneData<C> {
     lane: usize,
     sides: Sides,
     context: C,
     target_route: Option<Arc<AdmittedRoute>>,
     entries: Vec<LiveLaneEntry<C>>,
+    /// Empty (zero-allocation) unless at least one entry in this lane demanded or enriched xattrs.
+    xattrs: BTreeMap<usize, EntryXattrSlot>,
     pruned_names: usize,
 }
 
@@ -1785,6 +1853,15 @@ impl<'a, C> ObservedLane<'a, C> {
                                 None => Available::NotRequested,
                             }
                         };
+                        let xattrs = if le.demand.source.xattrs.is_none() {
+                            Available::NotRequested
+                        } else {
+                            match lane_data.xattrs.get(&idx).and_then(|s| s.source.as_ref()) {
+                                Some(Ok(x)) => Available::Present(x.as_ref()),
+                                Some(Err(_)) => Available::Failed("read_xattrs"),
+                                None => Available::NotRequested,
+                            }
+                        };
                         let comparison = le
                             .source_comparison
                             .as_deref()
@@ -1795,6 +1872,7 @@ impl<'a, C> ObservedLane<'a, C> {
                             kind,
                             attributes,
                             literal_link,
+                            xattrs,
                             comparison,
                         }))
                     }
@@ -1826,6 +1904,15 @@ impl<'a, C> ObservedLane<'a, C> {
                             None => Available::NotRequested,
                         }
                     };
+                    let xattrs = if le.demand.target.xattrs.is_none() {
+                        Available::NotRequested
+                    } else {
+                        match lane_data.xattrs.get(&idx).and_then(|s| s.target.as_ref()) {
+                            Some(Ok(x)) => Available::Present(x.as_ref()),
+                            Some(Err(_)) => Available::Failed("read_xattrs"),
+                            None => Available::NotRequested,
+                        }
+                    };
                     let comparison = le
                         .target_comparison
                         .as_deref()
@@ -1836,6 +1923,7 @@ impl<'a, C> ObservedLane<'a, C> {
                         kind,
                         attributes,
                         literal_link,
+                        xattrs,
                         comparison,
                     }
                 })
@@ -2089,6 +2177,98 @@ impl<C> EnrichableLane<'_, C> {
         };
         let outcome = cell.acquire_metadata(acquire);
         entry.target_meta = Some(outcome.clone());
+        outcome.map(Some)
+    }
+
+    /// Enrich extended attributes on the shared donor `AcquisitionCell` strictly for this lane.
+    ///
+    /// Cross-lane isolation contract:
+    /// - Updates ONLY this lane's demand mask and xattr outcome slot.
+    /// - A failed xattr read never poisons this or any peer lane's `kind`/`attributes`.
+    /// - A successful xattr read stays `Available::NotRequested` in peer lanes.
+    pub fn enrich_donor_xattrs(
+        &mut self,
+        entry_idx: usize,
+        ns: observe::XattrNamespace,
+    ) -> Result<Option<Arc<observe::XattrObservation>>, Arc<Error>> {
+        let resources = Arc::clone(&self.group.resources);
+        let physical = Physical::new(&resources);
+        let counters = Arc::clone(&self.group.counters);
+        let counting = CountingAcquire {
+            inner: &physical,
+            counters: &counters,
+            side: CountSide::Donor,
+        };
+        self.enrich_donor_xattrs_using(entry_idx, ns, &counting)
+    }
+
+    pub(crate) fn enrich_donor_xattrs_using(
+        &mut self,
+        entry_idx: usize,
+        ns: observe::XattrNamespace,
+        acquire: &impl Acquire,
+    ) -> Result<Option<Arc<observe::XattrObservation>>, Arc<Error>> {
+        let lane_data = &mut self.group.lanes[self.lane_pos];
+        let entry = &mut lane_data.entries[entry_idx];
+        let prev_demand = entry.demand.source.xattrs;
+        entry.demand.source.xattrs = union_xattr_namespace(prev_demand, Some(ns));
+        let slot = &self.group.slots[entry.slot_idx];
+        let cell = match &slot.donor {
+            DonorSlot::Cell(c) => Some(c),
+            DonorSlot::Deferred(Some(Ok(Some(c)))) => Some(c),
+            _ => None,
+        };
+        let Some(cell) = cell else {
+            return Ok(None);
+        };
+        let outcome = cell.acquire_xattrs(ns, acquire);
+        // Preserve a stronger `All` cached view on this lane if caller only requested `UserOnly`.
+        let keep_existing_all = prev_demand == Some(observe::XattrNamespace::All) && ns == observe::XattrNamespace::UserOnly;
+        if !keep_existing_all {
+            lane_data.xattrs.entry(entry_idx).or_default().source = Some(outcome.clone());
+        }
+        outcome.map(Some)
+    }
+
+    /// Enrich extended attributes on this lane's target `AcquisitionCell`.
+    pub fn enrich_target_xattrs(
+        &mut self,
+        entry_idx: usize,
+        ns: observe::XattrNamespace,
+    ) -> Result<Option<Arc<observe::XattrObservation>>, Arc<Error>> {
+        let lane_id = self.group.lanes[self.lane_pos].lane;
+        let resources = Arc::clone(&self.group.resources);
+        let physical = Physical::new(&resources);
+        let counters = Arc::clone(&self.group.counters);
+        let counting = CountingAcquire {
+            inner: &physical,
+            counters: &counters,
+            side: CountSide::Target(lane_id),
+        };
+        self.enrich_target_xattrs_using(entry_idx, ns, &counting)
+    }
+
+    pub(crate) fn enrich_target_xattrs_using(
+        &mut self,
+        entry_idx: usize,
+        ns: observe::XattrNamespace,
+        acquire: &impl Acquire,
+    ) -> Result<Option<Arc<observe::XattrObservation>>, Arc<Error>> {
+        let lane_data = &mut self.group.lanes[self.lane_pos];
+        let lane_id = lane_data.lane;
+        let entry = &mut lane_data.entries[entry_idx];
+        let prev_demand = entry.demand.target.xattrs;
+        entry.demand.target.xattrs = union_xattr_namespace(prev_demand, Some(ns));
+        let slot = &self.group.slots[entry.slot_idx];
+        let cell = slot.target_cell(lane_id);
+        let Some(cell) = cell else {
+            return Ok(None);
+        };
+        let outcome = cell.acquire_xattrs(ns, acquire);
+        let keep_existing_all = prev_demand == Some(observe::XattrNamespace::All) && ns == observe::XattrNamespace::UserOnly;
+        if !keep_existing_all {
+            lane_data.xattrs.entry(entry_idx).or_default().target = Some(outcome.clone());
+        }
         outcome.map(Some)
     }
 }
@@ -2908,8 +3088,9 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
         // Stage 2 & 3: kind resolution, `shape()`, demanded acquisition, and recipe comparison.
         // Because `ObservationPolicy` is `Sync` and `AcquisitionCell` is thread-safe,
         // within-group evaluation can run in parallel when `execution == Execution::Parallel`.
+        let lane_xattrs: Mutex<BTreeMap<usize, EntryXattrSlot>> = Mutex::new(BTreeMap::new());
         let results: Vec<Result<LiveLaneEntry<P::Context>, GroupLaneFailure>> =
-            indexed_map(&admitted_slots, execution, |&slot_idx| {
+            indexed_map(&admitted_slots, execution, |entry_idx, &slot_idx| {
                 let slot = &slots[slot_idx];
                 evaluate_lane_slot(
                     policy,
@@ -2917,6 +3098,7 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                     lane,
                     sides,
                     relative,
+                    entry_idx,
                     slot_idx,
                     slot,
                     slot.target_not_requested,
@@ -2924,6 +3106,7 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                     &target_acq,
                     &counters,
                     &scratch,
+                    &lane_xattrs,
                 )
             });
 
@@ -2948,6 +3131,7 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                 context: ctx,
                 target_route: lane_req.target_route,
                 entries: lane_entries,
+                xattrs: lane_xattrs.into_inner().expect("lane xattrs mutex poisoned"),
                 pruned_names,
             });
         }
@@ -2994,6 +3178,7 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
     lane: usize,
     sides: Sides,
     relative: &Path,
+    entry_idx: usize,
     slot_idx: usize,
     slot: &LiveEntrySlot,
     target_not_requested: bool,
@@ -3001,6 +3186,7 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
     target_acq: &CountingAcquire<'_, A>,
     counters: &ObservationCounters,
     scratch: &crate::recipe_acquire::Scratch,
+    lane_xattrs: &Mutex<BTreeMap<usize, EntryXattrSlot>>,
 ) -> Result<LiveLaneEntry<P::Context>, GroupLaneFailure> {
     let donor_cell: Option<&Arc<AcquisitionCell>> = if sides.source {
         match &slot.donor {
@@ -3175,6 +3361,42 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
             error: e,
         })?;
         target_link = Some(Ok(link));
+    }
+
+    // Opt-in extended attribute acquisition (ZERO syscalls and ZERO locks when `xattrs == None`).
+    let mut source_xattrs = None;
+    let mut target_xattrs = None;
+    if let Some(ns) = effective_demand.source.xattrs
+        && let Some(cell) = donor_cell
+    {
+        let obs = cell.acquire_xattrs(ns, donor_acq).map_err(|e| GroupLaneFailure {
+            lane,
+            stage: "read_xattrs(donor)",
+            relative: slot.rel.clone(),
+            error: e,
+        })?;
+        source_xattrs = Some(Ok(obs));
+    }
+    if let Some(ns) = effective_demand.target.xattrs
+        && let Some(cell) = target_cell
+    {
+        let obs = cell.acquire_xattrs(ns, target_acq).map_err(|e| GroupLaneFailure {
+            lane,
+            stage: "read_xattrs(target)",
+            relative: slot.rel.clone(),
+            error: e,
+        })?;
+        target_xattrs = Some(Ok(obs));
+    }
+    if source_xattrs.is_some() || target_xattrs.is_some() {
+        let mut guard = lane_xattrs.lock().expect("lane xattrs mutex poisoned");
+        guard.insert(
+            entry_idx,
+            EntryXattrSlot {
+                source: source_xattrs,
+                target: target_xattrs,
+            },
+        );
     }
 
     // Evaluate comparison recipe ONLY for compatible leaves when Assessment::Compare.
@@ -3644,12 +3866,12 @@ fn join_rel(root: &Path, rel: &Path) -> PathBuf {
     }
 }
 
-fn indexed_map<T: Sync, R: Send>(items: &[T], execution: Execution, f: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
+fn indexed_map<T: Sync, R: Send>(items: &[T], execution: Execution, f: impl Fn(usize, &T) -> R + Sync + Send) -> Vec<R> {
     #[cfg(feature = "parallel")]
     if execution == Execution::Parallel && items.len() > 1 {
         use rayon::prelude::*;
-        return items.par_iter().map(f).collect();
+        return items.par_iter().enumerate().map(|(i, item)| f(i, item)).collect();
     }
     let _ = execution;
-    items.iter().map(f).collect()
+    items.iter().enumerate().map(|(i, item)| f(i, item)).collect()
 }

@@ -27,8 +27,8 @@ use serde::{Deserialize, Serialize};
 
 pub use checkpoint::{CheckpointError, PartsV6, PauseStatus, QuiescentSync};
 pub use policy::{
-    CreateMode, EffectError, EffectErrorKind, EffectPolicy, FailPolicy, LanePreview, MirrorEffectPolicy, PlannedAction, PlannedDescent,
-    PublicationPolicy, ReplaceMode, SelectionBuilder,
+    CreateMode, DesiredXattrs, EffectError, EffectErrorKind, EffectPolicy, FailPolicy, LanePreview, MirrorEffectPolicy, PlannedAction,
+    PlannedDescent, PublicationPolicy, ReplaceMode, SelectionBuilder, XattrSyncPolicy,
 };
 pub use scope::{
     ChildOpenIntent, ExpandStageState, LaneFrame, LazyAncestor, PrivateStageLayout, PrivateStageState, ScopeAccounting, ScopeKind, ScopeOptions,
@@ -384,16 +384,69 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         spec.target_root
                     };
                     bound_writers.push((idx, canon, spec.operation, root_exists));
+                    let root_xattrs = if let Some(ns) = opts.xattr_policy.namespace()
+                        && matches!(spec.operation, WriteOperation::Mirror | WriteOperation::CreateOnly)
+                    {
+                        match diff_dirs_tree_inspect::read_xattrs_nofollow(&source_root, ns) {
+                            Ok(diff_dirs_tree_inspect::XattrObservation::Supported(donor_set)) => {
+                                if !root_exists {
+                                    if donor_set.is_empty() {
+                                        None
+                                    } else {
+                                        Some(Box::new(DesiredXattrs {
+                                            policy: opts.xattr_policy,
+                                            xattrs: std::sync::Arc::new(donor_set),
+                                        }))
+                                    }
+                                } else {
+                                    match diff_dirs_tree_inspect::read_xattrs_nofollow(&resolved, ns) {
+                                        Ok(diff_dirs_tree_inspect::XattrObservation::Supported(target_set)) => {
+                                            if donor_set == target_set {
+                                                None
+                                            } else {
+                                                Some(Box::new(DesiredXattrs {
+                                                    policy: opts.xattr_policy,
+                                                    xattrs: std::sync::Arc::new(donor_set),
+                                                }))
+                                            }
+                                        }
+                                        Ok(diff_dirs_tree_inspect::XattrObservation::Unsupported) => {
+                                            if opts.xattr_policy.is_required() {
+                                                return Err(WalkerError::Policy(PolicyError::new(
+                                                    "extended attributes are unsupported on target root",
+                                                )));
+                                            }
+                                            None
+                                        }
+                                        Err(err) => return Err(WalkerError::Observe(InspectError::from(err))),
+                                    }
+                                }
+                            }
+                            Ok(diff_dirs_tree_inspect::XattrObservation::Unsupported) => {
+                                if opts.xattr_policy.is_required() {
+                                    return Err(WalkerError::Policy(PolicyError::new(
+                                        "extended attributes are unsupported on donor root",
+                                    )));
+                                }
+                                None
+                            }
+                            Err(err) => return Err(WalkerError::Observe(InspectError::from(err))),
+                        }
+                    } else {
+                        None
+                    };
                     let frame = if root_exists {
-                        LaneFrame::writer(StreamScope::visible_root_with_umask(
+                        LaneFrame::writer(StreamScope::visible_root_with_umask_and_xattrs(
                             resolved.clone(),
+                            root_xattrs,
                             opts.clone(),
                             cached_umask,
                         ))
                     } else {
-                        LaneFrame::writer(StreamScope::absent_root_with_umask(
+                        LaneFrame::writer(StreamScope::absent_root_with_umask_and_xattrs(
                             resolved.clone(),
                             spec.absent_root_mode,
+                            root_xattrs,
                             opts.clone(),
                             cached_umask,
                         ))
@@ -783,16 +836,19 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
 
                     // Writer lane: attach live active-ancestry `AdmittedRoute` to scope.
                     let target_route = visit.target_route(lane_id).cloned();
-                    if let Some(LaneFrame::Writer(scope)) = visit.lane_state_mut(lane_id) {
+                    let lane_xattr_policy = if let Some(LaneFrame::Writer(scope)) = visit.lane_state_mut(lane_id) {
                         scope.attach_target_route(target_route);
-                    }
+                        scope.options.xattr_policy
+                    } else {
+                        XattrSyncPolicy::Disabled
+                    };
 
                     // Slot-bound lowering: policy selects legal choices by `slot_idx` through
                     // `SelectionBuilder` (zero allocs for settled `Keep` leaves!), and we seal
                     // and validate the entire immediate batch BEFORE the first filesystem write!
                     let sealed = {
                         let enrichable = visit.lane_mut(lane_id).expect("participating lane");
-                        let mut builder = SelectionBuilder::new(enrichable);
+                        let mut builder = SelectionBuilder::new_with_xattrs(enrichable, lane_xattr_policy);
                         self.effect_policy.select(&mut builder).and_then(|()| builder.seal())
                     };
 
@@ -899,6 +955,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                     sides,
                                     child_context,
                                     desired_mode,
+                                    desired_xattrs,
                                 } => {
                                     child_descents.push(ChildChoice {
                                         name: view.name.to_os_string(),
@@ -906,6 +963,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                         context: child_context.clone(),
                                         state: LaneFrame::pending_writer(ChildOpenIntent::Visible {
                                             desired_mode: *desired_mode,
+                                            desired_xattrs: desired_xattrs.clone(),
                                         }),
                                         acc: ReadOnlyCounts::default(),
                                     });
@@ -913,6 +971,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                 BoundAction::CreateDir {
                                     mode,
                                     desired_mode,
+                                    desired_xattrs,
                                     sides,
                                     child_context,
                                 } => {
@@ -923,6 +982,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                         state: LaneFrame::pending_writer(ChildOpenIntent::CreateDir {
                                             create_mode: *mode,
                                             desired_mode: *desired_mode,
+                                            desired_xattrs: desired_xattrs.clone(),
                                             avoid_stage_names: avoid_stage_names.clone(),
                                         }),
                                         acc: ReadOnlyCounts::default(),
@@ -930,6 +990,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                 }
                                 BoundAction::CreateIfNeeded {
                                     desired_mode,
+                                    desired_xattrs,
                                     sides,
                                     child_context,
                                 } => {
@@ -939,6 +1000,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                         context: child_context.clone(),
                                         state: LaneFrame::pending_writer(ChildOpenIntent::CreateIfNeeded {
                                             desired_mode: *desired_mode,
+                                            desired_xattrs: desired_xattrs.clone(),
                                         }),
                                         acc: ReadOnlyCounts::default(),
                                     });
@@ -954,6 +1016,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                 }
                                 BoundAction::Expand {
                                     desired_mode,
+                                    desired_xattrs,
                                     sides,
                                     child_context,
                                     old_kind,
@@ -964,6 +1027,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                         context: child_context.clone(),
                                         state: LaneFrame::pending_writer(ChildOpenIntent::Expand {
                                             desired_mode: *desired_mode,
+                                            desired_xattrs: desired_xattrs.clone(),
                                             old_kind: *old_kind,
                                         }),
                                         acc: ReadOnlyCounts::default(),

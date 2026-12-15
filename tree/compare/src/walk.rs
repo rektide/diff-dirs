@@ -202,10 +202,12 @@ impl<C: Check, S: Scope> ObservationPolicy for WalkPolicy<C, S> {
                 source: Demand {
                     attributes: src_k.is_some(),
                     literal_link: src_k == Some(Kind::Symlink),
+                    xattrs: None,
                 },
                 target: Demand {
                     attributes: tgt_k.is_some(),
                     literal_link: tgt_k == Some(Kind::Symlink),
+                    xattrs: None,
                 },
             }
         } else {

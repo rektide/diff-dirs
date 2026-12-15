@@ -11,8 +11,54 @@ use diff_dirs_tree_compare::LaneError;
 use diff_dirs_tree_inspect::observation::{
     Available, ChildDescent, DeclaredRole, EnrichableLane, EntrySummary, EntryView, ObservedLane, Sides, SourceObservation,
 };
-use diff_dirs_tree_inspect::{Comparison, Error as InspectError, Kind};
+use diff_dirs_tree_inspect::{Comparison, Error as InspectError, Kind, XattrNamespace, XattrObservation, XattrSet, xattrs_equal};
 use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "XattrNamespace")]
+enum XattrNamespaceDef {
+    UserOnly,
+    All,
+}
+
+/// Extended attribute (`xattr`) synchronization policy.
+///
+/// Defaults to [`Self::Disabled`], incurring zero xattr syscalls and zero allocations
+/// on the default sync path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum XattrSyncPolicy {
+    #[default]
+    Disabled,
+    BestEffort(#[serde(with = "XattrNamespaceDef")] XattrNamespace),
+    Require(#[serde(with = "XattrNamespaceDef")] XattrNamespace),
+}
+
+impl XattrSyncPolicy {
+    #[inline]
+    pub const fn namespace(self) -> Option<XattrNamespace> {
+        match self {
+            Self::Disabled => None,
+            Self::BestEffort(ns) | Self::Require(ns) => Some(ns),
+        }
+    }
+
+    #[inline]
+    pub const fn is_enabled(self) -> bool {
+        !matches!(self, Self::Disabled)
+    }
+
+    #[inline]
+    pub const fn is_required(self) -> bool {
+        matches!(self, Self::Require(_))
+    }
+}
+
+/// Desired extended attributes and enforcement policy carried on opt-in write payloads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesiredXattrs {
+    pub policy: XattrSyncPolicy,
+    pub xattrs: Arc<XattrSet>,
+}
 
 /// Soft, low-obligation fail-fast policy on the streaming pull loop.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,10 +285,12 @@ pub(crate) enum LeafPayload {
     File {
         source_abs: PathBuf,
         metadata: Arc<Metadata>,
+        xattrs: Option<Box<DesiredXattrs>>,
     },
     Symlink {
         link_target: PathBuf,
         metadata: Option<Arc<Metadata>>,
+        xattrs: Option<Box<DesiredXattrs>>,
     },
 }
 
@@ -269,6 +317,11 @@ pub(crate) enum BoundAction<C> {
         executable: bool,
         target_metadata: Arc<Metadata>,
     },
+    ConformXattrs {
+        namespace: XattrNamespace,
+        policy: XattrSyncPolicy,
+        desired: Arc<XattrSet>,
+    },
     RemoveLeaf {
         old_kind: Kind,
     },
@@ -276,15 +329,18 @@ pub(crate) enum BoundAction<C> {
         sides: Sides,
         child_context: C,
         desired_mode: Option<u32>,
+        desired_xattrs: Option<Box<DesiredXattrs>>,
     },
     CreateDir {
         mode: CreateMode,
         desired_mode: u32,
+        desired_xattrs: Option<Box<DesiredXattrs>>,
         sides: Sides,
         child_context: C,
     },
     CreateIfNeeded {
         desired_mode: u32,
+        desired_xattrs: Option<Box<DesiredXattrs>>,
         sides: Sides,
         child_context: C,
     },
@@ -294,6 +350,7 @@ pub(crate) enum BoundAction<C> {
     },
     Expand {
         desired_mode: u32,
+        desired_xattrs: Option<Box<DesiredXattrs>>,
         sides: Sides,
         child_context: C,
         old_kind: Kind,
@@ -319,6 +376,7 @@ impl<C> BoundAction<C> {
             Self::ConformMetadata { executable, .. } => PlannedAction::ConformMetadata {
                 executable: *executable,
             },
+            Self::ConformXattrs { namespace, .. } => PlannedAction::ConformXattrs(*namespace),
             Self::RemoveLeaf { .. } => PlannedAction::RemoveLeaf,
             Self::KeepDir { desired_mode, .. } => PlannedAction::KeepDir {
                 desired_mode: *desired_mode,
@@ -398,7 +456,10 @@ impl SelectionReceipt {
                 }
                 // `CreateIfNeeded` is credited once on its owning `LazyAncestor` coordinate
                 // only when descendant work actually attempts/performs materialization.
-                PlannedAction::CreateIfNeeded | PlannedAction::KeepDir { .. } | PlannedAction::ConformMetadata { .. } => {}
+                PlannedAction::CreateIfNeeded
+                | PlannedAction::KeepDir { .. }
+                | PlannedAction::ConformMetadata { .. }
+                | PlannedAction::ConformXattrs(_) => {}
             }
         }
         receipt
@@ -412,6 +473,7 @@ pub enum PlannedAction {
     ReplaceLeaf(ReplaceMode),
     RenewOwned { mode: ReplaceMode, reason: &'static str },
     ConformMetadata { executable: bool },
+    ConformXattrs(XattrNamespace),
     RemoveLeaf,
     KeepDir { desired_mode: Option<u32> },
     CreateDir(CreateMode),
@@ -496,13 +558,14 @@ pub struct SelectionBuilder<'a, C> {
     kept_leaves: usize,
     kept_retained: u64,
     preview_mode: bool,
+    xattr_policy: XattrSyncPolicy,
     ops: Vec<BoundSlotOp<C>>,
     preview_ops: Vec<(usize, PlannedAction)>,
     preview_descents: Vec<PlannedDescent<C>>,
 }
 
 impl<'a, C> SelectionBuilder<'a, C> {
-    pub(crate) fn new(lane: EnrichableLane<'a, C>) -> Self {
+    pub(crate) fn new_with_xattrs(lane: EnrichableLane<'a, C>, xattr_policy: XattrSyncPolicy) -> Self {
         let len = lane.len();
         Self {
             lane,
@@ -511,6 +574,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
             kept_leaves: 0,
             kept_retained: 0,
             preview_mode: false,
+            xattr_policy,
             ops: Vec::new(),
             preview_ops: Vec::new(),
             preview_descents: Vec::new(),
@@ -529,6 +593,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
             kept_leaves: 0,
             kept_retained: 0,
             preview_mode: true,
+            xattr_policy: XattrSyncPolicy::Disabled,
             ops: Vec::new(),
             preview_ops: Vec::new(),
             preview_descents: Vec::new(),
@@ -540,6 +605,16 @@ impl<'a, C> SelectionBuilder<'a, C> {
             kept_leaves: builder.kept_leaves,
             descents: builder.preview_descents,
         })
+    }
+
+    #[inline]
+    pub fn xattr_policy(&self) -> XattrSyncPolicy {
+        self.xattr_policy
+    }
+
+    #[inline]
+    pub fn set_xattr_policy(&mut self, policy: XattrSyncPolicy) {
+        self.xattr_policy = policy;
     }
 
     pub fn lane(&self) -> usize {
@@ -606,6 +681,20 @@ impl<'a, C> SelectionBuilder<'a, C> {
             .map_err(|e| EffectError::from_inspect("enrich_target_link", rel, &e))
     }
 
+    pub fn enrich_donor_xattrs(&mut self, slot_idx: usize, ns: XattrNamespace) -> Result<Option<Arc<XattrObservation>>, EffectError> {
+        let rel = self.slot_rel(slot_idx)?;
+        self.lane
+            .enrich_donor_xattrs(slot_idx, ns)
+            .map_err(|e| EffectError::from_inspect("enrich_donor_xattrs", rel, &e))
+    }
+
+    pub fn enrich_target_xattrs(&mut self, slot_idx: usize, ns: XattrNamespace) -> Result<Option<Arc<XattrObservation>>, EffectError> {
+        let rel = self.slot_rel(slot_idx)?;
+        self.lane
+            .enrich_target_xattrs(slot_idx, ns)
+            .map_err(|e| EffectError::from_inspect("enrich_target_xattrs", rel, &e))
+    }
+
     #[inline]
     fn slot_rel(&self, slot_idx: usize) -> Result<PathBuf, EffectError> {
         if slot_idx >= self.lane.len() {
@@ -664,6 +753,80 @@ impl<'a, C> SelectionBuilder<'a, C> {
         }
     }
 
+    fn enrich_donor_desired_xattrs(&mut self, slot_idx: usize) -> Result<Option<Box<DesiredXattrs>>, EffectError> {
+        let Some(ns) = self.xattr_policy.namespace() else {
+            return Ok(None);
+        };
+        let rel = self.slot_rel(slot_idx)?;
+        let obs = self
+            .lane
+            .enrich_donor_xattrs(slot_idx, ns)
+            .map_err(|e| EffectError::from_inspect("enrich_donor_xattrs", &rel, &e))?;
+        match obs.as_deref() {
+            Some(XattrObservation::Supported(set)) => {
+                if set.is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(Some(Box::new(DesiredXattrs {
+                        policy: self.xattr_policy,
+                        xattrs: Arc::new(set.clone()),
+                    })))
+                }
+            }
+            Some(XattrObservation::Unsupported) => {
+                if self.xattr_policy.is_required() {
+                    Err(EffectError::unsupported(
+                        "enrich_donor_xattrs",
+                        rel,
+                        "extended attributes are unsupported on donor filesystem",
+                    ))
+                } else {
+                    Ok(None)
+                }
+            }
+            None => Ok(None),
+        }
+    }
+
+    fn enrich_paired_dir_xattrs(&mut self, slot_idx: usize) -> Result<Option<Box<DesiredXattrs>>, EffectError> {
+        let Some(ns) = self.xattr_policy.namespace() else {
+            return Ok(None);
+        };
+        let rel = self.slot_rel(slot_idx)?;
+        let donor_obs = self
+            .lane
+            .enrich_donor_xattrs(slot_idx, ns)
+            .map_err(|e| EffectError::from_inspect("enrich_donor_xattrs", &rel, &e))?;
+        let target_obs = self
+            .lane
+            .enrich_target_xattrs(slot_idx, ns)
+            .map_err(|e| EffectError::from_inspect("enrich_target_xattrs", &rel, &e))?;
+        let (Some(d), Some(t)) = (donor_obs.as_deref(), target_obs.as_deref()) else {
+            return Ok(None);
+        };
+        match xattrs_equal(d, t) {
+            Some(true) => Ok(None),
+            Some(false) => {
+                let set = d.as_set().expect("xattrs_equal Some(false) implies Supported");
+                Ok(Some(Box::new(DesiredXattrs {
+                    policy: self.xattr_policy,
+                    xattrs: Arc::new(set.clone()),
+                })))
+            }
+            None => {
+                if self.xattr_policy.is_required() {
+                    Err(EffectError::unsupported(
+                        "xattrs",
+                        rel,
+                        "extended attributes are unsupported on donor or target filesystem",
+                    ))
+                } else {
+                    Ok(None)
+                }
+            }
+        }
+    }
+
     fn enrich_donor_leaf_payload(&mut self, slot_idx: usize, kind: Kind) -> Result<LeafPayload, EffectError> {
         let (rel, source_abs) = {
             let view = self.lane.entry(slot_idx);
@@ -680,6 +843,8 @@ impl<'a, C> SelectionBuilder<'a, C> {
             (view.rel.to_path_buf(), abs)
         };
 
+        let xattrs = self.enrich_donor_desired_xattrs(slot_idx)?;
+
         match kind {
             Kind::File => {
                 let meta = self
@@ -687,7 +852,11 @@ impl<'a, C> SelectionBuilder<'a, C> {
                     .enrich_donor_attributes(slot_idx)
                     .map_err(|e| EffectError::from_inspect("enrich_donor_attributes", &rel, &e))?
                     .ok_or_else(|| EffectError::invalid_choice("enrich_donor_attributes", &rel, "donor file metadata absent"))?;
-                Ok(LeafPayload::File { source_abs, metadata: meta })
+                Ok(LeafPayload::File {
+                    source_abs,
+                    metadata: meta,
+                    xattrs,
+                })
             }
             Kind::Symlink => {
                 let link_target = self
@@ -701,7 +870,11 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 } else {
                     None
                 };
-                Ok(LeafPayload::Symlink { link_target, metadata })
+                Ok(LeafPayload::Symlink {
+                    link_target,
+                    metadata,
+                    xattrs,
+                })
             }
             _ => Err(EffectError::unsupported("prepare_leaf", rel, "unsupported donor leaf kind")),
         }
@@ -916,6 +1089,73 @@ impl<'a, C> SelectionBuilder<'a, C> {
         Ok(())
     }
 
+    /// Conform in-place extended attributes in `ns` on a retained matching target entry
+    /// without re-cloning or replacing file contents.
+    pub fn conform_xattrs(&mut self, slot_idx: usize, ns: XattrNamespace) -> Result<(), EffectError> {
+        self.reject_if_route_only(slot_idx, "conform_xattrs")?;
+        let summary = self.claim_slot(slot_idx)?;
+        let matching_kinds = matches!(
+            (summary.source_kind, summary.target_kind),
+            (
+                SourceObservation::Observed(Available::Present(Kind::File)),
+                Available::Present(Kind::File)
+            ) | (
+                SourceObservation::Observed(Available::Present(Kind::Symlink)),
+                Available::Present(Kind::Symlink)
+            ) | (
+                SourceObservation::Observed(Available::Present(Kind::Directory)),
+                Available::Present(Kind::Directory)
+            )
+        );
+        if !matching_kinds {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.entry(slot_idx).rel,
+                "conform_xattrs requires matching observed donor and target entries",
+            ));
+        }
+        if self.preview_mode {
+            self.preview_ops.push((slot_idx, PlannedAction::ConformXattrs(ns)));
+            return Ok(());
+        }
+        let rel = self.slot_rel(slot_idx)?;
+        let policy = if self.xattr_policy.is_required() {
+            XattrSyncPolicy::Require(ns)
+        } else {
+            XattrSyncPolicy::BestEffort(ns)
+        };
+        let donor_obs = self.enrich_donor_xattrs(slot_idx, ns)?;
+        match donor_obs.as_deref() {
+            Some(XattrObservation::Supported(set)) => {
+                self.ops.push(BoundSlotOp {
+                    slot_idx,
+                    action: BoundAction::ConformXattrs {
+                        namespace: ns,
+                        policy,
+                        desired: Arc::new(set.clone()),
+                    },
+                });
+                Ok(())
+            }
+            Some(XattrObservation::Unsupported) => {
+                if policy.is_required() {
+                    Err(EffectError::unsupported(
+                        "enrich_donor_xattrs",
+                        rel,
+                        "extended attributes are unsupported on donor filesystem",
+                    ))
+                } else {
+                    Ok(())
+                }
+            }
+            None => Err(EffectError::invalid_choice(
+                "conform_xattrs",
+                rel,
+                "donor entry absent during xattr conformance",
+            )),
+        }
+    }
+
     /// Remove a target-only file or symlink. Refuses `SourceObservation::NotRequested` or present donor.
     pub fn remove_leaf(&mut self, slot_idx: usize) -> Result<(), EffectError> {
         self.reject_if_route_only(slot_idx, "remove_leaf")?;
@@ -997,12 +1237,18 @@ impl<'a, C> SelectionBuilder<'a, C> {
             });
             return Ok(());
         }
+        let desired_xattrs = if sides == Sides::BOTH && summary.declared_role != Some(DeclaredRole::RouteOnly) {
+            self.enrich_paired_dir_xattrs(slot_idx)?
+        } else {
+            None
+        };
         self.ops.push(BoundSlotOp {
             slot_idx,
             action: BoundAction::KeepDir {
                 sides,
                 child_context,
                 desired_mode,
+                desired_xattrs,
             },
         });
         Ok(())
@@ -1036,11 +1282,13 @@ impl<'a, C> SelectionBuilder<'a, C> {
             return Ok(());
         }
         let desired_mode = self.enrich_donor_dir_mode(slot_idx)?;
+        let desired_xattrs = self.enrich_donor_desired_xattrs(slot_idx)?;
         self.ops.push(BoundSlotOp {
             slot_idx,
             action: BoundAction::CreateDir {
                 mode,
                 desired_mode,
+                desired_xattrs,
                 sides: Sides::SOURCE_ONLY,
                 child_context,
             },
@@ -1075,10 +1323,16 @@ impl<'a, C> SelectionBuilder<'a, C> {
             return Ok(());
         }
         let desired_mode = self.enrich_donor_dir_mode(slot_idx)?;
+        let desired_xattrs = if summary.declared_role != Some(DeclaredRole::RouteOnly) {
+            self.enrich_donor_desired_xattrs(slot_idx)?
+        } else {
+            None
+        };
         self.ops.push(BoundSlotOp {
             slot_idx,
             action: BoundAction::CreateIfNeeded {
                 desired_mode,
+                desired_xattrs,
                 sides: Sides::SOURCE_ONLY,
                 child_context,
             },
@@ -1154,10 +1408,12 @@ impl<'a, C> SelectionBuilder<'a, C> {
             return Ok(());
         }
         let desired_mode = self.enrich_donor_dir_mode(slot_idx)?;
+        let desired_xattrs = self.enrich_donor_desired_xattrs(slot_idx)?;
         self.ops.push(BoundSlotOp {
             slot_idx,
             action: BoundAction::Expand {
                 desired_mode,
+                desired_xattrs,
                 sides: Sides::SOURCE_ONLY,
                 child_context,
                 old_kind,
@@ -1287,6 +1543,9 @@ pub struct MirrorEffectPolicy {
     /// unconditionally. `Comparison::Unsupported` and `Comparison::Unresolved` always remain
     /// strictly fail-closed. Defaults to `false`.
     pub allow_replace_not_assessed: bool,
+    /// Opt-in extended attribute synchronization policy. Defaults to [`XattrSyncPolicy::Disabled`]
+    /// (zero xattr syscalls and zero allocations).
+    pub xattr_policy: XattrSyncPolicy,
 }
 
 impl Default for MirrorEffectPolicy {
@@ -1297,6 +1556,7 @@ impl Default for MirrorEffectPolicy {
             remove_target_only: true,
             renew_equal_files: false,
             allow_replace_not_assessed: false,
+            xattr_policy: XattrSyncPolicy::Disabled,
         }
     }
 }
@@ -1335,6 +1595,11 @@ impl MirrorEffectPolicy {
         self.allow_replace_not_assessed = allow;
         self
     }
+
+    pub fn with_xattr_policy(mut self, policy: XattrSyncPolicy) -> Self {
+        self.xattr_policy = policy;
+        self
+    }
 }
 
 /// Extract Unix permission bits (defaulting cleanly on non-Unix).
@@ -1354,6 +1619,14 @@ pub fn mode_bits(meta: &Metadata, default_mode: u32) -> u32 {
 
 impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
     fn select(&self, builder: &mut SelectionBuilder<'_, C>) -> Result<(), EffectError> {
+        let effective_xattr = if self.xattr_policy.is_enabled() {
+            self.xattr_policy
+        } else {
+            builder.xattr_policy()
+        };
+        if effective_xattr.is_enabled() {
+            builder.set_xattr_policy(effective_xattr);
+        }
         let count = builder.len();
         for idx in 0..count {
             let summary = builder.entry_summary(idx);
@@ -1496,6 +1769,27 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
                             PairedLeafVerdict::Equal => {
                                 if self.renew_equal_files && src_kind == Kind::File {
                                     builder.renew_owned(idx, self.replace_mode, "renew_equal")?;
+                                } else if let Some(ns) = effective_xattr.namespace() {
+                                    let donor_obs = builder.enrich_donor_xattrs(idx, ns)?;
+                                    let target_obs = builder.enrich_target_xattrs(idx, ns)?;
+                                    let eq = match (donor_obs.as_deref(), target_obs.as_deref()) {
+                                        (Some(d), Some(t)) => xattrs_equal(d, t),
+                                        _ => Some(true),
+                                    };
+                                    match eq {
+                                        Some(true) => builder.keep(idx)?,
+                                        Some(false) => builder.conform_xattrs(idx, ns)?,
+                                        None => {
+                                            if effective_xattr.is_required() {
+                                                return Err(EffectError::unsupported(
+                                                    "xattrs",
+                                                    builder.entry(idx).rel,
+                                                    "extended attributes are unsupported on donor or target filesystem",
+                                                ));
+                                            }
+                                            builder.keep(idx)?;
+                                        }
+                                    }
                                 } else {
                                     // ZERO allocations for settled `Keep` leaves!
                                     builder.keep(idx)?;

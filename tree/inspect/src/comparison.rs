@@ -195,10 +195,12 @@ fn leaf_demand(shape: Shape) -> SideDemands {
         (Some(Kind::File), Some(Kind::File)) => Demand {
             attributes: true,
             literal_link: false,
+            xattrs: None,
         },
         (Some(Kind::Symlink), Some(Kind::Symlink)) => Demand {
             attributes: false,
             literal_link: true,
+            xattrs: None,
         },
         _ => Demand::NONE,
     };

@@ -155,11 +155,13 @@ impl ComparisonRecipe {
             Demand {
                 attributes: false,
                 literal_link: true,
+                xattrs: None,
             }
         } else {
             Demand {
                 attributes: true,
                 literal_link: false,
+                xattrs: None,
             }
         };
         SideDemands { source: d, target: d }

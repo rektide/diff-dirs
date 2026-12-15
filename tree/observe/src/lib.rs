@@ -16,12 +16,14 @@ pub mod layout;
 mod listing;
 mod names;
 mod resources;
+mod xattr;
 
 pub use error::Error;
 pub use facts::{EarlyFacts, FactOrigin, FileKind};
 pub use listing::{Entry, read_directory, read_directory_with};
 pub use names::{NameId, NameTable};
 pub use resources::{ObservationBackend, ObservationConfig, ObservationResources, ResourceError};
+pub use xattr::{XattrNamespace, XattrObservation, XattrSet, matches_namespace, read_xattrs_nofollow};
 
 /// Obtain metadata for the named entry itself, never following its final symlink.
 /// Ancestor confinement remains the caller's responsibility.

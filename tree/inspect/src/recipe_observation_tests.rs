@@ -104,10 +104,12 @@ impl ObservationPolicy for RecipePolicy {
             source: Demand {
                 attributes: src_present,
                 literal_link: false,
+                xattrs: None,
             },
             target: Demand {
                 attributes: tgt_present,
                 literal_link: false,
+                xattrs: None,
             },
         };
         Ok(ShapeDecision::compare(recipe, demands))

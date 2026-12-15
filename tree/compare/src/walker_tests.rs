@@ -493,10 +493,12 @@ fn manifest_declared_exact_and_target_census_respect_not_requested() {
                     source: Demand {
                         attributes: matches!(input.source_kind, SourceObservation::Observed(Available::Present(_))),
                         literal_link: false,
+                        xattrs: None,
                     },
                     target: Demand {
                         attributes: matches!(input.target_kind, Available::Present(_)),
                         literal_link: false,
+                        xattrs: None,
                     },
                 },
             );
@@ -676,10 +678,12 @@ fn future_jw_monorepo_policy_zero_stats_on_pruned_vcs_and_source_subtrees() {
                                 source: Demand {
                                     attributes: src_present,
                                     literal_link: false,
+                                    xattrs: None,
                                 },
                                 target: Demand {
                                     attributes: tgt_present,
                                     literal_link: false,
+                                    xattrs: None,
                                 },
                             },
                         );
@@ -713,10 +717,12 @@ fn future_jw_monorepo_policy_zero_stats_on_pruned_vcs_and_source_subtrees() {
                             source: Demand {
                                 attributes: src_present,
                                 literal_link: false,
+                                xattrs: None,
                             },
                             target: Demand {
                                 attributes: tgt_present,
                                 literal_link: false,
+                                xattrs: None,
                             },
                         },
                     );

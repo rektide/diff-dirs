@@ -25,12 +25,13 @@ pub use model::{CopyPolicy, Failure, Issue, Policy, Progress, Report};
 pub use seed::seed_leaves;
 #[cfg(feature = "parallel")]
 pub use stream::ParallelLeafWorkers;
+pub use diff_dirs_tree_inspect::{XattrNamespace, XattrObservation, XattrSet};
 pub use stream::{
-    CheckpointError, ChildOpenIntent, CleanupEvent, CreateMode, EffectError, EffectErrorKind, EffectPolicy, ExpandStageState, FailPolicy, LaneFrame,
-    LaneMode, LanePreview, LazyAncestor, MirrorEffectPolicy, PartsV6, PauseStatus, PlannedAction, PlannedDescent, PrivateStageLayout,
-    PrivateStageState, PublicationPolicy, QuiescentSync, ReadOnlyCounts, ReplaceMode, ScopeAccounting, ScopeKind, ScopeOptions, SelectionBuilder,
-    StreamFaults, StreamLaneReport, StreamLaneSpec, StreamScope, StreamSyncReport, SyncStream, SyncStreamConfig, WriteOperation,
-    checkpoint::PARTS_V6_VERSION,
+    CheckpointError, ChildOpenIntent, CleanupEvent, CreateMode, DesiredXattrs, EffectError, EffectErrorKind, EffectPolicy, ExpandStageState,
+    FailPolicy, LaneFrame, LaneMode, LanePreview, LazyAncestor, MirrorEffectPolicy, PartsV6, PauseStatus, PlannedAction, PlannedDescent,
+    PrivateStageLayout, PrivateStageState, PublicationPolicy, QuiescentSync, ReadOnlyCounts, ReplaceMode, ScopeAccounting, ScopeKind, ScopeOptions,
+    SelectionBuilder, StreamFaults, StreamLaneReport, StreamLaneSpec, StreamScope, StreamSyncReport, SyncStream, SyncStreamConfig, WriteOperation,
+    XattrSyncPolicy, checkpoint::PARTS_V6_VERSION,
 };
 
 #[cfg(feature = "phase-diagnostics")]

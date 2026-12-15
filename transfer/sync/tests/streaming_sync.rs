@@ -349,10 +349,12 @@ fn future_jw_monorepo_streaming_sync() {
                 source: Demand {
                     attributes: src_present,
                     literal_link: false,
+                    xattrs: None,
                 },
                 target: Demand {
                     attributes: tgt_present,
                     literal_link: false,
+                    xattrs: None,
                 },
             };
 
@@ -1323,10 +1325,12 @@ fn mirror_effect_policy_fails_closed_on_unsupported_comparison_without_overwriti
                     source: Demand {
                         attributes: true,
                         literal_link: false,
+                        xattrs: None,
                     },
                     target: Demand {
                         attributes: true,
                         literal_link: false,
+                        xattrs: None,
                     },
                 },
             ))
@@ -2661,10 +2665,12 @@ fn thin_real_jw_selector_refuses_vcs_inside_selected_preserves_unqualified_searc
                 source: Demand {
                     attributes: src_present,
                     literal_link: false,
+                    xattrs: None,
                 },
                 target: Demand {
                     attributes: tgt_present,
                     literal_link: false,
+                    xattrs: None,
                 },
             };
 
@@ -4113,10 +4119,12 @@ fn replace_not_assessed_override_allows_omitted_comparison_overwrite_while_unsup
                         source: Demand {
                             attributes: true,
                             literal_link: false,
+                            xattrs: None,
                         },
                         target: Demand {
                             attributes: true,
                             literal_link: false,
+                            xattrs: None,
                         },
                     },
                 ))
@@ -4190,10 +4198,12 @@ fn replace_not_assessed_override_allows_omitted_comparison_overwrite_while_unsup
                         source: Demand {
                             attributes: true,
                             literal_link: false,
+                            xattrs: None,
                         },
                         target: Demand {
                             attributes: true,
                             literal_link: false,
+                            xattrs: None,
                         },
                     },
                 ))
@@ -4502,10 +4512,12 @@ fn selection_builder_preview_read_only_mirror_jw_collapse_and_unsupported_refusa
                     source: Demand {
                         attributes: true,
                         literal_link: false,
+                        xattrs: None,
                     },
                     target: Demand {
                         attributes: true,
                         literal_link: false,
+                        xattrs: None,
                     },
                 },
             ))
@@ -4719,10 +4731,12 @@ fn selection_builder_preview_read_only_mirror_jw_collapse_and_unsupported_refusa
                         source: Demand {
                             attributes: true,
                             literal_link: false,
+                            xattrs: None,
                         },
                         target: Demand {
                             attributes: true,
                             literal_link: false,
+                            xattrs: None,
                         },
                     },
                 ))
@@ -5734,10 +5748,12 @@ fn annealing1_p1_collapse_preflight_forwards_validate_lane_with_rebased_coords_c
                 source: Demand {
                     attributes: matches!(input.source_kind, SourceObservation::Observed(Available::Present(_))),
                     literal_link: false,
+                    xattrs: None,
                 },
                 target: Demand {
                     attributes: matches!(input.target_kind, Available::Present(_)),
                     literal_link: false,
+                    xattrs: None,
                 },
             };
             let mut d = ShapeDecision::compare(ComparisonRecipe::stat_key(), demands);
@@ -6628,5 +6644,429 @@ fn annealing1_quiescent_resume_forces_seal_target_prefetch_for_writers() {
     );
     for name in ["a", "b", "c", "d"] {
         assert_eq!(fs::read(target.join(format!("{name}/file.txt"))).unwrap(), b"donor-new");
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod xattr_sync_tests {
+    use super::*;
+    use diff_dirs_transfer_sync::{XattrNamespace, XattrObservation, XattrSet, XattrSyncPolicy};
+    use diff_dirs_tree_inspect::read_xattrs_nofollow;
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{MetadataExt, symlink};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    fn set_xattr(path: &Path, name: &[u8], val: &[u8]) {
+        let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
+        let c_name = CString::new(name).unwrap();
+        let val_ptr = if val.is_empty() {
+            std::ptr::null()
+        } else {
+            val.as_ptr().cast::<libc::c_void>()
+        };
+        // SAFETY: valid NUL-terminated strings and valid byte slice pointer/length.
+        let rc = unsafe { libc::lsetxattr(c_path.as_ptr(), c_name.as_ptr(), val_ptr, val.len(), 0) };
+        assert_eq!(
+            rc,
+            0,
+            "lsetxattr({path:?}, {:?}) failed: {}",
+            String::from_utf8_lossy(name),
+            std::io::Error::last_os_error()
+        );
+    }
+
+    fn get_user_xattrs(path: &Path) -> XattrSet {
+        match read_xattrs_nofollow(path, XattrNamespace::UserOnly).unwrap() {
+            XattrObservation::Supported(set) => set,
+            XattrObservation::Unsupported => panic!("expected Btrfs xattr support on {path:?}"),
+        }
+    }
+
+    fn set_fixed_mtime(path: &Path) {
+        let ts = UNIX_EPOCH + Duration::from_secs(1_750_000_000);
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(ts).unwrap();
+    }
+
+    #[test]
+    fn xattrs_preserved_across_create_replace_expand_and_private_staged_tiers() {
+        let s = Scratch::new("xattr-full-lifecycle");
+        let donor = s.path("donor");
+        let target = s.path("target");
+        fs::create_dir(&donor).unwrap();
+        fs::create_dir(&target).unwrap();
+
+        // 1. CreateLeaf (including read-only 0o444 file)
+        write_file(donor.join("fresh.txt"), b"fresh-bytes");
+        set_xattr(&donor.join("fresh.txt"), b"user.test", b"fresh-val");
+        set_xattr(&donor.join("fresh.txt"), b"user.mime", b"text/plain");
+        set_mode(donor.join("fresh.txt"), 0o444);
+
+        // 2. ReplaceLeaf (DirectReplace and AtomicStagedReplace)
+        write_file(donor.join("replace.txt"), b"new-content-longer");
+        set_xattr(&donor.join("replace.txt"), b"user.test", b"replaced-val");
+        write_file(target.join("replace.txt"), b"old");
+        set_xattr(&target.join("replace.txt"), b"user.stale", b"should-vanish");
+
+        let atomic_donor = s.path("atomic_donor");
+        let atomic_target = s.path("atomic_target");
+        write_file(atomic_donor.join("a.txt"), b"atomic-new-bytes");
+        set_xattr(&atomic_donor.join("a.txt"), b"user.test", b"atomic-val");
+        write_file(atomic_target.join("a.txt"), b"old");
+        set_xattr(&atomic_target.join("a.txt"), b"user.stale", b"atomic-stale");
+        let atomic_rep = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default()
+                .with_replace_mode(ReplaceMode::AtomicStagedReplace)
+                .with_xattr_policy(XattrSyncPolicy::Require(XattrNamespace::UserOnly)),
+            &atomic_donor,
+            vec![StreamLaneSpec::writer(
+                &atomic_target,
+                ScopeOptions::default().with_xattr_policy(XattrSyncPolicy::Require(XattrNamespace::UserOnly)),
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(atomic_rep.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(get_user_xattrs(&atomic_target.join("a.txt")).get(b"user.test"), Some(b"atomic-val".as_slice()));
+        assert_eq!(get_user_xattrs(&atomic_target.join("a.txt")).get(b"user.stale"), None);
+
+        // 3. CreateDir (VisibleDirect, including read-only 0o550 dir)
+        fs::create_dir(donor.join("ro_dir")).unwrap();
+        write_file(donor.join("ro_dir/inner.txt"), b"inner");
+        set_xattr(&donor.join("ro_dir/inner.txt"), b"user.test", b"inner-val");
+        set_xattr(&donor.join("ro_dir"), b"user.dir", b"ro-dir-val");
+        set_mode(donor.join("ro_dir"), 0o550);
+
+        // 4. Expand (target leaf -> donor dir with xattrs & 0o550 mode)
+        fs::create_dir(donor.join("expand_me")).unwrap();
+        write_file(donor.join("expand_me/child.txt"), b"expanded-child");
+        set_xattr(&donor.join("expand_me/child.txt"), b"user.mime", b"application/octet-stream");
+        set_xattr(&donor.join("expand_me"), b"user.test", b"expanded-dir");
+        set_mode(donor.join("expand_me"), 0o550);
+        write_file(target.join("expand_me"), b"was-a-file");
+
+        let report = SyncStream::bind(
+            ObserveAll::including_one_sided().with_xattrs(XattrNamespace::UserOnly),
+            MirrorEffectPolicy::default().with_xattr_policy(XattrSyncPolicy::Require(XattrNamespace::UserOnly)),
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &target,
+                ScopeOptions::default().with_xattr_policy(XattrSyncPolicy::Require(XattrNamespace::UserOnly)),
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed);
+
+        // Verify CreateLeaf (0o444 + xattrs)
+        assert_eq!(get_mode(target.join("fresh.txt")), 0o444);
+        assert_eq!(get_user_xattrs(&target.join("fresh.txt")).get(b"user.test"), Some(b"fresh-val".as_slice()));
+        assert_eq!(get_user_xattrs(&target.join("fresh.txt")).get(b"user.mime"), Some(b"text/plain".as_slice()));
+
+        // Verify ReplaceLeaf (new xattr set, old stale xattr gone)
+        assert_eq!(get_user_xattrs(&target.join("replace.txt")).get(b"user.test"), Some(b"replaced-val".as_slice()));
+        assert_eq!(get_user_xattrs(&target.join("replace.txt")).get(b"user.stale"), None);
+
+        // Verify CreateDir (0o550 + dir & child xattrs)
+        assert_eq!(get_mode(target.join("ro_dir")), 0o550);
+        assert_eq!(get_user_xattrs(&target.join("ro_dir")).get(b"user.dir"), Some(b"ro-dir-val".as_slice()));
+        assert_eq!(get_user_xattrs(&target.join("ro_dir/inner.txt")).get(b"user.test"), Some(b"inner-val".as_slice()));
+
+        // Verify Expand (0o550 + dir & child xattrs)
+        assert_eq!(get_mode(target.join("expand_me")), 0o550);
+        assert_eq!(get_user_xattrs(&target.join("expand_me")).get(b"user.test"), Some(b"expanded-dir".as_slice()));
+        assert_eq!(
+            get_user_xattrs(&target.join("expand_me/child.txt")).get(b"user.mime"),
+            Some(b"application/octet-stream".as_slice())
+        );
+
+        // Restore writable modes before TempDir cleanup
+        set_mode(donor.join("ro_dir"), 0o755);
+        set_mode(donor.join("expand_me"), 0o755);
+        set_mode(target.join("ro_dir"), 0o755);
+        set_mode(target.join("expand_me"), 0o755);
+
+        // 5. PrivateStaged Tier 1 (0o700 parent, supports 0o550 payload root) and Tier 2 (0o755 parent, 0o755 payload root)
+        let priv_donor = s.path("priv_donor");
+        fs::create_dir(&priv_donor).unwrap();
+        fs::create_dir(priv_donor.join("sub")).unwrap();
+        write_file(priv_donor.join("sub/f.txt"), b"private-payload");
+        set_xattr(&priv_donor.join("sub/f.txt"), b"user.mime", b"text/x-priv");
+        set_xattr(&priv_donor.join("sub"), b"user.test", b"priv-sub-dir");
+        set_xattr(&priv_donor, b"user.root", b"priv-root-dir");
+
+        // Tier 1: existing 0o700 target parent + 0o550 sub payload root
+        let t1_target = s.path("t1_target");
+        fs::create_dir(&t1_target).unwrap();
+        set_mode(&t1_target, 0o700);
+        set_mode(priv_donor.join("sub"), 0o550);
+
+        let mut t1_opts = ScopeOptions::default().with_xattr_policy(XattrSyncPolicy::Require(XattrNamespace::UserOnly));
+        t1_opts.publication = PublicationPolicy::RequirePrivate;
+        let t1_rep = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default()
+                .with_publication_policy(PublicationPolicy::RequirePrivate)
+                .with_xattr_policy(XattrSyncPolicy::Require(XattrNamespace::UserOnly)),
+            &priv_donor,
+            vec![StreamLaneSpec::writer(&t1_target, t1_opts)],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(t1_rep.lanes[0].outcome, LaneOutcome::Completed);
+        assert!(t1_rep.lanes[0].accounting.published_roots >= 1);
+        assert_eq!(get_user_xattrs(&t1_target).get(b"user.root"), Some(b"priv-root-dir".as_slice()));
+        assert_eq!(get_user_xattrs(&t1_target.join("sub")).get(b"user.test"), Some(b"priv-sub-dir".as_slice()));
+        assert_eq!(get_user_xattrs(&t1_target.join("sub/f.txt")).get(b"user.mime"), Some(b"text/x-priv".as_slice()));
+        assert_eq!(get_mode(t1_target.join("sub")), 0o550);
+
+        // Tier 2: 0o755 parent + 0o755 sub
+        set_mode(priv_donor.join("sub"), 0o755);
+        set_mode(t1_target.join("sub"), 0o755);
+        let t2_parent = s.path("t2_parent");
+        fs::create_dir(&t2_parent).unwrap();
+        set_mode(&t2_parent, 0o755);
+        let t2_target = t2_parent.join("t2_target");
+
+        let mut t2_opts = ScopeOptions::default().with_xattr_policy(XattrSyncPolicy::Require(XattrNamespace::UserOnly));
+        t2_opts.publication = PublicationPolicy::RequirePrivate;
+        let t2_rep = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default()
+                .with_publication_policy(PublicationPolicy::RequirePrivate)
+                .with_xattr_policy(XattrSyncPolicy::Require(XattrNamespace::UserOnly)),
+            &priv_donor,
+            vec![StreamLaneSpec::writer(&t2_target, t2_opts)],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(t2_rep.lanes[0].outcome, LaneOutcome::Completed);
+        assert!(t2_rep.lanes[0].accounting.published_roots >= 1);
+        assert_eq!(get_user_xattrs(&t2_target).get(b"user.root"), Some(b"priv-root-dir".as_slice()));
+        assert_eq!(get_user_xattrs(&t2_target.join("sub")).get(b"user.test"), Some(b"priv-sub-dir".as_slice()));
+        assert_eq!(get_user_xattrs(&t2_target.join("sub/f.txt")).get(b"user.mime"), Some(b"text/x-priv".as_slice()));
+    }
+
+    #[test]
+    fn equal_files_and_paired_dirs_conform_xattrs_in_place_without_recloning() {
+        let s = Scratch::new("xattr-conform-in-place");
+        let donor = s.path("donor");
+        let target = s.path("target");
+        fs::create_dir(&donor).unwrap();
+        fs::create_dir(&target).unwrap();
+
+        // Paired regular file with IDENTICAL size, mtime, and bytes, but DIFFERENT xattrs (+ stale user.old!)
+        write_file(donor.join("same.txt"), b"identical-content");
+        write_file(target.join("same.txt"), b"identical-content");
+        set_fixed_mtime(&donor.join("same.txt"));
+        set_fixed_mtime(&target.join("same.txt"));
+        set_xattr(&donor.join("same.txt"), b"user.test", b"new-val");
+        set_xattr(&donor.join("same.txt"), b"user.mime", b"text/markdown");
+        set_xattr(&target.join("same.txt"), b"user.test", b"old-val");
+        set_xattr(&target.join("same.txt"), b"user.old", b"stale-must-be-removed");
+
+        // Paired read-only (0o444) regular file with IDENTICAL content/mtime but stale xattr
+        write_file(donor.join("ro_same.txt"), b"ro-identical");
+        write_file(target.join("ro_same.txt"), b"ro-identical");
+        set_fixed_mtime(&donor.join("ro_same.txt"));
+        set_fixed_mtime(&target.join("ro_same.txt"));
+        set_xattr(&donor.join("ro_same.txt"), b"user.test", b"ro-updated");
+        set_xattr(&target.join("ro_same.txt"), b"user.old", b"ro-stale");
+        set_mode(donor.join("ro_same.txt"), 0o444);
+        set_mode(target.join("ro_same.txt"), 0o444);
+
+        // Paired directory (0o550) with differing xattrs + stale xattr
+        fs::create_dir(donor.join("paired_dir")).unwrap();
+        fs::create_dir(target.join("paired_dir")).unwrap();
+        set_xattr(&donor.join("paired_dir"), b"user.dir_tag", b"v2");
+        set_xattr(&target.join("paired_dir"), b"user.dir_tag", b"v1");
+        set_xattr(&target.join("paired_dir"), b"user.dir_stale", b"remove-me");
+        set_mode(donor.join("paired_dir"), 0o550);
+        set_mode(target.join("paired_dir"), 0o550);
+
+        let ino_same_before = fs::symlink_metadata(target.join("same.txt")).unwrap().ino();
+        let ino_ro_before = fs::symlink_metadata(target.join("ro_same.txt")).unwrap().ino();
+
+        // First verify SelectionBuilder::preview plans PlannedAction::ConformXattrs(UserOnly)!
+        {
+            let mut preview_walker = Walker::bind_roots(
+                ObserveAll::paired_only(),
+                &donor,
+                vec![LaneSpec::new(&target)],
+            )
+            .unwrap();
+            let mut planned = Vec::new();
+            let eff = MirrorEffectPolicy::default().with_xattr_policy(XattrSyncPolicy::Require(XattrNamespace::UserOnly));
+            while let Some(step) = preview_walker.next_step().unwrap() {
+                if let Step::Group(mut visit) = step {
+                    if visit.relative().as_os_str().is_empty() {
+                        let lane = visit.lane_mut(0).unwrap();
+                        let preview = SelectionBuilder::preview(lane, &eff).unwrap();
+                        let obs = visit.lane(0).unwrap();
+                        for (slot_idx, action) in preview.ops {
+                            planned.push((obs.entry(slot_idx).rel.to_path_buf(), action));
+                        }
+                    }
+                    visit.commit_default();
+                }
+            }
+            assert!(
+                planned.contains(&(PathBuf::from("same.txt"), PlannedAction::ConformXattrs(XattrNamespace::UserOnly))),
+                "expected PlannedAction::ConformXattrs on same.txt, got {planned:?}"
+            );
+            assert!(
+                planned.contains(&(PathBuf::from("ro_same.txt"), PlannedAction::ConformXattrs(XattrNamespace::UserOnly))),
+                "expected PlannedAction::ConformXattrs on ro_same.txt, got {planned:?}"
+            );
+        }
+
+        // Now run live SyncStream and prove ZERO file copies/reflinks and IDENTICAL inodes!
+        let report = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default().with_xattr_policy(XattrSyncPolicy::Require(XattrNamespace::UserOnly)),
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &target,
+                ScopeOptions::default().with_xattr_policy(XattrSyncPolicy::Require(XattrNamespace::UserOnly)),
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(report.lanes[0].accounting.progress.files_copied, 0, "must not re-copy equal files");
+        assert_eq!(report.lanes[0].accounting.progress.files_reflinked, 0, "must not re-reflink equal files");
+        assert_eq!(
+            report.lanes[0].accounting.xattrs_conformed, 3,
+            "expected same.txt, ro_same.txt, and paired_dir to be conformed in-place"
+        );
+
+        assert_eq!(fs::symlink_metadata(target.join("same.txt")).unwrap().ino(), ino_same_before);
+        assert_eq!(fs::symlink_metadata(target.join("ro_same.txt")).unwrap().ino(), ino_ro_before);
+        assert_eq!(get_mode(target.join("ro_same.txt")), 0o444);
+        assert_eq!(get_mode(target.join("paired_dir")), 0o550);
+
+        let same_xs = get_user_xattrs(&target.join("same.txt"));
+        assert_eq!(same_xs.get(b"user.test"), Some(b"new-val".as_slice()));
+        assert_eq!(same_xs.get(b"user.mime"), Some(b"text/markdown".as_slice()));
+        assert_eq!(same_xs.get(b"user.old"), None, "stale user.old must be removed");
+
+        let ro_xs = get_user_xattrs(&target.join("ro_same.txt"));
+        assert_eq!(ro_xs.get(b"user.test"), Some(b"ro-updated".as_slice()));
+        assert_eq!(ro_xs.get(b"user.old"), None);
+
+        let dir_xs = get_user_xattrs(&target.join("paired_dir"));
+        assert_eq!(dir_xs.get(b"user.dir_tag"), Some(b"v2".as_slice()));
+        assert_eq!(dir_xs.get(b"user.dir_stale"), None);
+
+        set_mode(donor.join("paired_dir"), 0o755);
+        set_mode(target.join("paired_dir"), 0o755);
+    }
+
+    #[test]
+    fn symlink_nofollow_and_disabled_policy_zero_xattr_io() {
+        let s = Scratch::new("xattr-symlink-and-disabled");
+        let donor = s.path("donor");
+        let target_be = s.path("target_best_effort");
+        let target_req = s.path("target_require");
+        let target_dis = s.path("target_disabled");
+        fs::create_dir(&donor).unwrap();
+        fs::create_dir(&target_be).unwrap();
+        fs::create_dir(&target_req).unwrap();
+        fs::create_dir(&target_dis).unwrap();
+
+        let outside_ref = s.path("outside_referent.txt");
+        write_file(&outside_ref, b"external-referent");
+        set_xattr(&outside_ref, b"user.ref", b"must-stay-untouched");
+
+        write_file(donor.join("f.txt"), b"data");
+        set_fixed_mtime(&donor.join("f.txt"));
+        set_xattr(&donor.join("f.txt"), b"user.test", b"donor-val");
+        symlink(&outside_ref, donor.join("ext_link")).unwrap();
+
+        // Target for Disabled has identical file with different xattr that MUST NOT be touched!
+        write_file(target_dis.join("f.txt"), b"data");
+        set_fixed_mtime(&target_dis.join("f.txt"));
+        set_xattr(&target_dis.join("f.txt"), b"user.existing", b"untouched");
+
+        // 1. BestEffort succeeds on symlink without touching outside referent's xattrs.
+        let rep_be = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default().with_xattr_policy(XattrSyncPolicy::BestEffort(XattrNamespace::UserOnly)),
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &target_be,
+                ScopeOptions::default().with_xattr_policy(XattrSyncPolicy::BestEffort(XattrNamespace::UserOnly)),
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(rep_be.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(fs::read_link(target_be.join("ext_link")).unwrap(), outside_ref);
+        assert_eq!(get_user_xattrs(&outside_ref).get(b"user.ref"), Some(b"must-stay-untouched".as_slice()));
+        assert_eq!(get_user_xattrs(&target_be.join("f.txt")).get(b"user.test"), Some(b"donor-val".as_slice()));
+
+        // 2. Require also handles ordinary symlink honestly without following referent.
+        let rep_req = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default().with_xattr_policy(XattrSyncPolicy::Require(XattrNamespace::UserOnly)),
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &target_req,
+                ScopeOptions::default().with_xattr_policy(XattrSyncPolicy::Require(XattrNamespace::UserOnly)),
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(rep_req.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(get_user_xattrs(&outside_ref).get(b"user.ref"), Some(b"must-stay-untouched".as_slice()));
+
+        // 3. Disabled performs ZERO xattr reads and ZERO xattr writes!
+        let rep_dis = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![StreamLaneSpec::writer(&target_dis, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(rep_dis.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(rep_dis.metrics.observation.donor_xattr_acquisitions, 0);
+        assert_eq!(rep_dis.metrics.observation.target_xattr_acquisitions, 0);
+        assert_eq!(rep_dis.lanes[0].accounting.xattrs_conformed, 0);
+        assert_eq!(get_user_xattrs(&target_dis.join("f.txt")).get(b"user.test"), None);
+        assert_eq!(get_user_xattrs(&target_dis.join("f.txt")).get(b"user.existing"), Some(b"untouched".as_slice()));
+
+        // 4. XattrSyncPolicy serde round-trip verification.
+        for policy in [
+            XattrSyncPolicy::Disabled,
+            XattrSyncPolicy::BestEffort(XattrNamespace::UserOnly),
+            XattrSyncPolicy::BestEffort(XattrNamespace::All),
+            XattrSyncPolicy::Require(XattrNamespace::UserOnly),
+            XattrSyncPolicy::Require(XattrNamespace::All),
+        ] {
+            let json = serde_json::to_string(&policy).unwrap();
+            let decoded: XattrSyncPolicy = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded, policy);
+        }
     }
 }

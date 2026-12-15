@@ -11,21 +11,55 @@ use crate::{Available, EarlyFacts, Error, FactOrigin, Kind};
 pub struct Demand {
     pub attributes: bool,
     pub literal_link: bool,
+    pub xattrs: Option<observe::XattrNamespace>,
 }
 impl Demand {
     pub const NONE: Self = Self {
         attributes: false,
         literal_link: false,
+        xattrs: None,
     };
     pub const FULL: Self = Self {
         attributes: true,
         literal_link: true,
+        xattrs: None,
     };
+    pub const fn with_xattrs(mut self, ns: observe::XattrNamespace) -> Self {
+        self.xattrs = Some(ns);
+        self
+    }
     pub fn union(self, other: Self) -> Self {
         Self {
             attributes: self.attributes || other.attributes,
             literal_link: self.literal_link || other.literal_link,
+            xattrs: union_xattr_namespace(self.xattrs, other.xattrs),
         }
+    }
+}
+
+#[inline]
+pub(crate) fn union_xattr_namespace(
+    a: Option<observe::XattrNamespace>,
+    b: Option<observe::XattrNamespace>,
+) -> Option<observe::XattrNamespace> {
+    match (a, b) {
+        (Some(observe::XattrNamespace::All), _) | (_, Some(observe::XattrNamespace::All)) => Some(observe::XattrNamespace::All),
+        (Some(observe::XattrNamespace::UserOnly), _) | (_, Some(observe::XattrNamespace::UserOnly)) => {
+            Some(observe::XattrNamespace::UserOnly)
+        }
+        (None, None) => None,
+    }
+}
+
+/// Compare two extended-attribute observations for equality.
+///
+/// Returns `Some(true)` when both sides are `Supported` with identical sorted
+/// `(name, value)` pairs, `Some(false)` when both sides are `Supported` and differ,
+/// and `None` when either side is `Unsupported`.
+pub fn xattrs_equal(source: &observe::XattrObservation, target: &observe::XattrObservation) -> Option<bool> {
+    match (source, target) {
+        (observe::XattrObservation::Supported(a), observe::XattrObservation::Supported(b)) => Some(a == b),
+        _ => None,
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -175,6 +209,9 @@ pub(crate) trait Acquire: Sync {
         observe::symlink_metadata(path).map_err(Error::from)
     }
     fn link(&self, path: &Path) -> Result<PathBuf, Error>;
+    fn xattrs(&self, path: &Path, ns: observe::XattrNamespace) -> Result<observe::XattrObservation, Error> {
+        observe::read_xattrs_nofollow(path, ns).map_err(Error::from)
+    }
 }
 /// Physical acquisition decorator. With phase diagnostics compiled in it
 /// carries the run's explicit context and records each *actual* backend
@@ -300,12 +337,16 @@ impl Acquire for Physical<'_> {
         }
         read()
     }
+    fn xattrs(&self, path: &Path, ns: observe::XattrNamespace) -> Result<observe::XattrObservation, Error> {
+        observe::read_xattrs_nofollow(path, ns).map_err(Error::from)
+    }
 }
 type Outcome<T> = Result<Arc<T>, Arc<Error>>;
 struct CellState {
     listed: Option<observe::Entry>,
     metadata: Option<Outcome<Metadata>>,
     link: Option<Outcome<PathBuf>>,
+    xattrs: Option<Box<(observe::XattrNamespace, Outcome<observe::XattrObservation>)>>,
 }
 #[derive(Default)]
 struct SuccessState {
@@ -384,6 +425,7 @@ impl AcquisitionCell {
                 listed: None,
                 metadata: Some(Ok(metadata)),
                 link: None,
+                xattrs: None,
             }),
             successful: None,
         }
@@ -398,6 +440,7 @@ impl AcquisitionCell {
                 listed: Some(entry),
                 metadata: None,
                 link: None,
+                xattrs: None,
             }),
             successful: None,
         }
@@ -413,6 +456,7 @@ impl AcquisitionCell {
                 listed: None,
                 metadata: Some(Ok(Arc::new(metadata))),
                 link: None,
+                xattrs: None,
             }),
             successful: None,
         }
@@ -428,6 +472,7 @@ impl AcquisitionCell {
                 listed: None,
                 metadata: None,
                 link: None,
+                xattrs: None,
             }),
             successful: Some((cell, counter)),
         }
@@ -501,6 +546,33 @@ impl AcquisitionCell {
     pub(crate) fn acquire_link(&self, acquire: &impl Acquire) -> Outcome<PathBuf> {
         let mut state = self.state.lock().expect("acquisition lock poisoned");
         self.link_locked(&mut state, acquire)
+    }
+    pub(crate) fn acquire_xattrs(
+        &self,
+        ns: observe::XattrNamespace,
+        acquire: &impl Acquire,
+    ) -> Outcome<observe::XattrObservation> {
+        let mut state = self.state.lock().expect("acquisition lock poisoned");
+        if let Some(cached) = &state.xattrs {
+            let (cached_ns, outcome) = cached.as_ref();
+            if *cached_ns == ns {
+                return outcome.clone();
+            }
+            if *cached_ns == observe::XattrNamespace::All && ns == observe::XattrNamespace::UserOnly {
+                return match outcome {
+                    Ok(obs) => match obs.as_ref() {
+                        observe::XattrObservation::Unsupported => Ok(Arc::clone(obs)),
+                        observe::XattrObservation::Supported(set) if set.all_match_namespace(ns) => Ok(Arc::clone(obs)),
+                        observe::XattrObservation::Supported(_) => Ok(Arc::new(obs.filter_namespace(ns))),
+                    },
+                    Err(e) => Err(Arc::clone(e)),
+                };
+            }
+            // Otherwise `cached_ns == UserOnly && ns == All`: upgrade cleanly via fresh read.
+        }
+        let outcome = acquire.xattrs(&self.path, ns).map(Arc::new).map_err(Arc::new);
+        state.xattrs = Some(Box::new((ns, outcome.clone())));
+        outcome
     }
     #[allow(dead_code)]
     pub fn acquire(&self, demand: Demand, acquire: &impl Acquire) -> Result<LiveFacts, Arc<Error>> {

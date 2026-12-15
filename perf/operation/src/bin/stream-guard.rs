@@ -1125,10 +1125,12 @@ impl ObservationPolicy for PrunedSearchPolicy {
             source: Demand {
                 attributes: src_present,
                 literal_link: false,
+                xattrs: None,
             },
             target: Demand {
                 attributes: tgt_present,
                 literal_link: false,
+                xattrs: None,
             },
         };
         let mut decision = ShapeDecision::compare(ComparisonRecipe::stat_key(), demands);
@@ -1444,6 +1446,7 @@ impl ObservationPolicy for PeerCensusPolicy {
                 target: Demand {
                     attributes: tgt_present,
                     literal_link: false,
+                    xattrs: None,
                 },
             },
         );

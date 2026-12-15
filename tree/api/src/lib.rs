@@ -52,6 +52,6 @@ pub use diff_dirs_tree_inspect::{
     Purpose, RebasedLane, RecipeComparator, RecipeTerminal, ResourceError, RootAdmission, RootBinding, RouteValidation, RouteValidator, SampleBytes,
     SampleDigest, Scope,
     ScopeRef, SemanticId, Shape, ShapeDecision, ShapeInput, Side, SideDemands, SideFacts, SidePresence, SideView, Sides, SizeAndLink, SourceCacheLimits,
-    SourceDiagnostics, SourceObservation, SourceSession, SourceWork, SourceWorkDiagnostics, StatChecks, StatComparator, StatKey, Visit, observe_group,
-    scope_includes,
+    SourceDiagnostics, SourceObservation, SourceSession, SourceWork, SourceWorkDiagnostics, StatChecks, StatComparator, StatKey, Visit,
+    XattrNamespace, XattrObservation, XattrSet, observe_group, read_xattrs_nofollow, scope_includes, xattrs_equal,
 };

@@ -58,6 +58,7 @@ impl<C: Check> ListedGuard for CheckedListedGuard<C> {
                         source: Demand {
                             attributes: true,
                             literal_link: false,
+                            xattrs: None,
                         },
                         target: Demand::NONE,
                     }
@@ -66,6 +67,7 @@ impl<C: Check> ListedGuard for CheckedListedGuard<C> {
                         target: Demand {
                             attributes: true,
                             literal_link: false,
+                            xattrs: None,
                         },
                         source: Demand::NONE,
                     }
@@ -76,6 +78,7 @@ impl<C: Check> ListedGuard for CheckedListedGuard<C> {
                 target: Demand {
                     attributes: entry.target_kind.present() == Some(Kind::Directory),
                     literal_link: false,
+                    xattrs: None,
                 },
             },
         }

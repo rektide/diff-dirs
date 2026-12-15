@@ -22,7 +22,7 @@ mod scope;
 pub mod selection;
 mod source;
 
-pub use acquire::{Demand, EntryFacts, SideDemands, SideFacts};
+pub use acquire::{Demand, EntryFacts, SideDemands, SideFacts, xattrs_equal};
 pub use check::{Check, CheckError, CheckRef, Entry, NoCheck, Purpose, Side};
 pub use comparison::{Comparator, Comparison, ComparisonInput, SemanticId, SizeAndLink, StatChecks, StatComparator, StatKey};
 #[cfg(feature = "phase-diagnostics")]
@@ -31,7 +31,10 @@ pub use diff_dirs_measure_phases::{
     PhaseSnapshot, RecorderConfig as PhaseRecorderConfig, RunRecorder as PhaseRunRecorder, Status as PhaseStatus, Validity as PhaseValidity,
     WORK_COUNTERS as PHASE_WORK_COUNTERS, WorkCounter as PhaseWorkCounter,
 };
-pub use diff_dirs_tree_observe::{EarlyFacts, FactOrigin, FileKind, ObservationBackend, ObservationConfig, ObservationResources, ResourceError};
+pub use diff_dirs_tree_observe::{
+    EarlyFacts, FactOrigin, FileKind, ObservationBackend, ObservationConfig, ObservationResources, ResourceError, XattrNamespace, XattrObservation,
+    XattrSet, read_xattrs_nofollow,
+};
 pub use epoch::{AdmittedRoute, RouteValidation, RouteValidator};
 pub use error::Error;
 pub use model::{AddedRemoved, ChangedAddedRemoved, DirDiff, EntryCounts, Execution};

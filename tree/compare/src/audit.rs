@@ -100,6 +100,7 @@ pub fn audit_scoped<C: Check, S: Scope>(root: impl AsRef<Path>, side: Side, chec
             let demand = Demand {
                 attributes: active_kind.is_some(),
                 literal_link: active_kind == Some(Kind::Symlink),
+                xattrs: None,
             };
             let demands = match self.side {
                 Side::Original => SideDemands {
