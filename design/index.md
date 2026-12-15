@@ -5,8 +5,10 @@ description: Reading paths through consumer fit, I/O research, implementation de
 resource: /design/index.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:google/gemini-4-carbon#medium", at: "2026-12-15" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-15" }
 sources:
+  - resource: "opencode://ses_d84c39a47ffer3gnPw5WN0EONo"
+    title: "Connect the independent morning review and its reading guide."
   - resource: "agy://b97593d7-caf6-47bb-a005-c95ea886a5ad"
     title: "Linked overnight-session-assessment0.gem4cm.md (full RFC1/RFC2/overnight commit map, plain-English pairwise Btrfs guide, and keep-or-drop review)."
   - resource: "agy://70799d95-ee96-4029-af2d-abbcd2916bed"
@@ -96,6 +98,10 @@ sources:
 # Design and implementation evidence
 
 The [root specification](../README.md) owns the current public contract.
+
+- [Independent morning review](overnight-review/README.md): start here to
+  examine what the rebuild delivered, how the architecture fits together,
+  and where actual file effects may diverge from the promise.
 
 ## What the library could enable
 
