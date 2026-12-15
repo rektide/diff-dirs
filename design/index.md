@@ -7,6 +7,8 @@ status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
 updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-14" }
 sources:
+  - resource: "agy://2cb2c4a3-ae8f-4486-9781-76c2409565b0"
+    title: "Linked Wave 2 correspondence-013-findings0.gem4cm.md and examples/correspondence specimens."
   - resource: "agy://3edb1ee5-c520-4893-a0cd-058d4d7fda3c"
     title: "Connected RFC1, Slice 1 experiment, Slices 2–3 audit, stream-guard cutover log, Slice 5B handoff, zoomed-out paths-not-taken review, JW native-evidence RFC, and post-0.13 RFC2."
   - resource: "opencode://ses_d91e561fcffexje7cNrE7ZXVJa"
@@ -93,6 +95,14 @@ The [root specification](../README.md) owns the current public contract.
 
 ## What the library could enable
 
+- [Wave 2 correspondence specimens on diff-dirs 0.13.0: friction, measurements, and API promotion evidence](execution/correspondence-013-findings0.gem4cm.md):
+  records empirical findings from building **Pick Two** and **Directory Linker**
+  strictly against `0.13.0` in [`examples/correspondence/`](/examples/correspondence/README.md)
+  — zero `GroupVisit` borrow-checker blockers, dense vs. sparse wide-absent
+  admitted-entry savings, Round 1 vs. Round 2 `DeclaredExact` query savings,
+  20-tree disjoint vs. identical row-cursor probe ratios (`9.64` vs `1.00`), and
+  evidence-gated promotion recommendations (`bind_peers` and slot-ID
+  `correspondences` yes; `CoordinateFold` kept in example code).
 - [RFC2 acceptance: correspondence specimens first, focused traversal, and truthful internal receipts](architecture/rfc2-acceptance0.gem4ch.md):
   records operator approval of [`post-013-fronts-response0.gpt63a.md`](architecture/post-013-fronts-response0.gpt63a.md)
   and commissions the five-wave build (`recipe_tests` + `0.13` doc repair,
