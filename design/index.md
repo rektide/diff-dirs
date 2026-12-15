@@ -7,6 +7,8 @@ status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
 updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-15" }
 sources:
+  - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
+    title: "Connect the joined review, corrected measurement claims and later consumer checks to the build handoff."
   - resource: "opencode://ses_d84c39a47ffer3gnPw5WN0EONo"
     title: "Connect the independent morning review and its reading guide."
   - resource: "agy://b97593d7-caf6-47bb-a005-c95ea886a5ad"
@@ -99,9 +101,11 @@ sources:
 
 The [root specification](../README.md) owns the current public contract.
 
-- [Independent morning review](overnight-review/README.md): start here to
-  examine what the rebuild delivered, how the architecture fits together,
-  and where actual file effects may diverge from the promise.
+- [Morning review synthesis](overnight-review/review0-syn0.gpt63a.md):
+  start here for the cross-tree example, what the rebuild earned, and which
+  writes and reports to fix first. The [reading guide](overnight-review/README.md)
+  pairs five independent reviews with their replies. See also the
+  [later jj-waltz adapter checks](overnight-review/consumer0.gpt63a.md).
 
 ## What the library could enable
 
@@ -109,10 +113,10 @@ The [root specification](../README.md) owns the current public contract.
   morning cap-off mapping the full RFC1 (`0.13.0`), RFC2 (Waves 1–5), and
   overnight Stages 1–3 (`annealing1` P1–P3 + continuation hardening, opt-in
   `xattr`, and opt-in pairwise Btrfs extent sharing) commit arc alongside the
-  Entry 8–12 `stream-guard` zero-overhead ledger, a jargon-free guide to
-  pairwise Btrfs `FIEMAP` sharing and `InodeRelation`, an unsentimental
-  keep-or-drop review with exact `jj` rollback recipes, and the remaining
-  `~/src/jj-waltz` track.
+  Entry 8–12 `stream-guard` measurements and a guide to pairwise Btrfs
+  `FIEMAP` sharing and `InodeRelation`. Read the [measurement corrections](overnight-review/outcomes0.gpt63a.md#3-what-the-numbers-buy)
+  and [repair limits](overnight-review/sharing1.glm53m.md) with the handoff's
+  keep-or-drop recommendations.
 - [Wave 2 correspondence specimens on diff-dirs 0.13.0: friction, measurements, and API promotion evidence](execution/correspondence-013-findings0.gem4cm.md):
   records empirical findings from building **Pick Two** and **Directory Linker**
   strictly against `0.13.0` in [`examples/correspondence/`](/examples/correspondence/README.md)

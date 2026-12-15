@@ -1,11 +1,19 @@
 ---
 type: ReviewGuide
 title: "Morning review: what can we rely on after the diff-dirs rebuild?"
-description: "Reading guide, independent reviewer prompts, and comparison process for the 0.13 cutover, RFC2 and overnight build."
+description: "Start with the owner's synthesis, then compare five independent reviews with their five replies, the workspace results and new jj-waltz checks."
 resource: /design/overnight-review/README.md
-status: draft
+status: maintained
 generated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-15" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-15" }
 sources:
+  - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
+    title: "Joined all five answers, reconciled corrections and added the synthesis and consumer verification reading paths."
+  - resource: /design/overnight-review/review0-syn0.gpt63a.md
+    title: "Owner's synthesis of the review evidence and proposed priorities."
+  - resource: /design/overnight-review/consumer0.gpt63a.md
+    revision: 965a2d8a
+    title: "Newer consumer evidence from pinned JW and provider sources."
   - resource: "opencode://ses_d84c39a47ffer3gnPw5WN0EONo"
     title: "Commission and organize five independent reviews and a joined question round."
   - resource: /design/architecture/overnight-session-assessment0.gem4cm.md
@@ -20,25 +28,46 @@ sources:
 
 # Morning review · 15 December 2026
 
-The build replaced the engines that walk trees and change files. It then added
-ways to ask questions across many trees, hardened the new engine and gave it
-two optional jobs: comparing extra file attributes and checking whether two
-files share disk storage. **Which parts should we rely on, and why?**
+**[Start with the synthesis: what to keep, try and repair first](review0-syn0.gpt63a.md).**
+Keep the shared walk and cross-tree reader. The first thing to fix is what
+the writer may change: two requests that each left a file alone deleted it
+when combined. Optional attribute repair also changed the source through
+hardlinks. Both cases were independently reproduced on disposable trees.
+
+All five reviews and all five follow-ups are in. They cover polished 0.13
+`f0c6a150` through the [build handoff](../architecture/overnight-session-assessment0.gem4cm.md)
+`ecaee572` (code `eb54db01`). The conclusions are recommendations.
 
 ## Reading guide
 
-Start with C for the user's view. Read B for the shape of the library, A for
-specific failure cases. The two readers of A and B have identical questions;
-read them side by side. Their agreement is useful only to the extent that
-the evidence holds up.
+- **Show me the win:** [run the generated-tree example](review0-syn0.gpt63a.md#what-you-can-use-today).
+  Find conflicts across three trees, then read just the contested files.
+- **Will my old copy survive?** [Replacement by operation](replacement1.gpt63a.md).
+  Even ordinary `mirror` can remove the old name before the copy fails.
+- **What reaches `jw reseed`?** [Later adapter check](consumer0.gpt63a.md)
+  · `965a2d8a`. JW `d7de022a` exposes both repairs, off by default. A
+  workspace tag changed outside the selection; the sharing test passed
+  without checking block locations. This updates the earlier adoption picture.
+- **Was it green?** [Serial run and controlled rerun](workspace0.gpt63a.md)
+  · `9d70ac54`. 309/312 passed at `077`; only one of the three failures
+  cleared at `022`. For speed and memory claims use the [measurement audit](outcomes0.gpt63a.md#3-what-the-numbers-buy).
 
-| Lens | Astra high | GLM 5.3 max |
-| --- | --- | --- |
-| C · What did we gain? | [Astra · examples](outcomes0.gpt63a.md#2-what-i-would-use-today) · [measurements](outcomes0.gpt63a.md#3-what-the-numbers-buy) · [adoption](outcomes0.gpt63a.md#4-who-benefits-yet) · `303bd85f` | — |
-| B · Does it fit together? | [Astra · caller model and public-API experiments](architecture0.gpt63a.md#what-a-caller-now-has-to-understand) · `82501cc3` | [GLM · engine map and boundary experiments](architecture0.glm53m.md#boundary-tests-i-ran-and-what-they-showed) · `c45a764c` |
-| A · Can it go wrong? | [Astra · before/after filesystem experiments](correctness0.gpt63a.md) · `7352a3ae` | [GLM · compression, policy and test conditions](correctness0.glm53m.md) · [checks](correctness0.glm53m.md#checks-performed) · `e8ae7078` |
+### Compare the reviewers
 
-For the conflicting test counts, see the [parent's serial run and controlled rerun](workspace0.gpt63a.md).
+Read across for what changed after challenge. Read down within A or B
+to compare independent answers to the same prompt. Round 1 corrects
+several first impressions; the original reports are preserved.
+
+| Lens · reviewer | Round 0 · independent | Round 1 · answer after comparison |
+|---|---|---|
+| C · Astra high | [Value, examples and costs](outcomes0.gpt63a.md) · `303bd85f` | [Narrows the refresh advice](owner1.gpt63a.md) to an owned subtree; proposes testing actual changes against original permission. |
+| B · Astra high | [Caller model and composition failures](architecture0.gpt63a.md) · `82501cc3` | [Which permissions survive a merge?](contracts1.gpt63a.md) A resumed run can stay honest without a format change if it gives up some certainty. |
+| B · GLM 5.3 max | [Engine fit and successful controls](architecture0.glm53m.md) · `c45a764c` | [Revises the sharing recommendation](sharing1.glm53m.md): requiring a clone alone is insufficient. Corrects allocation and suite figures. |
+| A · Astra high | [Before and after on disk](correctness0.gpt63a.md) · `7352a3ae` | [Separates staged and direct failure](replacement1.gpt63a.md), including what staging cannot protect. |
+| A · GLM 5.3 max | [Individual guards and compression trials](correctness0.glm53m.md) · `e8ae7078` | [Retracts the broad safety conclusion](boundaries1.glm53m.md) after reproducing deletion and donor changes. The peer-only removal warning is a preview problem, with no built-in writer. |
+
+The [original brief](#round-0--prompts) and [follow-up questions](#round-1--questions-after-the-join)
+below record how the reviews were commissioned.
 
 ## Round 0 · prompts
 
@@ -129,6 +158,8 @@ round 1 files. Same snapshot, review-only, scratch, OKF, check, explicit
 commit and return rules as above. Keep additional context modest.
 
 ### A · GLM · `boundaries1.glm53m.md`
+
+[Answer · Both reproductions and the peer-only correction](boundaries1.glm53m.md) · `e7d2d8a4`
 
 1. Stress your “could not make the engine lie” conclusion against Astra B §1
    (route + target-only endpoint) and Astra A §2 (cross-linked donor).
