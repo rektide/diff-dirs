@@ -34,7 +34,7 @@ the evidence holds up.
 
 | Lens | Astra high | GLM 5.3 max |
 | --- | --- | --- |
-| C · What did we gain? | `outcomes0.gpt63a.md` · commissioned | — |
+| C · What did we gain? | [Astra · examples](outcomes0.gpt63a.md#2-what-i-would-use-today) · [measurements](outcomes0.gpt63a.md#3-what-the-numbers-buy) · [adoption](outcomes0.gpt63a.md#4-who-benefits-yet) · `303bd85f` | — |
 | B · Does it fit together? | [Astra · caller model and public-API experiments](architecture0.gpt63a.md#what-a-caller-now-has-to-understand) · `82501cc3` | `architecture0.glm53m.md` · commissioned |
 | A · Can it go wrong? | [Astra · before/after filesystem experiments](correctness0.gpt63a.md) · `7352a3ae` | `correctness0.glm53m.md` · commissioned |
 
