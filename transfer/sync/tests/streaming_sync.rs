@@ -5697,3 +5697,263 @@ fn wave4_receipt_two_selected_roots_share_one_lazy_packages_ancestor_order_indep
         assert_no_stage_artifacts(&target_fail.join("packages/b"));
     }
 }
+
+#[test]
+fn annealing1_p1_collapse_preflight_forwards_validate_lane_with_rebased_coords_context_and_lane_order() {
+    use std::sync::Mutex;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct DepthCtx(Vec<String>);
+
+    type RecordedSighting = (usize, PathBuf, PathBuf, DepthCtx, bool);
+
+    struct ValidateGuard {
+        refuse_lane: usize,
+        recorded: Arc<Mutex<Vec<RecordedSighting>>>,
+    }
+
+    impl ObservationPolicy for ValidateGuard {
+        type Context = DepthCtx;
+
+        fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<Self::Context>, PolicyError> {
+            Ok(RootAdmission::Enter {
+                context: DepthCtx(vec![format!("root-{}", root.lane)]),
+                sides: Sides {
+                    source: root.source_kind == Some(Kind::Directory),
+                    target: root.target_kind == Some(Kind::Directory),
+                },
+            })
+        }
+
+        fn shape(&self, ctx: &Self::Context, input: ShapeInput<'_>) -> Result<ShapeDecision<Self::Context>, PolicyError> {
+            let src_dir = matches!(input.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory)));
+            let tgt_dir = input.target_kind == Available::Present(Kind::Directory);
+            let mut next_ctx = ctx.clone();
+            next_ctx.0.push(input.name.to_string_lossy().into_owned());
+            let demands = SideDemands {
+                source: Demand {
+                    attributes: matches!(input.source_kind, SourceObservation::Observed(Available::Present(_))),
+                    literal_link: false,
+                },
+                target: Demand {
+                    attributes: matches!(input.target_kind, Available::Present(_)),
+                    literal_link: false,
+                },
+            };
+            let mut d = ShapeDecision::compare(ComparisonRecipe::stat_key(), demands);
+            if src_dir || tgt_dir {
+                d = d.with_descent(
+                    Sides {
+                        source: src_dir,
+                        target: tgt_dir,
+                    },
+                    next_ctx,
+                );
+            }
+            Ok(d)
+        }
+
+        fn validate_lane(&self, lane: &diff_dirs_tree_inspect::observation::ObservedLane<'_, Self::Context>) -> Result<(), diff_dirs_tree_inspect::Error> {
+            for e in lane.entries() {
+                if e.name == "protected" {
+                    let has_target_meta = e.target.is_some_and(|t| t.attributes.is_present());
+                    self.recorded.lock().unwrap().push((
+                        lane.lane(),
+                        lane.relative().to_path_buf(),
+                        e.rel.to_path_buf(),
+                        lane.context().clone(),
+                        has_target_meta,
+                    ));
+                    if lane.lane() == self.refuse_lane {
+                        return Err(diff_dirs_tree_inspect::Error::Refused {
+                            path: e.rel.to_path_buf(),
+                            source: "protected".into(),
+                        });
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+
+    // Test both collapse=false and collapse=true, both lane orders [A, B] and [B, A],
+    // and both serial and parallel execution when the parallel feature is enabled.
+    let executions: &[diff_dirs_tree_inspect::Execution] = {
+        #[cfg(feature = "parallel")]
+        {
+            &[
+                diff_dirs_tree_inspect::Execution::Sequential,
+                diff_dirs_tree_inspect::Execution::Parallel,
+            ]
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            &[diff_dirs_tree_inspect::Execution::Sequential]
+        }
+    };
+
+    for &execution in executions {
+        for collapse in [false, true] {
+            for b_first in [false, true] {
+                let s = Scratch::new(&format!("p1-validate-{collapse}-{b_first}"));
+                let donor = s.path("donor");
+                let target_a = s.path("target_a");
+                let target_b = s.path("target_b");
+                fs::create_dir(&donor).unwrap();
+                fs::create_dir(&target_a).unwrap();
+                fs::create_dir(&target_b).unwrap();
+                if collapse {
+                    write_file(donor.join("d"), b"donor-file");
+                }
+                write_file(donor.join("ok.txt"), b"ok");
+                // Receiver A has no protected file and collapses/removes cleanly.
+                write_file(target_a.join("d/a-removable"), b"drop-a");
+                // Receiver B has an earlier removable sibling and a late protected child.
+                write_file(target_b.join("d/a-removable"), b"must-survive");
+                write_file(target_b.join("d/z/protected"), b"secret");
+
+                let (specs, a_lane, b_lane) = if b_first {
+                    (
+                        vec![
+                            StreamLaneSpec::writer(&target_b, ScopeOptions::default()),
+                            StreamLaneSpec::writer(&target_a, ScopeOptions::default()),
+                        ],
+                        1,
+                        0,
+                    )
+                } else {
+                    (
+                        vec![
+                            StreamLaneSpec::writer(&target_a, ScopeOptions::default()),
+                            StreamLaneSpec::writer(&target_b, ScopeOptions::default()),
+                        ],
+                        0,
+                        1,
+                    )
+                };
+
+                let recorded = Arc::new(Mutex::new(Vec::new()));
+                let mut config = SyncStreamConfig::default();
+                config.walker.execution = execution;
+                let report = SyncStream::bind(
+                    ValidateGuard {
+                        refuse_lane: b_lane,
+                        recorded: Arc::clone(&recorded),
+                    },
+                    MirrorEffectPolicy::default(),
+                    &donor,
+                    specs,
+                    config,
+                )
+                .unwrap()
+                .run_to_completion()
+                .unwrap();
+
+                assert_eq!(report.lanes[a_lane].outcome, LaneOutcome::Completed);
+                assert!(
+                    matches!(report.lanes[b_lane].outcome, LaneOutcome::Failed { .. }),
+                    "receiver B must fail validate_lane (collapse={collapse}, b_first={b_first})"
+                );
+
+                // Verify rebased lane ID, directory relative, entry relative, inherited context, and demanded metadata!
+                let recs = recorded.lock().unwrap();
+                assert_eq!(recs.len(), 1, "expected exactly one validate_lane sighting of protected");
+                assert_eq!(recs[0].0, b_lane, "validate_lane must receive original lane ID");
+                assert_eq!(recs[0].1, Path::new("d/z"), "validate_lane must receive rebased dir relative");
+                assert_eq!(recs[0].2, Path::new("d/z/protected"), "validate_lane must receive rebased entry.rel");
+                assert_eq!(
+                    recs[0].3,
+                    DepthCtx(vec![format!("root-{b_lane}"), "d".into(), "z".into()]),
+                    "validate_lane must preserve inherited Context across collapse preflight"
+                );
+                assert!(recs[0].4, "validate_lane must preserve demanded target metadata");
+
+                // Receiver B's protected file MUST survive; under collapse, earlier sibling also survives!
+                assert!(target_b.join("d/z/protected").is_file());
+                if collapse {
+                    assert!(target_b.join("d/a-removable").is_file());
+                    assert_eq!(fs::read(target_a.join("d")).unwrap(), b"donor-file");
+                } else {
+                    assert!(!target_a.join("d").exists());
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn annealing1_special_files_fail_closed_unless_pruned_or_omitted() {
+    use std::os::unix::net::UnixListener;
+
+    // 1. Default mirror stream fails closed with EffectErrorKind::Unsupported on target-only Unix socket.
+    let s = Scratch::new("special-stream-fail");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    fs::create_dir(&donor).unwrap();
+    fs::create_dir(&target).unwrap();
+    let _sock = UnixListener::bind(target.join("special")).unwrap();
+    let report = SyncStream::bind(
+        ObserveAll::paired_only(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert!(matches!(report.lanes[0].outcome, LaneOutcome::Failed { .. }));
+    assert_eq!(
+        report.lanes[0].primary_effect_error.as_ref().map(|e| &e.kind),
+        Some(&diff_dirs_transfer_sync::EffectErrorKind::Unsupported)
+    );
+    assert!(target.join("special").exists());
+
+    // 2. Pruned (`NameAdmission::Prune`) and omitted (`Assessment::Omit`) target-only sockets stay untouched!
+    struct PruneOrOmitSpecial {
+        prune: bool,
+    }
+    impl ObservationPolicy for PruneOrOmitSpecial {
+        type Context = ();
+        fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            ObserveAll::paired_only().bind_root(root)
+        }
+        fn names(&self, _ctx: &(), _parent: &Path, name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+            if self.prune && name == "special" {
+                NameAdmission::Prune
+            } else {
+                NameAdmission::Observe
+            }
+        }
+        fn shape(&self, ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            if !self.prune && input.name == "special" {
+                return Ok(ShapeDecision::omit());
+            }
+            ObserveAll::paired_only().shape(ctx, input)
+        }
+    }
+
+    for prune in [true, false] {
+        let s2 = Scratch::new(&format!("special-stream-keep-{prune}"));
+        let donor2 = s2.path("donor");
+        let target2 = s2.path("target");
+        fs::create_dir(&donor2).unwrap();
+        fs::create_dir(&target2).unwrap();
+        write_file(donor2.join("normal.txt"), b"ok");
+        let _sock2 = UnixListener::bind(target2.join("special")).unwrap();
+        let report2 = SyncStream::bind(
+            PruneOrOmitSpecial { prune },
+            MirrorEffectPolicy::default(),
+            &donor2,
+            vec![StreamLaneSpec::writer(&target2, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(report2.lanes[0].outcome, LaneOutcome::Completed);
+        assert!(target2.join("special").exists());
+        assert_eq!(fs::read(target2.join("normal.txt")).unwrap(), b"ok");
+    }
+}

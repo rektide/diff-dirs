@@ -314,6 +314,38 @@ impl<C: Check, S: Scope> EffectPolicy<()> for FacadeEffectPolicy<C, S> {
                 "collapse blocked by preserved descendant outside scope",
             ));
         }
+        if C::ENABLED
+            && let Some(tgt) = entry.target
+        {
+            let meta = tgt.attributes.present().ok_or_else(|| {
+                EffectError::refused(
+                    "collapse_preflight",
+                    logical_rel,
+                    "missing target attributes for collapse descendant check",
+                )
+            })?;
+            let link = if tgt.kind == Available::Present(Kind::Symlink) {
+                Some(tgt.literal_link.present().ok_or_else(|| {
+                    EffectError::refused(
+                        "collapse_preflight",
+                        logical_rel,
+                        "missing target symlink literal for collapse descendant check",
+                    )
+                })?)
+            } else {
+                None
+            };
+            check_entry(
+                &self.checker,
+                &self.target_root,
+                logical_rel,
+                Side::Target,
+                Purpose::Remove,
+                meta,
+                link,
+            )
+            .map_err(|msg| EffectError::refused("collapse_preflight", logical_rel, msg))?;
+        }
         self.inner.check_collapse_descendant(lane, ctx, logical_rel, entry)
     }
 }
@@ -325,6 +357,15 @@ fn select_mirror_slot(
     summary: diff_dirs_tree_inspect::observation::EntrySummary,
     rel: &Path,
 ) -> Result<(), EffectError> {
+    if summary.omitted {
+        return builder.keep(slot);
+    }
+    if matches!(summary.source_kind, SourceObservation::Observed(Available::Present(Kind::Other))) {
+        return Err(EffectError::unsupported("select", rel, "unsupported source kind"));
+    }
+    if summary.target_kind == Available::Present(Kind::Other) {
+        return Err(EffectError::unsupported("select", rel, "unsupported target kind"));
+    }
     match summary.source_kind {
         SourceObservation::NotRequested => builder.keep(slot),
         SourceObservation::Observed(Available::Absent) => {

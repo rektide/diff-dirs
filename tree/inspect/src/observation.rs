@@ -1026,7 +1026,11 @@ impl<C> ObservedGroup<C> {
 
     pub fn lane(&self, lane: usize) -> Option<ObservedLane<'_, C>> {
         let pos = self.lanes.iter().position(|l| l.lane == lane)?;
-        Some(ObservedLane { group: self, lane_pos: pos })
+        Some(ObservedLane {
+            group: self,
+            lane_pos: pos,
+            rebase: None,
+        })
     }
 
     pub fn lane_mut(&mut self, lane: usize) -> Option<EnrichableLane<'_, C>> {
@@ -1599,6 +1603,7 @@ impl<'g, C> Iterator for CorrespondenceMembers<'g, '_, C> {
         let view = ObservedLane {
             group: self.group,
             lane_pos: cursor.lane_pos,
+            rebase: None,
         }
         .entry(entry_idx);
         Some((cursor.lane_id, view))
@@ -1616,6 +1621,7 @@ impl<C> DoubleEndedIterator for CorrespondenceMembers<'_, '_, C> {
         let view = ObservedLane {
             group: self.group,
             lane_pos: cursor.lane_pos,
+            rebase: None,
         }
         .entry(entry_idx);
         Some((cursor.lane_id, view))
@@ -1630,19 +1636,74 @@ impl<C> ExactSizeIterator for CorrespondenceMembers<'_, '_, C> {
 
 impl<C> std::iter::FusedIterator for CorrespondenceMembers<'_, '_, C> {}
 
+struct LaneRebaseData {
+    lane: usize,
+    relative: PathBuf,
+    entry_rels: Vec<PathBuf>,
+}
+
+/// Owned coordinate-rebasing projection for an [`ObservedLane`], mapping a
+/// subtree-local lane (such as a collapse preflight subwalk on local lane `0`)
+/// back to its original receiver lane ID and full logical `base_rel`-prefixed
+/// coordinates while preserving inherited context and demanded facts.
+pub struct RebasedLane<'a, C> {
+    group: &'a ObservedGroup<C>,
+    lane_pos: usize,
+    data: LaneRebaseData,
+}
+
+impl<'a, C> RebasedLane<'a, C> {
+    /// Borrow this rebased projection as a standard [`ObservedLane`].
+    pub fn as_observed(&self) -> ObservedLane<'_, C> {
+        ObservedLane {
+            group: self.group,
+            lane_pos: self.lane_pos,
+            rebase: Some(&self.data),
+        }
+    }
+}
+
 /// Immutable, demand-masked view of one participating lane inside [`ObservedGroup`].
 pub struct ObservedLane<'a, C> {
     group: &'a ObservedGroup<C>,
     lane_pos: usize,
+    rebase: Option<&'a LaneRebaseData>,
 }
 
 impl<'a, C> ObservedLane<'a, C> {
     pub fn lane(&self) -> usize {
-        self.group.lanes[self.lane_pos].lane
+        self.rebase.map_or(self.group.lanes[self.lane_pos].lane, |r| r.lane)
     }
 
     pub fn relative(&self) -> &'a Path {
-        &self.group.relative
+        self.rebase.map_or(self.group.relative.as_path(), |r| r.relative.as_path())
+    }
+
+    /// Build a coordinate-rebasing view mapping this lane to `lane` and prefixing
+    /// `relative()` and every entry's `rel` with `base_rel`.
+    pub fn rebased(&self, lane: usize, base_rel: &Path) -> RebasedLane<'a, C> {
+        let cur_rel = self.relative();
+        let relative = join_rel(base_rel, cur_rel);
+        let lane_data = &self.group.lanes[self.lane_pos];
+        let entry_rels = (0..lane_data.entries.len())
+            .map(|idx| {
+                let entry_rel = self
+                    .rebase
+                    .map_or(self.group.slots[lane_data.entries[idx].slot_idx].rel.as_path(), |r| {
+                        r.entry_rels[idx].as_path()
+                    });
+                join_rel(base_rel, entry_rel)
+            })
+            .collect();
+        RebasedLane {
+            group: self.group,
+            lane_pos: self.lane_pos,
+            data: LaneRebaseData {
+                lane,
+                relative,
+                entry_rels,
+            },
+        }
     }
 
     pub fn sides(&self) -> Sides {
@@ -1781,10 +1842,11 @@ impl<'a, C> ObservedLane<'a, C> {
             }
         };
 
+        let rel = self.rebase.map_or(slot.rel.as_path(), |r| r.entry_rels[idx].as_path());
         EntryView {
             index: idx,
             name: &slot.name,
-            rel: &slot.rel,
+            rel,
             source,
             target,
             target_requested: le.target_kind != Available::NotRequested,
@@ -1862,6 +1924,7 @@ impl<C> EnrichableLane<'_, C> {
         ObservedLane {
             group: self.group,
             lane_pos: self.lane_pos,
+            rebase: None,
         }
     }
 

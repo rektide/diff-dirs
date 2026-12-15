@@ -99,6 +99,7 @@ fn walk_with_walker_config<C: Check, S: Scope>(
 
     let summary = Summary {
         scoped: S::ENABLED,
+        excluded: u64::from(matches!(walker.lane_outcome(0), Some(crate::LaneOutcome::PrunedAtRoot))),
         comparator: Some(StatKey.identity().clone()),
         ..Summary::default()
     };
@@ -165,6 +166,9 @@ impl<C: Check, S: Scope> ObservationPolicy for WalkPolicy<C, S> {
     fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
         if root.source_kind != Some(Kind::Directory) || root.target_kind != Some(Kind::Directory) {
             return Err(PolicyError::new("walk requires real directory roots"));
+        }
+        if S::ENABLED && self.scope.at(Path::new("")) == Visit::PreserveTree {
+            return Ok(RootAdmission::Prune);
         }
         Ok(RootAdmission::Enter {
             context: (),

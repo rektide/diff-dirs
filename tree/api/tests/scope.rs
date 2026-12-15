@@ -72,3 +72,60 @@ fn scoped_frontier_joins_policy_before_children_and_commits_only_prefix_counts()
         assert_eq!(walk.into_summary(), expected);
     }
 }
+
+#[test]
+fn walk_scoped_root_preserve_tree_suppresses_contents_after_structural_checks() {
+    let f = Fixture::new();
+    file(&f.original.join("only_in_source"), b"new");
+    file(&f.target.join("only_in_target"), b"old");
+
+    let preserve_root = |p: &Path| {
+        if p.as_os_str().is_empty() {
+            Visit::PreserveTree
+        } else {
+            Visit::Reconcile
+        }
+    };
+
+    // 1. Valid directory roots: zero diffs, exhausted, not complete, excluded == 1.
+    let mut walk = diff_dirs::walk_scoped(&f.original, &f.target, NoCheck, preserve_root).unwrap();
+    assert!(walk.next().is_none(), "preserving root must yield zero diffs");
+    let summary = walk.into_summary();
+    assert!(summary.is_exhausted());
+    assert!(!summary.is_complete());
+    assert!(!summary.is_clean());
+    assert!(summary.scoped);
+    assert_eq!(summary.excluded, 1);
+    assert_eq!(summary.examined_directories, 0);
+
+    // 2. Mandatory root structural checks still run even when root is preserved!
+    let leaf_target = f.root.join("not-a-dir");
+    file(&leaf_target, b"file");
+    assert!(matches!(
+        diff_dirs::walk_scoped(&f.original, &leaf_target, NoCheck, preserve_root),
+        Err(diff_dirs::Error::NotDirectory { .. })
+    ));
+
+    // 3. Mandatory root Check still runs even when root is preserved!
+    let refuse_root = |entry: Entry<'_>| -> Result<(), CheckError> {
+        if entry.relative_path().as_os_str().is_empty() {
+            return Err("root refused".into());
+        }
+        Ok(())
+    };
+    assert!(matches!(
+        diff_dirs::walk_scoped(&f.original, &f.target, refuse_root, preserve_root),
+        Err(diff_dirs::Error::Refused { .. })
+    ));
+
+    // 4. Pooled walk_in_pool_scoped matches identically.
+    #[cfg(feature = "parallel")]
+    {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let limits = diff_dirs::ParallelLimits::for_pool(&pool);
+        let mut pwalk = diff_dirs::walk_in_pool_scoped(&f.original, &f.target, &pool, limits, NoCheck, preserve_root).unwrap();
+        assert!(pwalk.next().is_none());
+        let psummary = pwalk.into_summary();
+        assert_eq!(psummary, summary);
+    }
+}

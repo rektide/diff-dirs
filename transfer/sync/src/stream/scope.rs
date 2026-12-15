@@ -2394,6 +2394,27 @@ impl<P: ObservationPolicy> ObservationPolicy for CollapsePreflightPolicy<'_, P> 
         }
         Ok(out)
     }
+
+    fn validate_lane(&self, lane: &diff_dirs_tree_inspect::observation::ObservedLane<'_, Self::Context>) -> Result<(), diff_dirs_tree_inspect::Error> {
+        let rebased = lane.rebased(self.original_lane, &self.base_rel);
+        self.inner.validate_lane(&rebased.as_observed())
+    }
+}
+
+fn preflight_lane_error_to_effect(base_rel: &Path, err: &diff_dirs_tree_compare::LaneError) -> EffectError {
+    let logical_rel = join_rel(base_rel, &err.relative);
+    if let Some(src) = &err.source {
+        match src.as_ref() {
+            diff_dirs_tree_inspect::Error::Io { source, .. } => {
+                return EffectError::from_io("collapse_preflight", logical_rel, source);
+            }
+            diff_dirs_tree_inspect::Error::UnsupportedEntry { .. } => {
+                return EffectError::unsupported("collapse_preflight", logical_rel, err.message.clone());
+            }
+            _ => {}
+        }
+    }
+    EffectError::refused("collapse_preflight", logical_rel, err.message.clone())
 }
 
 /// Bounded read-only preflight pass on `Walker` for `EffectAction::Collapse`.
@@ -2444,32 +2465,25 @@ where
                             "collapse refused: target directory contains policy-preserved descendant",
                         ));
                     }
-                    let ctx = lane.context();
-                    for idx in 0..lane.len() {
-                        let entry = lane.entry(idx);
-                        let logical_rel = join_rel(base_rel, entry.rel);
-                        eff_policy.check_collapse_descendant(original_lane, ctx, &logical_rel, entry)?;
+                    let rebased = lane.rebased(original_lane, base_rel);
+                    let rebased_lane = rebased.as_observed();
+                    let ctx = rebased_lane.context();
+                    for idx in 0..rebased_lane.len() {
+                        let entry = rebased_lane.entry(idx);
+                        eff_policy.check_collapse_descendant(original_lane, ctx, entry.rel, entry)?;
                     }
                 }
                 visit.commit_default();
             }
             Step::Finish(_) => {}
             Step::Cleanup(cleanup) => {
-                return Err(EffectError::refused(
-                    "collapse_preflight",
-                    join_rel(base_rel, &cleanup.relative),
-                    cleanup.primary_error.message,
-                ));
+                return Err(preflight_lane_error_to_effect(base_rel, &cleanup.primary_error));
             }
         }
     }
 
     if let Some(LaneOutcome::Failed { primary, .. }) = walker.lane_outcome(0) {
-        return Err(EffectError::refused(
-            "collapse_preflight",
-            join_rel(base_rel, &primary.relative),
-            primary.message.clone(),
-        ));
+        return Err(preflight_lane_error_to_effect(base_rel, primary));
     }
     Ok(())
 }

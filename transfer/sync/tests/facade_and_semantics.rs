@@ -569,3 +569,149 @@ fn facade_report_observed_summary_planned_and_policy_parity() {
     assert_eq!(dev_obs.deviated, 1);
     assert_eq!(dev_obs.planned, 1);
 }
+
+#[cfg(unix)]
+#[test]
+fn annealing1_p1_mirror_checked_refuses_protected_descendant_in_both_removal_and_collapse() {
+    use diff_dirs_tree_inspect::{Purpose, Side};
+    use std::os::unix::fs::symlink;
+    use std::sync::{Arc, Mutex};
+
+    for collapse in [false, true] {
+        let f = Fixture::new(&format!("p1-collapse-{collapse}"));
+        if collapse {
+            file(f.source.join("d"), b"donor-file");
+        }
+        file(f.target.join("d/a-removable"), b"must-survive-on-collapse");
+        file(f.target.join("d/z/protected"), b"local-secret");
+        symlink("link-dest", f.target.join("d/z/sym")).unwrap();
+
+        type SeenCheck = (PathBuf, Side, Purpose, Option<PathBuf>);
+        let seen: Arc<Mutex<Vec<SeenCheck>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_c = Arc::clone(&seen);
+        let checker = move |entry: Entry<'_>| -> Result<(), CheckError> {
+            seen_c.lock().unwrap().push((
+                entry.relative_path().to_path_buf(),
+                entry.side,
+                entry.purpose,
+                entry.link_target.map(Path::to_path_buf),
+            ));
+            if entry.name == "protected" {
+                assert_eq!(entry.side, Side::Target);
+                assert_eq!(entry.purpose, Purpose::Remove);
+                assert_eq!(entry.relative_path(), Path::new("d/z/protected"));
+                assert_eq!(entry.metadata.len(), b"local-secret".len() as u64);
+                return Err("protected".into());
+            }
+            Ok(())
+        };
+
+        let err = mirror_checked(&f.source, &f.target, CopyPolicy::Copy, checker)
+            .expect_err("protected descendant MUST be refused in both removal and collapse");
+        assert!(!err.policy.satisfied);
+        assert!(f.target.join("d/z/protected").is_file(), "protected file must survive (collapse={collapse})");
+        if collapse {
+            assert!(
+                f.target.join("d/a-removable").is_file(),
+                "collapse preflight refusal must leave earlier sibling untouched"
+            );
+            assert!(f.target.join("d").is_dir());
+        }
+
+        // Also verify symlink literal target is delivered to Check during Collapse preflight!
+        let f_sym = Fixture::new(&format!("p1-collapse-sym-{collapse}"));
+        if collapse {
+            file(f_sym.source.join("d"), b"donor-file");
+        }
+        file(f_sym.target.join("d/a-removable"), b"sibling");
+        fs::create_dir_all(f_sym.target.join("d/z")).unwrap();
+        symlink("../secret-target", f_sym.target.join("d/z/bad-link")).unwrap();
+        let sym_err = mirror_checked(&f_sym.source, &f_sym.target, CopyPolicy::Copy, |entry: Entry<'_>| -> Result<(), CheckError> {
+            if entry.name == "bad-link" {
+                assert_eq!(entry.side, Side::Target);
+                assert_eq!(entry.purpose, Purpose::Remove);
+                assert_eq!(entry.relative_path(), Path::new("d/z/bad-link"));
+                assert_eq!(entry.link_target, Some(Path::new("../secret-target")));
+                return Err("forbidden symlink target".into());
+            }
+            Ok(())
+        });
+        assert!(sym_err.is_err(), "symlink refusal must block removal/collapse={collapse}");
+        assert!(f_sym.target.join("d/z/bad-link").symlink_metadata().is_ok());
+        if collapse {
+            assert!(f_sym.target.join("d/a-removable").is_file());
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let limits = diff_dirs_tree_compare::ParallelLimits::for_pool(&pool);
+        for collapse in [false, true] {
+            let f = Fixture::new(&format!("p1-pool-collapse-{collapse}"));
+            if collapse {
+                file(f.source.join("d"), b"donor-file");
+            }
+            file(f.target.join("d/a-removable"), b"sibling");
+            file(f.target.join("d/z/protected"), b"secret");
+            let res = diff_dirs_transfer_sync::mirror_checked_in_pool(
+                &f.source,
+                &f.target,
+                CopyPolicy::Copy,
+                |entry: Entry<'_>| -> Result<(), CheckError> {
+                    if entry.name == "protected" {
+                        return Err("protected".into());
+                    }
+                    Ok(())
+                },
+                &pool,
+                limits,
+            );
+            assert!(res.is_err(), "pooled mirror_checked must refuse collapse={collapse}");
+            assert!(f.target.join("d/z/protected").is_file());
+            if collapse {
+                assert!(f.target.join("d/a-removable").is_file());
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn annealing1_target_only_special_socket_refused_by_mirror_and_update_but_preserved_by_scope() {
+    use std::os::unix::net::UnixListener;
+
+    // 1. `mirror` refuses target-only Unix socket and leaves it intact.
+    let f = Fixture::new("special-mirror");
+    let _sock = UnixListener::bind(f.target.join("special")).unwrap();
+    let fail = mirror(&f.source, &f.target, CopyPolicy::Copy).expect_err("target-only socket must fail closed in mirror");
+    assert!(!fail.policy.satisfied);
+    assert!(f.target.join("special").exists(), "refused target-only socket must remain untouched");
+
+    // 2. `update` also refuses unpruned, non-omitted target-only Unix socket.
+    let f_upd = Fixture::new("special-update");
+    let _sock_upd = UnixListener::bind(f_upd.target.join("special")).unwrap();
+    let fail_upd = update(&f_upd.source, &f_upd.target, CopyPolicy::Copy).expect_err("target-only socket must fail closed in update");
+    assert!(!fail_upd.policy.satisfied);
+    assert!(f_upd.target.join("special").exists());
+
+    // 3. `clear` with `Visit::PreserveTree` leaves preserved socket untouched while clearing siblings.
+    let f_clr = Fixture::new("special-clear-scoped");
+    let _sock_clr = UnixListener::bind(f_clr.target.join("keep-sock")).unwrap();
+    file(f_clr.target.join("drop.txt"), b"bye");
+    let report = clear(
+        &f_clr.target,
+        |p: &Path| {
+            if p == Path::new("keep-sock") {
+                Visit::PreserveTree
+            } else {
+                Visit::Reconcile
+            }
+        },
+        NoCheck,
+    )
+    .unwrap();
+    assert!(report.policy.satisfied);
+    assert!(f_clr.target.join("keep-sock").exists());
+    assert!(!f_clr.target.join("drop.txt").exists());
+}

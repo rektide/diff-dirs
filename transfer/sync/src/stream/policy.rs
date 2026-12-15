@@ -1441,6 +1441,20 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
                     continue;
                 }
             }
+            if matches!(summary.source_kind, SourceObservation::Observed(Available::Present(Kind::Other))) {
+                return Err(EffectError::unsupported(
+                    "prepare",
+                    builder.entry(idx).rel,
+                    "unsupported donor physical kind",
+                ));
+            }
+            if summary.target_kind == Available::Present(Kind::Other) {
+                return Err(EffectError::unsupported(
+                    "prepare",
+                    builder.entry(idx).rel,
+                    "unsupported target physical kind",
+                ));
+            }
             match summary.source_kind {
                 SourceObservation::NotRequested => {
                     // CRITICAL INVARIANT: `NotRequested` NEVER grants creation or deletion authority.
@@ -1459,7 +1473,14 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
                                     .unwrap_or_else(|| builder.context().clone());
                                 builder.remove_dir(idx, child_context)?;
                             }
-                            _ => builder.keep(idx)?,
+                            Available::Absent | Available::NotRequested => builder.keep(idx)?,
+                            _ => {
+                                return Err(EffectError::unsupported(
+                                    "prepare",
+                                    builder.entry(idx).rel,
+                                    "unsupported target kind during mirror lowering",
+                                ));
+                            }
                         }
                     }
                 }
