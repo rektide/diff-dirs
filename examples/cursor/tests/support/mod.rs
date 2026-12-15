@@ -13,7 +13,12 @@ pub struct Fixture {
 
 impl Fixture {
     pub fn empty() -> Self {
-        let directory = tempfile::Builder::new().prefix("cursor-test-").tempdir_in("/tmp/opencode").unwrap();
+        let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.test-agent/example-cursor");
+        fs::create_dir_all(&scratch).unwrap();
+        let directory = tempfile::Builder::new()
+            .prefix("cursor-test-")
+            .tempdir_in(fs::canonicalize(&scratch).unwrap())
+            .unwrap();
         let source = directory.path().join("source");
         let target = directory.path().join("target");
         fs::create_dir(&source).unwrap();

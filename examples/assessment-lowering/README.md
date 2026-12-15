@@ -1,5 +1,15 @@
 # Action-free assessment and optional mirror lowering
 
+> [!NOTE]
+> **Historical pre-`0.13` prototype specimen.** This archived patch harness
+> replays a pre-`0.13` commit (`22ecb404987f28eaa93dfa413b5d9d73c1529853`) and
+> is retained as design evidence for the `0.13.0` observation/effect split. For
+> active `0.13.0` consumers, use
+> [`examples/reconcile`](/examples/reconcile/README.md) (`QuiescentSync` /
+> `PartsV6`), [`examples/cursor`](/examples/cursor/README.md) (`Walker` +
+> `ObservationPolicy`), or the upcoming `examples/correspondence` specimens
+> (RFC2 Wave 2).
+
 This Linux/Rust specimen binds one donor and two receivers. A has no `new`;
 B has a real `new` with an empty child and a directory where the donor has a
 regular file. The assessor owns neutral descent and postorder counts. Only A

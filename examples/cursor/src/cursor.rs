@@ -1,10 +1,14 @@
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::num::NonZeroUsize;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-use diff_dirs_tree_api::{DirectoryPlan, NoVisitor, Presence, Purpose, inspect_directory};
+use diff_dirs_tree_api::{
+    Available, Comparison, ComparisonRecipe, Demand, EarlyHints, Kind, LaneOutcome, LaneSpec, NameAdmission, ObservationPolicy, ObservedLane, PolicyError,
+    RootAdmission, RootBinding, ShapeDecision, ShapeInput, SideDemands, SidePresence, Sides, SourceObservation, Step, Walker,
+};
 use facet::Facet;
 use serde::Serialize;
 
@@ -307,7 +311,7 @@ impl Cursor {
         if let Some(block) = &self.blocked {
             block.logical.validate(false)?;
             require(
-                self.stack.last().is_some_and(|f| f.phase == Phase::Pending && f.tip.logical == block.logical),
+                self.stack.last().is_some_and(|frame| frame.phase == Phase::Pending && frame.tip.logical == block.logical),
                 "block does not identify pending tip",
             )?;
             require(self.attempted_total > 0, "block without an attempt")?;
@@ -421,27 +425,96 @@ impl Cursor {
         }
         let source_root = self.source_root.to_path_buf();
         let target_root = self.target_root.to_path_buf();
+        let logical_dir = tip.logical.to_path_buf();
         let source = tip.source.as_ref().map(|p| source_root.join(p.to_path_buf()));
         let target = tip.target.as_ref().map(|p| target_root.join(p.to_path_buf()));
         for path in [&source, &target].into_iter().flatten() {
             real_directory(path)?;
         }
-        let purpose = match (source.is_some(), target.is_some()) {
-            (true, true) => Purpose::Compare,
-            (true, false) => Purpose::Copy,
-            (false, true) => Purpose::Remove,
-            (false, false) => unreachable!("validated nonempty tip"),
+        let sides = Sides {
+            source: source.is_some(),
+            target: target.is_some(),
         };
-        let plan = inspect_directory(
-            &source_root,
-            &target_root,
-            &tip.logical.to_path_buf(),
-            source.as_deref(),
-            target.as_deref(),
-            purpose,
-            &NoVisitor,
+        // Unselected sides never admit or list; bind an existing real directory so root probe never ENOTDIRs.
+        let bound_source = source.as_deref().unwrap_or(&source_root);
+        let bound_target = target.as_deref().unwrap_or(&target_root);
+        let mut walker = Walker::<_, (), ()>::bind_roots(
+            ImmediateAssessmentPolicy { sides },
+            bound_source,
+            vec![LaneSpec::new(bound_target)],
         )?;
-        Ok(reduce(&plan)?)
+        let mut reduced: Option<(Counts, Vec<Tip>)> = None;
+        let mut lane_failure: Option<String> = None;
+        while let Some(step) = walker.next_step()? {
+            match step {
+                Step::Group(visit) => {
+                    if let Some(lane) = visit.lane(0) {
+                        reduced = Some(reduce(&logical_dir, &lane)?);
+                    }
+                    visit.commit_default();
+                }
+                Step::Finish(_) => {}
+                Step::Cleanup(cleanup) => {
+                    if lane_failure.is_none() {
+                        lane_failure = Some(cleanup.primary_error.to_string());
+                    }
+                }
+            }
+        }
+        if let Some(err) = lane_failure {
+            return Err(err.into());
+        }
+        if let Some(LaneOutcome::Failed { primary, .. }) = walker.lane_outcome(0) {
+            return Err(primary.to_string().into());
+        }
+        Ok(reduced.unwrap_or_default())
+    }
+}
+
+/// Immediate single-directory `ObservationPolicy` for one cursor step.
+/// Never auto-descends; the external `Cursor` stack owns DFS continuation and persistence.
+struct ImmediateAssessmentPolicy {
+    sides: Sides,
+}
+
+impl ObservationPolicy for ImmediateAssessmentPolicy {
+    type Context = ();
+
+    fn bind_root(&self, _root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+        Ok(RootAdmission::Enter {
+            context: (),
+            sides: self.sides,
+        })
+    }
+
+    fn names(&self, _ctx: &(), _parent: &Path, _name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+        NameAdmission::Observe
+    }
+
+    fn shape(&self, _ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+        if matches!(input.source_kind, SourceObservation::Observed(Available::Present(Kind::Other)))
+            || input.target_kind == Available::Present(Kind::Other)
+        {
+            return Err(PolicyError::new(format!(
+                "unsupported special entry: {:?}",
+                input.parent_rel.join(input.name)
+            )));
+        }
+        let src_present = matches!(input.source_kind, SourceObservation::Observed(Available::Present(_)));
+        let tgt_present = matches!(input.target_kind, Available::Present(_));
+        Ok(ShapeDecision::compare(
+            ComparisonRecipe::stat_key(),
+            SideDemands {
+                source: Demand {
+                    attributes: src_present,
+                    literal_link: false,
+                },
+                target: Demand {
+                    attributes: tgt_present,
+                    literal_link: false,
+                },
+            },
+        ))
     }
 }
 
@@ -450,26 +523,33 @@ fn real_directory(path: &Path) -> Result<(), Error> {
     require(metadata.is_dir(), &format!("scheduled path is not a real directory: {path:?}"))
 }
 
-fn reduce(plan: &DirectoryPlan) -> Result<(Counts, Vec<Tip>), Error> {
+fn reduce(logical_dir: &Path, lane: &ObservedLane<'_, ()>) -> Result<(Counts, Vec<Tip>), Error> {
     let mut counts = Counts::default();
     let mut children = Vec::new();
-    for op in plan.operations().entries() {
-        let count = match op.presence() {
-            Presence::SourceOnly => &mut counts.source_only,
-            Presence::TargetOnly => &mut counts.target_only,
-            Presence::Both if op.is_different() => &mut counts.changed,
-            Presence::Both => &mut counts.equal,
+    for entry in lane.entries() {
+        let has_source = matches!(entry.source, SourceObservation::Observed(Some(_)));
+        let has_target = entry.target.is_some();
+        let count = match (has_source, has_target) {
+            (true, false) => &mut counts.source_only,
+            (false, true) => &mut counts.target_only,
+            (true, true) if entry.comparison != Comparison::Equal => &mut counts.changed,
+            (true, true) => &mut counts.equal,
+            (false, false) => unreachable!("observed entry has at least one side"),
         };
         increment(count, 1)?;
         // Assessment explicitly visits one-sided interiors, including the sole
         // directory side of a collision. This does not split a coupled action.
-        let source_dir = op.source().is_some_and(|f| f.metadata().is_dir());
-        let target_dir = op.target().is_some_and(|f| f.metadata().is_dir());
-        if op.descends() || source_dir || target_dir {
-            let logical = NativePath::new(op.relative_path());
+        let dir_sides = entry.directory_sides();
+        if dir_sides.any() {
+            let child_rel = if logical_dir.as_os_str().is_empty() {
+                PathBuf::from(entry.name)
+            } else {
+                logical_dir.join(entry.name)
+            };
+            let logical = NativePath::new(&child_rel);
             children.push(Tip {
-                source: source_dir.then(|| logical.clone()),
-                target: target_dir.then(|| logical.clone()),
+                source: dir_sides.source.then(|| logical.clone()),
+                target: dir_sides.target.then(|| logical.clone()),
                 logical,
             });
         }

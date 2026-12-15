@@ -5,16 +5,20 @@ description: A standalone Unix Rust library and CLI that assesses real trees, tr
 resource: /examples/cursor/README.md
 status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-20 }
-updated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-22 }
+updated: { by: "model:google/gemini-4-carbon#high", at: 2026-12-15 }
 sources:
+  - resource: "agy://3edb1ee5-c520-4893-a0cd-058d4d7fda3c"
+    title: Migrated examples/cursor to 0.13.0 Walker and ObservationPolicy while preserving kopacetic-rkyv schema identity and CLI/continuation contracts
   - resource: "opencode://ses_e9d314c29ffeboK450qrHM3qhF"
     title: Updated standalone package and facade coordinates while preserving local codec dependencies and persisted schema identity
   - resource: "opencode://ses_ea8162bcbffe20eNrM60NJtgVS"
     title: Implemented and verified the isolated cursor library, CLI, generated summary handler, process continuation, retry and subtree skip
   - resource: /design/cursor/cursor0.gpt6am.md
     title: Reviewed design implemented by this example
-  - resource: /tree/inspect/src/visitor.rs
-    title: Public immediate-directory inspector and pure visitor contract
+  - resource: /tree/compare/src/walker.rs
+    title: Unified 0.13.0 pull Walker driving each immediate directory assessment
+  - resource: /tree/inspect/src/observation.rs
+    title: Neutral 0.13.0 ObservationPolicy and ObservedLane contract
   - resource: "file:///home/rektide/src/kopacetic/crates/kopacetic-rkyv/src/lib.rs"
     title: Actual Snapshot codec, validation, identity and schema interfaces
 verification:
@@ -24,10 +28,12 @@ verification:
 
 # Bounded assessment cursor
 
-An **assessment-only**, JJ-independent example. Each successful directory
-assessment uses public `diff_dirs_tree_api::inspect_directory`. A sequential driver owns
-its DFS frames, counts, child indices and continuation; it never restarts a walk
-at the root to skip old results. `NoVisitor` remains pure.
+An **assessment-only**, JJ-independent example running on `diff-dirs-tree-api`
+`0.13.0`. Each immediate directory assessment binds a single-step
+`diff_dirs_tree_api::Walker` with a pure read-only `ObservationPolicy`
+(`ImmediateAssessmentPolicy`). A sequential driver owns its persisted DFS
+frames, counts, child indices, and continuation; it never restarts a walk at the
+root to skip old results.
 
 The CLI writes a binary cursor file and JSON Lines describing attempted
 assessments, postorder completions, skips and an invocation summary. Every
@@ -49,7 +55,7 @@ files are emitted, not installed into either input tree.** No sync actions run.
 From the diff-dirs checkout, make a tiny fixture outside the input trees:
 
 ```sh
-demo=$(mktemp -d /tmp/opencode/cursor-demo.XXXXXX)
+demo=$(mktemp -d "${HOME}/.cache/opencode/tmp/cursor-demo.XXXXXX")
 mkdir -p "$demo/source/branch" "$demo/target/branch"
 printf hello > "$demo/source/new.txt"
 printf old > "$demo/target/old.txt"
@@ -108,7 +114,7 @@ Unix bindings, so transferring an archive does not relocate the filesystem.
 ## Failure, retry and skip
 
 To demonstrate a blocked child deterministically, add `--fail-at branch` to the
-**start** command above. Injection is invocation-local, outside Visitor, and not
+**start** command above. Injection is invocation-local, outside `ObservationPolicy`, and not
 persisted. That command consumes two attempts if its budget allows reaching the
 child, saves a blocked cursor and exits 1. Use `--units 2` for that demonstration.
 

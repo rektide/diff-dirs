@@ -1,223 +1,156 @@
 ---
 type: CrateGuide
 title: Immediate tree inspection
-description: Ownership of immediate name unions, acquisition demands, visitor policy and validated plans above physical observation.
+description: Neutral, sync-free directory observation, active-ancestry routes, acquisition demands, and comparison recipes.
 resource: /tree/inspect/README.md
 status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-22 }
-updated: { by: "model:openai/gpt-6.1-sol#high", at: 2026-11-06 }
-verification:
-  scope: Immediate source-once acquisition and pair/sync regressions; not coordinated traversal, resumable execution or performance
-  method: Counted and faulted real-filesystem acquisition tests, pure-default owner and Linux nightly workspace default/all-features nextest, strict clippy, formatting, doctests and Rustdoc
-  result: Baseline 2c29671b passed 123 pure-default owner/consumer tests, 172 default and 175 all-feature workspace tests and 18 doctests; the lowering/admission successor passed 27 default and 30 all-feature inspection tests
+updated: { by: "model:google/gemini-4-carbon#high", at: 2026-12-15 }
 sources:
+  - resource: "agy://3edb1ee5-c520-4893-a0cd-058d4d7fda3c"
+    title: Updated crate guide for 0.13.0 ObservationPolicy, observe_group, AdmittedRoute, DirectoryInput, and recovered recipe_observation_tests
   - resource: "opencode://ses_e5009bd83ffehhoGoyVjYkbBmu"
     title: Completes finite selected comparisons, guarded declared scheduling, compact facts and bounded call-local source evidence
   - resource: "opencode://ses_e744de129ffeJFNaoEhNajEXMV"
     title: Implements reusable selected stat comparison and compatible desired-leaf comparison for owned refresh
-  - resource: /design/comparison/refresh0.sol61h.md
-    title: Seeded heuristic and exact retention-accounting implementation account
   - resource: "opencode://ses_e7a2771c3ffez3sv1oPgD5gPH4"
     title: Reviews and promotes the shared selection, contextual inspection and finite acquisition foundation while preserving traversal/executor handoff boundaries
-  - resource: /design/architecture/execution0.sol61x.md
-    title: Foundation code checkpoints, compatibility and acquisition checks, and exact pending integration
-  - resource: /design/architecture/execution3.sol61x.md
-    title: Delivered successful source retention, demand masking, diagnostics and corrected selected counters
-  - resource: /design/architecture/execution4.sol61x.md
-    title: Delivered inspect-owned Exact and TargetCensus preparation with actual lookup provenance and complete execution inputs
-  - resource: /tree/inspect/src/selection.rs
-    title: Shared selected semantics, domain-specific authority and common validation
-  - resource: /tree/inspect/src/policy.rs
-    title: Contextual policy stages and faithful full-visitor adapter
   - resource: "opencode://ses_e7eb22fb2ffeH5O20EZV5nW4B5"
-    title: Implemented and verified source-once inspection, original shared error causes, consumer-selected full-plan lowering and already-admitted inspection without root-policy replay
+    title: Implemented and verified source-once inspection, original shared error causes, and already-admitted inspection without root-policy replay
   - resource: "opencode://ses_e9d314c29ffeboK450qrHM3qhF"
     title: Updated facade navigation after the final workspace relocation
   - resource: "opencode://ses_e9d737832ffeiy0f6OibOWOKSp"
-    title: Extracted immediate inspection, preserved private plan construction and added boundary verification
+    title: Extracted immediate inspection and added boundary verification
   - resource: "opencode://ses_e9d3bf383ffeIFJ9ghJT4v2a4w"
     title: Separated physical observation from inspection demands, preserving error causes and early-admission coverage
-  - resource: /design/architecture/draft2.gpt6a.md#2-separate-immediate-inspection-from-traversal
-    title: Accepted extraction scope and encapsulation requirements
-  - resource: /design/architecture/draft2.gpt6a.md#3-extract-physical-observation
-    title: Physical acquisition extraction below inspection demand and policy orchestration
-  - resource: /README.md#visitor-steered-planning
-    title: Governing visitor, fact acquisition and validation contract
+  - resource: /tree/inspect/src/observation.rs
+    title: Neutral ObservationPolicy, observe_group, DirectoryInput, ObservedGroup, ObservedLane, and EnrichableLane
+  - resource: /tree/inspect/src/epoch.rs
+    title: Active-ancestry AdmittedRoute and on-demand RouteValidator
+  - resource: /tree/inspect/src/recipe.rs
+    title: Immutable ComparisonRecipe, strict semantic identity, RecipeComparator, and RecipeTerminal
+  - resource: /tree/inspect/src/selection.rs
+    title: Neutral leaf kind, expectation, manifest, and shape types
+  - resource: /README.md#unified-observation--streaming-execution-0130
+    title: Governing 0.13.0 observation and streaming execution split
 ---
 
 # Immediate tree inspection
 
-`diff-dirs-tree-inspect` owns immediate native-name unions, staged acquisition,
-contextual policy and full-fact visitor adapters, comparison predicates and common
-selected-work validation. Immutable `DirectorySelection<C>` is separate from
-runtime `PreparedDirectory<C>` facts; `DirectoryPlan` is the full-visitor adapter.
-It performs no recursive traversal or filesystem mutation.
-`DirDiff`, immediate counts, checks, scopes and errors have this same owner.
+`diff-dirs-tree-inspect` owns neutral, sync-free immediate directory observation,
+staged demand-driven acquisition, active-ancestry route validation, and finite
+comparison recipes. It has zero dependency on `transfer/sync` or mutation types
+and performs no recursive traversal or filesystem writes.
 
-`PairedRoots` validates real directory roots source-first and reuses their mandatory
-facts for root steering. `bind_scoped` also returns the checked compatibility
-visitor, keeping the root-check bypass private. `DirectoryPlan::paired_children`
-provides a read-only, finalized, paired-only child projection; it does not expose
-constructors or mutable plan fields. One-sided recursive consumers use the actual
-operations under their own traversal rules.
+`DirDiff`, immediate counts, read-only `Check`/`Scope` adapters, and inspection
+`Error`s share this owner. [Observation](../observe/README.md) owns directory
+listings, early physical hints, platform backends, and explicit no-follow file
+and layout primitives. [Comparison](../compare/README.md) owns the unified
+pull-based [`Walker`](../compare/src/walker.rs) recursion engine.
 
-[Observation](../observe/README.md) owns listing entries, early physical hints,
-platform backends and explicit no-follow acquisition. Inspection decides which
-entries and link texts to acquire, orders failures and maps physical errors while
-retaining the original I/O cause. Physical hint types are re-exported unchanged;
-backend handles never enter visitor payloads or finalized plans. `native-dirent`
-forwards to observation and remains opt-in (Linux needs nightly); `parallel`
-orchestrates admitted acquisition on the caller's Rayon pool. Observation owns
-caller-supplied buffer resources; comparison owns coordinated traversal.
+## Neutral `ObservationPolicy` and `observe_group`
 
-## Contextual inspection and shared selections
+[`ObservationPolicy`](src/observation.rs) separates observation from effect
+planning across four pure hooks:
 
-`inspect_group` takes one `SourceSession`, a `DirectoryRequest`, ordered
-`TargetInspection` lanes, a pure `ExecutionDemand` table and an `InspectionEpoch`.
-Each lane supplies its typed policy context and comparator. The engine runs:
+1. `bind_root(RootBinding)` — explicit per-lane root admission before any
+   directory listing, returning `RootAdmission::Enter { context, sides }` or
+   `RootAdmission::Prune`.
+2. `names(ctx, parent, name, SidePresence, EarlyHints)` — pre-stat admission on
+   borrowed `&Path` and `&OsStr` (`NameAdmission::Observe` or
+   `NameAdmission::Prune`), issuing zero `lstat` calls and zero relative-path
+   allocations for pruned entries.
+3. `shape(ctx, ShapeInput)` — post-kind selection returning a `ShapeDecision`:
+   `Assessment::Compare(ComparisonRecipe)` or `Assessment::Omit`, explicit
+   `SideDemands`, and an optional `ChildDescent { sides, context }`.
+4. `validate_lane(&ObservedLane)` — optional post-observation per-lane read-only
+   validation hook (used by `Walk` to run `Check` callbacks in parallel outside
+   prefetch locks).
 
-```text
-names admission → kind resolution → shape choices → requested facts
-→ comparison → final selection → semantic/context validation
-→ missing selected-execution facts → immutable prepared batch
-```
+[`ObserveAll`](src/observation.rs) provides a zero-boilerplate default policy
+(`ObserveAll::paired_only()` or `ObserveAll::including_one_sided()`, configurable
+via `.with_recipe(ComparisonRecipe)`).
 
-`Policy` has independent policy and context-schema identities. `StatKey` preserves
-size/exact-mtime and literal-link equality; `SizeAndLink` deliberately ignores
-regular-file mtime. `Comparison` distinguishes Equal, Different, NotAssessed,
-Unsupported and Unresolved. Explicit Renew authority can select an equal leaf
-without changing its comparison. `DirectoryCoverage` derives comparison gaps,
-action deviation and `ApplicationNeed` separately; zero immediate planned work
-does not suppress an opaque recursive obligation.
+`observe_group` (and `observe_group_with_phases` when feature `phase-diagnostics`
+is enabled) evaluates one immediate directory across all participating
+`GroupLaneRequest`s:
 
-`StatComparator::new(StatChecks)` selects the entire metadata check set. Parse
-`"mtime,size"` (default), `"size"`, `"mode"` or combinations; empty/unknown/duplicate
-names refuse. `mode` compares Unix permissions and special bits (`0o7777`), or
-readonly elsewhere. Its semantic identity records the mask. Literal links always
-compare by target spelling; no stat mask substitutes for their target. This
-comparator is a heuristic, not content/sharing/privacy verification. `StatKey` and
-`SizeAndLink` keep their existing public identities and delegate the same predicate.
+- **Single shared donor listing:** Lists the donor directory at most once across
+  all lanes with `sides.source == true`, accounting paired vs. opaque listings
+  separately in [`ObservationCounters`](src/observation.rs).
+- **One-sided isolation:** Lanes with `sides.target == false` issue zero target
+  `readdir`, zero target `lstat`, and zero leaf comparisons.
+- **Per-lane failure isolation:** A lane error returns in
+  `GroupObservation::failed_lanes` (`GroupLaneFailure`) without poisoning healthy
+  peer lanes.
+- **Demand-masked views and late enrichment:** [`ObservedGroup`](src/observation.rs)
+  holds call-local shared `AcquisitionCell`s. `ObservedLane` exposes strictly
+  demand-masked `EntryView` / `SideView` projections with four-state
+  `Available<T>` (`Present`, `Absent`, `NotRequested`, `Failed`) and
+  `SourceObservation<T>` (`Observed`, `NotRequested` — never masquerading as
+  `Absent`). Downstream layers can use [`EnrichableLane`](src/observation.rs)
+  (`enrich_donor_link`, `enrich_donor_attributes`, `enrich_target_link`,
+  `enrich_target_attributes`) on the live cells without leaking facts or errors
+  into peer lanes.
 
-The opt-in [selected comparison guide](comparison.md) documents `ComparisonRecipe`,
-`RecipeComparator`, contextual per-entry selection and the `file-comparison` backend.
-Its static order is cheap stat predicates, layout sample/full, then content
-sample/full. Sample filters use XXH64 seed zero and complete hashes XXH3-128 seed
-zero. Exact bytes and direct normalized layouts are separate controls. Guarded
-declared inspection and ordinary staged inspection share this assessment machinery;
-LegacyFull remains StatKey-only. Source continuations/maps are bounded and
-call-local; prepared facts retain only their own reached compact observations.
+## Unified `DirectoryInput` modes
 
-`DirectorySelection<C>` owns metadata-free semantics and compact names. Live plans,
-coordinated groups and application barriers share its immutable body. Decoded
-`SelectionParts<C>` use the same validator as live finalization; decoding supplies
-no executable facts. PhysicalUnion and Listed domains distinguish actual absence
-from unrequested source observation. Listed references are represented and checked
-structurally here; sync now owns their actual prepared-input binding and executor.
+`observe_group` supports four input modes through [`DirectoryInput`](src/observation.rs):
 
-Acquisition cells retain metadata obtained while resolving Unknown kind. Later
-attribute/execution demands reuse it. Policy and comparator views expose only their
-declared facts, even when a peer requested more. A source link/attribute failure
-affects only lanes that require that fact. `FullVisitor` uses this engine with its
-legacy full-observation schedule and early/late precedence, including per-name
-source-before-target error ordering.
+- `DirectoryInput::Physical` — physical union `readdir` on active sides.
+- `DirectoryInput::DeclaredExact(BTreeMap<PathBuf, Vec<DeclaredEntry>>)` — direct
+  no-follow lookups on declared basenames with zero `readdir` calls; entries with
+  `source_requested == false` issue zero donor syscalls and expose
+  `SourceObservation::NotRequested`.
+- `DirectoryInput::TargetCensus` — complete target-only `readdir` with zero donor
+  syscalls (`SourceObservation::NotRequested` on every slot).
+- `DirectoryInput::Manifest(BTreeMap<PathBuf, DeclaredDirectory>)` — per-directory
+  mix of `DeclaredDirectory::Exact` and `DeclaredDirectory::TargetCensus`.
 
-Root gating may derive a context for the root's contents. AlreadyAdmitted calls
-reuse their exact supplied input without root-policy replay. The
-[foundation account](/design/architecture/execution0.sol61x.md) records tested
-immediate behavior. The [next checkpoint](/design/architecture/execution1.sol61x.md)
-delivers generic contextual frontiers and fresh-process comparison transport;
-the [0.5 runtime](/design/architecture/execution2.sol61x.md) now executes contextual
-opaque effects and resumed applications. The [0.6 checkpoint](/design/architecture/execution3.sol61x.md)
-adds bounded successful source retention across calls. Route epochs
-now provide actual no-follow admission and invalidation within a returned call,
-with no lasting cross-call route authority.
+## Active-ancestry routes and `SourceSession`
 
-`SourceSession::with_cache_limits` and `set_cache_limits` configure actual retained
-observations: default 32 idle batches / 8 MiB charged owned capacity; zero disables
-retention. Pinned active width is separate. Only successful facts survive calls;
-listing handles and executable errors do not. Sparse positive cells do not imply
-a complete listing or absence of unqueried names. Original enumeration hints and
-lane-specific demand masks remain independent of cache history. `diagnostics()`
-attributes source listing/fact work to paired, opaque and declared paths, separately
-from route, target, permission and output work. Its cache charge is not process RSS.
+[`AdmittedRoute`](src/epoch.rs) and [`RouteValidator`](src/epoch.rs) maintain an
+`O(depth)` active-ancestry stack of admitted no-follow directory routes under
+explicit `RouteValidation` (`ScopeStable` vs. `RevalidateOnChild`). Routes are
+call-local and never persist across process checkpoints.
 
-## Declared desired/owned preparation
+[`SourceSession`](src/source.rs) provides bounded, opt-in cross-call retention of
+successful donor listings and metadata (`SourceCacheLimits` defaults to 32 idle
+batches / 8 MiB charged owned capacity; zero disables retention). Listing handles,
+errors, and heavy file-comparison scratch never enter the retained cache.
+`SourceSession::diagnostics()` attributes donor work across paired, opaque, and
+declared paths.
 
-`inspect_declared_group` adds two closed input forms to the same acquisition and
-validation ownership: Exact declared names and complete actual TargetCensus.
-Desired names are direct lookup obligations even when absent on both sides;
-O-only/census names retain NotRequested source and never query it. Genuine missing
-target prefixes differ from symlinks, ENOTDIR and other failures.
+## Comparison predicates and opt-in recipes
 
-Pure `DeclaredSelection` route/entry hooks request masked facts and select work;
-inspection verifies real kind/executable expectations and completes execution
-inputs before constructing a live batch. Direct lookups reuse successful cells
-with acquired-metadata provenance, without claiming complete source enumeration.
-Sync's separate manifest bind proves actual IDs, coordinates, scopes and complete
-declarations before effects. The [0.7 receipt](/design/architecture/execution4.sol61x.md)
-records grouped, corruption, failure and real-reflink checks.
+- `ComparisonRecipe::stat_key()` (default): regular files compare by
+  `StatChecks::SIZE | StatChecks::MTIME`; symlinks always compare by literal
+  target spelling. `StatComparator::new(StatChecks)` supports arbitrary masks
+  (`size`, `mtime`, `mode` — Unix `0o7777` or non-Unix readonly); `StatKey` and
+  `SizeAndLink` retain their public `Comparator` identities.
+- `Comparison` distinguishes `Equal`, `Different`, `NotAssessed`,
+  `Unsupported { code }`, and `Unresolved { code }`. Unsupported physical kinds
+  (`Kind::Other`) report `Comparison::Unsupported` rather than silently comparing
+  equal.
+- The opt-in [selected comparison guide](comparison.md) documents
+  `ComparisonRecipe` content/layout checks (`SampledHash`, `FullHash`,
+  `ExactBytes`, `Direct`), `RecipeComparator`, `RecipeTerminal`, and the
+  `file-comparison` feature backend.
 
-`DeclaredSelection::comparator()` optionally enables compatible desired-leaf
-comparison with the same demand/fact ownership. Guards still see only their own
-masked demand. Guard/demand candidates have NotAssessed; final select receives the
-actual comparison. Non-leaf, obsolete and mismatched-kind entries remain unassessed.
-The common validator permits a desired KeepLeaf only for assessed equality. Sync's
-exact manifest binding separately enforces owned refresh authority and credits
-retention; a decoded equality is not live evidence or native ownership.
+## Features and boundaries
 
-## Shared immediate inspection
+- `file-comparison`: enables content hashing (`xxhash-rust`), exact-byte
+  comparison, and checked Linux Btrfs layout comparison. Without it, heavy
+  recipes return `Comparison::Unsupported { code: BACKEND_UNAVAILABLE }` after
+  cheap stat checks.
+- `native-dirent`: forwards to `diff-dirs-tree-observe/native-dirent` (opt-in
+  cached Linux `d_type`/inode hints; requires nightly `dirfd`).
+- `parallel`: executes within-group slot evaluation on the current Rayon thread
+  pool when `Execution::Parallel` is selected.
+- `phase-diagnostics` / `phase-histograms`: enables explicit `PhaseRunRecorder`
+  and `observe_group_with_phases` attribution.
 
-`SharedRoots::new(source, targets)` validates one source root and ordered real
-target directory roots. `inspect_visitor(dir, targets, execution)` accepts a
-binding-ordered subset of `TargetVisitor { target, visitor }` requests. Each
-request has its own full early/late visitor; target indices retain their original
-binding meaning. Equal or nested read-only roots are allowed, not coalesced.
-
-One complete source listing supplies every lane's own name union. After all
-ready lanes' early admission, the epoch acquires each demanded source entry's
-metadata/link text once. Lanes preserve their own target facts, ordered first
-error, late steering and whole-batch validation. Shared source failures use
-`Arc<Error>` to retain the same original I/O cause, including its raw OS code.
-Listing failure is never absence; a lane that preserves an entry does not demand
-its source facts. Root preservation uses mandatory binding facts without listing.
-
-By default, each `TargetComparison` contains either its tagged failure or a reduced
-`DirectoryComparison`: baseline diff, `DirectoryCoverage`, paired child names and
-a structural-root flag. `DirectoryPlan::into_comparison()` offers the same
-fact-releasing lowering for ordinary immediate plans. Reduced results carry no
-full metadata, acquisition handles or mutation authority.
-
-`inspect_with` uses that same epoch but passes each successful validated
-`DirectoryPlan` to a caller-selected lowering function. Its generic
-`TargetComparison<T>` preserves consumer-owned decisions rather than forcing them
-through the diff projection. The callback can capture names, presence/comparison,
-actions/baselines, `excluded_names()` and descent into owned semantic signatures,
-or deliberately retain a full plan. It is pure lowering, not policy acceptance or
-effect execution. Failed lanes never call it; callback order is unspecified.
-
-`inspect_admitted_with` and its reduced `inspect_admitted_visitor` convenience
-explicitly require caller-accepted root/ancestor admission. They skip structural
-root hooks even at the empty relative path, while still running normal directory
-hooks. Validated root bindings remain mandatory. A resumed consumer is responsible
-for compatible accepted decisions and structural route validation, without
-replaying accepted root policy just to refresh an unstarted directory batch.
-
-All started work joins before return. Root binding facts remain with the runtime;
-child facts and handles do not remain in the reduced result. A caller choosing
-full plans retains their immutable facts until lowering/dropping them; no listing
-handles enter plans. Parallel execution uses the current caller's Rayon
-pool for wide metadata phases, not a new pool or J/K-controlled directory frontier.
-Complete unions and output can still grow with width and target count: no byte or
-total-memory bound is claimed.
-
-This is one immediate assessment, **not completed traversal or reconciliation**.
-Roots and ancestors may remain partial. The caller still owns every destination
-head, child/return obligation, summary reduction and any effect acknowledgment.
-No coordinated walker, saved continuation, resumable sync or effect authority is
-introduced by this seam.
-
-[Comparison](../compare/README.md) owns recursive audit and paired walking. The
-[`diff-dirs-tree-api` facade](../api/README.md) re-exports the same public types. Owner unit
-tests source-include only the dependency-free fixture in
-[`tests/support/fixture.rs`](../../tests/support/fixture.rs); no test dependency
-points back to comparison or the facade.
+The [`diff-dirs-tree-api` facade](../api/README.md) re-exports these public
+types. Unit tests live in [`observation_tests.rs`](src/observation_tests.rs) and
+[`recipe_observation_tests.rs`](src/recipe_observation_tests.rs), sharing only
+the dependency-free fixture in [`tests/support/fixture.rs`](../../tests/support/fixture.rs).

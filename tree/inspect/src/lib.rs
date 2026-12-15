@@ -57,3 +57,6 @@ mod test_support;
 
 #[cfg(test)]
 mod observation_tests;
+
+#[cfg(all(test, feature = "file-comparison"))]
+mod recipe_observation_tests;

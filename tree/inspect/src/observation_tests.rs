@@ -469,3 +469,208 @@ fn observation_counters_split_donor_paired_and_opaque_listings() {
         snap.donor_listings
     );
 }
+
+#[test]
+fn recipe_identity_is_strict_and_configurable() {
+    use crate::{ContentCheck, LayoutCheck, SampleBytes, StatChecks};
+
+    assert!(SampleBytes::new(0).is_err());
+    let r = ComparisonRecipe::content_hash()
+        .with_stat(StatChecks::SIZE)
+        .with_layout(LayoutCheck::SampledHash(SampleBytes::new(12345).unwrap()));
+    assert_eq!(ComparisonRecipe::from_identity(&r.identity()).unwrap(), r);
+    let mut id = r.identity();
+    id.parameters[1] = 99;
+    assert!(ComparisonRecipe::from_identity(&id).is_err());
+    let mut id = r.identity();
+    id.version += 1;
+    assert!(ComparisonRecipe::from_identity(&id).is_err());
+    assert_ne!(
+        ComparisonRecipe::content_hash().identity(),
+        ComparisonRecipe::content_hash()
+            .with_content(ContentCheck::SampledHash(SampleBytes::KIB32))
+            .identity()
+    );
+}
+
+#[test]
+fn terminal_evidence_is_recipe_bound_and_incomplete_evidence_is_not_equality() {
+    use crate::{Comparator, ComparisonInput, ContentCheck, EntryFacts, FactOrigin, RecipeComparator, RecipeTerminal, SampleBytes, Shape, SideFacts, StatChecks};
+
+    let f = Fixture::new();
+    f.both_file("entry", b"same");
+    let resources = Arc::new(ObservationResources::default());
+    let counters = Arc::new(ObservationCounters::new(1));
+    let stat = ComparisonRecipe::stat(StatChecks::SIZE);
+    let policy = ObserveAll::paired_only().with_recipe(stat);
+    let obs = observe_group(
+        &policy,
+        &f.original,
+        Path::new(""),
+        None,
+        vec![GroupLaneRequest {
+            lane: 0,
+            sides: Sides::BOTH,
+            context: (),
+            target_root: &f.target,
+            target_route: None,
+        }],
+        &DirectoryInput::Physical,
+        Execution::Sequential,
+        resources,
+        counters,
+    );
+    assert!(obs.failed_lanes.is_empty());
+    let lane = obs.group.lane(0).unwrap();
+    let e = lane.entry(0);
+    let sv_s = e.source.observed().unwrap().unwrap();
+    let sv_t = e.target.unwrap();
+    let base_facts = EntryFacts {
+        terminal_comparison: e.terminal_comparison,
+        paired_comparison: e.paired_comparison,
+        source: Some(SideFacts {
+            comparison: sv_s.comparison,
+            early: sv_s.early.unwrap(),
+            kind: Kind::File,
+            origin: FactOrigin::AcquiredMetadata,
+            attributes: sv_s.attributes,
+            literal_link: sv_s.literal_link,
+        }),
+        target: Some(SideFacts {
+            comparison: sv_t.comparison,
+            early: sv_t.early.unwrap(),
+            kind: Kind::File,
+            origin: FactOrigin::AcquiredMetadata,
+            attributes: sv_t.attributes,
+            literal_link: sv_t.literal_link,
+        }),
+    };
+    let shape = Shape {
+        source: SourceObservation::Observed(Available::Present(Kind::File)),
+        target: Some(Kind::File),
+    };
+    let recipe = ComparisonRecipe::content_hash();
+    let make = |facts| ComparisonInput {
+        shape,
+        facts,
+        source_path: sv_s.abs,
+        target_path: sv_t.abs,
+    };
+
+    // No terminal or file evidence: the pure evaluator must not infer equality.
+    assert!(RecipeComparator::new(recipe).compare(make(base_facts)).is_err());
+
+    let terminal = RecipeTerminal::new(recipe, Comparison::Unsupported { code: 901 }).unwrap();
+    let mut facts = base_facts;
+    facts.terminal_comparison = Available::Present(&terminal);
+    assert_eq!(
+        RecipeComparator::new(recipe).compare(make(facts)).unwrap(),
+        Comparison::Unsupported { code: 901 }
+    );
+    assert!(
+        RecipeComparator::new(recipe.with_content(ContentCheck::SampledHash(SampleBytes::KIB32)))
+            .compare(make(facts))
+            .is_err()
+    );
+    assert!(RecipeComparator::new(stat).compare(make(facts)).is_err());
+
+    let stat_terminal = RecipeTerminal::new(stat, Comparison::Unsupported { code: 901 }).unwrap();
+    let mut stat_facts = facts;
+    stat_facts.terminal_comparison = Available::Present(&stat_terminal);
+    assert!(RecipeComparator::new(stat).compare(make(stat_facts)).is_err());
+
+    assert!(RecipeTerminal::new(recipe, Comparison::Equal).is_none());
+    assert!(RecipeTerminal::new(recipe, Comparison::Different).is_none());
+    assert!(RecipeTerminal::new(recipe, Comparison::NotAssessed).is_none());
+
+    let different = f.root.join("different");
+    file(&different, b"different length");
+    let metadata = std::fs::symlink_metadata(different).unwrap();
+    facts.target.as_mut().unwrap().attributes = Available::Present(&metadata);
+    assert!(RecipeComparator::new(recipe).compare(make(facts)).is_err());
+}
+
+#[cfg(not(feature = "file-comparison"))]
+#[test]
+fn disabled_backend_terminal_evidence_replays_all_recipes() {
+    use crate::{Comparator, ComparisonInput, ContentCheck, EntryFacts, FactOrigin, LayoutCheck, RecipeComparator, Shape, SideFacts};
+
+    let f = Fixture::new();
+    f.both_file("entry", b"same");
+    let heavy_recipes = [
+        ComparisonRecipe::content_hash(),
+        ComparisonRecipe::content_hash().with_content(ContentCheck::FullHash),
+        ComparisonRecipe::exact_bytes(),
+        ComparisonRecipe::layout_hash(),
+        ComparisonRecipe::layout_hash().with_layout(LayoutCheck::FullHash),
+        ComparisonRecipe::direct_layout(),
+        ComparisonRecipe::layout_hash().with_content(ContentCheck::FullHash),
+    ];
+    for recipe in heavy_recipes {
+        let resources = Arc::new(ObservationResources::default());
+        let counters = Arc::new(ObservationCounters::new(1));
+        let policy = ObserveAll::paired_only().with_recipe(recipe);
+        let obs = observe_group(
+            &policy,
+            &f.original,
+            Path::new(""),
+            None,
+            vec![GroupLaneRequest {
+                lane: 0,
+                sides: Sides::BOTH,
+                context: (),
+                target_root: &f.target,
+                target_route: None,
+            }],
+            &DirectoryInput::Physical,
+            Execution::Sequential,
+            resources,
+            counters,
+        );
+        assert!(obs.failed_lanes.is_empty(), "{recipe:?}");
+        let lane = obs.group.lane(0).unwrap();
+        let e = lane.entry(0);
+        let expected = Comparison::Unsupported {
+            code: observe::file::BACKEND_UNAVAILABLE,
+        };
+        assert_eq!(e.comparison, expected, "{recipe:?}");
+        assert_eq!(e.terminal_comparison.present().unwrap().comparison(), expected);
+        assert_eq!(e.terminal_comparison.present().unwrap().recipe(), recipe);
+        assert!(e.source.observed().unwrap().unwrap().comparison.is_not_requested());
+
+        // Verify pure RecipeComparator replay matches.
+        let sv_s = e.source.observed().unwrap().unwrap();
+        let sv_t = e.target.unwrap();
+        let pure = RecipeComparator::new(recipe)
+            .compare(ComparisonInput {
+                shape: Shape {
+                    source: SourceObservation::Observed(Available::Present(Kind::File)),
+                    target: Some(Kind::File),
+                },
+                facts: EntryFacts {
+                    terminal_comparison: e.terminal_comparison,
+                    paired_comparison: e.paired_comparison,
+                    source: Some(SideFacts {
+                        comparison: sv_s.comparison,
+                        early: sv_s.early.unwrap(),
+                        kind: Kind::File,
+                        origin: FactOrigin::AcquiredMetadata,
+                        attributes: sv_s.attributes,
+                        literal_link: sv_s.literal_link,
+                    }),
+                    target: Some(SideFacts {
+                        comparison: sv_t.comparison,
+                        early: sv_t.early.unwrap(),
+                        kind: Kind::File,
+                        origin: FactOrigin::AcquiredMetadata,
+                        attributes: sv_t.attributes,
+                        literal_link: sv_t.literal_link,
+                    }),
+                },
+                source_path: sv_s.abs,
+                target_path: sv_t.abs,
+            })
+            .unwrap();
+        assert_eq!(pure, expected, "{recipe:?}");
+    }
+}
