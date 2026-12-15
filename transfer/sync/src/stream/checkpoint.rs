@@ -20,12 +20,12 @@ use diff_dirs_tree_inspect::Kind;
 use diff_dirs_tree_inspect::observation::{ObservationPolicy, Sides};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{CopyPolicy, Progress};
+use crate::model::{CopyPolicy, Policy, Progress};
 use crate::Postcheck;
 
 use super::policy::{CreateMode, EffectPolicy, FailPolicy, PublicationPolicy};
 use super::scope::{ChildOpenIntent, LaneFrame, ScopeAccounting, ScopeOptions, StreamFaults, StreamScope};
-use super::{LaneMode, ReadOnlyCounts, StreamLaneSpec, StreamSyncReport, SyncStream, SyncStreamConfig};
+use super::{LaneMode, ReadOnlyCounts, StreamLaneSpec, StreamLaneState, StreamSyncReport, SyncStream, SyncStreamConfig};
 
 /// Canonical forward-only checkpoint format version (RFC1 Section 5.4).
 pub const PARTS_V6_VERSION: u32 = 6;
@@ -251,7 +251,23 @@ pub struct QuiescentLaneState {
     pub postcheck: SavedPostcheck,
     pub outcome: SavedLaneOutcome,
     pub progress: SavedProgress,
+    #[serde(default)]
+    pub local_completed: usize,
     pub visible_completed: usize,
+    #[serde(default)]
+    pub unpublished_aborted: usize,
+    #[serde(default)]
+    pub published_roots: usize,
+    #[serde(default)]
+    pub lazy_ancestors_materialized: usize,
+    #[serde(default)]
+    pub planned: u64,
+    #[serde(default)]
+    pub policy_deviated: u64,
+    #[serde(default)]
+    pub policy_retained: u64,
+    #[serde(default)]
+    pub policy_excluded: u64,
     pub renewed_owned: usize,
     pub staging_slots_created: usize,
     pub retained_permissions_set: u64,
@@ -260,6 +276,8 @@ pub struct QuiescentLaneState {
     pub finished_dirs: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub finishes: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub materialized_lazy_ancestors: Vec<PathBuf>,
 }
 
 /// Serializable kind tag for `SavedOpenIntent::Expand`.
@@ -561,20 +579,42 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 }
             })
             .collect();
-        let lane_accounting: Vec<ScopeAccounting> = parts
+        let lane_states: Vec<StreamLaneState> = parts
             .lanes
             .iter()
-            .map(|l| ScopeAccounting {
-                progress: l.progress.clone().into(),
-                visible_completed: l.visible_completed,
-                renewed_owned: l.renewed_owned,
-                staging_slots_created: l.staging_slots_created,
-                retained_permissions_set: l.retained_permissions_set,
+            .zip(lane_modes.iter())
+            .map(|(l, mode)| StreamLaneState {
+                mode: mode.clone(),
+                target_root: l.target_root.clone(),
+                accounting: ScopeAccounting {
+                    progress: l.progress.clone().into(),
+                    local_completed: l.local_completed.max(l.visible_completed + l.unpublished_aborted),
+                    visible_completed: l.visible_completed,
+                    provisional_completed: 0,
+                    unpublished_aborted: l.unpublished_aborted,
+                    published_roots: l.published_roots,
+                    lazy_ancestors_materialized: l.lazy_ancestors_materialized,
+                    planned: l.planned,
+                    policy: Policy {
+                        satisfied: false,
+                        deviated: l.policy_deviated,
+                        retained: l.policy_retained,
+                        excluded: l.policy_excluded,
+                    },
+                    renewed_owned: l.renewed_owned,
+                    staging_slots_created: l.staging_slots_created,
+                    retained_permissions_set: l.retained_permissions_set,
+                },
+                ro_counts: l.read_only_counts.clone(),
+                finished_dirs: l.finished_dirs.max(l.finishes.len()),
+                finishes: l.finishes.clone(),
+                cleanups: Vec::new(),
+                materialized_lazy_ancestors: l.materialized_lazy_ancestors.clone(),
+                last_coverage: None,
+                primary_effect_error: None,
+                observed: None,
             })
             .collect();
-        let lane_ro_counts: Vec<ReadOnlyCounts> = parts.lanes.iter().map(|l| l.read_only_counts.clone()).collect();
-        let lane_finished_dirs: Vec<usize> = parts.lanes.iter().map(|l| l.finished_dirs.max(l.finishes.len())).collect();
-        let lane_finishes: Vec<Vec<PathBuf>> = parts.lanes.iter().map(|l| l.finishes.clone()).collect();
 
         type PendingChildIntents = Vec<(usize, Option<SavedOpenIntent>)>;
         let pending_intents: Vec<Vec<PendingChildIntents>> = parts
@@ -674,12 +714,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 parts.fail_policy,
                 parts.retain_finished_paths,
                 route_validation,
-                lane_modes,
-                target_roots,
-                lane_accounting,
-                lane_ro_counts,
-                lane_finished_dirs,
-                lane_finishes,
+                lane_states,
             ),
         })
     }
@@ -690,46 +725,50 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
 
     fn snapshot_quiescent(&self) -> PartsV6<P::Context> {
         let outcomes = self.stream.walker().outcomes();
-        let lane_modes = self.stream.lane_modes();
-        let target_roots = self.stream.target_roots();
-        let base_acc = self.stream.lane_accounting();
-        let base_ro = self.stream.lane_ro_counts();
-        let base_finished_dirs = self.stream.lane_finished_dirs();
-        let base_finishes = self.stream.lane_finishes();
+        let stream_lanes = self.stream.lanes();
 
-        let mut lanes = Vec::with_capacity(target_roots.len());
-        for lane in 0..target_roots.len() {
-            let mut acc = base_acc[lane].clone();
+        let mut lanes = Vec::with_capacity(stream_lanes.len());
+        for (lane, lane_state) in stream_lanes.iter().enumerate() {
+            let mut acc = lane_state.accounting.clone();
             for (_, state) in self.stream.walker().open_frame_states(lane) {
                 if let LaneFrame::Writer(scope) = state {
                     acc.merge_from(&scope.accounting);
                 }
             }
-            let mut ro = base_ro[lane].clone();
+            let mut ro = lane_state.ro_counts.clone();
             for (_, frame_ro) in self.stream.walker().open_frame_accs(lane) {
                 ro.merge_from(frame_ro);
             }
 
-            let (is_writer, copy_policy, publication, postcheck) = match &lane_modes[lane] {
+            let (is_writer, copy_policy, publication, postcheck) = match &lane_state.mode {
                 LaneMode::ReadOnly => (false, SavedCopyPolicy::Copy, PublicationPolicy::VisibleDirect, SavedPostcheck::None),
                 LaneMode::Writer(opts) => (true, opts.copy_policy.into(), opts.publication, opts.postcheck.into()),
             };
 
             lanes.push(QuiescentLaneState {
-                target_root: target_roots[lane].clone(),
+                target_root: lane_state.target_root.clone(),
                 is_writer,
                 copy_policy,
                 publication,
                 postcheck,
                 outcome: (&outcomes[lane]).into(),
                 progress: (&acc.progress).into(),
+                local_completed: acc.local_completed,
                 visible_completed: acc.visible_completed,
+                unpublished_aborted: acc.unpublished_aborted,
+                published_roots: acc.published_roots,
+                lazy_ancestors_materialized: acc.lazy_ancestors_materialized,
+                planned: acc.planned,
+                policy_deviated: acc.policy.deviated,
+                policy_retained: acc.policy.retained,
+                policy_excluded: acc.policy.excluded,
                 renewed_owned: acc.renewed_owned,
                 staging_slots_created: acc.staging_slots_created,
                 retained_permissions_set: acc.retained_permissions_set,
                 read_only_counts: ro,
-                finished_dirs: base_finished_dirs[lane],
-                finishes: base_finishes[lane].clone(),
+                finished_dirs: lane_state.finished_dirs,
+                finishes: lane_state.finishes.clone(),
+                materialized_lazy_ancestors: lane_state.materialized_lazy_ancestors.clone(),
             });
         }
 

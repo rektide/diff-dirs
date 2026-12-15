@@ -18,10 +18,11 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use diff_dirs_tree_compare::{
-    ChildChoice, CommitPlan, Coverage, LaneCommit, LaneError, LaneOutcome, LaneSpec, Step, Walker, WalkerConfig, WalkerError, WalkerMetrics,
+    ChildChoice, CommitPlan, Coverage, LaneCommit, LaneError, LaneOutcome, LaneSpec, ScanState, Step, Summary, Walker, WalkerConfig, WalkerError,
+    WalkerMetrics,
 };
-use diff_dirs_tree_inspect::observation::{Available, ObservationPolicy, PolicyError, SourceObservation};
-use diff_dirs_tree_inspect::{Comparison, Error as InspectError, RouteValidation};
+use diff_dirs_tree_inspect::observation::{Available, ObservationPolicy, ObservedLane, PolicyError, Sides, SourceObservation};
+use diff_dirs_tree_inspect::{Comparator, Comparison, Error as InspectError, Kind, RouteValidation, StatKey};
 use serde::{Deserialize, Serialize};
 
 pub use checkpoint::{CheckpointError, PartsV6, PauseStatus, QuiescentSync};
@@ -34,7 +35,7 @@ pub use scope::{
     StreamFaults, StreamScope,
 };
 
-use policy::BoundAction;
+use policy::{BoundAction, SelectionReceipt};
 
 /// Explicit write operation bound to a writer lane in [`SyncStream`].
 ///
@@ -144,6 +145,10 @@ pub struct SyncStreamConfig {
     /// [`StreamLaneReport::finishes`]. Defaults to `false` so steady-state runs track
     /// [`StreamLaneReport::finished_dirs`] with zero per-directory path retention/cloning.
     pub retain_finished_paths: bool,
+    /// Opt-in collection of pre-application paired comparison [`Summary`] in
+    /// [`StreamLaneReport::observed`] for lanes that enter as a paired `Sides::BOTH` walk.
+    /// Defaults to `false` so steady-state streaming runs pay zero extra allocation overhead.
+    pub collect_observed_summary: bool,
     /// Opt-in escape hatch allowing overlapping source/writer, writer/writer, or
     /// reader/writer roots at [`SyncStream::bind`]. Defaults to `false` (strictly
     /// rejecting all writer-root overlaps).
@@ -160,6 +165,12 @@ pub struct SyncStreamConfig {
 }
 
 impl SyncStreamConfig {
+    /// Opt in to collecting a pre-application paired comparison [`Summary`] on `Sides::BOTH` lanes.
+    pub fn with_collect_observed_summary(mut self, collect: bool) -> Self {
+        self.collect_observed_summary = collect;
+        self
+    }
+
     /// Opt in to allowing overlapping source/writer, writer/writer, or reader/writer roots.
     pub fn with_allow_overlapping_roots(mut self, allow: bool) -> Self {
         self.allow_overlapping_roots = allow;
@@ -240,7 +251,15 @@ pub struct StreamLaneReport {
     /// Retained finished directory paths (populated only when `retain_finished_paths == true`).
     pub finishes: Vec<PathBuf>,
     pub cleanups: Vec<CleanupEvent>,
+    /// Owning relative coordinates of shared `CreateIfNeeded` (`LazyAncestor`) directories
+    /// materialized on disk (each materialized coordinate recorded once on its owning
+    /// ancestor scope, independent of child traversal order).
+    pub materialized_lazy_ancestors: Vec<PathBuf>,
     pub last_coverage: Option<Coverage>,
+    /// Optional pre-application paired comparison [`Summary`] (populated only when
+    /// `SyncStreamConfig::collect_observed_summary == true` and this lane entered as a
+    /// paired `Sides::BOTH` walk).
+    pub observed: Option<Summary>,
 }
 
 /// Complete report returned by [`SyncStream::run_to_completion`].
@@ -251,6 +270,22 @@ pub struct StreamSyncReport {
     pub peak_queued_prepared: usize,
 }
 
+/// Consolidated per-lane state stored in ONE `Vec` inside [`SyncStream`] so binding avoids
+/// parallel per-field heap allocations.
+pub(crate) struct StreamLaneState {
+    pub(crate) mode: LaneMode,
+    pub(crate) target_root: PathBuf,
+    pub(crate) accounting: ScopeAccounting,
+    pub(crate) ro_counts: ReadOnlyCounts,
+    pub(crate) finished_dirs: usize,
+    pub(crate) finishes: Vec<PathBuf>,
+    pub(crate) cleanups: Vec<CleanupEvent>,
+    pub(crate) materialized_lazy_ancestors: Vec<PathBuf>,
+    pub(crate) last_coverage: Option<Coverage>,
+    pub(crate) primary_effect_error: Option<EffectError>,
+    pub(crate) observed: Option<Summary>,
+}
+
 /// Unified streaming synchronization driver over `Walker::next_step()`.
 pub struct SyncStream<P: ObservationPolicy, E: EffectPolicy<P::Context>> {
     walker: Walker<P, LaneFrame, ReadOnlyCounts>,
@@ -258,15 +293,7 @@ pub struct SyncStream<P: ObservationPolicy, E: EffectPolicy<P::Context>> {
     fail_policy: FailPolicy,
     retain_finished_paths: bool,
     route_validation: RouteValidation,
-    lane_modes: Vec<LaneMode>,
-    target_roots: Vec<PathBuf>,
-    lane_accounting: Vec<ScopeAccounting>,
-    lane_ro_counts: Vec<ReadOnlyCounts>,
-    lane_finished_dirs: Vec<usize>,
-    lane_finishes: Vec<Vec<PathBuf>>,
-    lane_cleanups: Vec<Vec<CleanupEvent>>,
-    lane_last_coverage: Vec<Option<Coverage>>,
-    lane_primary_effect_error: Vec<Option<EffectError>>,
+    lanes: Vec<StreamLaneState>,
     #[cfg(feature = "parallel")]
     leaf_pool: Option<std::sync::Arc<rayon::ThreadPool>>,
 }
@@ -318,8 +345,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         let mut bound_writers: Vec<(usize, PathBuf, WriteOperation, bool)> = Vec::new();
         let mut bound_readers: Vec<(usize, PathBuf)> = Vec::new();
 
-        let mut lane_modes = Vec::with_capacity(lane_count);
-        let mut target_roots = Vec::with_capacity(lane_count);
+        let mut lane_states = Vec::with_capacity(lane_count);
         let mut walker_specs = Vec::with_capacity(lane_count);
 
         for (idx, spec) in lanes.into_iter().enumerate() {
@@ -375,9 +401,20 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                     (resolved, frame)
                 }
             };
-            lane_modes.push(spec.mode);
-            target_roots.push(bound_target_root.clone());
-            walker_specs.push(LaneSpec::with_state(bound_target_root, frame, ReadOnlyCounts::default()));
+            walker_specs.push(LaneSpec::with_state(bound_target_root.clone(), frame, ReadOnlyCounts::default()));
+            lane_states.push(StreamLaneState {
+                mode: spec.mode,
+                target_root: bound_target_root,
+                accounting: ScopeAccounting::default(),
+                ro_counts: ReadOnlyCounts::default(),
+                finished_dirs: 0,
+                finishes: Vec::new(),
+                cleanups: Vec::new(),
+                materialized_lazy_ancestors: Vec::new(),
+                last_coverage: None,
+                primary_effect_error: None,
+                observed: None,
+            });
         }
 
         // 3. Reject overlapping writer target roots, source/writer target overlap, and
@@ -464,6 +501,17 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             }
         }
 
+        if config.collect_observed_summary {
+            for (idx, lane_state) in lane_states.iter_mut().enumerate() {
+                if walker.root_lane_sides(idx) == Some(Sides::BOTH) {
+                    lane_state.observed = Some(Summary {
+                        comparator: Some(StatKey.identity().clone()),
+                        ..Summary::default()
+                    });
+                }
+            }
+        }
+
         #[cfg(feature = "parallel")]
         let leaf_pool = match config.parallel_leaf_workers {
             ParallelLeafWorkers::Sequential => None,
@@ -484,15 +532,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             fail_policy: config.fail_policy,
             retain_finished_paths: config.retain_finished_paths,
             route_validation,
-            lane_modes,
-            target_roots,
-            lane_accounting: vec![ScopeAccounting::default(); lane_count],
-            lane_ro_counts: vec![ReadOnlyCounts::default(); lane_count],
-            lane_finished_dirs: vec![0; lane_count],
-            lane_finishes: vec![Vec::new(); lane_count],
-            lane_cleanups: vec![Vec::new(); lane_count],
-            lane_last_coverage: vec![None; lane_count],
-            lane_primary_effect_error: vec![None; lane_count],
+            lanes: lane_states,
             #[cfg(feature = "parallel")]
             leaf_pool,
         })
@@ -532,7 +572,15 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         if !matches!(self.walker.lane_outcome(lane), Some(LaneOutcome::Active)) {
             return 0;
         }
-        self.walker.prune_top_children(lane)
+        let pruned = self.walker.prune_top_children(lane);
+        if pruned > 0
+            && let Some(summary) = self.lanes.get_mut(lane).and_then(|l| l.observed.as_mut())
+            && let Some((rel, state)) = self.walker.open_frame_states(lane).next_back()
+            && state.as_writer().is_none_or(StreamScope::obs_both_sides)
+        {
+            summary.pruned.push(rel.to_path_buf());
+        }
+        pruned
     }
 
     /// Abort all active lanes without admitting any fresh work, unwind all started scopes
@@ -609,6 +657,11 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         let mut child_descents = Vec::new();
                         let mut local_counts = ReadOnlyCounts::default();
                         if let Some(obs) = visit.lane(lane_id) {
+                            if let Some(summary) = &mut self.lanes[lane_id].observed
+                                && obs.sides() == Sides::BOTH
+                            {
+                                fold_observed_group(summary, &obs, None, None);
+                            }
                             for idx in 0..obs.len() {
                                 let entry = obs.entry(idx);
                                 if !entry.omitted {
@@ -679,7 +732,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         };
                         if let Err(err) = open_res {
                             let msg = err.to_string();
-                            self.lane_primary_effect_error[lane_id].get_or_insert(err.clone());
+                            self.lanes[lane_id].primary_effect_error.get_or_insert(err.clone());
                             visit.fail_lane(lane_id, err.into_lane_error(), 0);
                             if self.fail_policy == FailPolicy::SoftFailFast {
                                 trigger_soft_abort.get_or_insert(msg);
@@ -708,7 +761,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         Ok(batch) => batch,
                         Err(err) => {
                             let msg = err.to_string();
-                            self.lane_primary_effect_error[lane_id].get_or_insert(err.clone());
+                            self.lanes[lane_id].primary_effect_error.get_or_insert(err.clone());
                             visit.fail_lane(lane_id, err.into_lane_error(), 0);
                             if self.fail_policy == FailPolicy::SoftFailFast {
                                 trigger_soft_abort.get_or_insert(msg);
@@ -729,6 +782,21 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         LaneFrame::Writer(s) => std::mem::replace(s.as_mut(), StreamScope::empty_placeholder()),
                         LaneFrame::ReadOnly | LaneFrame::PendingWriter(_) => unreachable!(),
                     };
+
+                    // Fold the sealed selection receipt (lending `sealed.planned_actions()` with
+                    // ZERO extra `Vec` allocation!) and optional pre-application paired `Summary`
+                    // BEFORE any filesystem write executes so mid-batch failures preserve truthful
+                    // `planned`, `policy`, and `observed` totals!
+                    {
+                        let obs = visit.lane(lane_id).expect("participating lane");
+                        let receipt = SelectionReceipt::from_sealed(&obs, &sealed);
+                        scope.record_selection_receipt(receipt);
+                        if let Some(summary) = &mut self.lanes[lane_id].observed
+                            && obs.sides() == Sides::BOTH
+                        {
+                            fold_observed_group(summary, &obs, Some(receipt), Some(&mut scope));
+                        }
+                    }
 
                     if let Err(err) = scope.ensure_root_exists() {
                         lane_error = Some(err);
@@ -899,7 +967,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                     if let Some(err) = lane_error {
                         *visit.lane_state_mut(lane_id).expect("writer state") = LaneFrame::writer(scope);
                         let msg = err.to_string();
-                        self.lane_primary_effect_error[lane_id].get_or_insert(err.clone());
+                        self.lanes[lane_id].primary_effect_error.get_or_insert(err.clone());
                         visit.fail_lane(lane_id, err.into_lane_error(), 0);
                         if self.fail_policy == FailPolicy::SoftFailFast {
                             trigger_soft_abort.get_or_insert(msg);
@@ -933,13 +1001,13 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         if let Some(parent_acc) = finish.parent_acc {
                             parent_acc.merge_from(&acc);
                         } else {
-                            self.lane_ro_counts[lane_id].merge_from(&acc);
+                            self.lanes[lane_id].ro_counts.merge_from(&acc);
                         }
-                        self.lane_finished_dirs[lane_id] += 1;
+                        self.lanes[lane_id].finished_dirs += 1;
                         if self.retain_finished_paths {
-                            self.lane_finishes[lane_id].push(finish.relative);
+                            self.lanes[lane_id].finishes.push(finish.relative);
                         }
-                        self.lane_last_coverage[lane_id] = Some(coverage);
+                        self.lanes[lane_id].last_coverage = Some(coverage);
                     }
                     LaneFrame::PendingWriter(_) => {
                         // Inert unmaterialized frame cannot legitimately reach `Step::Finish`.
@@ -948,28 +1016,60 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         let parent_writer = finish.parent_state.as_deref_mut().and_then(LaneFrame::as_writer_mut);
                         match scope.finalize_with_coverage(parent_writer, coverage == Coverage::Complete) {
                             Ok(()) => {
+                                if scope.did_materialize_lazy_self() {
+                                    self.lanes[lane_id]
+                                        .materialized_lazy_ancestors
+                                        .push(finish.relative.clone());
+                                }
+                                if let Some(summary) = &mut self.lanes[lane_id].observed
+                                    && scope.obs_both_sides()
+                                {
+                                    if scope.obs_subtree_changed() {
+                                        summary.changed_dirs.push(finish.relative.clone());
+                                        if let Some(p) = finish.parent_state.as_deref_mut().and_then(LaneFrame::as_writer_mut) {
+                                            p.mark_obs_subtree_changed();
+                                        }
+                                    }
+                                    if coverage != Coverage::Complete && summary.pruned.is_empty() && summary.excluded == 0 {
+                                        summary.scoped = true;
+                                    }
+                                }
                                 if is_root {
-                                    self.lane_accounting[lane_id].merge_from(&scope.accounting);
+                                    self.lanes[lane_id].accounting.merge_from(&scope.accounting);
                                 }
-                                self.lane_finished_dirs[lane_id] += 1;
+                                self.lanes[lane_id].finished_dirs += 1;
                                 if self.retain_finished_paths {
-                                    self.lane_finishes[lane_id].push(finish.relative);
+                                    self.lanes[lane_id].finishes.push(finish.relative);
                                 }
-                                self.lane_last_coverage[lane_id] = Some(coverage);
+                                self.lanes[lane_id].last_coverage = Some(coverage);
                             }
                             Err(err) => {
                                 let msg = err.to_string();
-                                self.lane_primary_effect_error[lane_id].get_or_insert(err.clone());
+                                self.lanes[lane_id].primary_effect_error.get_or_insert(err.clone());
                                 // Best-effort cleanup of this scope's stage if finalize failed on a private/expand stage!
                                 let parent_for_cleanup = finish.parent_state.as_deref_mut().and_then(LaneFrame::as_writer_mut);
                                 let mut sec_errs = Vec::new();
                                 if let Err(ce) = scope.cleanup_on_failure(parent_for_cleanup) {
                                     sec_errs.push(ce);
                                 }
-                                if is_root {
-                                    self.lane_accounting[lane_id].merge_from(&scope.accounting);
+                                if scope.did_materialize_lazy_self() {
+                                    self.lanes[lane_id]
+                                        .materialized_lazy_ancestors
+                                        .push(finish.relative.clone());
                                 }
-                                let visible = self.lane_accounting[lane_id].visible_completed;
+                                if let Some(summary) = &mut self.lanes[lane_id].observed
+                                    && scope.obs_both_sides()
+                                    && scope.obs_subtree_changed()
+                                {
+                                    summary.changed_dirs.push(finish.relative.clone());
+                                    if let Some(p) = finish.parent_state.as_deref_mut().and_then(LaneFrame::as_writer_mut) {
+                                        p.mark_obs_subtree_changed();
+                                    }
+                                }
+                                if is_root {
+                                    self.lanes[lane_id].accounting.merge_from(&scope.accounting);
+                                }
+                                let visible = self.lanes[lane_id].accounting.visible_completed;
                                 finish.fail_finalization_with_secondary(err.into_lane_error(), sec_errs, visible);
                                 if self.fail_policy == FailPolicy::SoftFailFast {
                                     trigger_soft_abort.get_or_insert(msg);
@@ -986,8 +1086,8 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                 let was_visited = cleanup.was_visited;
                 let is_root = cleanup.parent_state.is_none();
                 let primary_msg = cleanup.primary_error.to_string();
-                self.lane_cleanups[lane_id].push(CleanupEvent {
-                    relative: rel,
+                self.lanes[lane_id].cleanups.push(CleanupEvent {
+                    relative: rel.clone(),
                     was_visited,
                 });
 
@@ -999,9 +1099,21 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                     if let Err(sec) = scope.cleanup_on_failure(parent_writer) {
                         secondary = Some(sec);
                     }
+                    if scope.did_materialize_lazy_self() {
+                        self.lanes[lane_id].materialized_lazy_ancestors.push(rel.clone());
+                    }
+                    if let Some(summary) = &mut self.lanes[lane_id].observed
+                        && scope.obs_both_sides()
+                        && scope.obs_subtree_changed()
+                    {
+                        summary.changed_dirs.push(rel);
+                        if let Some(p) = cleanup.parent_state.as_deref_mut().and_then(LaneFrame::as_writer_mut) {
+                            p.mark_obs_subtree_changed();
+                        }
+                    }
                     if is_root {
-                        self.lane_accounting[lane_id].merge_from(&scope.accounting);
-                        visible_override = Some(self.lane_accounting[lane_id].visible_completed);
+                        self.lanes[lane_id].accounting.merge_from(&scope.accounting);
+                        visible_override = Some(self.lanes[lane_id].accounting.visible_completed);
                     }
                 }
                 cleanup.finish(secondary, visible_override);
@@ -1037,18 +1149,34 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         let outcomes = self.walker.outcomes().to_vec();
         let lanes = outcomes
             .into_iter()
+            .zip(self.lanes)
             .enumerate()
-            .map(|(lane, outcome)| StreamLaneReport {
-                lane,
-                target_root: self.target_roots[lane].clone(),
-                outcome,
-                primary_effect_error: self.lane_primary_effect_error[lane].clone(),
-                accounting: self.lane_accounting[lane].clone(),
-                read_only_counts: self.lane_ro_counts[lane].clone(),
-                finished_dirs: self.lane_finished_dirs[lane],
-                finishes: self.lane_finishes[lane].clone(),
-                cleanups: self.lane_cleanups[lane].clone(),
-                last_coverage: self.lane_last_coverage[lane],
+            .map(|(lane, (outcome, mut state))| {
+                state.accounting.policy.satisfied = matches!(outcome, LaneOutcome::Completed | LaneOutcome::PrunedAtRoot);
+                if outcome == LaneOutcome::PrunedAtRoot {
+                    state.accounting.policy.excluded += 1;
+                }
+                if let Some(summary) = &mut state.observed {
+                    summary.state = match &outcome {
+                        LaneOutcome::Completed | LaneOutcome::PrunedAtRoot => ScanState::Complete,
+                        LaneOutcome::Failed { .. } => ScanState::Failed,
+                        LaneOutcome::Active => ScanState::Incomplete,
+                    };
+                }
+                StreamLaneReport {
+                    lane,
+                    target_root: state.target_root,
+                    outcome,
+                    primary_effect_error: state.primary_effect_error,
+                    accounting: state.accounting,
+                    read_only_counts: state.ro_counts,
+                    finished_dirs: state.finished_dirs,
+                    finishes: state.finishes,
+                    cleanups: state.cleanups,
+                    materialized_lazy_ancestors: state.materialized_lazy_ancestors,
+                    last_coverage: state.last_coverage,
+                    observed: state.observed,
+                }
             })
             .collect();
 
@@ -1063,32 +1191,12 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         self.walker.source_root()
     }
 
-    pub(crate) fn target_roots(&self) -> &[PathBuf] {
-        &self.target_roots
-    }
-
-    pub(crate) fn lane_modes(&self) -> &[LaneMode] {
-        &self.lane_modes
-    }
-
-    pub(crate) fn lane_accounting(&self) -> &[ScopeAccounting] {
-        &self.lane_accounting
-    }
-
-    pub(crate) fn lane_ro_counts(&self) -> &[ReadOnlyCounts] {
-        &self.lane_ro_counts
+    pub(crate) fn lanes(&self) -> &[StreamLaneState] {
+        &self.lanes
     }
 
     pub(crate) fn retain_finished_paths(&self) -> bool {
         self.retain_finished_paths
-    }
-
-    pub(crate) fn lane_finished_dirs(&self) -> &[usize] {
-        &self.lane_finished_dirs
-    }
-
-    pub(crate) fn lane_finishes(&self) -> &[Vec<PathBuf>] {
-        &self.lane_finishes
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1098,32 +1206,83 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         fail_policy: FailPolicy,
         retain_finished_paths: bool,
         route_validation: RouteValidation,
-        lane_modes: Vec<LaneMode>,
-        target_roots: Vec<PathBuf>,
-        lane_accounting: Vec<ScopeAccounting>,
-        lane_ro_counts: Vec<ReadOnlyCounts>,
-        lane_finished_dirs: Vec<usize>,
-        lane_finishes: Vec<Vec<PathBuf>>,
+        lanes: Vec<StreamLaneState>,
     ) -> Self {
-        let lane_count = target_roots.len();
         Self {
             walker,
             effect_policy,
             fail_policy,
             retain_finished_paths,
             route_validation,
-            lane_modes,
-            target_roots,
-            lane_accounting,
-            lane_ro_counts,
-            lane_finished_dirs,
-            lane_finishes,
-            lane_cleanups: vec![Vec::new(); lane_count],
-            lane_last_coverage: vec![None; lane_count],
-            lane_primary_effect_error: vec![None; lane_count],
+            lanes,
             #[cfg(feature = "parallel")]
             leaf_pool: None,
         }
+    }
+}
+
+/// Fold pre-application paired comparison counts into `summary` for a `Sides::BOTH` directory.
+fn fold_observed_group<C>(
+    summary: &mut Summary,
+    obs: &ObservedLane<'_, C>,
+    receipt: Option<SelectionReceipt>,
+    scope: Option<&mut StreamScope>,
+) {
+    summary.examined_directories += 1;
+    summary.excluded += obs.pruned_names() as u64;
+
+    let mut changed = false;
+    let mut different_entries = 0u64;
+    for idx in 0..obs.len() {
+        let entry = obs.entry(idx);
+        match entry.comparison {
+            Comparison::Equal => summary.equal += 1,
+            Comparison::Different => {
+                let s = entry.source_kind().observed().and_then(|a| a.present());
+                let t = entry.target_kind().present();
+                if s.is_none() && t.is_none() {
+                    continue;
+                }
+                summary.different += 1;
+                different_entries += 1;
+                changed = true;
+                if s.is_some_and(Kind::is_leaf) && t.is_some_and(Kind::is_leaf) {
+                    summary.counts.files.changed += 1;
+                } else {
+                    if let Some(sk) = s {
+                        if sk == Kind::Directory {
+                            summary.counts.dirs.added += 1;
+                        } else {
+                            summary.counts.files.added += 1;
+                        }
+                    }
+                    if let Some(tk) = t {
+                        if tk == Kind::Directory {
+                            summary.counts.dirs.removed += 1;
+                        } else {
+                            summary.counts.files.removed += 1;
+                        }
+                    }
+                }
+            }
+            Comparison::NotAssessed => summary.not_assessed += 1,
+            Comparison::Unsupported { .. } => summary.unsupported += 1,
+            Comparison::Unresolved { .. } => summary.unresolved += 1,
+        }
+    }
+
+    if let Some(r) = receipt {
+        summary.planned += r.planned;
+        summary.deviated += r.deviated;
+        summary.retained += r.retained;
+    } else {
+        summary.planned += different_entries;
+    }
+
+    if let Some(scope) = scope
+        && scope.mark_obs_group(changed)
+    {
+        summary.topmost_divergent.push(obs.relative().to_path_buf());
     }
 }
 

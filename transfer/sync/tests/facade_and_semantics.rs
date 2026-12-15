@@ -363,3 +363,209 @@ fn restrictive_umask_does_not_block_mirror_or_final_donor_modes() {
     assert_eq!(fs::metadata(target.join("sub")).unwrap().permissions().mode() & 0o777, 0o751);
     assert_eq!(fs::metadata(target.join("sub/file")).unwrap().permissions().mode() & 0o777, 0o640);
 }
+
+#[test]
+fn facade_report_observed_summary_planned_and_policy_parity() {
+    use diff_dirs_transfer_sync::{
+        MirrorEffectPolicy, Policy, ScopeOptions, StreamLaneSpec, SyncStream, SyncStreamConfig,
+    };
+    use diff_dirs_tree_compare::{EntryCounts, ScanState};
+    use diff_dirs_tree_inspect::ObserveAll;
+
+    // 1. Absent-target initialization (`mirror`): observed MUST be None, planned == 5 (root + 2 files + 2 dirs).
+    let f_init = Fixture::new("w4-report-init");
+    fs::remove_dir(&f_init.target).unwrap();
+    file(f_init.source.join("a.txt"), b"alpha");
+    file(f_init.source.join("sub/b.txt"), b"beta");
+    fs::create_dir(f_init.source.join("empty")).unwrap();
+
+    let init = mirror(&f_init.source, &f_init.target, CopyPolicy::Copy).unwrap();
+    assert!(init.observed.is_none(), "absent-target init must report observed: None");
+    assert_eq!(init.planned, 5);
+    assert_eq!(init.completed.files_copied, 2);
+    assert_eq!(init.completed.directories_created, 3);
+    assert_eq!(
+        init.policy,
+        Policy {
+            satisfied: true,
+            deviated: 0,
+            retained: 0,
+            excluded: 0,
+        }
+    );
+
+    // 2. Clean paired repeat (`mirror`): observed MUST be Some(Summary) and `is_clean() == true`.
+    let clean = mirror(&f_init.source, &f_init.target, CopyPolicy::Copy).unwrap();
+    let clean_obs = clean.observed.as_ref().expect("paired mirror must populate Report.observed");
+    assert_eq!(clean_obs.state, ScanState::Complete);
+    assert!(clean_obs.is_clean(), "clean paired mirror observed summary should certify clean");
+    assert_eq!(clean_obs.examined_directories, 3);
+    assert_eq!(clean_obs.equal, 4);
+    assert_eq!(clean_obs.different, 0);
+    assert_eq!(clean_obs.counts, EntryCounts::default());
+    assert!(clean_obs.topmost_divergent.is_empty());
+    assert!(clean_obs.changed_dirs.is_empty());
+    assert_eq!(clean.planned, 0);
+    assert_eq!(clean.completed, Progress::default());
+    assert!(clean.policy.satisfied);
+
+    // 3. Paired `mirror` with mixed deltas + opaque subtrees (added_dir & removed_dir):
+    //    `observed.counts` counts opaque boundaries, while `planned` includes recursive batches!
+    let f_mix = Fixture::new("w4-report-mixed");
+    file(f_mix.source.join("same.txt"), b"identical");
+    file(f_mix.target.join("same.txt"), b"identical");
+    // Sync mtime so `same.txt` compares Equal under StatKey.
+    let same_mtime = fs::metadata(f_mix.source.join("same.txt")).unwrap().modified().unwrap();
+    fs::File::options()
+        .write(true)
+        .open(f_mix.target.join("same.txt"))
+        .unwrap()
+        .set_modified(same_mtime)
+        .unwrap();
+    file(f_mix.source.join("changed.txt"), b"new-body-longer");
+    file(f_mix.target.join("changed.txt"), b"old");
+    file(f_mix.source.join("added.txt"), b"fresh");
+    file(f_mix.source.join("added_dir/nested1.txt"), b"n1");
+    file(f_mix.source.join("added_dir/nested2.txt"), b"n2");
+    file(f_mix.source.join("file_to_dir/child.txt"), b"expanded");
+    file(f_mix.target.join("file_to_dir"), b"old-leaf");
+    file(f_mix.source.join("dir_to_file"), b"collapsed");
+    file(f_mix.target.join("dir_to_file/old_inner.txt"), b"gone");
+    file(f_mix.target.join("removed.txt"), b"del-leaf");
+    file(f_mix.target.join("removed_dir/stale.txt"), b"del-nested");
+
+    let mix = mirror(&f_mix.source, &f_mix.target, CopyPolicy::Copy).unwrap();
+    let mix_obs = mix.observed.as_ref().expect("paired mirror must populate Report.observed");
+    assert_eq!(mix_obs.state, ScanState::Complete);
+    assert!(!mix_obs.is_clean());
+    assert!(mix_obs.has_differences());
+    assert_eq!(mix_obs.examined_directories, 1, "only root is paired; one-sided subtrees are opaque");
+    assert_eq!(mix_obs.equal, 1);
+    assert_eq!(mix_obs.different, 7);
+    assert_eq!(mix_obs.counts.files.changed, 1);
+    assert_eq!(mix_obs.counts.files.added, 2); // added.txt, dir_to_file
+    assert_eq!(mix_obs.counts.files.removed, 2); // removed.txt, file_to_dir
+    assert_eq!(mix_obs.counts.dirs.added, 2); // added_dir, file_to_dir
+    assert_eq!(mix_obs.counts.dirs.removed, 2); // removed_dir, dir_to_file
+    assert_eq!(mix_obs.topmost_divergent, vec![PathBuf::new()]);
+    assert_eq!(mix_obs.changed_dirs, vec![PathBuf::new()]);
+    // Immediate observed planned = 7; total recursive finalized planned = 7 + 2 (added_dir) + 1 (file_to_dir) + 1 (dir_to_file inner) + 1 (removed_dir) = 12!
+    assert_eq!(mix_obs.planned, 7);
+    assert_eq!(mix.planned, 12);
+    assert_eq!(mix.completed.files_copied, 6);
+    assert_eq!(mix.completed.directories_created, 2);
+    assert_eq!(mix.completed.files_removed, 4);
+    assert_eq!(mix.completed.directories_removed, 2);
+
+    // 4. Paired `update`: preserves target-only entries -> `policy.retained == 2`, `observed == Some(Summary)`.
+    let f_upd = Fixture::new("w4-report-update");
+    file(f_upd.source.join("shared.txt"), b"updated-content");
+    file(f_upd.source.join("added/new.txt"), b"new");
+    file(f_upd.target.join("shared.txt"), b"old");
+    file(f_upd.target.join("extra.txt"), b"keep");
+    file(f_upd.target.join("extra_dir/leaf.txt"), b"keep-dir");
+
+    let upd = update(&f_upd.source, &f_upd.target, CopyPolicy::Copy).unwrap();
+    let upd_obs = upd.observed.as_ref().expect("paired update must populate Report.observed");
+    assert_eq!(upd_obs.state, ScanState::Complete);
+    assert_eq!(upd_obs.examined_directories, 1);
+    assert_eq!(upd_obs.counts.files.changed, 1);
+    assert_eq!(upd_obs.counts.dirs.added, 1);
+    assert_eq!(upd_obs.counts.files.removed, 1);
+    assert_eq!(upd_obs.counts.dirs.removed, 1);
+    assert_eq!(upd_obs.retained, 2);
+    assert_eq!(upd.planned, 3); // shared.txt, added, added/new.txt
+    assert_eq!(
+        upd.policy,
+        Policy {
+            satisfied: true,
+            deviated: 0,
+            retained: 2,
+            excluded: 0,
+        }
+    );
+
+    // 5. `clear` with `PreserveTree` scope: `observed == None`, `excluded == 2`, `retained == 1`
+    //    (necessary retained container `mixed/`), and `planned (4) != visible_completed (3)`!
+    let f_clr = Fixture::new("w4-report-clear");
+    file(f_clr.target.join("delete/a.txt"), b"del");
+    file(f_clr.target.join("mixed/delete.txt"), b"del");
+    file(f_clr.target.join("mixed/local/keep.txt"), b"keep");
+    file(f_clr.target.join("local/keep2.txt"), b"keep2");
+    let scope = |rel: &Path| {
+        if rel == Path::new("local") || rel == Path::new("mixed/local") {
+            Visit::PreserveTree
+        } else {
+            Visit::Reconcile
+        }
+    };
+    let clr = clear(&f_clr.target, scope, NoCheck).unwrap();
+    assert!(clr.observed.is_none(), "clear must report observed: None");
+    assert_eq!(clr.planned, 4); // delete, delete/a.txt, mixed, mixed/delete.txt
+    assert_eq!(clr.completed.files_removed, 2);
+    assert_eq!(clr.completed.directories_removed, 1);
+    assert_eq!(
+        clr.policy,
+        Policy {
+            satisfied: true,
+            deviated: 0,
+            retained: 1,
+            excluded: 2,
+        }
+    );
+
+    // 6. Mid-run partial `Failure` via `mirror_checked`: root installs `a_ok.txt`, then
+    //    `z_sub/.git/HEAD` is refused -> truthful partial `planned`, `completed`, `policy`, `observed`!
+    let f_fail = Fixture::new("w4-report-partial-fail");
+    file(f_fail.source.join("a_ok.txt"), b"copied-before-refusal");
+    file(f_fail.source.join("z_sub/.git/HEAD"), b"ref: main");
+    fs::create_dir(f_fail.target.join("z_sub")).unwrap();
+    fn refuse_git(entry: Entry<'_>) -> Result<(), CheckError> {
+        if entry.name == ".git" {
+            return Err("git metadata refused".into());
+        }
+        Ok(())
+    }
+    let fail = mirror_checked(&f_fail.source, &f_fail.target, CopyPolicy::Copy, refuse_git).unwrap_err();
+    assert!(!fail.policy.satisfied);
+    assert_eq!(fail.planned, 1, "root planned a_ok.txt before z_sub selection was refused");
+    assert_eq!(fail.completed.files_copied, 1);
+    let fail_obs = fail.observed.as_deref().expect("paired partial Failure must preserve observed Summary");
+    assert_eq!(fail_obs.state, ScanState::Failed);
+    assert_eq!(fail_obs.examined_directories, 1);
+    assert_eq!(fail_obs.counts.files.added, 1);
+    assert_eq!(fail_obs.topmost_divergent, vec![PathBuf::new()]);
+    assert_eq!(fail_obs.changed_dirs, vec![PathBuf::new()]);
+
+    // 7. Equal-file renewal (`RenewOwned`) records `policy.deviated == 1` on `SyncStream`!
+    let f_dev = Fixture::new("w4-report-deviated");
+    file(f_dev.source.join("eq.txt"), b"same-data");
+    file(f_dev.target.join("eq.txt"), b"same-data");
+    let eq_mtime = fs::metadata(f_dev.source.join("eq.txt")).unwrap().modified().unwrap();
+    fs::File::options()
+        .write(true)
+        .open(f_dev.target.join("eq.txt"))
+        .unwrap()
+        .set_modified(eq_mtime)
+        .unwrap();
+    let dev_report = SyncStream::bind(
+        ObserveAll::paired_only(),
+        MirrorEffectPolicy::default().with_renew_equal_files(true),
+        &f_dev.source,
+        vec![StreamLaneSpec::writer(&f_dev.target, ScopeOptions::default())],
+        SyncStreamConfig::default().with_collect_observed_summary(true),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    let dev_lane = &dev_report.lanes[0];
+    assert_eq!(dev_lane.accounting.planned, 1);
+    assert_eq!(dev_lane.accounting.renewed_owned, 1);
+    assert_eq!(dev_lane.accounting.policy.deviated, 1);
+    assert!(dev_lane.accounting.policy.satisfied);
+    let dev_obs = dev_lane.observed.as_ref().unwrap();
+    assert_eq!(dev_obs.equal, 1);
+    assert_eq!(dev_obs.different, 0);
+    assert_eq!(dev_obs.deviated, 1);
+    assert_eq!(dev_obs.planned, 1);
+}

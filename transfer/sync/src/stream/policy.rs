@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use diff_dirs_tree_compare::LaneError;
 use diff_dirs_tree_inspect::observation::{
-    Available, ChildDescent, DeclaredRole, EnrichableLane, EntrySummary, EntryView, Sides, SourceObservation,
+    Available, ChildDescent, DeclaredRole, EnrichableLane, EntrySummary, EntryView, ObservedLane, Sides, SourceObservation,
 };
 use diff_dirs_tree_inspect::{Comparison, Error as InspectError, Kind};
 use serde::{Deserialize, Serialize};
@@ -304,6 +304,34 @@ pub(crate) enum BoundAction<C> {
     },
 }
 
+impl<C> BoundAction<C> {
+    /// Project this live bound action to its copy-cheap [`PlannedAction`] tag
+    /// without allocating a second vector.
+    #[inline]
+    pub(crate) fn planned_action(&self) -> PlannedAction {
+        match self {
+            Self::CreateLeaf { .. } => PlannedAction::CreateLeaf,
+            Self::ReplaceLeaf { mode, .. } => PlannedAction::ReplaceLeaf(*mode),
+            Self::RenewOwned { mode, reason, .. } => PlannedAction::RenewOwned {
+                mode: *mode,
+                reason,
+            },
+            Self::ConformMetadata { executable, .. } => PlannedAction::ConformMetadata {
+                executable: *executable,
+            },
+            Self::RemoveLeaf { .. } => PlannedAction::RemoveLeaf,
+            Self::KeepDir { desired_mode, .. } => PlannedAction::KeepDir {
+                desired_mode: *desired_mode,
+            },
+            Self::CreateDir { mode, .. } => PlannedAction::CreateDir(*mode),
+            Self::CreateIfNeeded { .. } => PlannedAction::CreateIfNeeded,
+            Self::RemoveDir { .. } => PlannedAction::RemoveDir,
+            Self::Expand { .. } => PlannedAction::Expand,
+            Self::Collapse { .. } => PlannedAction::Collapse,
+        }
+    }
+}
+
 /// One validated non-`Keep` slot operation referencing the live `ObservedLane` by `slot_idx`
 /// (zero basename / relative-path clones!).
 #[derive(Clone, Debug)]
@@ -317,8 +345,64 @@ pub(crate) struct BoundSlotOp<C> {
 #[derive(Clone, Debug)]
 pub(crate) struct SealedLaneSelection<C> {
     pub(crate) ops: Vec<BoundSlotOp<C>>,
-    #[allow(dead_code)]
     pub(crate) kept_leaves: usize,
+    pub(crate) kept_retained: u64,
+}
+
+impl<C> SealedLaneSelection<C> {
+    /// Lend a zero-allocation iterator of `(slot_idx, PlannedAction)` directly over the
+    /// live sealed `BoundSlotOp`s (zero second `Vec<(usize, PlannedAction)>` allocation!).
+    #[inline]
+    pub(crate) fn planned_actions(&self) -> impl ExactSizeIterator<Item = (usize, PlannedAction)> + '_ {
+        self.ops.iter().map(|op| (op.slot_idx, op.action.planned_action()))
+    }
+}
+
+/// Compact internal selection receipt folded directly from a live borrowed `ObservedLane`
+/// and [`SealedLaneSelection::planned_actions`] BEFORE any filesystem writes execute.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SelectionReceipt {
+    pub(crate) planned: u64,
+    pub(crate) deviated: u64,
+    pub(crate) retained: u64,
+    pub(crate) excluded: u64,
+}
+
+impl SelectionReceipt {
+    pub(crate) fn from_sealed<C>(obs: &ObservedLane<'_, C>, sealed: &SealedLaneSelection<C>) -> Self {
+        let mut receipt = Self {
+            planned: 0,
+            deviated: 0,
+            retained: sealed.kept_retained,
+            excluded: obs.pruned_names() as u64,
+        };
+        for (slot_idx, action) in sealed.planned_actions() {
+            match action {
+                PlannedAction::CreateLeaf
+                | PlannedAction::RemoveLeaf
+                | PlannedAction::CreateDir(_)
+                | PlannedAction::RemoveDir
+                | PlannedAction::Expand
+                | PlannedAction::Collapse => {
+                    receipt.planned += 1;
+                }
+                PlannedAction::ReplaceLeaf(_) => {
+                    receipt.planned += 1;
+                    if obs.entry_summary(slot_idx).comparison != Comparison::Different {
+                        receipt.deviated += 1;
+                    }
+                }
+                PlannedAction::RenewOwned { .. } => {
+                    receipt.planned += 1;
+                    receipt.deviated += 1;
+                }
+                // `CreateIfNeeded` is credited once on its owning `LazyAncestor` coordinate
+                // only when descendant work actually attempts/performs materialization.
+                PlannedAction::CreateIfNeeded | PlannedAction::KeepDir { .. } | PlannedAction::ConformMetadata { .. } => {}
+            }
+        }
+        receipt
+    }
 }
 
 /// Read-only planned action returned by [`SelectionBuilder::preview`] for one non-`Keep` slot.
@@ -410,6 +494,7 @@ pub struct SelectionBuilder<'a, C> {
     seen: SlotSeen,
     selected_count: usize,
     kept_leaves: usize,
+    kept_retained: u64,
     preview_mode: bool,
     ops: Vec<BoundSlotOp<C>>,
     preview_ops: Vec<(usize, PlannedAction)>,
@@ -424,6 +509,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
             seen: SlotSeen::new(len),
             selected_count: 0,
             kept_leaves: 0,
+            kept_retained: 0,
             preview_mode: false,
             ops: Vec::new(),
             preview_ops: Vec::new(),
@@ -441,6 +527,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
             seen: SlotSeen::new(len),
             selected_count: 0,
             kept_leaves: 0,
+            kept_retained: 0,
             preview_mode: true,
             ops: Vec::new(),
             preview_ops: Vec::new(),
@@ -648,8 +735,24 @@ impl<'a, C> SelectionBuilder<'a, C> {
     /// Leave this slot untouched. Zero heap allocations!
     #[inline]
     pub fn keep(&mut self, slot_idx: usize) -> Result<(), EffectError> {
-        let _summary = self.claim_slot(slot_idx)?;
+        let summary = self.claim_slot(slot_idx)?;
         self.kept_leaves += 1;
+        if summary.declared_role != Some(DeclaredRole::RouteOnly) {
+            let is_preserved_boundary = match (summary.source_kind, summary.target_kind) {
+                (SourceObservation::Observed(Available::Absent), Available::Present(_)) => true,
+                (SourceObservation::Observed(Available::Present(_)), Available::Absent) => true,
+                (SourceObservation::Observed(Available::Present(_)), Available::Present(_))
+                    if summary.comparison == Comparison::Different =>
+                {
+                    true
+                }
+                (SourceObservation::NotRequested, Available::Present(_)) if self.lane.sides() == Sides::TARGET_ONLY => true,
+                _ => false,
+            };
+            if is_preserved_boundary {
+                self.kept_retained += 1;
+            }
+        }
         Ok(())
     }
 
@@ -1120,6 +1223,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
         Ok(SealedLaneSelection {
             ops: self.ops,
             kept_leaves: self.kept_leaves,
+            kept_retained: self.kept_retained,
         })
     }
 }

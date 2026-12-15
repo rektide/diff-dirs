@@ -1093,3 +1093,92 @@ fn restrictive_umask_preserves_one_created_scope_through_inspection_and_postorde
         }
     }
 }
+
+#[test]
+fn absent_only_publish_refuses_occupied_destination_and_preserves_collider_bytes() {
+    let f = Fixture::new(2);
+    file(f.source.join("a.txt"), b"donor-new-bytes");
+    file(f.source.join("b.txt"), b"donor-b-bytes");
+
+    // 1. Pre-existing collider at destination under CreateAbsent is refused without overwriting it.
+    let target_pre = &f.targets[0];
+    file(target_pre.join("a.txt"), b"pre-existing-collider");
+    let desired = PreparedLeafList::new(["a.txt"]).unwrap();
+    let owned = OwnedLeafSet::new(["a.txt"]).unwrap();
+    let binding_pre = EffectBinding::new(&f.source, target_pre, CopyPolicy::Copy).unwrap();
+    let source = SourceSession::new(&f.source);
+    let id = TargetId("pre".into());
+    let report_pre = reconcile_listed(
+        &source,
+        &desired,
+        &[ListedTarget {
+            id: &id,
+            binding: &binding_pre,
+            owned: &owned,
+            intent: ListedIntent::CreateAbsent,
+            guard: &NoListedGuard,
+            retained_attributes: Default::default(),
+        }],
+    )
+    .unwrap();
+    assert!(report_pre.outcomes[0].outcome.is_err());
+    assert!(!report_pre.outcomes[0].coverage.complete);
+    assert_eq!(fs::read(target_pre.join("a.txt")).unwrap(), b"pre-existing-collider");
+
+    // 2. Late collider appearing AFTER observation saw Absent (injected inside ListedGuard::check)
+    //    hits `ListedScope::publish`'s kernel `atomic_noreplace_rename` (`RENAME_NOREPLACE`) path:
+    //    MUST refuse with `publish prepared node` and preserve the collider's exact bytes untouched!
+    struct RaceColliderGuard {
+        target_file: PathBuf,
+    }
+    impl ListedGuard for RaceColliderGuard {
+        fn check(&self, at: ListedCandidate<'_>, _: ListedFacts<'_>) -> Result<(), CheckError> {
+            if matches!(at.observed, ListedObserved::Entry(e) if e.name == "b.txt") {
+                fs::write(&self.target_file, b"late-collider-bytes").unwrap();
+            }
+            Ok(())
+        }
+    }
+
+    let target_race = &f.targets[1];
+    let desired_b = PreparedLeafList::new(["b.txt"]).unwrap();
+    let empty_owned = OwnedLeafSet::new(Vec::<PathBuf>::new()).unwrap();
+    let binding_race = EffectBinding::new(&f.source, target_race, CopyPolicy::Copy).unwrap();
+    let guard = RaceColliderGuard {
+        target_file: target_race.join("b.txt"),
+    };
+    let id_race = TargetId("race".into());
+    let source_race = SourceSession::new(&f.source);
+    let report_race = reconcile_listed(
+        &source_race,
+        &desired_b,
+        &[ListedTarget {
+            id: &id_race,
+            binding: &binding_race,
+            owned: &empty_owned,
+            intent: ListedIntent::CreateAbsent,
+            guard: &guard,
+            retained_attributes: Default::default(),
+        }],
+    )
+    .unwrap();
+
+    let outcome = &report_race.outcomes[0];
+    let failure = outcome.outcome.as_ref().expect_err("AbsentOnly publish must refuse late collider");
+    assert_eq!(failure.primary.operation, "publish prepared node");
+    assert!(
+        failure.primary.to_string().contains("destination changed or exceeds selected grant"),
+        "unexpected error: {}",
+        failure.primary
+    );
+    assert!(!outcome.coverage.complete);
+    assert_eq!(outcome.coverage.installed, 0);
+    assert_eq!(
+        fs::read(target_race.join("b.txt")).unwrap(),
+        b"late-collider-bytes",
+        "kernel no-replace rename MUST preserve collider bytes untouched"
+    );
+    // Staging directory must also have been cleaned up cleanly.
+    let entries: Vec<_> = fs::read_dir(target_race).unwrap().collect();
+    assert_eq!(entries.len(), 1, "only collider b.txt should remain, no leaked staging dir");
+}

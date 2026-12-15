@@ -237,17 +237,57 @@ impl ListedScope {
             ));
         }
         self.validate_parent_route(validator)?;
+
+        // Absent-only / post-clear publication: use verified kernel non-overwriting atomic
+        // rename (`renameat2(RENAME_NOREPLACE)` on Linux, `renameatx_np(RENAME_EXCL)` on macOS)
+        // to eliminate TOCTOU races and preserve any unexpected collider untouched.
+        if cleared || grant == ListedDestination::AbsentOnly || expected.is_none() {
+            match platform::atomic_noreplace_rename(slot.path(), destination) {
+                Ok(()) => {
+                    self.note_child_mutation();
+                    return Ok(());
+                }
+                Err(platform::AtomicRenameError::AlreadyExists(_)) => {
+                    return Err(Failure::invalid(
+                        "publish prepared node",
+                        destination,
+                        "destination changed or exceeds selected grant",
+                    ));
+                }
+                Err(platform::AtomicRenameError::Unsupported(_)) => {
+                    // Explicitly documented named-stable-tree fallback ONLY when the OS or
+                    // filesystem lacks a verified kernel no-replace rename primitive
+                    // (see `transfer/sync/README.md`).
+                    let actual = match fs::symlink_metadata(destination) {
+                        Ok(m) => Some(Kind::from_metadata(&m)),
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                        Err(e) => return Err(Failure::io("inspect publication destination", destination, e)),
+                    };
+                    if actual.is_some() {
+                        return Err(Failure::invalid(
+                            "publish prepared node",
+                            destination,
+                            "destination changed or exceeds selected grant",
+                        ));
+                    }
+                    fs::rename(slot.path(), destination).map_err(|e| Failure::io("install prepared node", destination, e))?;
+                    self.note_child_mutation();
+                    return Ok(());
+                }
+                Err(platform::AtomicRenameError::Io(e)) => {
+                    return Err(Failure::io("install prepared node", destination, e));
+                }
+            }
+        }
+
+        // Occupied owned leaf (`ReplaceLeaf`): validate expected leaf kind on the admitted route,
+        // then perform an atomic overwriting rename.
         let actual = match fs::symlink_metadata(destination) {
             Ok(m) => Some(Kind::from_metadata(&m)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(Failure::io("inspect publication destination", destination, e)),
         };
-        let allowed = if cleared || grant == ListedDestination::AbsentOnly || expected.is_none() {
-            actual.is_none()
-        } else {
-            actual == expected && actual.is_some_and(Kind::is_leaf) && grant != ListedDestination::AbsentOnly
-        };
-        if !allowed {
+        if !(actual == expected && actual.is_some_and(Kind::is_leaf)) {
             return Err(Failure::invalid(
                 "publish prepared node",
                 destination,

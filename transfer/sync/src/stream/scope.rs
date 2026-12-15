@@ -22,10 +22,10 @@ use diff_dirs_tree_inspect::observation::{
 };
 use diff_dirs_tree_inspect::{AdmittedRoute, Kind, RouteValidation};
 
-use crate::model::{CopyPolicy, Progress};
+use crate::model::{CopyPolicy, Policy, Progress};
 use crate::{Postcheck, kernel, platform};
 
-use super::policy::{BoundAction, CreateMode, EffectError, EffectPolicy, LeafPayload, PublicationPolicy, ReplaceMode};
+use super::policy::{BoundAction, CreateMode, EffectError, EffectPolicy, LeafPayload, PublicationPolicy, ReplaceMode, SelectionReceipt};
 
 /// Optional deterministic fault-injection hooks for streaming tests.
 ///
@@ -169,8 +169,34 @@ impl Default for ScopeOptions {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScopeAccounting {
     pub progress: Progress,
+    /// Total local filesystem operations that succeeded inside this scope (both visible
+    /// operations and provisional operations inside `PrivateStage`/`ExpandStage`, whether
+    /// later published or discarded on unwind).
+    ///
+    /// Conservation invariant:
+    /// `local_completed == visible_completed + provisional_completed + unpublished_aborted`.
+    pub local_completed: usize,
     /// Honest count of visible completed filesystem operations (0 for unpublished private stages!).
     pub visible_completed: usize,
+    /// Locally completed operations currently held inside an unpublished `PrivateStage` /
+    /// `ExpandStage` (transfers to `visible_completed` on publication or `unpublished_aborted`
+    /// on unwind; always `0` on terminal reports).
+    pub provisional_completed: usize,
+    /// Locally completed operations inside an unpublished `PrivateStage` / `ExpandStage` that
+    /// were discarded on failure/unwind without becoming visible.
+    pub unpublished_aborted: usize,
+    /// Count of `PrivateStage` / `ExpandStage` roots whose publication rename succeeded
+    /// (preserved even when post-publication Tier 2 wrapper `rmdir` subsequently fails).
+    pub published_roots: usize,
+    /// Count of shared `CreateIfNeeded` (`LazyAncestor`) coordinates materialized once on
+    /// their owning ancestor coordinate.
+    pub lazy_ancestors_materialized: usize,
+    /// Finalized immediate namespace actions encountered (including materialized or attempted
+    /// conditional ancestors once descendant work needed them).
+    pub planned: u64,
+    /// Bounded policy outcome counters (`deviated`, `retained`, `excluded`; `satisfied` is
+    /// populated from terminal lane disposition in `StreamLaneReport` / `facade::Report`).
+    pub policy: Policy,
     pub renewed_owned: usize,
     pub staging_slots_created: usize,
     pub retained_permissions_set: u64,
@@ -179,17 +205,38 @@ pub struct ScopeAccounting {
 impl ScopeAccounting {
     pub fn merge_from(&mut self, other: &Self) {
         self.progress += other.progress.clone();
+        self.local_completed += other.local_completed;
         self.visible_completed += other.visible_completed;
+        self.provisional_completed += other.provisional_completed;
+        self.unpublished_aborted += other.unpublished_aborted;
+        self.published_roots += other.published_roots;
+        self.lazy_ancestors_materialized += other.lazy_ancestors_materialized;
+        self.planned += other.planned;
+        self.policy += other.policy.clone();
         self.renewed_owned += other.renewed_owned;
         self.staging_slots_created += other.staging_slots_created;
         self.retained_permissions_set += other.retained_permissions_set;
+    }
+
+    /// Merge only non-visible disposition receipts (`local_completed`, `unpublished_aborted`,
+    /// `planned`, `policy`, `staging_slots_created`, `lazy_ancestors_materialized`) without
+    /// transferring visible progress or `visible_completed`.
+    pub(crate) fn merge_aborted_disposition(&mut self, other: &Self) {
+        self.local_completed += other.local_completed;
+        self.unpublished_aborted += other.unpublished_aborted + other.provisional_completed;
+        self.planned += other.planned;
+        self.policy += other.policy.clone();
+        self.staging_slots_created += other.staging_slots_created;
+        self.lazy_ancestors_materialized += other.lazy_ancestors_materialized;
     }
 }
 
 /// Parent-linked lazy ancestor node for streaming `CreateIfNeeded`.
 ///
 /// Materializes uncreated ancestors top-down only when the first actual child write
-/// occurs inside the conditional subtree.
+/// occurs inside the conditional subtree, and holds its own materialization receipt
+/// so the owning ancestor coordinate credits creation **exactly once** independent of
+/// which or how many descendant roots triggered it.
 #[derive(Debug)]
 pub struct LazyAncestor {
     pub parent: Option<Arc<Mutex<LazyAncestor>>>,
@@ -197,6 +244,9 @@ pub struct LazyAncestor {
     pub physical_path: PathBuf,
     pub desired_mode: u32,
     pub materialized: bool,
+    pub attempted: bool,
+    pub materialized_used_chmod: bool,
+    pub credited: bool,
     pub needs_deferred_finalize: bool,
     pub inside_private: bool,
     cached_umask: Option<u32>,
@@ -227,6 +277,9 @@ impl LazyAncestor {
             physical_path,
             desired_mode,
             materialized: false,
+            attempted: false,
+            materialized_used_chmod: false,
+            credited: false,
             needs_deferred_finalize: needs_deferred_dir_mode(desired_mode),
             inside_private,
             cached_umask,
@@ -238,7 +291,9 @@ impl LazyAncestor {
     }
 
     /// Materialize this ancestor and any unmaterialized parents top-down.
-    /// Returns `(dirs_created, chmods_done, visible_credit)`.
+    /// Returns `(dirs_created, chmods_done, visible_credit)` for direct callers, while
+    /// preserving each node's own uncredited receipt so its owning `ScopeKind::LazyConditional`
+    /// scope claims credit exactly once on `Step::Finish` / `Step::Cleanup`.
     pub fn ensure_materialized(node: &Arc<Mutex<Self>>) -> Result<(u64, u64, usize), EffectError> {
         let parent = {
             let guard = node.lock().expect("lazy lock");
@@ -256,11 +311,13 @@ impl LazyAncestor {
         }
         let mut guard = node.lock().expect("lazy lock");
         if !guard.materialized {
+            guard.attempted = true;
             // TODO(bucket-a): `CreateIfNeeded` under an existing read-only (`0550`) parent
             // directory currently relies on the parent being writable; supporting `0550`
             // parents lazily without adding mutex overhead to normal `Visible` scopes needs
             // a lazy parent-relaxation hook back to the enclosing `StreamScope`.
             let (used_chmod, deferred) = create_dir_direct(&guard.physical_path, guard.desired_mode, guard.cached_umask)?;
+            guard.materialized_used_chmod = used_chmod;
             guard.needs_deferred_finalize = deferred;
             guard.materialized = true;
             if let Some(route) = &guard.parent_route {
@@ -268,11 +325,20 @@ impl LazyAncestor {
             }
             dirs += 1;
             chmods += u64::from(used_chmod);
-            // Nearest-unpublished-owner credit rule: always credit this scope's completed
-            // operation; an enclosing PrivateStage/ExpandStage holds it staged until publication.
             visible += 1;
         }
         Ok((dirs, chmods, visible))
+    }
+
+    /// Claim this ancestor's own attempt/materialization receipt once on its owning scope
+    /// (`Step::Finish` or `Step::Cleanup`). Returns `(attempted, materialized, used_chmod)`.
+    pub(crate) fn take_receipt(node: &Arc<Mutex<Self>>) -> (bool, bool, bool) {
+        let mut guard = node.lock().expect("lazy lock");
+        if guard.credited {
+            return (false, false, false);
+        }
+        guard.credited = true;
+        (guard.attempted, guard.materialized, guard.materialized_used_chmod)
     }
 }
 
@@ -343,11 +409,11 @@ pub enum ScopeKind {
         desired_mode: u32,
     },
     /// Non-destructive leaf -> directory expansion stage.
-    ExpandStage(ExpandStageState),
+    ExpandStage(Box<ExpandStageState>),
     /// Target-only directory being removed bottom-up.
     RemoveDir,
     /// Optional private-staged root (extension hook for Slice 4 Tier 1 / Tier 2).
-    PrivateStage(PrivateStageState),
+    PrivateStage(Box<PrivateStageState>),
 }
 
 /// Compact inert opening intent stored on unentered pending child edges.
@@ -416,6 +482,11 @@ pub struct StreamScope {
     pub finalized: bool,
     pub cleaned_up: bool,
     retained_descendant: bool,
+    materialized_lazy_self: bool,
+    obs_both_sides: bool,
+    obs_direct_ancestor: bool,
+    obs_direct_changed: bool,
+    obs_subtree_changed: bool,
 }
 
 impl Drop for StreamScope {
@@ -555,6 +626,11 @@ impl StreamScope {
             finalized: false,
             cleaned_up: false,
             retained_descendant: false,
+            materialized_lazy_self: false,
+            obs_both_sides: false,
+            obs_direct_ancestor: false,
+            obs_direct_changed: false,
+            obs_subtree_changed: false,
         }
     }
 
@@ -588,6 +664,11 @@ impl StreamScope {
             finalized: false,
             cleaned_up: false,
             retained_descendant: false,
+            materialized_lazy_self: false,
+            obs_both_sides: false,
+            obs_direct_ancestor: false,
+            obs_direct_changed: false,
+            obs_subtree_changed: false,
         }
     }
 
@@ -611,7 +692,54 @@ impl StreamScope {
             finalized: false,
             cleaned_up: false,
             retained_descendant: false,
+            materialized_lazy_self: false,
+            obs_both_sides: false,
+            obs_direct_ancestor: false,
+            obs_direct_changed: false,
+            obs_subtree_changed: false,
         }
+    }
+
+    /// Record a sealed selection receipt (`planned`, `deviated`, `retained`, `excluded`)
+    /// directly onto this scope BEFORE filesystem writes execute.
+    #[inline]
+    pub(crate) fn record_selection_receipt(&mut self, receipt: SelectionReceipt) {
+        self.accounting.planned += receipt.planned;
+        self.accounting.policy.deviated += receipt.deviated;
+        self.accounting.policy.retained += receipt.retained;
+        self.accounting.policy.excluded += receipt.excluded;
+    }
+
+    #[inline]
+    pub(crate) fn did_materialize_lazy_self(&self) -> bool {
+        self.materialized_lazy_self
+    }
+
+    #[inline]
+    pub(crate) fn mark_obs_group(&mut self, changed: bool) -> bool {
+        self.obs_both_sides = true;
+        if changed {
+            self.obs_direct_changed = true;
+            self.obs_subtree_changed = true;
+            !self.obs_direct_ancestor
+        } else {
+            false
+        }
+    }
+
+    #[inline]
+    pub(crate) fn obs_both_sides(&self) -> bool {
+        self.obs_both_sides
+    }
+
+    #[inline]
+    pub(crate) fn obs_subtree_changed(&self) -> bool {
+        self.obs_subtree_changed
+    }
+
+    #[inline]
+    pub(crate) fn mark_obs_subtree_changed(&mut self) {
+        self.obs_subtree_changed = true;
     }
 
     /// Attach the live active-ancestry `AdmittedRoute` for this frame on `Step::Group`.
@@ -661,20 +789,22 @@ impl StreamScope {
                             &[],
                             self.cached_umask,
                         )?;
+                        self.accounting.planned += 1;
                         self.accounting.staging_slots_created += 1;
                         let mut staged = ScopeAccounting::default();
                         staged.progress.directories_created = 1;
-                        staged.visible_completed = 1;
+                        staged.local_completed = 1;
+                        staged.provisional_completed = 1;
                         let needs_deferred_finalize = (desired_mode & 0o7777) != 0o700;
                         self.physical_path = stage_path.clone();
-                        self.kind = ScopeKind::PrivateStage(PrivateStageState {
+                        self.kind = ScopeKind::PrivateStage(Box::new(PrivateStageState {
                             layout: PrivateStageLayout::Sibling { stage_path },
                             final_path: self.final_path.clone(),
                             desired_mode,
                             needs_deferred_finalize,
                             published: false,
                             staged,
-                        });
+                        }));
                         self.inside_private = true;
                         self.write_access = WriteAccess::Writable;
                         return Ok(());
@@ -696,20 +826,22 @@ impl StreamScope {
                                     return Err(err);
                                 }
                             };
+                        self.accounting.planned += 1;
                         self.accounting.staging_slots_created += 1;
                         let mut staged = ScopeAccounting::default();
                         staged.progress.directories_created = 1;
                         staged.progress.directory_permissions_set = u64::from(used_chmod);
-                        staged.visible_completed = 1;
+                        staged.local_completed = 1;
+                        staged.provisional_completed = 1;
                         self.physical_path = root_path.clone();
-                        self.kind = ScopeKind::PrivateStage(PrivateStageState {
+                        self.kind = ScopeKind::PrivateStage(Box::new(PrivateStageState {
                             layout: PrivateStageLayout::Wrapper { wrapper_path, root_path },
                             final_path: self.final_path.clone(),
                             desired_mode,
                             needs_deferred_finalize,
                             published: false,
                             staged,
-                        });
+                        }));
                         self.inside_private = true;
                         self.write_access = WriteAccess::Writable;
                         return Ok(());
@@ -730,6 +862,7 @@ impl StreamScope {
                 }
             }
 
+            self.accounting.planned += 1;
             let (used_chmod, deferred) = create_dir_direct(&self.physical_path, desired_mode, self.cached_umask)?;
             if let ScopeKind::VisibleDirect {
                 needs_deferred_finalize,
@@ -741,22 +874,46 @@ impl StreamScope {
             self.write_access = WriteAccess::Writable;
             self.accounting.progress.directories_created += 1;
             self.accounting.progress.directory_permissions_set += u64::from(used_chmod);
+            self.accounting.local_completed += 1;
             self.accounting.visible_completed += 1;
         }
         Ok(())
     }
 
     /// Ensure any parent-linked `LazyConditional` ancestor chain is materialized before a child write.
+    ///
+    /// Materialization credit is intentionally claimed **once** on each owning
+    /// `ScopeKind::LazyConditional` coordinate on `Step::Finish` / `Step::Cleanup`
+    /// rather than charged to whichever descendant triggered it first.
     pub fn ensure_materialized(&mut self) -> Result<(), EffectError> {
         self.ensure_root_exists()?;
         if let ScopeKind::LazyConditional { lazy, .. } = &self.kind {
-            let (dirs, chmods, visible) = LazyAncestor::ensure_materialized(lazy)?;
+            let _ = LazyAncestor::ensure_materialized(lazy)?;
             self.write_access = WriteAccess::Writable;
-            self.accounting.progress.directories_created += dirs;
-            self.accounting.progress.directory_permissions_set += chmods;
-            self.accounting.visible_completed += visible;
         }
         Ok(())
+    }
+
+    /// Claim and credit this scope's own `LazyConditional` materialization receipt once on
+    /// its owning ancestor coordinate (`Step::Finish` or `Step::Cleanup`).
+    fn credit_lazy_self(&mut self) {
+        let ScopeKind::LazyConditional { lazy, .. } = &self.kind else {
+            return;
+        };
+        let (attempted, materialized, used_chmod) = LazyAncestor::take_receipt(lazy);
+        if attempted {
+            self.accounting.planned += 1;
+        }
+        if materialized {
+            self.materialized_lazy_self = true;
+            self.accounting.lazy_ancestors_materialized += 1;
+            let delta = Progress {
+                directories_created: 1,
+                directory_permissions_set: u64::from(used_chmod),
+                ..Progress::default()
+            };
+            self.record_mutation(delta, 1, 0);
+        }
     }
 
     /// Ensure this target directory is owner-writable before mutating children.
@@ -786,25 +943,34 @@ impl StreamScope {
         Ok(())
     }
 
-    /// Credit a leaf or directory mutation into either this scope's accounting or the
-    /// nearest unpublished owner (`ExpandStage` / `PrivateStage`), transferring visible
-    /// credit upward once at publication.
-    fn record_mutation(&mut self, delta: Progress, visible_items: usize, renewed: usize) {
+    /// Credit a leaf or directory mutation into either this scope's visible accounting or the
+    /// nearest unpublished provisional owner (`ExpandStage` / `PrivateStage` / `inside_private`),
+    /// transferring provisional credit to `visible_completed` once at publication.
+    fn record_mutation(&mut self, delta: Progress, op_count: usize, renewed: usize) {
         match &mut self.kind {
             ScopeKind::ExpandStage(stage) => {
                 stage.staged.progress += delta;
-                stage.staged.visible_completed += visible_items;
+                stage.staged.local_completed += op_count;
+                stage.staged.provisional_completed += op_count;
                 stage.staged.renewed_owned += renewed;
             }
             ScopeKind::PrivateStage(stage) => {
                 stage.staged.progress += delta;
-                stage.staged.visible_completed += visible_items;
+                stage.staged.local_completed += op_count;
+                stage.staged.provisional_completed += op_count;
                 stage.staged.renewed_owned += renewed;
+            }
+            _ if self.inside_private => {
+                self.accounting.progress += delta;
+                self.accounting.local_completed += op_count;
+                self.accounting.provisional_completed += op_count;
+                self.accounting.renewed_owned += renewed;
             }
             _ => {
                 self.accounting.progress += delta;
+                self.accounting.local_completed += op_count;
+                self.accounting.visible_completed += op_count;
                 self.accounting.renewed_owned += renewed;
-                self.accounting.visible_completed += visible_items;
             }
         }
     }
@@ -820,6 +986,25 @@ impl StreamScope {
             }
             _ => {
                 self.accounting.merge_from(child_accounting);
+            }
+        }
+    }
+
+    /// Fold a failed/unwound child scope's disposition receipt into this parent scope on `Step::Cleanup`.
+    fn absorb_child_cleanup(&mut self, child_accounting: &ScopeAccounting, child_visible: bool) {
+        if child_visible {
+            self.accounting.merge_from(child_accounting);
+        } else {
+            match &mut self.kind {
+                ScopeKind::ExpandStage(stage) => {
+                    stage.staged.merge_aborted_disposition(child_accounting);
+                }
+                ScopeKind::PrivateStage(stage) => {
+                    stage.staged.merge_aborted_disposition(child_accounting);
+                }
+                _ => {
+                    self.accounting.merge_aborted_disposition(child_accounting);
+                }
             }
         }
     }
@@ -862,6 +1047,11 @@ impl StreamScope {
             finalized: false,
             cleaned_up: false,
             retained_descendant: false,
+            materialized_lazy_self: false,
+            obs_both_sides: false,
+            obs_direct_ancestor: self.obs_direct_ancestor || self.obs_direct_changed,
+            obs_direct_changed: false,
+            obs_subtree_changed: false,
         }
     }
 
@@ -900,20 +1090,21 @@ impl StreamScope {
                     self.accounting.staging_slots_created += 1;
                     let mut staged = ScopeAccounting::default();
                     staged.progress.directories_created = 1;
-                    staged.visible_completed = 1;
+                    staged.local_completed = 1;
+                    staged.provisional_completed = 1;
                     let needs_deferred_finalize = (desired_mode & 0o7777) != 0o700;
                     return Ok(Self {
                         relative: rel,
                         physical_path: stage_path.clone(),
                         final_path: final_path.clone(),
-                        kind: ScopeKind::PrivateStage(PrivateStageState {
+                        kind: ScopeKind::PrivateStage(Box::new(PrivateStageState {
                             layout: PrivateStageLayout::Sibling { stage_path },
                             final_path,
                             desired_mode,
                             needs_deferred_finalize,
                             published: false,
                             staged,
-                        }),
+                        })),
                         inside_private: true,
                         target_route: None,
                         write_access: WriteAccess::Writable,
@@ -922,7 +1113,12 @@ impl StreamScope {
                         options: self.options.clone(),
                         finalized: false,
                         cleaned_up: false,
-            retained_descendant: false,
+                        retained_descendant: false,
+                        materialized_lazy_self: false,
+                        obs_both_sides: false,
+                        obs_direct_ancestor: false,
+                        obs_direct_changed: false,
+                        obs_subtree_changed: false,
                     });
                 }
                 PrivatePlacementDecision::Tier2Wrapper => {
@@ -948,19 +1144,20 @@ impl StreamScope {
                     let mut staged = ScopeAccounting::default();
                     staged.progress.directories_created = 1;
                     staged.progress.directory_permissions_set = u64::from(used_chmod);
-                    staged.visible_completed = 1;
+                    staged.local_completed = 1;
+                    staged.provisional_completed = 1;
                     return Ok(Self {
                         relative: rel,
                         physical_path: root_path.clone(),
                         final_path: final_path.clone(),
-                        kind: ScopeKind::PrivateStage(PrivateStageState {
+                        kind: ScopeKind::PrivateStage(Box::new(PrivateStageState {
                             layout: PrivateStageLayout::Wrapper { wrapper_path, root_path },
                             final_path,
                             desired_mode,
                             needs_deferred_finalize,
                             published: false,
                             staged,
-                        }),
+                        })),
                         inside_private: true,
                         target_route: None,
                         write_access: WriteAccess::Writable,
@@ -969,7 +1166,12 @@ impl StreamScope {
                         options: self.options.clone(),
                         finalized: false,
                         cleaned_up: false,
-            retained_descendant: false,
+                        retained_descendant: false,
+                        materialized_lazy_self: false,
+                        obs_both_sides: false,
+                        obs_direct_ancestor: false,
+                        obs_direct_changed: false,
+                        obs_subtree_changed: false,
                     });
                 }
                 PrivatePlacementDecision::Ineligible { reason, unsupported } => match effective_policy {
@@ -1016,6 +1218,11 @@ impl StreamScope {
             finalized: false,
             cleaned_up: false,
             retained_descendant: false,
+            materialized_lazy_self: false,
+            obs_both_sides: false,
+            obs_direct_ancestor: false,
+            obs_direct_changed: false,
+            obs_subtree_changed: false,
         })
     }
 
@@ -1049,6 +1256,11 @@ impl StreamScope {
             finalized: false,
             cleaned_up: false,
             retained_descendant: false,
+            materialized_lazy_self: false,
+            obs_both_sides: false,
+            obs_direct_ancestor: false,
+            obs_direct_changed: false,
+            obs_subtree_changed: false,
         }
     }
 
@@ -1066,13 +1278,13 @@ impl StreamScope {
             relative: rel,
             physical_path: stage_path.clone(),
             final_path: final_path.clone(),
-            kind: ScopeKind::ExpandStage(ExpandStageState {
+            kind: ScopeKind::ExpandStage(Box::new(ExpandStageState {
                 stage_path,
                 final_path,
                 old_kind,
                 desired_mode,
                 staged: ScopeAccounting::default(),
-            }),
+            })),
             inside_private: true,
             target_route: None,
             write_access: WriteAccess::Writable,
@@ -1082,6 +1294,11 @@ impl StreamScope {
             finalized: false,
             cleaned_up: false,
             retained_descendant: false,
+            materialized_lazy_self: false,
+            obs_both_sides: false,
+            obs_direct_ancestor: false,
+            obs_direct_changed: false,
+            obs_subtree_changed: false,
         })
     }
 
@@ -1101,6 +1318,11 @@ impl StreamScope {
             finalized: false,
             cleaned_up: false,
             retained_descendant: false,
+            materialized_lazy_self: false,
+            obs_both_sides: false,
+            obs_direct_ancestor: false,
+            obs_direct_changed: false,
+            obs_subtree_changed: false,
         }
     }
 
@@ -1303,7 +1525,10 @@ impl StreamScope {
                 // Phase 2: Preflight passed — now remove the target subtree bottom-up on `Walker`,
                 // then install the replacement leaf directly into the cleared slot!
                 self.ensure_writable()?;
-                let (removed_progress, removed_count) = collapse_remove_on_walker(rel, &target_dir, route_validation)?;
+                let mut interior_planned = 0u64;
+                let remove_res = collapse_remove_on_walker(rel, &target_dir, route_validation, &mut interior_planned);
+                self.accounting.planned += interior_planned;
+                let (removed_progress, removed_count) = remove_res?;
                 self.note_child_mutation();
                 self.record_mutation(removed_progress, removed_count, 0);
 
@@ -1376,6 +1601,10 @@ impl StreamScope {
             self.accounting.progress.directory_permissions_set += 1;
         }
 
+        // Claim any uncredited `CreateIfNeeded` materialization receipt on its owning
+        // ancestor coordinate before finalizing permissions (idempotent if cleanup also runs).
+        self.credit_lazy_self();
+
         match &mut self.kind {
             ScopeKind::Visible { desired_mode } => {
                 if let Some(mode) = *desired_mode {
@@ -1425,9 +1654,13 @@ impl StreamScope {
                     stage.staged.progress.files_removed += 1;
                 }
                 stage.staged.progress.directories_created += 1;
-                stage.staged.visible_completed += 1;
+                stage.staged.local_completed += 1;
+                stage.staged.provisional_completed += 1;
 
-                let published = std::mem::take(&mut stage.staged);
+                let mut published = std::mem::take(&mut stage.staged);
+                published.visible_completed += published.provisional_completed;
+                published.provisional_completed = 0;
+                published.published_roots += 1;
                 self.accounting.merge_from(&published);
             }
             ScopeKind::PrivateStage(stage) => {
@@ -1461,14 +1694,18 @@ impl StreamScope {
                     }
                 }
 
-                // CRITICAL: `atomic_noreplace_rename` succeeded! Visible credit transfers
-                // immediately. If removing the empty Tier 2 wrapper below fails, the root is
-                // already published and `visible_completed` MUST remain credited honestly.
+                // CRITICAL: `atomic_noreplace_rename` succeeded! Provisional credit transfers
+                // to visible credit immediately with `published_roots += 1`. If removing the
+                // empty Tier 2 wrapper below fails, the root is already published and
+                // `visible_completed` + `published_roots` + `progress` MUST remain credited honestly.
                 stage.published = true;
                 if let Some(p) = parent.as_deref() {
                     p.note_child_mutation();
                 }
-                let published = std::mem::take(&mut stage.staged);
+                let mut published = std::mem::take(&mut stage.staged);
+                published.visible_completed += published.provisional_completed;
+                published.provisional_completed = 0;
+                published.published_roots += 1;
                 self.accounting.merge_from(&published);
 
                 if let PrivateStageLayout::Wrapper { wrapper_path, .. } = &stage.layout {
@@ -1485,6 +1722,7 @@ impl StreamScope {
                             .map_err(|e| EffectError::from_io("restore_dir_permissions", &self.relative, &e))?;
                         self.accounting.progress.directory_permissions_set += 1;
                     }
+                    self.accounting.policy.retained += 1;
                     if let Some(p) = parent.as_deref_mut() {
                         p.note_retained_descendant();
                     }
@@ -1498,6 +1736,7 @@ impl StreamScope {
                         p.note_child_mutation();
                     }
                     self.accounting.progress.directories_removed += 1;
+                    self.accounting.local_completed += 1;
                     self.accounting.visible_completed += 1;
                 }
             }
@@ -1520,16 +1759,24 @@ impl StreamScope {
     pub fn cleanup_on_failure(&mut self, parent: Option<&mut StreamScope>) -> Result<(), LaneError> {
         self.cleaned_up = true;
 
+        // Claim any uncredited `CreateIfNeeded` materialization receipt on its owning
+        // ancestor coordinate even when unwinding on failure.
+        self.credit_lazy_self();
+
         let injected = self.options.faults.check_cleanup(&self.relative);
 
         let mut stage_was_published = false;
         let physical_res: Result<(), LaneError> = match &mut self.kind {
             ScopeKind::ExpandStage(stage) => {
-                // Unpublished ExpandStage NEVER credits visible work and NEVER touches old leaf!
-                stage.staged = ScopeAccounting::default();
+                // Unpublished ExpandStage NEVER credits visible work and NEVER touches old leaf,
+                // while truthfully recording locally completed staged work as `unpublished_aborted`.
+                let staged = std::mem::take(&mut stage.staged);
                 self.accounting.visible_completed = 0;
                 self.accounting.renewed_owned = 0;
                 self.accounting.progress = Progress::default();
+                self.accounting.unpublished_aborted += self.accounting.provisional_completed;
+                self.accounting.provisional_completed = 0;
+                self.accounting.merge_aborted_disposition(&staged);
                 if stage.stage_path.exists() {
                     make_tree_writable_and_remove(&stage.stage_path)
                         .map_err(|e| LaneError::new("cleanup_expand_stage", &self.relative, e.to_string()))
@@ -1539,8 +1786,8 @@ impl StreamScope {
             }
             ScopeKind::PrivateStage(stage) => {
                 if stage.published {
-                    // Rename already succeeded and transferred `visible_completed` credit to
-                    // `self.accounting`! Never zero credit and never touch `final_path`.
+                    // Rename already succeeded and transferred `visible_completed` + `published_roots`
+                    // credit to `self.accounting`! Never zero credit and never touch `final_path`.
                     stage_was_published = true;
                     if let PrivateStageLayout::Wrapper { wrapper_path, .. } = &stage.layout
                         && wrapper_path.exists()
@@ -1551,10 +1798,13 @@ impl StreamScope {
                         Ok(())
                     }
                 } else {
-                    stage.staged = ScopeAccounting::default();
+                    let staged = std::mem::take(&mut stage.staged);
                     self.accounting.visible_completed = 0;
                     self.accounting.renewed_owned = 0;
                     self.accounting.progress = Progress::default();
+                    self.accounting.unpublished_aborted += self.accounting.provisional_completed;
+                    self.accounting.provisional_completed = 0;
+                    self.accounting.merge_aborted_disposition(&staged);
                     let root = stage.cleanup_root().to_path_buf();
                     if root.exists() {
                         make_tree_writable_and_remove(&root)
@@ -1603,13 +1853,22 @@ impl StreamScope {
             }
         };
 
-        // Fold any genuinely completed visible work (including an already-published root whose
-        // Tier 2 wrapper removal failed) up to the parent frame so root cleanup knows the total
-        // honest `visible_completed` count across the whole failed lane.
-        if (!self.inside_private || stage_was_published)
-            && let Some(p) = parent
-        {
-            p.accounting.merge_from(&self.accounting);
+        // Fold either visible completed work (including an already-published root whose Tier 2
+        // wrapper removal failed) OR non-visible aborted disposition receipts (local_completed,
+        // unpublished_aborted, planned, policy) up to the parent frame.
+        if !self.inside_private || stage_was_published {
+            if let Some(p) = parent {
+                p.absorb_child_cleanup(&self.accounting, true);
+            }
+        } else {
+            self.accounting.unpublished_aborted += self.accounting.provisional_completed;
+            self.accounting.provisional_completed = 0;
+            self.accounting.visible_completed = 0;
+            self.accounting.renewed_owned = 0;
+            self.accounting.progress = Progress::default();
+            if let Some(p) = parent {
+                p.absorb_child_cleanup(&self.accounting, false);
+            }
         }
 
         if let Err(err) = injected {
@@ -2246,7 +2505,12 @@ impl ObservationPolicy for TargetOnlyRemovalPolicy {
 /// Bottom-up target subtree removal driven by the exact same `Walker` (`Sides::TARGET_ONLY`).
 // TODO(bucket-c): Track relaxed read-only permissions per frame inside `collapse_remove_on_walker`
 // and restore surviving directories' original permissions if a mid-subtree unlink fails.
-fn collapse_remove_on_walker(base_rel: &Path, target_dir: &Path, route_validation: RouteValidation) -> Result<(Progress, usize), EffectError> {
+fn collapse_remove_on_walker(
+    base_rel: &Path,
+    target_dir: &Path,
+    route_validation: RouteValidation,
+    interior_planned: &mut u64,
+) -> Result<(Progress, usize), EffectError> {
     let mut walker: Walker<TargetOnlyRemovalPolicy, PathBuf, ()> = Walker::bind_roots_with_config(
         TargetOnlyRemovalPolicy,
         target_dir,
@@ -2286,6 +2550,7 @@ fn collapse_remove_on_walker(base_rel: &Path, target_dir: &Path, route_validatio
                         let entry = lane.entry(idx);
                         match entry.target_kind() {
                             Available::Present(Kind::Directory) => {
+                                *interior_planned += 1;
                                 child_descents.push(diff_dirs_tree_compare::ChildChoice {
                                     name: entry.name.to_os_string(),
                                     sides: Sides::TARGET_ONLY,
@@ -2295,6 +2560,7 @@ fn collapse_remove_on_walker(base_rel: &Path, target_dir: &Path, route_validatio
                                 });
                             }
                             Available::Present(kind) => {
+                                *interior_planned += 1;
                                 leaves.push((dir_abs.join(entry.name), join_rel(base_rel, entry.rel), kind));
                             }
                             _ => {}

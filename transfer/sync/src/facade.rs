@@ -409,13 +409,10 @@ fn single_lane_report(target_root: &Path, report: StreamSyncReport) -> Result<Re
         .ok_or_else(|| Failure::invalid("sync", target_root, "stream reported no lane"))?;
     match lane.outcome {
         LaneOutcome::Completed | LaneOutcome::PrunedAtRoot => Ok(Report {
-            planned: lane.accounting.visible_completed as u64,
+            planned: lane.accounting.planned,
             completed: lane.accounting.progress,
-            policy: Policy {
-                satisfied: true,
-                ..Policy::default()
-            },
-            observed: None,
+            policy: lane.accounting.policy,
+            observed: lane.observed,
         }),
         LaneOutcome::Active => Err(Failure::invalid("sync", target_root, "stream lane remained active")),
         LaneOutcome::Failed {
@@ -453,10 +450,13 @@ fn single_lane_report(target_root: &Path, report: StreamSyncReport) -> Result<Re
                 })
             };
             Err(Failure {
-                planned: lane.accounting.visible_completed as u64,
+                planned: lane.accounting.planned,
                 completed: lane.accounting.progress,
-                policy: Box::default(),
-                observed: None,
+                policy: Box::new(Policy {
+                    satisfied: false,
+                    ..lane.accounting.policy
+                }),
+                observed: lane.observed.map(Box::new),
                 primary: primary_issue,
                 secondary: Box::new(secondary),
             })
@@ -481,7 +481,7 @@ pub fn mirror(original: impl AsRef<Path>, target: impl AsRef<Path>, policy: Copy
         MirrorEffectPolicy::default(),
         original,
         vec![spec],
-        SyncStreamConfig::default(),
+        SyncStreamConfig::default().with_collect_observed_summary(true),
     )
     .map_err(|e| walker_err_to_failure("bind mirror", target, e))?;
     let report = stream
@@ -519,8 +519,14 @@ pub fn mirror_checked<C: Check>(original: impl AsRef<Path>, target: impl AsRef<P
         inner: MirrorEffectPolicy::default(),
         clear_mode: false,
     };
-    let stream = SyncStream::bind(obs, eff, original, vec![spec], SyncStreamConfig::default())
-        .map_err(|e| walker_err_to_failure("bind mirror_checked", target, e))?;
+    let stream = SyncStream::bind(
+        obs,
+        eff,
+        original,
+        vec![spec],
+        SyncStreamConfig::default().with_collect_observed_summary(true),
+    )
+    .map_err(|e| walker_err_to_failure("bind mirror_checked", target, e))?;
     let report = stream
         .run_to_completion()
         .map_err(|e| walker_err_to_failure("run mirror_checked", target, e))?;
@@ -544,7 +550,7 @@ pub fn update(original: impl AsRef<Path>, target: impl AsRef<Path>, policy: Copy
         MirrorEffectPolicy::default().with_remove_target_only(false),
         original,
         vec![spec],
-        SyncStreamConfig::default(),
+        SyncStreamConfig::default().with_collect_observed_summary(true),
     )
     .map_err(|e| walker_err_to_failure("bind update", target, e))?;
     let report = stream
@@ -577,6 +583,7 @@ pub fn mirror_in_pool(
             execution: diff_dirs_tree_inspect::Execution::Parallel,
             ..diff_dirs_tree_compare::WalkerConfig::default()
         },
+        collect_observed_summary: true,
         ..SyncStreamConfig::default()
     };
     let stream = SyncStream::bind(ObserveAll::paired_only(), MirrorEffectPolicy::default(), original, vec![spec], config)
@@ -629,6 +636,7 @@ pub fn mirror_checked_in_pool<C: Check>(
             execution: diff_dirs_tree_inspect::Execution::Parallel,
             ..diff_dirs_tree_compare::WalkerConfig::default()
         },
+        collect_observed_summary: true,
         ..SyncStreamConfig::default()
     };
     let stream = SyncStream::bind(obs, eff, original, vec![spec], config)

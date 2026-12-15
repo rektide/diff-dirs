@@ -5251,3 +5251,449 @@ fn wave3_selection_builder_enforces_route_only_guards_directly() {
     }
     assert!(previewed_root);
 }
+
+// ============================================================================
+// Wave 4: Truthful Internal Publication Receipts (3 Mandatory Astra Sequences)
+// ============================================================================
+
+/// Wave 4 Counterexample 1: Child finishes inside a private root, then sibling fails ->
+/// child work succeeded locally (`local_completed > 0`, `unpublished_aborted == local_completed`),
+/// `visible_completed == 0`, `published_roots == 0`, nothing published on disk.
+#[cfg(unix)]
+#[test]
+fn wave4_receipt_child_finishes_inside_private_root_then_sibling_fails_nothing_published() {
+    let s = Scratch::new("w4-receipt-private-sibling-fail");
+    use diff_dirs_transfer_sync::Progress;
+    let donor = s.path("donor");
+    let target = s.path("target");
+    write_file(donor.join("pkg/a/good1.txt"), b"good-1");
+    write_file(donor.join("pkg/a/good2.txt"), b"good-2");
+    write_file(donor.join("pkg/b/bad.txt"), b"boom");
+    fs::create_dir(&target).unwrap();
+    set_mode(&target, 0o755);
+
+    let faults = StreamFaults::new();
+    faults.inject_write_error("pkg/b/bad.txt", "sibling b failed inside private stage");
+
+    let report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default().with_publication_policy(PublicationPolicy::RequirePrivate),
+        &donor,
+        vec![StreamLaneSpec::writer(
+            &target,
+            ScopeOptions {
+                faults,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    let lane = &report.lanes[0];
+    match &lane.outcome {
+        LaneOutcome::Failed { visible_completed, .. } => {
+            assert_eq!(*visible_completed, 0, "unpublished private stage must report 0 visible_completed");
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+    assert_eq!(
+        lane.primary_effect_error.as_ref().map(|e| &e.kind),
+        Some(&EffectErrorKind::InjectedFault)
+    );
+    // Local work completed inside stage before sibling failed: `pkg` + `pkg/a` + `good1` + `good2` + `pkg/b` = 5.
+    assert_eq!(lane.accounting.local_completed, 5);
+    assert_eq!(lane.accounting.unpublished_aborted, 5);
+    assert_eq!(lane.accounting.provisional_completed, 0);
+    assert_eq!(lane.accounting.visible_completed, 0);
+    assert_eq!(lane.accounting.published_roots, 0);
+    assert_eq!(lane.accounting.progress, Progress::default());
+    assert_eq!(lane.accounting.staging_slots_created, 1);
+    assert_eq!(lane.accounting.planned, 6); // pkg, a, good1, good2, b, bad
+    assert!(!lane.accounting.policy.satisfied);
+    assert_eq!(
+        lane.accounting.local_completed,
+        lane.accounting.visible_completed + lane.accounting.provisional_completed + lane.accounting.unpublished_aborted
+    );
+    assert!(!target.join("pkg").exists());
+    assert_no_stage_artifacts(&target);
+
+    // Also verify the same conservation invariant on an unpublished `ExpandStage`!
+    let target_exp = s.path("target_expand");
+    write_file(target_exp.join("pkg"), b"old-leaf-intact");
+    let faults_exp = StreamFaults::new();
+    faults_exp.inject_write_error("pkg/b/bad.txt", "sibling b failed inside expand stage");
+    let exp_report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(
+            &target_exp,
+            ScopeOptions {
+                faults: faults_exp,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    let exp_lane = &exp_report.lanes[0];
+    assert!(matches!(exp_lane.outcome, LaneOutcome::Failed { visible_completed: 0, .. }));
+    assert_eq!(exp_lane.accounting.local_completed, 4); // a, good1, good2, b (root expand dir created on stage open)
+    assert_eq!(exp_lane.accounting.unpublished_aborted, 4);
+    assert_eq!(exp_lane.accounting.provisional_completed, 0);
+    assert_eq!(exp_lane.accounting.visible_completed, 0);
+    assert_eq!(exp_lane.accounting.published_roots, 0);
+    assert_eq!(exp_lane.accounting.progress, Progress::default());
+    assert_eq!(fs::read(target_exp.join("pkg")).unwrap(), b"old-leaf-intact");
+    assert_no_stage_artifacts(&target_exp);
+}
+
+/// Wave 4 Counterexample 2: Root `atomic_noreplace_rename` succeeds, then wrapper `rmdir` fails ->
+/// receipt MUST still report the root as published (`published_roots == 1`, `visible_completed`
+/// and `progress` reflect the full published subtree) while lane outcome is `Failed` preserving
+/// the wrapper cleanup cause! Tested for BOTH a child private root and an absent target root.
+#[cfg(unix)]
+#[test]
+fn wave4_receipt_root_rename_succeeds_then_wrapper_rmdir_fails_preserves_published_credit() {
+    let s = Scratch::new("w4-receipt-wrapper-fail");
+    let donor = s.path("donor");
+    write_file(donor.join("payload/a.txt"), b"alpha");
+    write_file(donor.join("payload/ro_sub/secret.txt"), b"beta");
+    set_mode(donor.join("payload/ro_sub"), 0o550);
+    set_mode(donor.join("payload"), 0o755);
+
+    // 1. Child private root (`payload`) published into existing `0755` target, wrapper rmdir fails.
+    let target_child = s.path("target_child");
+    fs::create_dir(&target_child).unwrap();
+    set_mode(&target_child, 0o755);
+    let faults1 = StreamFaults::new();
+    faults1.inject_wrapper_cleanup_error("payload", "wrapper rmdir failed after publish");
+
+    let r1 = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default().with_publication_policy(PublicationPolicy::RequirePrivate),
+        &donor,
+        vec![StreamLaneSpec::writer(
+            &target_child,
+            ScopeOptions {
+                faults: faults1,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    let l1 = &r1.lanes[0];
+    match &l1.outcome {
+        LaneOutcome::Failed {
+            primary,
+            visible_completed,
+            ..
+        } => {
+            assert_eq!(primary.stage, "remove_private_wrapper");
+            assert!(primary.message.contains("wrapper rmdir failed after publish"));
+            assert_eq!(*visible_completed, 4);
+        }
+        other => panic!("expected Failed on wrapper rmdir error, got {other:?}"),
+    }
+    assert_eq!(l1.primary_effect_error.as_ref().map(|e| e.stage), Some("remove_private_wrapper"));
+    assert_eq!(l1.accounting.published_roots, 1);
+    assert_eq!(l1.accounting.visible_completed, 4);
+    assert_eq!(l1.accounting.local_completed, 4);
+    assert_eq!(l1.accounting.provisional_completed, 0);
+    assert_eq!(l1.accounting.unpublished_aborted, 0);
+    assert_eq!(l1.accounting.progress.directories_created, 2);
+    assert_eq!(l1.accounting.progress.files_copied, 2);
+    assert!(!l1.accounting.policy.satisfied);
+    assert_eq!(fs::read(target_child.join("payload/a.txt")).unwrap(), b"alpha");
+    assert_eq!(fs::read(target_child.join("payload/ro_sub/secret.txt")).unwrap(), b"beta");
+    set_mode(target_child.join("payload/ro_sub"), 0o755);
+    assert_no_stage_artifacts(&target_child);
+
+    // 2. Absent target root (`CreateOnly` with `RequirePrivate` Tier 2 wrapper), wrapper rmdir fails.
+    let donor_root = s.path("donor_root");
+    write_file(donor_root.join("a.txt"), b"root-alpha");
+    write_file(donor_root.join("sub/b.txt"), b"root-beta");
+    let parent_root = s.path("absent_root_parent");
+    fs::create_dir(&parent_root).unwrap();
+    set_mode(&parent_root, 0o755);
+    let absent_target = parent_root.join("new_root");
+    let faults2 = StreamFaults::new();
+    faults2.inject_wrapper_cleanup_error("", "root wrapper rmdir failed after publish");
+
+    let r2 = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor_root,
+        vec![StreamLaneSpec::create_only(
+            &absent_target,
+            ScopeOptions {
+                publication: PublicationPolicy::RequirePrivate,
+                faults: faults2,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    let l2 = &r2.lanes[0];
+    match &l2.outcome {
+        LaneOutcome::Failed {
+            primary,
+            visible_completed,
+            ..
+        } => {
+            assert_eq!(primary.stage, "remove_private_wrapper");
+            assert_eq!(*visible_completed, 4); // root + a.txt + sub + b.txt
+        }
+        other => panic!("expected Failed on root wrapper rmdir error, got {other:?}"),
+    }
+    assert_eq!(l2.accounting.published_roots, 1);
+    assert_eq!(l2.accounting.visible_completed, 4);
+    assert_eq!(l2.accounting.local_completed, 4);
+    assert_eq!(l2.accounting.provisional_completed, 0);
+    assert_eq!(l2.accounting.unpublished_aborted, 0);
+    assert_eq!(l2.accounting.progress.directories_created, 2);
+    assert_eq!(l2.accounting.progress.files_copied, 2);
+    assert!(!l2.accounting.policy.satisfied);
+    assert_eq!(fs::read(absent_target.join("a.txt")).unwrap(), b"root-alpha");
+    assert_eq!(fs::read(absent_target.join("sub/b.txt")).unwrap(), b"root-beta");
+    assert_no_stage_artifacts(&parent_root);
+
+    set_mode(donor.join("payload/ro_sub"), 0o755);
+}
+
+/// Wave 4 Counterexample 3: Two selected roots (`packages/a/cache`, `packages/b/cache`) trigger
+/// one shared lazy `packages/` `CreateIfNeeded` ancestor -> **exactly 1** shared routing creation
+/// counted at `packages/`, independent of child traversal order and never double-counted (and
+/// still counted once even if the second child fails inside a private stage!).
+#[test]
+fn wave4_receipt_two_selected_roots_share_one_lazy_packages_ancestor_order_independent() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Ctx {
+        Search,
+        Selected,
+    }
+
+    struct LazyPackagesObs;
+    impl ObservationPolicy for LazyPackagesObs {
+        type Context = Ctx;
+
+        fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<Ctx>, PolicyError> {
+            Ok(RootAdmission::Enter {
+                context: Ctx::Search,
+                sides: Sides {
+                    source: root.source_kind == Some(Kind::Directory),
+                    target: root.target_kind == Some(Kind::Directory),
+                },
+            })
+        }
+
+        fn shape(&self, ctx: &Ctx, input: ShapeInput<'_>) -> Result<ShapeDecision<Ctx>, PolicyError> {
+            let src_dir = matches!(input.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory)));
+            let tgt_dir = input.target_kind == Available::Present(Kind::Directory);
+            let mut d = ShapeDecision::compare(ComparisonRecipe::stat_key(), SideDemands::default());
+            if src_dir {
+                let next = if *ctx == Ctx::Selected || input.name == "cache" {
+                    Ctx::Selected
+                } else {
+                    Ctx::Search
+                };
+                d = d.with_descent(
+                    Sides {
+                        source: true,
+                        target: tgt_dir,
+                    },
+                    next,
+                );
+            }
+            Ok(d)
+        }
+    }
+
+    struct LazyPackagesEffect {
+        cache_mode: CreateMode,
+    }
+    impl EffectPolicy<Ctx> for LazyPackagesEffect {
+        fn select(&self, builder: &mut SelectionBuilder<'_, Ctx>) -> Result<(), EffectError> {
+            let ctx = *builder.context();
+            for idx in 0..builder.len() {
+                let s = builder.entry_summary(idx);
+                let name = builder.entry(idx).name.to_os_string();
+                match ctx {
+                    Ctx::Search => match (s.source_kind, s.target_kind) {
+                        (SourceObservation::Observed(Available::Present(Kind::Directory)), Available::Absent) => {
+                            if name == OsStr::new("cache") {
+                                builder.create_dir(idx, self.cache_mode, Ctx::Selected)?;
+                            } else {
+                                builder.create_if_needed(idx, Ctx::Search)?;
+                            }
+                        }
+                        (SourceObservation::Observed(Available::Present(Kind::Directory)), Available::Present(Kind::Directory)) => {
+                            builder.keep_dir(idx, Ctx::Search, None)?;
+                        }
+                        _ => builder.keep(idx)?,
+                    },
+                    Ctx::Selected => match (s.source_kind, s.target_kind) {
+                        (SourceObservation::Observed(Available::Present(Kind::File)), Available::Absent) => {
+                            builder.create_leaf(idx)?;
+                        }
+                        (SourceObservation::Observed(Available::Present(Kind::Directory)), Available::Absent) => {
+                            builder.create_dir(idx, CreateMode::VisibleDirect, Ctx::Selected)?;
+                        }
+                        _ => builder.keep(idx)?,
+                    },
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let s = Scratch::new("w4-receipt-lazy-shared");
+
+    // Run in BOTH child traversal orders:
+    // Order 1: `a` (visited first) + `b` (visited second) + `c_noop` (unselected leaf, never materialized)
+    // Order 2: `z_a` (visited second) + `a_b` (visited first) + `c_noop`
+    let mut reports = Vec::new();
+    for (tag, first_child, second_child) in [
+        ("order_ab", "a", "b"),
+        ("order_ba", "z_a", "a_b"),
+    ] {
+        let donor = s.path(&format!("donor_{tag}"));
+        let target = s.path(&format!("target_{tag}"));
+        write_file(donor.join(format!("packages/{first_child}/cache/one.txt")), b"one");
+        write_file(donor.join(format!("packages/{second_child}/cache/two.txt")), b"two");
+        write_file(donor.join("packages/c_noop/ignored.txt"), b"not-selected");
+        fs::create_dir(&target).unwrap();
+
+        let report = SyncStream::bind(
+            LazyPackagesObs,
+            LazyPackagesEffect {
+                cache_mode: CreateMode::VisibleDirect,
+            },
+            &donor,
+            vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        let lane = &report.lanes[0];
+        assert_eq!(lane.outcome, LaneOutcome::Completed, "{tag}");
+        // `packages` MUST appear EXACTLY ONCE on its own owning coordinate!
+        assert_eq!(
+            lane.materialized_lazy_ancestors
+                .iter()
+                .filter(|p| p.as_path() == Path::new("packages"))
+                .count(),
+            1,
+            "{tag}: packages/ must be counted exactly once, got {:?}",
+            lane.materialized_lazy_ancestors
+        );
+        // `packages` is finalized AFTER both child subtrees (owning coordinate in postorder).
+        assert_eq!(lane.materialized_lazy_ancestors.last(), Some(&PathBuf::from("packages")));
+        // Exact 3 lazy ancestors materialized (`packages`, `packages/<first>`, `packages/<second>`);
+        // `packages/c_noop` was NEVER materialized!
+        assert_eq!(lane.materialized_lazy_ancestors.len(), 3);
+        assert_eq!(lane.accounting.lazy_ancestors_materialized, 3);
+        assert!(!target.join("packages/c_noop").exists());
+        // Exact 5 directories created: `packages`, `first`, `first/cache`, `second`, `second/cache`
+        // (NEVER 6!) + 2 files = 7 planned and 7 visible_completed!
+        assert_eq!(lane.accounting.progress.directories_created, 5);
+        assert_eq!(lane.accounting.progress.files_copied, 2);
+        assert_eq!(lane.accounting.planned, 7);
+        assert_eq!(lane.accounting.visible_completed, 7);
+        assert_eq!(lane.accounting.local_completed, 7);
+        assert_eq!(lane.accounting.provisional_completed, 0);
+        assert_eq!(lane.accounting.unpublished_aborted, 0);
+        assert_eq!(
+            fs::read(target.join(format!("packages/{first_child}/cache/one.txt"))).unwrap(),
+            b"one"
+        );
+        assert_eq!(
+            fs::read(target.join(format!("packages/{second_child}/cache/two.txt"))).unwrap(),
+            b"two"
+        );
+        reports.push(lane.accounting.clone());
+    }
+
+    // Both traversal orders MUST produce identical accounting!
+    assert_eq!(
+        reports[0], reports[1],
+        "shared lazy ancestor accounting must be completely independent of child traversal order"
+    );
+
+    // Also test failure in the second child's private stage AFTER `packages/` was materialized:
+    // `packages/` must STILL be credited exactly once on `packages/` during `Step::Cleanup`!
+    #[cfg(unix)]
+    {
+        let donor_fail = s.path("donor_lazy_fail");
+        let target_fail = s.path("target_lazy_fail");
+        write_file(donor_fail.join("packages/a/cache/one.txt"), b"one");
+        write_file(donor_fail.join("packages/b/cache/bad.txt"), b"boom");
+        set_mode(donor_fail.join("packages"), 0o755);
+        set_mode(donor_fail.join("packages/a"), 0o755);
+        set_mode(donor_fail.join("packages/b"), 0o755);
+        set_mode(donor_fail.join("packages/a/cache"), 0o755);
+        set_mode(donor_fail.join("packages/b/cache"), 0o755);
+        fs::create_dir(&target_fail).unwrap();
+        set_mode(&target_fail, 0o755);
+
+        let faults = StreamFaults::new();
+        faults.inject_write_error("packages/b/cache/bad.txt", "second root failed in private stage");
+
+        let report = SyncStream::bind(
+            LazyPackagesObs,
+            LazyPackagesEffect {
+                cache_mode: CreateMode::RequirePrivate,
+            },
+            &donor_fail,
+            vec![StreamLaneSpec::writer(
+                &target_fail,
+                ScopeOptions {
+                    faults,
+                    ..ScopeOptions::default()
+                },
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        let lane = &report.lanes[0];
+        assert!(matches!(lane.outcome, LaneOutcome::Failed { .. }));
+        assert_eq!(
+            lane.materialized_lazy_ancestors
+                .iter()
+                .filter(|p| p.as_path() == Path::new("packages"))
+                .count(),
+            1,
+            "packages/ must still be credited once on unwind: {:?}",
+            lane.materialized_lazy_ancestors
+        );
+        // `packages`, `packages/a`, `packages/a/cache`, `packages/a/cache/one.txt`, and `packages/b`
+        // were visibly created (5 visible ops), while `packages/b/cache` private stage was aborted (1 aborted)!
+        assert_eq!(lane.accounting.lazy_ancestors_materialized, 3);
+        assert_eq!(lane.accounting.published_roots, 1); // `packages/a/cache` published!
+        assert_eq!(lane.accounting.visible_completed, 5);
+        assert_eq!(lane.accounting.unpublished_aborted, 1); // `packages/b/cache` stage root aborted
+        assert_eq!(lane.accounting.local_completed, 6);
+        assert_eq!(lane.accounting.provisional_completed, 0);
+        assert_eq!(fs::read(target_fail.join("packages/a/cache/one.txt")).unwrap(), b"one");
+        assert!(!target_fail.join("packages/b/cache").exists());
+        assert_no_stage_artifacts(&target_fail.join("packages/b"));
+    }
+}

@@ -7,6 +7,8 @@ status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
 updated: { by: "model:google/gemini-4-carbon#high", at: 2026-12-15 }
 sources:
+  - resource: "agy://8df9e1dc-f0a0-409f-ae4c-84a2368c8e28"
+    title: Documented truthful stream publication receipts, facade Report parity, and listed AbsentOnly vs. ReplaceLeaf publication boundary
   - resource: "agy://3edb1ee5-c520-4893-a0cd-058d4d7fda3c"
     title: Updated crate specification for 0.13.0 SyncStream, EffectPolicy, SelectionBuilder::preview, QuiescentSync (PartsV6), facade helpers, and Walker-backed reconcile_listed
   - resource: "opencode://ses_e5009bd83ffehhoGoyVjYkbBmu"
@@ -219,6 +221,23 @@ independently declared previously owned leaves (`OwnedLeafSet`) across ordered
   and [`ManifestCoverage`](src/listed.rs) (`desired`, `installed`, `retained`,
   `owned_obsolete`, `owned_retired`, `complete`). Callers must require both a
   successful lane outcome and `coverage.complete == true` before adopting state.
+- **Publication boundary (`AbsentOnly` vs. `ReplaceLeaf`):**
+  - When publishing into an absent or freshly cleared destination (`CreateAbsent`,
+    an absent desired leaf, or post-clear `Expand`/`Collapse`), `ListedScope::publish`
+    uses the verified kernel non-overwriting atomic rename primitive
+    (`renameat2(RENAME_NOREPLACE)` on Linux, `renameatx_np(RENAME_EXCL)` on macOS):
+    an existing collider returns an invalid-publication failure without overwriting
+    or modifying the collider's bytes.
+  - Only when the OS or filesystem returns `Unsupported` for kernel no-replace
+    rename does listed `AbsentOnly` publication fall back to the named stable-tree
+    `symlink_metadata` absence check followed by `fs::rename` (this fallback relies
+    explicitly on the caller-owned stable-tree contract below and does not claim
+    kernel atomicity against concurrent external writers; strict private root
+    publication under `PublicationPolicy::RequirePrivate` continues to refuse when
+    kernel no-replace rename is unavailable).
+  - For an occupied owned leaf (`ReplaceLeaf`), `ListedScope::publish` validates
+    the admitted parent route and expected leaf kind before performing an atomic
+    overwriting `fs::rename`.
 
 ## Safety boundary and verification
 
