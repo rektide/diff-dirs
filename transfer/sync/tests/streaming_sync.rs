@@ -5957,3 +5957,501 @@ fn annealing1_special_files_fail_closed_unless_pruned_or_omitted() {
         assert_eq!(fs::read(target2.join("normal.txt")).unwrap(), b"ok");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn annealing1_p2a_retained_and_failed_remove_dir_restores_readonly_parent_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct SkipOneObs;
+    impl ObservationPolicy for SkipOneObs {
+        type Context = ();
+        fn bind_root(&self, r: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            ObserveAll::including_one_sided().bind_root(r)
+        }
+        fn names(&self, _ctx: &(), _parent: &Path, name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+            if name == "skipped" {
+                NameAdmission::Prune
+            } else {
+                NameAdmission::Observe
+            }
+        }
+        fn shape(&self, ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            ObserveAll::including_one_sided().shape(ctx, input)
+        }
+    }
+
+    // 1. Retained `0550` target-only `dir/` (due to pruned `dir/skipped`):
+    //    `dir/remove` is deleted, `dir/skipped` survives, `dir/` restored to `0550` (2 chmods).
+    let s = Scratch::new("p2a-retained-removedir");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    fs::create_dir(&donor).unwrap();
+    fs::create_dir_all(target.join("dir")).unwrap();
+    fs::write(target.join("dir/remove"), b"bye").unwrap();
+    fs::write(target.join("dir/skipped"), b"keep").unwrap();
+    fs::set_permissions(target.join("dir"), fs::Permissions::from_mode(0o550)).unwrap();
+
+    let report = SyncStream::bind(
+        SkipOneObs,
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(fs::metadata(target.join("dir")).unwrap().permissions().mode() & 0o777, 0o550);
+    assert_eq!(report.lanes[0].accounting.progress.directory_permissions_set, 2);
+    assert!(target.join("dir/skipped").exists());
+    assert!(!target.join("dir/remove").exists());
+    fs::set_permissions(target.join("dir"), fs::Permissions::from_mode(0o750)).unwrap();
+
+    // 2. Injected finalize failure on `0550` `RemoveDir` after relaxing to remove `dir/remove`:
+    //    cleanup MUST restore `0550` because `WriteAccess::Relaxed` was not prematurely consumed!
+    let s2 = Scratch::new("p2a-failed-removedir");
+    let donor2 = s2.path("donor");
+    let target2 = s2.path("target");
+    fs::create_dir(&donor2).unwrap();
+    fs::create_dir_all(target2.join("dir")).unwrap();
+    fs::write(target2.join("dir/remove"), b"bye").unwrap();
+    fs::set_permissions(target2.join("dir"), fs::Permissions::from_mode(0o550)).unwrap();
+
+    let faults = StreamFaults::new();
+    faults.inject_finalize_error("dir", "injected remove_dir finalize failure");
+    let report2 = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor2,
+        vec![StreamLaneSpec::writer(
+            &target2,
+            ScopeOptions {
+                faults,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    assert!(matches!(report2.lanes[0].outcome, LaneOutcome::Failed { .. }));
+    assert_eq!(fs::metadata(target2.join("dir")).unwrap().permissions().mode() & 0o777, 0o550);
+    fs::set_permissions(target2.join("dir"), fs::Permissions::from_mode(0o750)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn annealing1_p2b_lazy_ancestor_under_readonly_parent_relaxes_lazily_and_restores_with_zero_cost_when_unmatched() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct LazyPkgObs;
+    impl ObservationPolicy for LazyPkgObs {
+        type Context = ();
+        fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            ObserveAll::including_one_sided().bind_root(root)
+        }
+        fn shape(&self, ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            ObserveAll::including_one_sided().shape(ctx, input)
+        }
+    }
+
+    struct LazyPkgEffect {
+        cache_mode: CreateMode,
+    }
+    impl EffectPolicy<()> for LazyPkgEffect {
+        fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+            for idx in 0..builder.len() {
+                let s = builder.entry_summary(idx);
+                let name = builder.entry(idx).name.to_os_string();
+                let rel = builder.entry(idx).rel.to_path_buf();
+                match s.source_kind {
+                    SourceObservation::Observed(Available::Present(Kind::Directory)) => match s.target_kind {
+                        Available::Present(Kind::Directory) => builder.keep_dir(idx, (), None)?,
+                        Available::Absent => {
+                            if name == "cache" {
+                                builder.create_dir(idx, self.cache_mode, ())?;
+                            } else if rel.starts_with("packages") {
+                                builder.create_if_needed(idx, ())?;
+                            } else {
+                                builder.create_dir(idx, CreateMode::Default, ())?;
+                            }
+                        }
+                        _ => builder.keep(idx)?,
+                    },
+                    SourceObservation::Observed(Available::Present(Kind::File)) => {
+                        if rel.components().any(|c| c.as_os_str() == "cache") {
+                            builder.create_leaf(idx)?;
+                        } else {
+                            builder.keep(idx)?;
+                        }
+                    }
+                    _ => builder.keep(idx)?,
+                }
+            }
+            Ok(())
+        }
+    }
+
+    // 1. ZERO-COST INVARIANT: unmatched `CreateIfNeeded` under `0550 packages/` performs 0 chmods!
+    let s_unmatched = Scratch::new("p2b-lazy-unmatched");
+    let donor_u = s_unmatched.path("donor");
+    let target_u = s_unmatched.path("target");
+    write_file(donor_u.join("packages/nohit/deep/skip.txt"), b"never-copied");
+    fs::create_dir_all(target_u.join("packages")).unwrap();
+    fs::set_permissions(target_u.join("packages"), fs::Permissions::from_mode(0o550)).unwrap();
+
+    let report_u = SyncStream::bind(
+        LazyPkgObs,
+        LazyPkgEffect {
+            cache_mode: CreateMode::Default,
+        },
+        &donor_u,
+        vec![StreamLaneSpec::writer(&target_u, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    assert_eq!(report_u.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(
+        report_u.lanes[0].accounting.progress.directory_permissions_set, 0,
+        "unmatched CreateIfNeeded under 0550 parent MUST do zero chmods"
+    );
+    assert_eq!(report_u.lanes[0].accounting.lazy_ancestors_materialized, 0);
+    assert!(!target_u.join("packages/nohit").exists());
+    assert_eq!(fs::metadata(target_u.join("packages")).unwrap().permissions().mode() & 0o777, 0o550);
+    fs::set_permissions(target_u.join("packages"), fs::Permissions::from_mode(0o750)).unwrap();
+
+    // 2. MATERIALIZED: existing `0550 packages/` + unmatched `packages/nohit/` + materialized
+    //    `packages/app/cache/data.txt` (both VisibleDirect and RequirePrivate)!
+    for (tag, cache_mode) in [("visible", CreateMode::Default), ("private", CreateMode::RequirePrivate)] {
+        let s = Scratch::new(&format!("p2b-lazy-hit-{tag}"));
+        let donor = s.path("donor");
+        let target = s.path("target");
+        write_file(donor.join("packages/nohit/skip.txt"), b"skip");
+        write_file(donor.join("packages/app/cache/data.txt"), b"cached-payload");
+        fs::set_permissions(donor.join("packages/app"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(donor.join("packages/app/cache"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir_all(target.join("packages")).unwrap();
+        fs::set_permissions(target.join("packages"), fs::Permissions::from_mode(0o550)).unwrap();
+
+        let report = SyncStream::bind(
+            LazyPkgObs,
+            LazyPkgEffect { cache_mode },
+            &donor,
+            vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        let lane = &report.lanes[0];
+        assert_eq!(lane.outcome, LaneOutcome::Completed, "tag={tag}");
+        assert!(!target.join("packages/nohit").exists());
+        assert_eq!(fs::read(target.join("packages/app/cache/data.txt")).unwrap(), b"cached-payload");
+        assert_eq!(
+            fs::metadata(target.join("packages")).unwrap().permissions().mode() & 0o777,
+            0o550,
+            "0550 parent must be restored on Finish (tag={tag})"
+        );
+        assert_eq!(lane.accounting.lazy_ancestors_materialized, 1);
+        assert_eq!(lane.materialized_lazy_ancestors, vec![PathBuf::from("packages/app")]);
+        assert_eq!(lane.accounting.progress.directory_permissions_set, 2);
+        fs::set_permissions(target.join("packages"), fs::Permissions::from_mode(0o750)).unwrap();
+    }
+
+    // 3. CLEANUP / DROP: failure after lazy materialization restores `0550 packages/`!
+    let s_fail = Scratch::new("p2b-lazy-cleanup");
+    let donor_f = s_fail.path("donor");
+    let target_f = s_fail.path("target");
+    write_file(donor_f.join("packages/app/cache/bad.txt"), b"fail");
+    fs::create_dir_all(target_f.join("packages")).unwrap();
+    fs::set_permissions(target_f.join("packages"), fs::Permissions::from_mode(0o550)).unwrap();
+
+    let faults = StreamFaults::new();
+    faults.inject_write_error("packages/app/cache/bad.txt", "boom");
+    let report_f = SyncStream::bind(
+        LazyPkgObs,
+        LazyPkgEffect {
+            cache_mode: CreateMode::Default,
+        },
+        &donor_f,
+        vec![StreamLaneSpec::writer(
+            &target_f,
+            ScopeOptions {
+                faults,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert!(matches!(report_f.lanes[0].outcome, LaneOutcome::Failed { .. }));
+    assert_eq!(
+        fs::metadata(target_f.join("packages")).unwrap().permissions().mode() & 0o777,
+        0o550,
+        "0550 parent must be restored on Cleanup unwind"
+    );
+    fs::set_permissions(target_f.join("packages"), fs::Permissions::from_mode(0o750)).unwrap();
+
+    // Also verify Drop backstop restores `0550 packages/` if dropped mid-stream!
+    let s_drop = Scratch::new("p2b-lazy-drop");
+    let donor_d = s_drop.path("donor");
+    let target_d = s_drop.path("target");
+    write_file(donor_d.join("packages/app/cache/file.txt"), b"data");
+    fs::create_dir_all(target_d.join("packages")).unwrap();
+    fs::set_permissions(target_d.join("packages"), fs::Permissions::from_mode(0o550)).unwrap();
+    {
+        let mut sync = SyncStream::bind(
+            LazyPkgObs,
+            LazyPkgEffect {
+                cache_mode: CreateMode::Default,
+            },
+            &donor_d,
+            vec![StreamLaneSpec::writer(&target_d, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap();
+        // Step until `packages/app/cache/file.txt` exists (parent `packages/` is relaxed in-flight).
+        while !target_d.join("packages/app/cache/file.txt").exists() {
+            assert!(sync.step_once().unwrap());
+        }
+        assert!(sync.is_pinned(), "relaxed 0550 parent via lazy lease must report pinned");
+        // Drop `sync` before finishing `packages/`.
+    }
+    assert_eq!(
+        fs::metadata(target_d.join("packages")).unwrap().permissions().mode() & 0o777,
+        0o550,
+        "0550 parent must be restored on early Drop"
+    );
+    fs::set_permissions(target_d.join("packages"), fs::Permissions::from_mode(0o750)).unwrap();
+}
+
+#[test]
+fn annealing1_p3_clear_overlapping_active_donor_reader_rejected_unless_opted_in() {
+    struct ClearAndReadObs;
+    impl ObservationPolicy for ClearAndReadObs {
+        type Context = ();
+        fn bind_root(&self, r: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            Ok(RootAdmission::Enter {
+                context: (),
+                sides: if r.lane == 0 { Sides::TARGET_ONLY } else { Sides::BOTH },
+            })
+        }
+        fn shape(&self, c: &(), i: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            ObserveAll::including_one_sided().shape(c, i)
+        }
+    }
+
+    let s = Scratch::new("p3-donor-overlap");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    fs::create_dir(&donor).unwrap();
+    fs::create_dir(&target).unwrap();
+
+    // 1. `[clear(S), mirror(S -> T)]` MUST fail bind under default config!
+    let res_mirror = SyncStream::bind(
+        ClearAndReadObs,
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![
+            StreamLaneSpec::clear(&donor, ScopeOptions::default()),
+            StreamLaneSpec::writer(&target, ScopeOptions::default()),
+        ],
+        SyncStreamConfig::default(),
+    );
+    assert!(res_mirror.is_err(), "[clear(S), mirror(S -> T)] must be rejected by default");
+
+    // 2. `[clear(S), read_only(T)]` where `read_only` reads `S` (`sides.source == true`) MUST fail bind!
+    let res_ro = SyncStream::bind(
+        ClearAndReadObs,
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![
+            StreamLaneSpec::clear(&donor, ScopeOptions::default()),
+            StreamLaneSpec::read_only(&target),
+        ],
+        SyncStreamConfig::default(),
+    );
+    assert!(
+        res_ro.is_err(),
+        "[clear(S), read_only(T)] reading source must be rejected by default"
+    );
+
+    // 3. Explicit `allow_overlapping_roots = true` preserves caller opt-in.
+    let res_optin = SyncStream::bind(
+        ClearAndReadObs,
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![
+            StreamLaneSpec::clear(&donor, ScopeOptions::default()),
+            StreamLaneSpec::writer(&target, ScopeOptions::default()),
+        ],
+        SyncStreamConfig::default().with_allow_overlapping_roots(true),
+    );
+    assert!(res_optin.is_ok(), "explicit allow_overlapping_roots must still succeed");
+
+    // 4. Standalone `clear(T)` (with dummy source `T` and `TARGET_ONLY`) STILL succeeds!
+    struct TargetOnlyObs;
+    impl ObservationPolicy for TargetOnlyObs {
+        type Context = ();
+        fn bind_root(&self, _r: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            Ok(RootAdmission::Enter {
+                context: (),
+                sides: Sides::TARGET_ONLY,
+            })
+        }
+        fn shape(&self, c: &(), i: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            ObserveAll::including_one_sided().shape(c, i)
+        }
+    }
+    let res_standalone = SyncStream::bind(
+        TargetOnlyObs,
+        MirrorEffectPolicy::default(),
+        &target,
+        vec![StreamLaneSpec::clear(&target, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    );
+    assert!(res_standalone.is_ok(), "standalone clear(T) must still succeed");
+}
+
+#[test]
+fn annealing1_pinned_prune_guard_blocks_incomplete_stage_publication_but_allows_visible_prune_and_scoped_copy() {
+    // 1. Inside `PrivateStage` (`expand=false`) and `ExpandStage` (`expand=true`):
+    //    `prune_pending_children(0)` MUST return 0 and the full tree publishes cleanly!
+    for expand in [false, true] {
+        let s = Scratch::new(&format!("pinned-prune-{expand}"));
+        let donor = s.path("donor");
+        let target = s.path("target");
+        write_file(donor.join("d/sub/deep/file"), b"data");
+        fs::create_dir(&target).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        if expand {
+            fs::write(target.join("d"), b"old").unwrap();
+        }
+        let opt = ScopeOptions {
+            publication: PublicationPolicy::RequirePrivate,
+            ..ScopeOptions::default()
+        };
+        let mut sync = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![StreamLaneSpec::writer(&target, opt)],
+            SyncStreamConfig::default(),
+        )
+        .unwrap();
+        // Step 1: visit root `""`, queue `d`.
+        assert!(sync.step_once().unwrap());
+        // Step 2: enter `d` (`PrivateStage` / `ExpandStage`), queue `d/sub`.
+        assert!(sync.step_once().unwrap());
+        assert_eq!(
+            sync.prune_pending_children(0),
+            0,
+            "prune_pending_children MUST refuse inside unpublished stage (expand={expand})"
+        );
+        // Step 3: enter `d/sub` (nested `inside_private`), queue `d/sub/deep`.
+        assert!(sync.step_once().unwrap());
+        assert_eq!(
+            sync.prune_pending_children(0),
+            0,
+            "prune_pending_children MUST refuse inside nested inside_private child (expand={expand})"
+        );
+
+        let r = sync.run_to_completion().unwrap();
+        assert_eq!(r.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(r.lanes[0].last_coverage, Some(Coverage::Complete));
+        assert!(target.join("d").is_dir());
+        assert_eq!(fs::read(target.join("d/sub/deep/file")).unwrap(), b"data");
+    }
+
+    // 2. Pruning an unentered pending child from a `Visible` parent BEFORE entering it STILL works!
+    let s_vis = Scratch::new("visible-prune-before-enter");
+    let donor_v = s_vis.path("donor");
+    let target_v = s_vis.path("target");
+    write_file(donor_v.join("d/sub/file"), b"data");
+    fs::create_dir(&target_v).unwrap();
+    fs::write(target_v.join("d"), b"old-leaf").unwrap();
+    let mut sync_v = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor_v,
+        vec![StreamLaneSpec::writer(&target_v, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap();
+    assert!(sync_v.step_once().unwrap()); // Visit root `""` (Visible), queue unentered `d`
+    assert_eq!(sync_v.prune_pending_children(0), 1);
+    let rv = sync_v.run_to_completion().unwrap();
+    assert_eq!(rv.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(rv.lanes[0].last_coverage, Some(Coverage::Partial { pruned_children: 1 }));
+    assert_eq!(fs::read(target_v.join("d")).unwrap(), b"old-leaf");
+
+    // 3. Legitimate scoped copy (`names()` pruning `skipped` inside `RequirePrivate` / `Expand`)
+    //    MUST still succeed and publish the selected subset!
+    struct PruneSkippedObs;
+    impl ObservationPolicy for PruneSkippedObs {
+        type Context = ();
+        fn bind_root(&self, r: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            ObserveAll::including_one_sided().bind_root(r)
+        }
+        fn names(&self, _ctx: &(), _parent: &Path, name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+            if name == "skipped" {
+                NameAdmission::Prune
+            } else {
+                NameAdmission::Observe
+            }
+        }
+        fn shape(&self, c: &(), i: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            ObserveAll::including_one_sided().shape(c, i)
+        }
+    }
+    for expand in [false, true] {
+        let s_sc = Scratch::new(&format!("scoped-private-{expand}"));
+        let donor_sc = s_sc.path("donor");
+        let target_sc = s_sc.path("target");
+        write_file(donor_sc.join("d/keep/file"), b"kept");
+        write_file(donor_sc.join("d/skipped/file"), b"excluded");
+        fs::create_dir(&target_sc).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&target_sc, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        if expand {
+            fs::write(target_sc.join("d"), b"old").unwrap();
+        }
+        let r_sc = SyncStream::bind(
+            PruneSkippedObs,
+            MirrorEffectPolicy::default(),
+            &donor_sc,
+            vec![StreamLaneSpec::writer(
+                &target_sc,
+                ScopeOptions {
+                    publication: PublicationPolicy::RequirePrivate,
+                    ..ScopeOptions::default()
+                },
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(r_sc.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(fs::read(target_sc.join("d/keep/file")).unwrap(), b"kept");
+        assert!(!target_sc.join("d/skipped").exists());
+    }
+}

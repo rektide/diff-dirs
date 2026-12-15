@@ -231,6 +231,40 @@ impl ScopeAccounting {
     }
 }
 
+/// Shared lazy write-access lease back to the nearest existing enclosing `StreamScope`
+/// (e.g. a `0550` `Visible` parent) so a `LazyAncestor` chain only probes/relaxes that
+/// parent on the first actual descendant materialization, performing 0 `lstat`s and
+/// 0 `chmod`s for unmatched `CreateIfNeeded` branches.
+#[derive(Debug)]
+struct SharedWriteLease {
+    physical_path: PathBuf,
+    relative: PathBuf,
+    access: WriteAccess,
+    relax_chmod_pending_credit: bool,
+}
+
+impl SharedWriteLease {
+    fn ensure_writable(&mut self) -> Result<(), EffectError> {
+        match self.access {
+            WriteAccess::Writable | WriteAccess::Relaxed(_) => return Ok(()),
+            WriteAccess::Unchecked => {}
+        }
+        let meta = fs::symlink_metadata(&self.physical_path)
+            .map_err(|e| EffectError::from_io("stat_dir", &self.relative, &e))?;
+        let orig = meta.permissions();
+        let writable = platform::writable(orig.clone(), true);
+        if !platform::same_permissions(&orig, &writable) {
+            fs::set_permissions(&self.physical_path, writable)
+                .map_err(|e| EffectError::from_io("relax_dir", &self.relative, &e))?;
+            self.access = WriteAccess::Relaxed(orig);
+            self.relax_chmod_pending_credit = true;
+        } else {
+            self.access = WriteAccess::Writable;
+        }
+        Ok(())
+    }
+}
+
 /// Parent-linked lazy ancestor node for streaming `CreateIfNeeded`.
 ///
 /// Materializes uncreated ancestors top-down only when the first actual child write
@@ -240,6 +274,7 @@ impl ScopeAccounting {
 #[derive(Debug)]
 pub struct LazyAncestor {
     pub parent: Option<Arc<Mutex<LazyAncestor>>>,
+    parent_lease: Option<Arc<Mutex<SharedWriteLease>>>,
     pub parent_route: Option<Arc<AdmittedRoute>>,
     pub physical_path: PathBuf,
     pub desired_mode: u32,
@@ -260,11 +295,12 @@ impl LazyAncestor {
         desired_mode: u32,
         inside_private: bool,
     ) -> Arc<Mutex<Self>> {
-        Self::new_with_umask(parent, parent_route, physical_path, desired_mode, inside_private, read_process_umask())
+        Self::new_with_umask(parent, None, parent_route, physical_path, desired_mode, inside_private, read_process_umask())
     }
 
-    pub(crate) fn new_with_umask(
+    fn new_with_umask(
         parent: Option<Arc<Mutex<LazyAncestor>>>,
+        parent_lease: Option<Arc<Mutex<SharedWriteLease>>>,
         parent_route: Option<Arc<AdmittedRoute>>,
         physical_path: PathBuf,
         desired_mode: u32,
@@ -273,6 +309,7 @@ impl LazyAncestor {
     ) -> Arc<Mutex<Self>> {
         Arc::new(Mutex::new(Self {
             parent,
+            parent_lease,
             parent_route,
             physical_path,
             desired_mode,
@@ -312,10 +349,9 @@ impl LazyAncestor {
         let mut guard = node.lock().expect("lazy lock");
         if !guard.materialized {
             guard.attempted = true;
-            // TODO(bucket-a): `CreateIfNeeded` under an existing read-only (`0550`) parent
-            // directory currently relies on the parent being writable; supporting `0550`
-            // parents lazily without adding mutex overhead to normal `Visible` scopes needs
-            // a lazy parent-relaxation hook back to the enclosing `StreamScope`.
+            if let Some(lease) = guard.parent_lease.as_ref() {
+                lease.lock().expect("parent write lease lock").ensure_writable()?;
+            }
             let (used_chmod, deferred) = create_dir_direct(&guard.physical_path, guard.desired_mode, guard.cached_umask)?;
             guard.materialized_used_chmod = used_chmod;
             guard.needs_deferred_finalize = deferred;
@@ -452,6 +488,13 @@ enum WriteAccess {
 }
 
 impl WriteAccess {
+    fn relaxed_clone(&self) -> Option<Permissions> {
+        match self {
+            Self::Relaxed(orig) => Some(orig.clone()),
+            Self::Unchecked | Self::Writable => None,
+        }
+    }
+
     fn take_relaxed(&mut self) -> Option<Permissions> {
         if matches!(self, Self::Relaxed(_)) {
             match std::mem::replace(self, Self::Unchecked) {
@@ -475,6 +518,9 @@ pub struct StreamScope {
     pub target_route: Option<Arc<AdmittedRoute>>,
     /// Cached write-access lease for `physical_path` (only `Relaxed` pins & restores).
     write_access: WriteAccess,
+    /// Shared lazy write-access lease allocated ONLY when this scope opens a `CreateIfNeeded`
+    /// child while still `WriteAccess::Unchecked` (zero overhead on ordinary scopes).
+    lazy_write_lease: Option<Arc<Mutex<SharedWriteLease>>>,
     /// Per-run cached Linux process umask (from `/proc/self/status`) to avoid post-mkdir `lstat`.
     cached_umask: Option<u32>,
     pub accounting: ScopeAccounting,
@@ -494,6 +540,7 @@ impl Drop for StreamScope {
         if self.finalized || self.cleaned_up || self.physical_path.as_os_str().is_empty() {
             return;
         }
+        self.sync_lazy_write_lease();
         // Best-effort abandonment backstop: restore relaxed permissions or remove unpublished
         // stages if a stepped writer is dropped early without running to completion or calling
         // `abort_and_drain()`. Structured exits set `finalized`/`cleaned_up` first so this
@@ -603,6 +650,15 @@ impl LaneFrame {
             Self::Writer(scope) => scope.is_pinned(),
         }
     }
+
+    /// Returns `true` when this frame is inside an unpublished `ExpandStage`, `PrivateStage`,
+    /// or nested `inside_private` descendant where caller pruning must be refused.
+    pub fn is_unpublished_private(&self) -> bool {
+        match self {
+            Self::ReadOnly | Self::PendingWriter(_) => false,
+            Self::Writer(scope) => scope.is_unpublished_private(),
+        }
+    }
 }
 
 impl StreamScope {
@@ -620,6 +676,7 @@ impl StreamScope {
             inside_private: false,
             target_route: None,
             write_access: WriteAccess::Unchecked,
+            lazy_write_lease: None,
             cached_umask,
             accounting: ScopeAccounting::default(),
             options,
@@ -658,6 +715,7 @@ impl StreamScope {
             inside_private: false,
             target_route: None,
             write_access: WriteAccess::Unchecked,
+            lazy_write_lease: None,
             cached_umask,
             accounting: ScopeAccounting::default(),
             options,
@@ -686,6 +744,7 @@ impl StreamScope {
             inside_private: false,
             target_route: None,
             write_access: WriteAccess::Unchecked,
+            lazy_write_lease: None,
             cached_umask,
             accounting: ScopeAccounting::default(),
             options,
@@ -762,7 +821,53 @@ impl StreamScope {
     ///
     /// Note: `WriteAccess::Writable` (confirmed already-writable without chmod) does NOT pin!
     pub fn is_pinned(&self) -> bool {
-        matches!(self.write_access, WriteAccess::Relaxed(_)) || !matches!(self.kind, ScopeKind::Visible { desired_mode: None })
+        let lease_relaxed = self
+            .lazy_write_lease
+            .as_ref()
+            .and_then(|l| l.lock().ok())
+            .is_some_and(|g| matches!(g.access, WriteAccess::Relaxed(_)));
+        matches!(self.write_access, WriteAccess::Relaxed(_))
+            || lease_relaxed
+            || !matches!(self.kind, ScopeKind::Visible { desired_mode: None })
+    }
+
+    /// Returns `true` when this scope is inside an unpublished `ExpandStage`, `PrivateStage`,
+    /// or nested `inside_private` descendant where caller pruning would risk publishing an
+    /// incomplete replacement or stage.
+    pub fn is_unpublished_private(&self) -> bool {
+        match &self.kind {
+            ScopeKind::ExpandStage(_) => true,
+            ScopeKind::PrivateStage(stage) => !stage.published,
+            _ => self.inside_private,
+        }
+    }
+
+    /// Synchronize any lazy parent write-access relaxation performed by a descendant
+    /// `LazyAncestor` onto this owning scope so permission restoration and chmod credit
+    /// are owned once here.
+    fn sync_lazy_write_lease(&mut self) {
+        let Some(lease) = &self.lazy_write_lease else {
+            return;
+        };
+        let Ok(mut guard) = lease.lock() else {
+            return;
+        };
+        if guard.relax_chmod_pending_credit {
+            guard.relax_chmod_pending_credit = false;
+            self.accounting.progress.directory_permissions_set += 1;
+        }
+        match (&self.write_access, &guard.access) {
+            (WriteAccess::Unchecked, WriteAccess::Writable) => {
+                self.write_access = WriteAccess::Writable;
+            }
+            (WriteAccess::Unchecked, WriteAccess::Relaxed(_)) => {
+                if let Some(orig) = guard.access.take_relaxed() {
+                    guard.access = WriteAccess::Writable;
+                    self.write_access = WriteAccess::Relaxed(orig);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Materialize the root directory if this scope started as an absent root and hasn't been created yet.
@@ -924,6 +1029,7 @@ impl StreamScope {
     /// issue at most 1 `statx` across all children!
     pub fn ensure_writable(&mut self) -> Result<(), EffectError> {
         self.ensure_materialized()?;
+        self.sync_lazy_write_lease();
         match self.write_access {
             WriteAccess::Writable | WriteAccess::Relaxed(_) => return Ok(()),
             WriteAccess::Unchecked => {}
@@ -939,6 +1045,11 @@ impl StreamScope {
             self.write_access = WriteAccess::Relaxed(orig);
         } else {
             self.write_access = WriteAccess::Writable;
+        }
+        if let Some(lease) = &self.lazy_write_lease
+            && let Ok(mut guard) = lease.lock()
+        {
+            guard.access = WriteAccess::Writable;
         }
         Ok(())
     }
@@ -1041,6 +1152,7 @@ impl StreamScope {
             inside_private: self.inside_private,
             target_route: None,
             write_access: WriteAccess::Unchecked,
+            lazy_write_lease: None,
             cached_umask: self.cached_umask,
             accounting: ScopeAccounting::default(),
             options: self.options.clone(),
@@ -1108,6 +1220,7 @@ impl StreamScope {
                         inside_private: true,
                         target_route: None,
                         write_access: WriteAccess::Writable,
+                        lazy_write_lease: None,
                         cached_umask: self.cached_umask,
                         accounting: ScopeAccounting::default(),
                         options: self.options.clone(),
@@ -1161,6 +1274,7 @@ impl StreamScope {
                         inside_private: true,
                         target_route: None,
                         write_access: WriteAccess::Writable,
+                        lazy_write_lease: None,
                         cached_umask: self.cached_umask,
                         accounting: ScopeAccounting::default(),
                         options: self.options.clone(),
@@ -1212,6 +1326,7 @@ impl StreamScope {
             inside_private: self.inside_private,
             target_route: None,
             write_access: WriteAccess::Writable,
+            lazy_write_lease: None,
             cached_umask: self.cached_umask,
             accounting: ScopeAccounting::default(),
             options: self.options.clone(),
@@ -1227,15 +1342,30 @@ impl StreamScope {
     }
 
     /// Open a lazy `CreateIfNeeded` child scope without touching the filesystem yet.
-    pub fn open_conditional_child(&self, name: &OsStr, rel: PathBuf, desired_mode: u32) -> Self {
+    pub fn open_conditional_child(&mut self, name: &OsStr, rel: PathBuf, desired_mode: u32) -> Self {
         let physical_path = self.physical_path.join(name);
         let final_path = self.final_path.join(name);
-        let parent_lazy = match &self.kind {
-            ScopeKind::LazyConditional { lazy, .. } => Some(Arc::clone(lazy)),
-            _ => None,
+        let (parent_lazy, parent_lease) = match &self.kind {
+            ScopeKind::LazyConditional { lazy, .. } => (Some(Arc::clone(lazy)), None),
+            _ => {
+                let lease = if matches!(self.write_access, WriteAccess::Unchecked) {
+                    Some(Arc::clone(self.lazy_write_lease.get_or_insert_with(|| {
+                        Arc::new(Mutex::new(SharedWriteLease {
+                            physical_path: self.physical_path.clone(),
+                            relative: self.relative.clone(),
+                            access: WriteAccess::Unchecked,
+                            relax_chmod_pending_credit: false,
+                        }))
+                    })))
+                } else {
+                    None
+                };
+                (None, lease)
+            }
         };
         let lazy = LazyAncestor::new_with_umask(
             parent_lazy,
+            parent_lease,
             self.target_route.clone(),
             physical_path.clone(),
             desired_mode,
@@ -1250,6 +1380,7 @@ impl StreamScope {
             inside_private: self.inside_private,
             target_route: None,
             write_access: WriteAccess::Unchecked,
+            lazy_write_lease: None,
             cached_umask: self.cached_umask,
             accounting: ScopeAccounting::default(),
             options: self.options.clone(),
@@ -1288,6 +1419,7 @@ impl StreamScope {
             inside_private: true,
             target_route: None,
             write_access: WriteAccess::Writable,
+            lazy_write_lease: None,
             cached_umask: self.cached_umask,
             accounting: ScopeAccounting::default(),
             options: self.options.clone(),
@@ -1312,6 +1444,7 @@ impl StreamScope {
             inside_private: self.inside_private,
             target_route: None,
             write_access: WriteAccess::Unchecked,
+            lazy_write_lease: None,
             cached_umask: self.cached_umask,
             accounting: ScopeAccounting::default(),
             options: self.options.clone(),
@@ -1588,18 +1721,26 @@ impl StreamScope {
     }
 
     /// Postorder finalization with explicit child coverage knowledge.
-    pub fn finalize_with_coverage(&mut self, mut parent: Option<&mut StreamScope>, complete_coverage: bool) -> Result<(), EffectError> {
-        self.options.faults.check_finalize(&self.relative)?;
+    pub fn finalize_with_coverage(&mut self, parent: Option<&mut StreamScope>, complete_coverage: bool) -> Result<(), EffectError> {
+        self.finalize_with_coverage_and_pruning(parent, complete_coverage, 0)
+    }
 
-        // Restore any temporarily relaxed permissions on a kept directory first.
-        if let Some(orig) = self.write_access.take_relaxed()
-            && matches!(self.kind, ScopeKind::Visible { .. })
-            && self.physical_path.exists()
-        {
-            fs::set_permissions(&self.physical_path, orig)
-                .map_err(|e| EffectError::from_io("restore_dir_permissions", &self.relative, &e))?;
-            self.accounting.progress.directory_permissions_set += 1;
-        }
+    /// Postorder finalization with explicit child coverage and caller-pruning knowledge.
+    ///
+    /// - `complete_coverage` tracks whether any descendants were excluded/pruned/unenumerated
+    ///   (used to retain non-empty `RemoveDir` containers).
+    /// - `caller_pruned_children` tracks explicit mid-stream caller pruning (`prune_top_children`
+    ///   / `extra_pruned_children`) separately from policy exclusions (`names()`), refusing
+    ///   coupled `ExpandStage` / `PrivateStage` publication when required children were pruned
+    ///   without breaking legitimate scoped copies.
+    pub fn finalize_with_coverage_and_pruning(
+        &mut self,
+        mut parent: Option<&mut StreamScope>,
+        complete_coverage: bool,
+        caller_pruned_children: usize,
+    ) -> Result<(), EffectError> {
+        self.sync_lazy_write_lease();
+        self.options.faults.check_finalize(&self.relative)?;
 
         // Claim any uncredited `CreateIfNeeded` materialization receipt on its owning
         // ancestor coordinate before finalizing permissions (idempotent if cleanup also runs).
@@ -1607,6 +1748,16 @@ impl StreamScope {
 
         match &mut self.kind {
             ScopeKind::Visible { desired_mode } => {
+                // Retain `WriteAccess::Relaxed` until restoration actually succeeds so failed
+                // restoration still leaves the lease intact for `cleanup_on_failure` / `Drop`.
+                if let Some(orig) = self.write_access.relaxed_clone()
+                    && self.physical_path.exists()
+                {
+                    fs::set_permissions(&self.physical_path, orig)
+                        .map_err(|e| EffectError::from_io("restore_dir_permissions", &self.relative, &e))?;
+                    self.write_access = WriteAccess::Unchecked;
+                    self.accounting.progress.directory_permissions_set += 1;
+                }
                 if let Some(mode) = *desired_mode {
                     set_unix_mode(&self.physical_path, mode, &self.relative)?;
                     self.accounting.progress.directory_permissions_set += 1;
@@ -1633,6 +1784,13 @@ impl StreamScope {
                 }
             }
             ScopeKind::ExpandStage(stage) => {
+                if caller_pruned_children > 0 {
+                    return Err(EffectError::refused(
+                        "finalize_expand",
+                        &self.relative,
+                        "refusing to publish incomplete ExpandStage after caller-pruned children",
+                    ));
+                }
                 // 1. Finalize staged root's target permissions (including `0550`!).
                 set_unix_mode(&stage.stage_path, stage.desired_mode, &self.relative)?;
                 stage.staged.progress.directory_permissions_set += 1;
@@ -1664,6 +1822,13 @@ impl StreamScope {
                 self.accounting.merge_from(&published);
             }
             ScopeKind::PrivateStage(stage) => {
+                if caller_pruned_children > 0 {
+                    return Err(EffectError::refused(
+                        "finalize_private_stage",
+                        &self.relative,
+                        "refusing to publish incomplete PrivateStage after caller-pruned children",
+                    ));
+                }
                 // Two-tier private publication (Tier 1 `0700` sibling or Tier 2 `0700` wrapper)
                 // using strictly verified `atomic_noreplace_rename` (zero `PublishThenRestrictRoot`,
                 // zero `exists()` + overwriting `fs::rename` emulation!).
@@ -1717,9 +1882,12 @@ impl StreamScope {
             ScopeKind::RemoveDir => {
                 let keep_container = !complete_coverage || self.retained_descendant;
                 if keep_container {
-                    if let Some(orig) = self.write_access.take_relaxed() {
+                    if let Some(orig) = self.write_access.relaxed_clone()
+                        && self.physical_path.exists()
+                    {
                         fs::set_permissions(&self.physical_path, orig)
                             .map_err(|e| EffectError::from_io("restore_dir_permissions", &self.relative, &e))?;
+                        self.write_access = WriteAccess::Unchecked;
                         self.accounting.progress.directory_permissions_set += 1;
                     }
                     self.accounting.policy.retained += 1;
@@ -1732,6 +1900,9 @@ impl StreamScope {
                     }
                     fs::remove_dir(&self.physical_path)
                         .map_err(|e| EffectError::from_io("remove_dir", &self.relative, &e))?;
+                    // Release the permission lease strictly AFTER `rmdir` succeeds so failed
+                    // removal retains `WriteAccess::Relaxed` for `cleanup_on_failure` / `Drop`!
+                    self.write_access = WriteAccess::Unchecked;
                     if let Some(p) = parent.as_deref() {
                         p.note_child_mutation();
                     }
@@ -1758,6 +1929,7 @@ impl StreamScope {
     /// - Folds honest visible completed credit (0 for unpublished private stages) into `parent`.
     pub fn cleanup_on_failure(&mut self, parent: Option<&mut StreamScope>) -> Result<(), LaneError> {
         self.cleaned_up = true;
+        self.sync_lazy_write_lease();
 
         // Claim any uncredited `CreateIfNeeded` materialization receipt on its owning
         // ancestor coordinate even when unwinding on failure.
@@ -1842,11 +2014,13 @@ impl StreamScope {
                 }
             }
             ScopeKind::Visible { .. } | ScopeKind::RemoveDir => {
-                if let Some(orig) = self.write_access.take_relaxed()
+                if let Some(orig) = self.write_access.relaxed_clone()
                     && self.physical_path.exists()
                 {
                     fs::set_permissions(&self.physical_path, orig)
-                        .map_err(|e| LaneError::new("cleanup_restore_dir_permissions", &self.relative, e.to_string()))
+                        .map_err(|e| LaneError::new("cleanup_restore_dir_permissions", &self.relative, e.to_string()))?;
+                    self.write_access = WriteAccess::Unchecked;
+                    Ok(())
                 } else {
                     Ok(())
                 }

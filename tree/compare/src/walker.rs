@@ -360,6 +360,7 @@ struct OpenLaneFrame<C, S, A> {
     acc: A,
     target_route: Option<Arc<AdmittedRoute>>,
     pruned_children: usize,
+    caller_pruned_children: usize,
     focused_scope: bool,
     visited: bool,
 }
@@ -695,10 +696,17 @@ pub struct DirFinish<'w, C, S = (), A = ()> {
     pub target_route: Option<Arc<AdmittedRoute>>,
     pub parent_acc: Option<&'w mut A>,
     pub parent_state: Option<&'w mut S>,
+    caller_pruned_children: usize,
     lane_failed_hook: &'w mut Option<PendingFinishFailure>,
 }
 
 impl<C, S, A> DirFinish<'_, C, S, A> {
+    /// Count of child descents explicitly suppressed by the caller (via
+    /// [`Walker::prune_top_children`] or [`LaneCommit::extra_pruned_children`]) within this
+    /// subtree, distinct from policy-level `names()` exclusions or focused manifests.
+    pub fn caller_pruned_children(&self) -> usize {
+        self.caller_pruned_children
+    }
     /// If finalization itself (e.g. `chmod` or atomic root publication) fails during
     /// `Finish`, report the failure so all remaining open ancestor frames unwind via
     /// [`Step::Cleanup`] instead of receiving a false [`Step::Finish`].
@@ -867,6 +875,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                         acc: spec.root_acc,
                         target_route,
                         pruned_children: 0,
+                        caller_pruned_children: 0,
                         focused_scope: false,
                         visited: false,
                     });
@@ -987,6 +996,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                         acc: spec.root_acc,
                         target_route,
                         pruned_children: 0,
+                        caller_pruned_children: 0,
                         focused_scope: false,
                         visited: false,
                     });
@@ -1297,6 +1307,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                     acc,
                     target_route,
                     pruned_children: sl.pruned_children,
+                    caller_pruned_children: 0,
                     focused_scope: sl.visited && config.input.is_focused_directory(&snap.relative),
                     visited: sl.visited,
                 });
@@ -1396,6 +1407,17 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         })
     }
 
+    /// Inspect the top active frame's state for `lane`, if `lane` participates in the
+    /// current top stack frame, without performing any I/O.
+    pub fn top_frame_state(&self, lane: usize) -> Option<&S> {
+        self.stack
+            .last()?
+            .lanes
+            .iter()
+            .find(|l| l.lane == lane)
+            .map(|l| &l.state)
+    }
+
     /// Suppress all pending unentered child descents for `lane` on the top visited
     /// frame. Returns the number of child directories suppressed.
     pub fn prune_top_children(&mut self, lane: usize) -> usize {
@@ -1416,6 +1438,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         top.pending_children.retain(|c| !c.lanes.is_empty());
         if let Some(open) = top.lanes.iter_mut().find(|l| l.lane == lane) {
             open.pruned_children += pruned;
+            open.caller_pruned_children += pruned;
         }
         #[cfg(feature = "parallel")]
         self.prune_unreachable_prefetch();
@@ -1703,6 +1726,9 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                         // `Coverage` accurately reflects any pruned or unenumerated descendants
                         // rather than reporting a false `Complete`.
                         parent.pruned_children = parent.pruned_children.saturating_add(open.pruned_children);
+                        parent.caller_pruned_children = parent
+                            .caller_pruned_children
+                            .saturating_add(open.caller_pruned_children);
                         parent.focused_scope |= open.focused_scope;
                         (Some(&mut parent.acc), Some(&mut parent.state))
                     }
@@ -1724,6 +1750,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                 target_route: open.target_route,
                 parent_acc,
                 parent_state,
+                caller_pruned_children: open.caller_pruned_children,
                 lane_failed_hook: &mut self.pending_finish_failure,
             })));
         }
@@ -1770,6 +1797,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                         acc: pending.acc,
                         target_route,
                         pruned_children: 0,
+                        caller_pruned_children: 0,
                         focused_scope: false,
                         visited: false,
                     });
@@ -1861,6 +1889,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                 acc: pending.acc,
                 target_route,
                 pruned_children: 0,
+                caller_pruned_children: 0,
                 focused_scope: false,
                 visited: false,
             });
@@ -2034,6 +2063,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             }
             if let Some(open) = top.lanes.iter_mut().find(|l| l.lane == lane_commit.lane) {
                 open.pruned_children += lane_commit.extra_pruned_children;
+                open.caller_pruned_children += lane_commit.extra_pruned_children;
             }
             for child in lane_commit.child_descents {
                 if !child.sides.any() {

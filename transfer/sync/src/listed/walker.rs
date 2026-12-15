@@ -13,13 +13,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use diff_dirs_tree_compare::{ChildChoice, CommitPlan, LaneCommit, LaneError, LaneSpec, Step, Walker, WalkerConfig};
+use diff_dirs_tree_compare::{ChildChoice, CommitPlan, LaneCommit, LaneError, LaneOutcome, LaneSpec, Step, Walker, WalkerConfig};
 use diff_dirs_tree_inspect::observation::{
     Assessment, Available, DeclaredDirectory, DeclaredEntry, DirectoryInput, EarlyHints, NameAdmission, ObservationPolicy, ObservedLane, PolicyError,
     RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides, SourceObservation,
 };
 use diff_dirs_tree_inspect::{
-    AdmittedRoute, Comparison, ComparisonRecipe, Demand, DesiredInput, Kind, LeafExpectation, LeafId, LeafKind, NodeId, RouteValidator, Side, SourceSession,
+    AdmittedRoute, Comparison, ComparisonRecipe, Demand, DesiredInput, Error as InspectError, Kind, LeafExpectation, LeafId, LeafKind, NodeId,
+    RouteValidator, Side, SourceSession,
 };
 
 use crate::kernel;
@@ -1161,6 +1162,10 @@ pub(super) fn run<G: ListedGuard>(
             Step::Cleanup(mut cleanup) => {
                 let lane_id = cleanup.lane;
                 let state = &mut lane_states[lane_id];
+                if !state.failed {
+                    let failure = lane_error_to_failure(targets[lane_id].binding.target(), &cleanup.primary_error);
+                    state.record_failure(failure);
+                }
                 if let Some(frame) = cleanup.state.take() {
                     cleanup_listed_frame(frame, state);
                 }
@@ -1179,8 +1184,16 @@ pub(super) fn run<G: ListedGuard>(
 
     let outcomes = lane_states
         .into_iter()
-        .map(|lane| {
+        .enumerate()
+        .map(|(lane_idx, lane)| {
             let mut result = lane.result;
+            let walker_outcome = walker.lane_outcome(lane_idx);
+            if !lane.failed
+                && let Some(LaneOutcome::Failed { primary, .. }) = walker_outcome
+            {
+                let failure = lane_error_to_failure(lane.selector.target.binding.target(), primary);
+                result = merge([result, Err(failure)]);
+            }
             let owned_obsolete = if lane.selector.target.intent == ListedIntent::CreateAbsent {
                 0
             } else {
@@ -1194,7 +1207,12 @@ pub(super) fn run<G: ListedGuard>(
                 owned_retired: lane.retired.len() as u64,
                 complete: false,
             };
-            if result.is_ok() && (coverage.installed + coverage.retained != coverage.desired || coverage.owned_retired != coverage.owned_obsolete) {
+            let walker_completed = matches!(walker_outcome, Some(LaneOutcome::Completed));
+            if result.is_ok()
+                && (!walker_completed
+                    || coverage.installed + coverage.retained != coverage.desired
+                    || coverage.owned_retired != coverage.owned_obsolete)
+            {
                 let missing = Failure::invalid(
                     "finish listed coverage",
                     lane.selector.target.binding.target(),
@@ -1202,8 +1220,10 @@ pub(super) fn run<G: ListedGuard>(
                 );
                 result = merge([result, Err(missing)]);
             }
-            coverage.complete =
-                result.is_ok() && coverage.installed + coverage.retained == coverage.desired && coverage.owned_retired == coverage.owned_obsolete;
+            coverage.complete = walker_completed
+                && result.is_ok()
+                && coverage.installed + coverage.retained == coverage.desired
+                && coverage.owned_retired == coverage.owned_obsolete;
             let mut policy = lane.policy;
             policy.satisfied = coverage.complete;
             let outcome = match result {
@@ -1229,6 +1249,37 @@ pub(super) fn run<G: ListedGuard>(
         .collect();
 
     Ok(ListedReport { outcomes })
+}
+
+fn lane_error_to_failure(target_root: &Path, err: &LaneError) -> Failure {
+    if let Some(src) = &err.source {
+        return Failure::checked(clone_inspect_error(src));
+    }
+    let path = if err.relative.as_os_str().is_empty() {
+        target_root.to_path_buf()
+    } else {
+        target_root.join(&err.relative)
+    };
+    Failure::io(err.stage, &path, io::Error::other(err.message.clone()))
+}
+
+fn clone_inspect_error(err: &InspectError) -> InspectError {
+    match err {
+        InspectError::Io { path, operation, source } => InspectError::Io {
+            path: path.clone(),
+            operation,
+            source: source
+                .raw_os_error()
+                .map(io::Error::from_raw_os_error)
+                .unwrap_or_else(|| io::Error::new(source.kind(), source.to_string())),
+        },
+        InspectError::NotDirectory { path } => InspectError::NotDirectory { path: path.clone() },
+        InspectError::UnsupportedEntry { path } => InspectError::UnsupportedEntry { path: path.clone() },
+        InspectError::Refused { path, source } => InspectError::Refused {
+            path: path.clone(),
+            source: source.to_string().into(),
+        },
+    }
 }
 
 fn cleanup_listed_frame<G: ListedGuard>(frame: ListedFrame, state: &mut LaneState<'_, G>) {

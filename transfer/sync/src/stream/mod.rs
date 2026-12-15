@@ -417,13 +417,13 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             });
         }
 
-        // 3. Reject overlapping writer target roots, source/writer target overlap, and
-        //    read-only/writer target overlap (independent read-only aliases remain allowed),
-        //    unless the caller explicitly opted into `allow_overlapping_roots`.
+        // 3. Reject overlapping writer target roots, source/writer target overlap (whenever any
+        //    writer reads from `source_root`), and read-only/writer target overlap (independent
+        //    read-only aliases remain allowed), unless `allow_overlapping_roots` is explicitly set.
         if !config.allow_overlapping_roots {
-            for (pos, (w_idx, w_canon, w_op, _)) in bound_writers.iter().enumerate() {
-                if let Some(src_canon) = &canonical_source
-                    && *w_op != WriteOperation::Clear
+            for (pos, (w_idx, w_canon, _, _)) in bound_writers.iter().enumerate() {
+                if any_donor_writer
+                    && let Some(src_canon) = &canonical_source
                     && paths_overlap(src_canon, w_canon)
                 {
                     return Err(WalkerError::Policy(PolicyError::new(format!(
@@ -459,6 +459,22 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             walker_config.seal_target_prefetch = true;
         }
         let walker = Walker::bind_roots_with_config(obs_policy, source_root, walker_specs, walker_config)?;
+
+        // 3b. Active donor-read set overlap check: even if every writer is `WriteOperation::Clear`,
+        //     if ANY admitted lane (including a `ReadOnly` lane) reads `source_root` (`sides.source`),
+        //     reject every writer whose target overlaps `source_root` unless opted in.
+        if !config.allow_overlapping_roots && !any_donor_writer && !bound_writers.is_empty() {
+            let any_lane_reads_source = (0..lane_count).any(|idx| walker.root_lane_sides(idx).is_some_and(|sides| sides.source));
+            if any_lane_reads_source && let Some(src_canon) = &canonical_source {
+                for (w_idx, w_canon, _, _) in &bound_writers {
+                    if paths_overlap(src_canon, w_canon) {
+                        return Err(WalkerError::Policy(PolicyError::new(format!(
+                            "source root and writer lane {w_idx} target root overlap"
+                        ))));
+                    }
+                }
+            }
+        }
 
         // 4. Verify admitted root sides agree with each writer lane's bound WriteOperation.
         for (w_idx, _, w_op, root_exists) in &bound_writers {
@@ -570,6 +586,18 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
     /// finished, the top frame has not been visited yet, or `lane` is not active).
     pub fn prune_pending_children(&mut self, lane: usize) -> usize {
         if !matches!(self.walker.lane_outcome(lane), Some(LaneOutcome::Active)) {
+            return 0;
+        }
+        // Refuse caller pruning while `lane`'s top active frame is inside an unpublished
+        // `ExpandStage`, `PrivateStage`, or nested `inside_private` descendant so caller
+        // pruning can never publish a half-empty private stage or replace an old leaf with
+        // an empty `Expand` directory. Pruning unentered pending children from a `Visible`
+        // parent before entering them remains allowed.
+        if self
+            .walker
+            .top_frame_state(lane)
+            .is_some_and(LaneFrame::is_unpublished_private)
+        {
             return 0;
         }
         let pruned = self.walker.prune_top_children(lane);
@@ -992,6 +1020,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             Step::Finish(mut finish) => {
                 let lane_id = finish.lane;
                 let coverage = finish.coverage;
+                let caller_pruned = finish.caller_pruned_children();
                 let is_root = finish.parent_state.is_none();
 
                 match &mut finish.state {
@@ -1014,7 +1043,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                     }
                     LaneFrame::Writer(scope) => {
                         let parent_writer = finish.parent_state.as_deref_mut().and_then(LaneFrame::as_writer_mut);
-                        match scope.finalize_with_coverage(parent_writer, coverage == Coverage::Complete) {
+                        match scope.finalize_with_coverage_and_pruning(parent_writer, coverage == Coverage::Complete, caller_pruned) {
                             Ok(()) => {
                                 if scope.did_materialize_lazy_self() {
                                     self.lanes[lane_id]

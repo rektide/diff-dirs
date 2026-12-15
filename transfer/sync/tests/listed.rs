@@ -1182,3 +1182,47 @@ fn absent_only_publish_refuses_occupied_destination_and_preserves_collider_bytes
     let entries: Vec<_> = fs::read_dir(target_race).unwrap().collect();
     assert_eq!(entries.len(), 1, "only collider b.txt should remain, no leaked staging dir");
 }
+
+#[cfg(unix)]
+#[test]
+fn annealing1_listed_preserves_primary_walker_observation_error_without_masking_or_duplication() {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new(1);
+    fs::create_dir_all(f.source.join("a/b/sealed")).unwrap();
+    fs::write(f.source.join("a/b/sealed/file"), b"donor").unwrap();
+    fs::set_permissions(f.source.join("a/b/sealed"), fs::Permissions::from_mode(0o000)).unwrap();
+
+    let failure = diff_dirs_transfer_sync::seed_leaves(
+        &f.source,
+        &f.targets[0],
+        ["a/b/sealed/file"],
+        CopyPolicy::Copy,
+        diff_dirs_tree_inspect::NoCheck,
+    )
+    .expect_err("unsearchable donor directory must fail");
+
+    fs::set_permissions(f.source.join("a/b/sealed"), fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert_ne!(
+        failure.primary.operation, "finish listed coverage",
+        "primary observation cause must not be masked by finish listed coverage"
+    );
+    assert_eq!(
+        failure.primary.path,
+        f.source.join("a/b/sealed/file"),
+        "primary error path must identify donor sealed/file, not target root"
+    );
+    let io_err = failure
+        .primary
+        .cause
+        .downcast_ref::<std::io::Error>()
+        .expect("primary cause must retain std::io::Error");
+    assert_eq!(io_err.kind(), ErrorKind::PermissionDenied);
+    assert!(
+        failure.secondary.is_empty(),
+        "primary error must be preserved once across multiple cleanup frames, got secondary: {:?}",
+        failure.secondary
+    );
+}
