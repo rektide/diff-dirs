@@ -5,8 +5,12 @@ description: Current library adoption, demonstrated help, sharing limits and arc
 resource: /doc/consumer/jj-waltz.md
 status: maintained-assessment
 generated: { by: "model:openai/gpt-6-astra#xhigh", at: 2026-10-28 }
-updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-14" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-15" }
 sources:
+  - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
+    title: "Checked JW ordinary repair adoption and recorded attribute scope and sharing evidence limits."
+  - resource: /design/overnight-review/consumer0.gpt63a.md
+    title: "JW d7de022a against provider ecaee572: opt-in transfer fixtures and default feature graph."
   - resource: "opencode://ses_d91e561fcffexje7cNrE7ZXVJa"
     title: "Traces Slice 5B adoption through add, reseed, native and preview and records matched performance and consumer feedback."
   - resource: "file:///home/rektide/src/jj-waltz/design/coordinated-refill/cutover-review0.gpt63a.md"
@@ -101,6 +105,15 @@ The [active delivery](/design/architecture/delivery0.gpt6ax.md) now owns the
 commissioned broader scope and actual implementation receipts.
 
 ## Current contextual adoption
+
+**December 15: JW `d7de022a` / provider `ecaee572` (0.13.0).** JW added
+`--xattrs` and `--sharing` for ordinary reseed payloads, both off by default.
+In the [adapter checks](/design/overnight-review/consumer0.gpt63a.md),
+selecting only `cache/` still allowed attribute changes to the workspace
+root and, through a hardlink, an unselected donor file. The default CLI
+build can recognize hardlinks but lacks the block-sharing backend. Verify
+the two properties separately before relying on repair. This is ordinary
+payload integration, distinct from the tracked retention proposal below.
 
 **December 14: JW `286a7e63` / provider `361c02b7` (0.13.0).** Creation
 freezes selected roots before creating workspace shells, registers rollback
