@@ -35,7 +35,7 @@ the evidence holds up.
 | Lens | Astra high | GLM 5.3 max |
 | --- | --- | --- |
 | C · What did we gain? | `outcomes0.gpt63a.md` · commissioned | — |
-| B · Does it fit together? | `architecture0.gpt63a.md` · commissioned | `architecture0.glm53m.md` · commissioned |
+| B · Does it fit together? | [Astra · caller model and public-API experiments](architecture0.gpt63a.md#what-a-caller-now-has-to-understand) · `82501cc3` | `architecture0.glm53m.md` · commissioned |
 | A · Can it go wrong? | `correctness0.gpt63a.md` · commissioned | `correctness0.glm53m.md` · commissioned |
 
 ## Round 0 · prompts
