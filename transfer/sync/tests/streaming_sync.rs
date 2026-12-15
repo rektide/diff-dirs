@@ -6455,3 +6455,178 @@ fn annealing1_pinned_prune_guard_blocks_incomplete_stage_publication_but_allows_
         assert!(!target_sc.join("d/skipped").exists());
     }
 }
+
+#[test]
+fn annealing1_continuation_parts_v6_child_validation_report_snapshot_and_next_step_pinned() {
+    let s = Scratch::new("c1-continuation");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    write_file(donor.join("a_paired/inside.txt"), b"inside");
+    write_file(donor.join("b_new/file.txt"), b"new-file");
+    fs::create_dir_all(target.join("a_paired")).unwrap();
+
+    let mut q = QuiescentSync::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap();
+
+    // Unvisited root is not entering a pending child yet.
+    assert!(!q.next_step_would_enter_pinned());
+    // Step 1: visits root, queues `a_paired` (Visible, popped first) and `b_new` (CreateDir).
+    assert!(q.step_once().unwrap());
+    assert!(!q.next_step_would_enter_pinned(), "next pending child a_paired is Visible");
+
+    // Pause at root and verify `PartsV6::validate()` rejects bad child names and mismatched relatives!
+    let PauseStatus::Paused(parts) = q.pause() else {
+        panic!("root must be quiescent");
+    };
+    assert!(parts.validate().is_ok());
+
+    let mut bad_rel = parts.clone();
+    bad_rel.frames[0].pending_children[0].relative = PathBuf::from("other");
+    assert!(
+        bad_rel.validate().is_err(),
+        "PartsV6::validate must reject mismatched pending_child.relative"
+    );
+
+    for bad_name in ["", ".", "..", "nested/slash", "/abs"] {
+        let mut bad = parts.clone();
+        bad.frames[0].pending_children[0].name = std::ffi::OsString::from(bad_name);
+        bad.frames[0].pending_children[0].relative = PathBuf::from(bad_name);
+        assert!(
+            bad.validate().is_err(),
+            "PartsV6::validate must reject non-basename pending_child.name {bad_name:?}"
+        );
+    }
+
+    // Step 2: enters `a_paired` and copies `a_paired/inside.txt`.
+    assert!(q.step_once().unwrap());
+    // Non-consuming `report_snapshot()` folds open frame progress truthfully BEFORE Step::Finish!
+    let mid = q.report_snapshot();
+    assert_eq!(mid.lanes[0].accounting.visible_completed, 1);
+    assert_eq!(mid.lanes[0].accounting.progress.files_copied, 1);
+
+    // Step 3: finishes `a_paired`; next pending child is now `b_new` (`CreateDir` -> pinned!).
+    assert!(q.step_once().unwrap());
+    assert!(q.next_step_would_enter_pinned(), "next pending child b_new is CreateDir (pinned)");
+
+    // Step 4: enters `b_new`, creates dir + copies `b_new/file.txt` (still open on stack!).
+    assert!(q.step_once().unwrap());
+    assert!(q.is_pinned());
+    let busy_snap = q.report_snapshot();
+    assert!(busy_snap.lanes[0].accounting.visible_completed >= 3);
+    assert_eq!(busy_snap.lanes[0].accounting.progress.files_copied, 2);
+    assert_eq!(busy_snap.lanes[0].accounting.progress.directories_created, 1);
+
+    let done = q.run_to_completion().unwrap();
+    assert_eq!(done.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(fs::read(target.join("a_paired/inside.txt")).unwrap(), b"inside");
+    assert_eq!(fs::read(target.join("b_new/file.txt")).unwrap(), b"new-file");
+
+    // Verify `report_snapshot()` keeps unpublished `PrivateStage` work out of `visible_completed`!
+    let s_priv = Scratch::new("c1-snapshot-private");
+    let donor_p = s_priv.path("donor");
+    let target_p = s_priv.path("target");
+    write_file(donor_p.join("d/file.txt"), b"private-data");
+    fs::create_dir(&target_p).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&target_p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut sync_p = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor_p,
+        vec![StreamLaneSpec::writer(
+            &target_p,
+            ScopeOptions {
+                publication: PublicationPolicy::RequirePrivate,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap();
+    assert!(sync_p.step_once().unwrap()); // root
+    assert!(sync_p.next_step_would_enter_pinned());
+    assert!(sync_p.step_once().unwrap()); // enters PrivateStage `d`, stages `file.txt`
+    let priv_snap = sync_p.report_snapshot();
+    assert_eq!(
+        priv_snap.lanes[0].accounting.visible_completed, 0,
+        "unpublished PrivateStage must report 0 visible_completed in report_snapshot"
+    );
+    assert_eq!(priv_snap.lanes[0].accounting.progress.files_copied, 0);
+    assert!(priv_snap.lanes[0].accounting.provisional_completed >= 2);
+    assert_eq!(
+        priv_snap.lanes[0].accounting.local_completed,
+        priv_snap.lanes[0].accounting.visible_completed
+            + priv_snap.lanes[0].accounting.provisional_completed
+            + priv_snap.lanes[0].accounting.unpublished_aborted
+    );
+    let done_p = sync_p.run_to_completion().unwrap();
+    assert_eq!(done_p.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(fs::read(target_p.join("d/file.txt")).unwrap(), b"private-data");
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn annealing1_quiescent_resume_forces_seal_target_prefetch_for_writers() {
+    let s = Scratch::new("c1-resume-prefetch-seal");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    for name in ["a", "b", "c", "d"] {
+        write_file(donor.join(format!("{name}/file.txt")), b"donor-new");
+        write_file(target.join(format!("{name}/file.txt")), b"target-old");
+    }
+
+    let mut q = QuiescentSync::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap();
+    assert!(q.step_once().unwrap());
+    let PauseStatus::Paused(parts) = q.pause() else {
+        panic!("expected paused");
+    };
+    drop(q);
+
+    // Caller deliberately passes `prefetch: Some(...)` with `seal_target_prefetch: false`;
+    // `QuiescentSync::resume` MUST force `seal_target_prefetch = true` for writer lanes!
+    let pool = Arc::new(rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap());
+    let limits = diff_dirs_tree_compare::ParallelLimits::for_pool(&pool);
+    let walker_cfg = diff_dirs_tree_compare::WalkerConfig {
+        execution: diff_dirs_tree_inspect::Execution::Parallel,
+        prefetch: Some(limits),
+        prefetch_pool: Some(pool),
+        seal_target_prefetch: false,
+        ..diff_dirs_tree_compare::WalkerConfig::default()
+    };
+    let resumed = QuiescentSync::resume(
+        parts,
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        walker_cfg,
+    )
+    .unwrap();
+    let report = resumed.run_to_completion().unwrap();
+    assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(
+        report.metrics.prefetch.peak_speculative, 0,
+        "writer resume must seal target-observing speculative prefetch"
+    );
+    assert_eq!(
+        report.metrics.prefetch.cache_hits, 0,
+        "sealed target walk must have 0 speculative prefetch cache hits"
+    );
+    for name in ["a", "b", "c", "d"] {
+        assert_eq!(fs::read(target.join(format!("{name}/file.txt"))).unwrap(), b"donor-new");
+    }
+}

@@ -166,10 +166,16 @@ fn main() -> Result<()> {
         let _ = sync.abort_and_drain("caller requested abort")?;
     } else {
         while !sync.is_finished() {
-            if let Some(limit) = max_steps
-                && steps_taken >= limit
-            {
-                break;
+            if let Some(limit) = max_steps {
+                if steps_taken >= limit {
+                    break;
+                }
+                if !drain && !sync.is_pinned() && sync.next_step_would_enter_pinned() {
+                    // Under a hard `--steps N` budget without `--drain`, stop cleanly at the
+                    // quiescent parent boundary BEFORE entering a pinned child (`CreateDir` /
+                    // `Expand` / `RemoveDir` / `CreateIfNeeded`) that cannot pause inside.
+                    break;
+                }
             }
             if !sync.step_once()? {
                 break;
@@ -189,11 +195,17 @@ fn main() -> Result<()> {
         }
     };
 
+    let report = sync.report_snapshot();
+    let mut cursor_superseded = false;
     if let Some(parts) = &saved_parts {
         transport::write(&cursor, parts, config.clone())?;
+    } else if cursor.exists() {
+        // Already inside a pinned region when the process must exit without draining:
+        // remove/supersede any stale pre-mutation cursor rather than leaving it reusable.
+        std::fs::remove_file(&cursor)?;
+        cursor_superseded = true;
     }
 
-    let report = sync.into_report();
     let any_failed = report.lanes.iter().any(|l| matches!(l.outcome, LaneOutcome::Failed { .. }));
     let reports: Vec<_> = report
         .lanes
@@ -221,6 +233,7 @@ fn main() -> Result<()> {
         "steps": steps_taken,
         "stop": stop_reason,
         "checkpoint_written": saved_parts.is_some(),
+        "cursor_superseded": cursor_superseded,
         "root_hooks": hooks.load(Ordering::Relaxed),
         "reports": reports,
     });

@@ -140,18 +140,32 @@ fn fresh_process_quiescent_pause_and_resume_completes_multi_receiver_cohort() {
 }
 
 #[test]
-fn hard_pause_busy_inside_pinned_create_dir_and_drain_settles_for_fresh_resume() {
+fn hard_step_budget_stops_before_pinned_create_dir_and_drain_settles_for_fresh_resume() {
     let f = Fixture::new();
     f.paired("later");
     file(f.source.join("absent_dir/nested/file.txt"), b"nested");
     file(f.source.join("later/tail.txt"), b"tail");
 
-    // Step 1 visits root (queues absent_dir + later); Step 2 enters absent_dir (pinned CreateDir!).
-    let busy = f.invoke(f.start_args(2, false), 0);
-    assert_eq!(busy["stop"], "BusyPinnedRegion");
-    assert_eq!(busy["checkpoint_written"], false);
+    // Without `--drain`, a hard `--steps 2` budget visits root (Step 1) and pauses cleanly at
+    // the quiescent parent boundary BEFORE entering pinned `absent_dir` (`steps == 1`), leaving
+    // a clean resumable cursor on the SAME fixture!
+    let paused = f.invoke(f.start_args(2, false), 0);
+    assert_eq!(paused["stop"], "Paused");
+    assert_eq!(paused["steps"], 1);
+    assert_eq!(paused["checkpoint_written"], true);
+    assert!(!f.a.join("absent_dir").exists());
+    assert!(!f.b.join("absent_dir").exists());
 
-    // Re-running with --drain settles absent_dir through closing Step::Finish and writes PartsV6.
+    // Resuming THAT SAME fixture to completion succeeds cleanly.
+    let finished = f.invoke(f.resume_args(0, false), 0);
+    assert_eq!(finished["stop"], "Done");
+    for dst in [&f.a, &f.b] {
+        assert_eq!(fs::read(dst.join("absent_dir/nested/file.txt")).unwrap(), b"nested");
+        assert_eq!(fs::read(dst.join("later/tail.txt")).unwrap(), b"tail");
+    }
+
+    // With `--drain`, Step 2 enters `absent_dir`, drains through closing `Step::Finish`, and
+    // writes a fresh PartsV6 cursor before `later/`.
     let f2 = Fixture::new();
     f2.paired("later");
     file(f2.source.join("absent_dir/nested/file.txt"), b"nested");
@@ -167,6 +181,99 @@ fn hard_pause_busy_inside_pinned_create_dir_and_drain_settles_for_fresh_resume()
         assert_eq!(fs::read(dst.join("absent_dir/nested/file.txt")).unwrap(), b"nested");
         assert_eq!(fs::read(dst.join("later/tail.txt")).unwrap(), b"tail");
     }
+}
+
+#[test]
+fn three_invocation_hard_step_budget_converges_without_eexist_replay() {
+    let f = Fixture::new();
+    file(f.source.join("new/file"), b"hello-three-step");
+
+    // Invocation 1: start --steps 1 (root accepted; `new` pending; cursor written).
+    let first = f.invoke(
+        vec![
+            "start".into(),
+            "--source".into(),
+            f.source.clone().into(),
+            "--target".into(),
+            assignment("a", &f.a),
+            "--copy-policy".into(),
+            "copy".into(),
+            "--cursor".into(),
+            f.cursor.clone().into(),
+            "--steps".into(),
+            "1".into(),
+        ],
+        0,
+    );
+    assert_eq!(first["stop"], "Paused");
+    assert_eq!(first["checkpoint_written"], true);
+    assert!(!f.a.join("new").exists());
+
+    // Invocation 2: resume --steps 1 (without --drain): stops cleanly BEFORE entering pinned `new`.
+    let second = f.invoke(f.resume_args(1, false), 0);
+    assert_eq!(second["stop"], "Paused");
+    assert_eq!(second["steps"], 0);
+    assert_eq!(second["checkpoint_written"], true);
+    assert!(!f.a.join("new").exists());
+
+    // Invocation 3: resume --steps 0 (unbounded): converges cleanly to Done exit 0 with zero EEXIST!
+    let third = f.invoke(f.resume_args(0, false), 0);
+    assert_eq!(third["stop"], "Done");
+    assert_eq!(third["reports"][0]["status"], "Completed");
+    assert_eq!(fs::read(f.a.join("new/file")).unwrap(), b"hello-three-step");
+}
+
+#[cfg(unix)]
+#[test]
+fn busy_pinned_region_reports_snapshot_progress_and_supersedes_stale_cursor() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new();
+    f.paired("ro");
+    f.paired("zz_later");
+    file(f.source.join("ro/file.txt"), b"copied-in-readonly-dir");
+    file(f.source.join("zz_later/tail.txt"), b"tail");
+    fs::set_permissions(f.a.join("ro"), fs::Permissions::from_mode(0o550)).unwrap();
+
+    // Invocation 1: start --steps 1 visits root (queues paired Visible `ro` and `zz_later`).
+    let first = f.invoke(
+        vec![
+            "start".into(),
+            "--source".into(),
+            f.source.clone().into(),
+            "--target".into(),
+            assignment("a", &f.a),
+            "--copy-policy".into(),
+            "copy".into(),
+            "--cursor".into(),
+            f.cursor.clone().into(),
+            "--steps".into(),
+            "1".into(),
+        ],
+        0,
+    );
+    assert_eq!(first["stop"], "Paused");
+    assert!(f.cursor.exists());
+
+    // Invocation 2: resume --steps 1 enters paired `ro/`, relaxes 0550 -> 0750, copies `ro/file.txt`,
+    // and hits the step budget while `ro/` is pinned (`WriteAccess::Relaxed`).
+    let busy = f.invoke(f.resume_args(1, false), 0);
+    assert_eq!(busy["stop"], "BusyPinnedRegion");
+    assert_eq!(busy["checkpoint_written"], false);
+    assert_eq!(busy["cursor_superseded"], true);
+    assert!(!f.cursor.exists(), "stale pre-mutation cursor must be removed/superseded");
+    assert_eq!(
+        busy["reports"][0]["visible_completed"], 1,
+        "report_snapshot must honestly report visible work performed in open frame"
+    );
+    assert_eq!(busy["reports"][0]["completed"]["files_copied"], 1);
+    assert_eq!(fs::read(f.a.join("ro/file.txt")).unwrap(), b"copied-in-readonly-dir");
+    assert_eq!(
+        fs::metadata(f.a.join("ro")).unwrap().permissions().mode() & 0o777,
+        0o550,
+        "Drop backstop must restore 0550 mode on exit"
+    );
+    fs::set_permissions(f.a.join("ro"), fs::Permissions::from_mode(0o750)).unwrap();
 }
 
 #[test]

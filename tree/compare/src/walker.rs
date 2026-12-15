@@ -1418,6 +1418,36 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             .map(|l| &l.state)
     }
 
+    /// Inspect the states of the next unentered pending child that [`Self::next_step`]
+    /// would enter (when the next step will pop a pending child from the top visited frame
+    /// rather than unwinding, visiting an unvisited frame, or emitting `Step::Finish`).
+    pub fn any_next_pending_child_state(&self, mut pred: impl FnMut(&S) -> bool) -> bool {
+        if !self.unwinding_lanes.is_empty()
+            || self.pending_finish_failure.is_some()
+            || self.pending_commit_error.is_some()
+        {
+            return false;
+        }
+        let Some(top) = self
+            .stack
+            .iter()
+            .rev()
+            .find(|f| !f.lanes.is_empty() || !f.pending_children.is_empty())
+        else {
+            return false;
+        };
+        if top.unvisited {
+            return false;
+        }
+        let Some(next_child) = top.pending_children.last() else {
+            return false;
+        };
+        next_child
+            .lanes
+            .iter()
+            .any(|pl| matches!(self.outcomes.get(pl.lane), Some(LaneOutcome::Active)) && pred(&pl.state))
+    }
+
     /// Suppress all pending unentered child descents for `lane` on the top visited
     /// frame. Returns the number of child directories suppressed.
     pub fn prune_top_children(&mut self, lane: usize) -> usize {

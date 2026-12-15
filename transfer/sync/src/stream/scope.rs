@@ -475,6 +475,15 @@ pub enum ChildOpenIntent {
     RemoveDir,
 }
 
+impl ChildOpenIntent {
+    /// Returns `true` if entering this pending child will materialize a pinned scope
+    /// (`CreateDir`, `CreateIfNeeded`, `Expand`, `RemoveDir`, or `Visible` with a pending
+    /// `desired_mode`) that cannot pause inside without draining.
+    pub fn opens_pinned_scope(&self) -> bool {
+        !matches!(self, Self::Visible { desired_mode: None })
+    }
+}
+
 /// Cached write-access lease state for a [`StreamScope`]'s physical directory.
 ///
 /// Remembers BOTH already-writable checks (`Writable`, which does NOT pin checkpoints)
@@ -865,6 +874,60 @@ impl StreamScope {
                     guard.access = WriteAccess::Writable;
                     self.write_access = WriteAccess::Relaxed(orig);
                 }
+            }
+            _ => {}
+        }
+    }
+
+    /// Pending lazy-relax chmod count not yet synchronized onto `self.accounting` (for
+    /// non-consuming mid-stream snapshots).
+    fn pending_lazy_relax_chmods(&self) -> u64 {
+        self.lazy_write_lease
+            .as_ref()
+            .and_then(|l| l.lock().ok())
+            .map_or(0, |g| u64::from(g.relax_chmod_pending_credit))
+    }
+
+    /// Fold this open scope's accounting into a non-consuming point-in-time snapshot
+    /// (`SyncStream::report_snapshot` / `QuiescentSync::snapshot_quiescent`).
+    ///
+    /// Visible scopes fold their full visible progress and completed counts; unpublished
+    /// private/expand stages and nested `inside_private` frames fold only provisional/local
+    /// disposition counters so `visible_completed` and visible `progress` remain strictly
+    /// truthful until publication succeeds.
+    pub(crate) fn fold_into_snapshot_accounting(&self, dst: &mut ScopeAccounting) {
+        let published_private = matches!(&self.kind, ScopeKind::PrivateStage(stage) if stage.published);
+        if self.inside_private && !published_private {
+            dst.local_completed += self.accounting.local_completed;
+            dst.provisional_completed += self.accounting.provisional_completed;
+            dst.unpublished_aborted += self.accounting.unpublished_aborted;
+            dst.published_roots += self.accounting.published_roots;
+            dst.lazy_ancestors_materialized += self.accounting.lazy_ancestors_materialized;
+            dst.planned += self.accounting.planned;
+            dst.policy += self.accounting.policy.clone();
+            dst.staging_slots_created += self.accounting.staging_slots_created;
+        } else {
+            dst.merge_from(&self.accounting);
+            dst.progress.directory_permissions_set += self.pending_lazy_relax_chmods();
+        }
+        match &self.kind {
+            ScopeKind::ExpandStage(stage) => {
+                dst.local_completed += stage.staged.local_completed;
+                dst.provisional_completed += stage.staged.provisional_completed;
+                dst.unpublished_aborted += stage.staged.unpublished_aborted;
+                dst.planned += stage.staged.planned;
+                dst.policy += stage.staged.policy.clone();
+                dst.staging_slots_created += stage.staged.staging_slots_created;
+                dst.lazy_ancestors_materialized += stage.staged.lazy_ancestors_materialized;
+            }
+            ScopeKind::PrivateStage(stage) if !stage.published => {
+                dst.local_completed += stage.staged.local_completed;
+                dst.provisional_completed += stage.staged.provisional_completed;
+                dst.unpublished_aborted += stage.staged.unpublished_aborted;
+                dst.planned += stage.staged.planned;
+                dst.policy += stage.staged.policy.clone();
+                dst.staging_slots_created += stage.staged.staging_slots_created;
+                dst.lazy_ancestors_materialized += stage.staged.lazy_ancestors_materialized;
             }
             _ => {}
         }

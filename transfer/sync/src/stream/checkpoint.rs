@@ -438,6 +438,17 @@ impl<C> PartsV6<C> {
                 }
             }
             for child in &frame.pending_children {
+                if !is_single_normal_component(Path::new(&child.name)) {
+                    return Err(CheckpointError::InvalidState(
+                        "pending child name must be a single normal basename component",
+                    ));
+                }
+                let expected_rel = join_rel(&frame.relative, Path::new(&child.name));
+                if child.relative != expected_rel {
+                    return Err(CheckpointError::InvalidState(
+                        "pending child relative path does not match parent frame and child name",
+                    ));
+                }
                 for pl in &child.lanes {
                     if pl.lane >= self.lanes.len() {
                         return Err(CheckpointError::InvalidState("pending child references out-of-range lane"));
@@ -503,6 +514,12 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
         self.stream.into_report()
     }
 
+    /// Build a non-consuming point-in-time [`StreamSyncReport`] folding open frames' progress
+    /// accurately without consuming or finishing the stream.
+    pub fn report_snapshot(&self) -> StreamSyncReport {
+        self.stream.report_snapshot()
+    }
+
     pub fn is_finished(&self) -> bool {
         self.stream.is_finished()
     }
@@ -511,6 +528,12 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
     /// must return `PauseStatus::BusyPinnedRegion`.
     pub fn is_pinned(&self) -> bool {
         self.stream.is_pinned()
+    }
+
+    /// Returns `true` if the very next [`Self::step_once`] would enter a pinned pending child
+    /// (`CreateDir`, `CreateIfNeeded`, `Expand`, `RemoveDir`, or `Visible` with `desired_mode`).
+    pub fn next_step_would_enter_pinned(&self) -> bool {
+        self.stream.next_step_would_enter_pinned()
     }
 
     /// Advance one `Walker::next_step()` step.
@@ -673,6 +696,16 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
             })
             .collect();
 
+        let any_writer = parts.lanes.iter().any(|l| l.is_writer);
+        #[cfg(feature = "parallel")]
+        let mut walker_config = walker_config;
+        #[cfg(feature = "parallel")]
+        if any_writer {
+            // Match `SyncStream::bind`: whenever any resumed lane is a writer, keep
+            // target-side speculative prefetch strictly sealed.
+            walker_config.seal_target_prefetch = true;
+        }
+        let _ = any_writer;
         let route_validation = walker_config.route_validation;
         let cached_umask = super::scope::read_process_umask();
         let modes_ref = &lane_modes;
@@ -732,7 +765,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
             let mut acc = lane_state.accounting.clone();
             for (_, state) in self.stream.walker().open_frame_states(lane) {
                 if let LaneFrame::Writer(scope) = state {
-                    acc.merge_from(&scope.accounting);
+                    scope.fold_into_snapshot_accounting(&mut acc);
                 }
             }
             let mut ro = lane_state.ro_counts.clone();
@@ -836,6 +869,11 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
             frames,
         }
     }
+}
+
+fn is_single_normal_component(path: &Path) -> bool {
+    let mut comps = path.components();
+    matches!(comps.next(), Some(std::path::Component::Normal(_))) && comps.next().is_none()
 }
 
 fn join_rel(root: &Path, rel: &Path) -> PathBuf {

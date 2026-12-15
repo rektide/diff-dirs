@@ -573,6 +573,17 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         self.walker.has_unwinding_lanes() || self.walker.any_state(LaneFrame::is_pinned)
     }
 
+    /// Returns `true` if the very next [`Self::step_once`] would enter an unentered pending
+    /// child whose [`ChildOpenIntent`] opens a pinned scope (`CreateDir`, `CreateIfNeeded`,
+    /// `Expand`, `RemoveDir`, or `Visible` with a pending `desired_mode`).
+    pub fn next_step_would_enter_pinned(&self) -> bool {
+        self.walker.any_next_pending_child_state(|frame| {
+            frame
+                .as_pending_intent()
+                .is_some_and(ChildOpenIntent::opens_pinned_scope)
+        })
+    }
+
     /// Safely suppress all unentered pending child descents for `lane` on the current top
     /// visited frame.
     ///
@@ -1172,39 +1183,65 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         Ok(self.into_report())
     }
 
-    /// Consume a finished stream into its [`StreamSyncReport`].
-    pub fn into_report(self) -> StreamSyncReport {
+    /// Build a non-consuming point-in-time [`StreamSyncReport`] folding currently open
+    /// frames' accounting, read-only counts, and observed summary without mutating or
+    /// consuming the stream.
+    pub fn report_snapshot(&self) -> StreamSyncReport {
         let metrics = self.walker.metrics();
-        let outcomes = self.walker.outcomes().to_vec();
+        let outcomes = self.walker.outcomes();
         let lanes = outcomes
-            .into_iter()
-            .zip(self.lanes)
+            .iter()
+            .zip(&self.lanes)
             .enumerate()
-            .map(|(lane, (outcome, mut state))| {
-                state.accounting.policy.satisfied = matches!(outcome, LaneOutcome::Completed | LaneOutcome::PrunedAtRoot);
-                if outcome == LaneOutcome::PrunedAtRoot {
-                    state.accounting.policy.excluded += 1;
+            .map(|(lane, (outcome, state))| {
+                let mut accounting = state.accounting.clone();
+                for (_, frame_state) in self.walker.open_frame_states(lane) {
+                    if let LaneFrame::Writer(scope) = frame_state {
+                        scope.fold_into_snapshot_accounting(&mut accounting);
+                    }
                 }
-                if let Some(summary) = &mut state.observed {
-                    summary.state = match &outcome {
+                accounting.policy.satisfied = matches!(outcome, LaneOutcome::Completed | LaneOutcome::PrunedAtRoot);
+                if *outcome == LaneOutcome::PrunedAtRoot {
+                    accounting.policy.excluded += 1;
+                }
+
+                let mut read_only_counts = state.ro_counts.clone();
+                for (_, frame_ro) in self.walker.open_frame_accs(lane) {
+                    read_only_counts.merge_from(frame_ro);
+                }
+
+                let observed = state.observed.clone().map(|mut summary| {
+                    let mut propagated = false;
+                    for (rel, frame_state) in self.walker.open_frame_states(lane).rev() {
+                        if let LaneFrame::Writer(scope) = frame_state
+                            && scope.obs_both_sides()
+                            && (scope.obs_subtree_changed() || propagated)
+                        {
+                            summary.changed_dirs.push(rel.to_path_buf());
+                            propagated = true;
+                        }
+                    }
+                    summary.state = match outcome {
                         LaneOutcome::Completed | LaneOutcome::PrunedAtRoot => ScanState::Complete,
                         LaneOutcome::Failed { .. } => ScanState::Failed,
                         LaneOutcome::Active => ScanState::Incomplete,
                     };
-                }
+                    summary
+                });
+
                 StreamLaneReport {
                     lane,
-                    target_root: state.target_root,
-                    outcome,
-                    primary_effect_error: state.primary_effect_error,
-                    accounting: state.accounting,
-                    read_only_counts: state.ro_counts,
+                    target_root: state.target_root.clone(),
+                    outcome: outcome.clone(),
+                    primary_effect_error: state.primary_effect_error.clone(),
+                    accounting,
+                    read_only_counts,
                     finished_dirs: state.finished_dirs,
-                    finishes: state.finishes,
-                    cleanups: state.cleanups,
-                    materialized_lazy_ancestors: state.materialized_lazy_ancestors,
+                    finishes: state.finishes.clone(),
+                    cleanups: state.cleanups.clone(),
+                    materialized_lazy_ancestors: state.materialized_lazy_ancestors.clone(),
                     last_coverage: state.last_coverage,
-                    observed: state.observed,
+                    observed,
                 }
             })
             .collect();
@@ -1214,6 +1251,12 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             metrics,
             peak_queued_prepared: 0,
         }
+    }
+
+    /// Consume a stream into its [`StreamSyncReport`] (folding any open frames identically to
+    /// [`Self::report_snapshot`]).
+    pub fn into_report(self) -> StreamSyncReport {
+        self.report_snapshot()
     }
 
     pub(crate) fn source_root(&self) -> &Path {
