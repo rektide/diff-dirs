@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 pub use checkpoint::{CheckpointError, PartsV6, PauseStatus, QuiescentSync};
 pub use policy::{
     CreateMode, DesiredXattrs, EffectError, EffectErrorKind, EffectPolicy, FailPolicy, LanePreview, MirrorEffectPolicy, PlannedAction,
-    PlannedDescent, PublicationPolicy, ReplaceMode, SelectionBuilder, XattrSyncPolicy,
+    PlannedDescent, PublicationPolicy, ReplaceMode, SelectionBuilder, SharingPolicy, UnknownSharingAction, XattrSyncPolicy,
 };
 pub use scope::{
     ChildOpenIntent, ExpandStageState, LaneFrame, LazyAncestor, PrivateStageLayout, PrivateStageState, ScopeAccounting, ScopeKind, ScopeOptions,

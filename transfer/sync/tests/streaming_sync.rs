@@ -7070,3 +7070,509 @@ mod xattr_sync_tests {
         }
     }
 }
+
+// ============================================================================
+// Stage 3: Opt-In Pairwise Btrfs Extent-Sharing Evidence & Sharing Repair
+// ============================================================================
+
+#[test]
+fn sharing_policy_default_disabled_and_serde_roundtrip() {
+    use diff_dirs_transfer_sync::{SharingPolicy, UnknownSharingAction};
+
+    assert_eq!(SharingPolicy::default(), SharingPolicy::Disabled);
+    assert_eq!(UnknownSharingAction::default(), UnknownSharingAction::Keep);
+    assert_eq!(MirrorEffectPolicy::default().sharing_policy, SharingPolicy::Disabled);
+
+    for policy in [
+        SharingPolicy::Disabled,
+        SharingPolicy::EnsureShared {
+            require_private_inode: false,
+            on_unknown: UnknownSharingAction::Keep,
+        },
+        SharingPolicy::EnsureShared {
+            require_private_inode: true,
+            on_unknown: UnknownSharingAction::Keep,
+        },
+        SharingPolicy::EnsureShared {
+            require_private_inode: true,
+            on_unknown: UnknownSharingAction::Renew,
+        },
+    ] {
+        let json = serde_json::to_string(&policy).unwrap();
+        let decoded: SharingPolicy = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, policy);
+    }
+}
+
+#[cfg(all(unix, not(all(target_os = "linux", feature = "file-comparison"))))]
+#[test]
+fn sharing_probe_without_file_comparison_reports_backend_unavailable_with_inode_classification() {
+    use diff_dirs_transfer_sync::{InodeRelation, PairSharing, SharingUnknownReason, SharingVerdict};
+
+    let s = Scratch::new("sharing-no-fc");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    fs::create_dir(&donor).unwrap();
+    fs::create_dir(&target).unwrap();
+
+    write_file(donor.join("private.bin"), b"same-bytes");
+    write_file(target.join("private.bin"), b"same-bytes");
+
+    write_file(donor.join("hardlink.bin"), b"link-bytes");
+    fs::hard_link(donor.join("hardlink.bin"), target.join("hardlink.bin")).unwrap();
+
+    write_file(donor.join("multilink.bin"), b"mult-bytes");
+    write_file(target.join("multilink.bin"), b"mult-bytes");
+    fs::hard_link(target.join("multilink.bin"), s.path("external_alias.bin")).unwrap();
+
+    let mut walker = Walker::bind_roots(ObserveAll::paired_only(), &donor, vec![LaneSpec::new(&target)]).unwrap();
+    let mut probed = std::collections::BTreeMap::new();
+    while let Some(step) = walker.next_step().unwrap() {
+        if let Step::Group(mut visit) = step {
+            if visit.relative().as_os_str().is_empty() {
+                let mut lane = visit.lane_mut(0).unwrap();
+                for idx in 0..lane.len() {
+                    let name = lane.entry(idx).name.to_string_lossy().into_owned();
+                    let res = lane.probe_pair_sharing(idx).unwrap();
+                    probed.insert(name, res);
+                }
+            }
+            visit.commit_default();
+        }
+    }
+
+    assert_eq!(
+        probed.get("private.bin").copied().flatten(),
+        Some(PairSharing {
+            verdict: SharingVerdict::Unknown(SharingUnknownReason::BackendUnavailable),
+            inode: InodeRelation::DistinctPrivateInode,
+        })
+    );
+    assert_eq!(
+        probed.get("hardlink.bin").copied().flatten(),
+        Some(PairSharing {
+            verdict: SharingVerdict::Unknown(SharingUnknownReason::BackendUnavailable),
+            inode: InodeRelation::SameInode,
+        })
+    );
+    assert_eq!(
+        probed.get("multilink.bin").copied().flatten(),
+        Some(PairSharing {
+            verdict: SharingVerdict::Unknown(SharingUnknownReason::BackendUnavailable),
+            inode: InodeRelation::DistinctMultiplyLinkedInode,
+        })
+    );
+}
+
+#[cfg(all(target_os = "linux", feature = "file-comparison"))]
+mod btrfs_sharing_tests {
+    use super::*;
+    use std::io::{Seek, SeekFrom, Write};
+    use std::os::unix::fs::MetadataExt;
+    use std::time::{Duration, SystemTime};
+
+    use diff_dirs_transfer_sync::{
+        InodeRelation, PairSharing, SharingPolicy, SharingUnknownReason, SharingVerdict, UnknownSharingAction,
+    };
+
+    /// Deterministic incompressible byte buffer via SplitMix64 so Btrfs allocates real
+    /// uncompressed extents even on mounts configured with `compress=zstd`.
+    fn incompressible_bytes(len: usize, seed: u64) -> Vec<u8> {
+        let mut out = Vec::with_capacity(len);
+        let mut state = seed;
+        while out.len() < len {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^= z >> 31;
+            let bytes = z.to_le_bytes();
+            let take = (len - out.len()).min(8);
+            out.extend_from_slice(&bytes[..take]);
+        }
+        out
+    }
+
+    fn set_fixed_mtime(path: &Path) {
+        let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_760_000_000);
+        fs::File::options().write(true).open(path).unwrap().set_modified(mtime).unwrap();
+    }
+
+    fn probe_root_file(donor: &Path, target: &Path, name: &str) -> Option<PairSharing> {
+        let mut walker = Walker::bind_roots(ObserveAll::paired_only(), donor, vec![LaneSpec::new(target)]).unwrap();
+        let mut result = None;
+        while let Some(step) = walker.next_step().unwrap() {
+            if let Step::Group(mut visit) = step {
+                if visit.relative().as_os_str().is_empty() {
+                    let mut lane = visit.lane_mut(0).unwrap();
+                    for idx in 0..lane.len() {
+                        if lane.entry(idx).name == OsStr::new(name) {
+                            result = lane.probe_pair_sharing(idx).unwrap();
+                            break;
+                        }
+                    }
+                }
+                visit.commit_default();
+            }
+        }
+        result
+    }
+
+    #[test]
+    fn live_btrfs_pairwise_sharing_probe_repair_privatization_and_idempotence() {
+        let s = Scratch::new("btrfs-sharing-live");
+        let donor = s.path("donor");
+        let target_a = s.path("target_a");
+        let target_b = s.path("target_b");
+        fs::create_dir(&donor).unwrap();
+        fs::create_dir(&target_a).unwrap();
+        fs::create_dir(&target_b).unwrap();
+
+        let payload = incompressible_bytes(32 * 1024, 0x2026_1215_cafe_babe);
+        let tiny_payload = b"small-inline-btrfs-extent-fixture-64-bytes-exact-padding-0123456";
+        assert_eq!(tiny_payload.len(), 64);
+
+        // Donor files: 32 KiB incompressible data.bin, 64 B inline tiny.bin, 0 B empty.bin, 16 KiB sparse.bin
+        write_file(donor.join("data.bin"), &payload);
+        write_file(donor.join("tiny.bin"), tiny_payload);
+        write_file(donor.join("empty.bin"), b"");
+        {
+            let f = fs::File::create(donor.join("sparse.bin")).unwrap();
+            f.set_len(16 * 1024).unwrap();
+        }
+        for name in ["data.bin", "tiny.bin", "empty.bin", "sparse.bin"] {
+            set_fixed_mtime(&donor.join(name));
+        }
+
+        // Target A: independent identical-bytes same-mtime copies of all files.
+        write_file(target_a.join("data.bin"), &payload);
+        write_file(target_a.join("tiny.bin"), tiny_payload);
+        write_file(target_a.join("empty.bin"), b"");
+        {
+            let f = fs::File::create(target_a.join("sparse.bin")).unwrap();
+            f.set_len(16 * 1024).unwrap();
+        }
+        for name in ["data.bin", "tiny.bin", "empty.bin", "sparse.bin"] {
+            set_fixed_mtime(&target_a.join(name));
+        }
+
+        // Target B: hardlink to donor's data.bin (SameInode — NOT private!), independent copies of the rest.
+        fs::hard_link(donor.join("data.bin"), target_b.join("data.bin")).unwrap();
+        write_file(target_b.join("tiny.bin"), tiny_payload);
+        write_file(target_b.join("empty.bin"), b"");
+        {
+            let f = fs::File::create(target_b.join("sparse.bin")).unwrap();
+            f.set_len(16 * 1024).unwrap();
+        }
+        for name in ["tiny.bin", "empty.bin", "sparse.bin"] {
+            set_fixed_mtime(&target_b.join(name));
+        }
+
+        // 0. Verify direct pairwise probes BEFORE any repair!
+        let pre_a_data = probe_root_file(&donor, &target_a, "data.bin").expect("paired regular file");
+        assert_eq!(
+            pre_a_data,
+            PairSharing {
+                verdict: SharingVerdict::NotFullyShared {
+                    shared_bytes: 0,
+                    unshared_bytes: 32 * 1024,
+                },
+                inode: InodeRelation::DistinctPrivateInode,
+            },
+            "32 KiB incompressible independent copy on Btrfs must produce uncompressed NotFullyShared extents"
+        );
+
+        let pre_b_data = probe_root_file(&donor, &target_b, "data.bin").expect("paired regular file");
+        assert_eq!(
+            pre_b_data,
+            PairSharing {
+                verdict: SharingVerdict::FullyShared { shared_bytes: 32 * 1024 },
+                inode: InodeRelation::SameInode,
+            },
+            "hardlink to donor must report SameInode alongside FullyShared"
+        );
+
+        let pre_a_empty = probe_root_file(&donor, &target_a, "empty.bin").expect("paired empty file");
+        assert_eq!(
+            pre_a_empty,
+            PairSharing {
+                verdict: SharingVerdict::VacuousEmpty,
+                inode: InodeRelation::DistinctPrivateInode,
+            }
+        );
+
+        let pre_a_sparse = probe_root_file(&donor, &target_a, "sparse.bin").expect("paired sparse file");
+        assert_eq!(
+            pre_a_sparse,
+            PairSharing {
+                verdict: SharingVerdict::VacuousSparseHoles,
+                inode: InodeRelation::DistinctPrivateInode,
+            }
+        );
+
+        let pre_a_tiny = probe_root_file(&donor, &target_a, "tiny.bin").expect("paired tiny file");
+        assert_eq!(
+            pre_a_tiny,
+            PairSharing {
+                verdict: SharingVerdict::Unknown(SharingUnknownReason::UnsupportedMapping),
+                inode: InodeRelation::DistinctPrivateInode,
+            },
+            "64 B inline file on Btrfs must report Unknown(UnsupportedMapping)"
+        );
+
+        // Record inodes for files that must stay untouched.
+        let donor_data_ino = fs::symlink_metadata(donor.join("data.bin")).unwrap().ino();
+        let a_empty_ino = fs::symlink_metadata(target_a.join("empty.bin")).unwrap().ino();
+        let a_tiny_ino = fs::symlink_metadata(target_a.join("tiny.bin")).unwrap().ino();
+        let a_sparse_ino = fs::symlink_metadata(target_a.join("sparse.bin")).unwrap().ino();
+        let b_empty_ino = fs::symlink_metadata(target_b.join("empty.bin")).unwrap().ino();
+        let b_tiny_ino = fs::symlink_metadata(target_b.join("tiny.bin")).unwrap().ino();
+        let b_sparse_ino = fs::symlink_metadata(target_b.join("sparse.bin")).unwrap().ino();
+
+        // 1. Default SharingPolicy::Disabled MUST keep both A and B untouched (0 writes, 0 renewals)!
+        let disabled_rep = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![
+                StreamLaneSpec::writer(&target_a, ScopeOptions::default()),
+                StreamLaneSpec::writer(&target_b, ScopeOptions::default()),
+            ],
+            SyncStreamConfig::default().with_collect_observed_summary(true),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        for lane in &disabled_rep.lanes {
+            assert_eq!(lane.outcome, LaneOutcome::Completed);
+            assert_eq!(lane.accounting.renewed_owned, 0);
+            assert_eq!(lane.accounting.policy.deviated, 0);
+            assert_eq!(lane.accounting.progress.files_reflinked, 0);
+            assert_eq!(lane.accounting.progress.files_copied, 0);
+        }
+        assert_eq!(fs::symlink_metadata(target_b.join("data.bin")).unwrap().ino(), donor_data_ino);
+
+        // 2. Verify SelectionBuilder::preview accurately projects repair_btrfs_sharing (A) and privatize_shared_inode (B)!
+        let ensure_policy = MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::EnsureShared {
+            require_private_inode: true,
+            on_unknown: UnknownSharingAction::Keep,
+        });
+        {
+            let mut preview_walker = Walker::bind_roots(
+                ObserveAll::paired_only(),
+                &donor,
+                vec![LaneSpec::new(&target_a), LaneSpec::new(&target_b)],
+            )
+            .unwrap();
+            let mut ops_a = Vec::new();
+            let mut ops_b = Vec::new();
+            while let Some(step) = preview_walker.next_step().unwrap() {
+                if let Step::Group(mut visit) = step {
+                    if visit.relative().as_os_str().is_empty() {
+                        let prev_a = SelectionBuilder::preview(visit.lane_mut(0).unwrap(), &ensure_policy).unwrap();
+                        let obs_a = visit.lane(0).unwrap();
+                        for (slot, action) in prev_a.ops {
+                            ops_a.push((obs_a.entry(slot).rel.to_path_buf(), action));
+                        }
+                        let prev_b = SelectionBuilder::preview(visit.lane_mut(1).unwrap(), &ensure_policy).unwrap();
+                        let obs_b = visit.lane(1).unwrap();
+                        for (slot, action) in prev_b.ops {
+                            ops_b.push((obs_b.entry(slot).rel.to_path_buf(), action));
+                        }
+                    }
+                    visit.commit_default();
+                }
+            }
+            assert_eq!(
+                ops_a,
+                vec![(
+                    PathBuf::from("data.bin"),
+                    PlannedAction::RenewOwned {
+                        mode: ReplaceMode::DirectReplace,
+                        reason: "repair_btrfs_sharing",
+                    }
+                )]
+            );
+            assert_eq!(
+                ops_b,
+                vec![(
+                    PathBuf::from("data.bin"),
+                    PlannedAction::RenewOwned {
+                        mode: ReplaceMode::DirectReplace,
+                        reason: "privatize_shared_inode",
+                    }
+                )]
+            );
+        }
+
+        // 3. Pass 1: EnsureShared { require_private_inode: true, on_unknown: Keep } with ReflinkRequired!
+        let writer_opts = ScopeOptions {
+            copy_policy: CopyPolicy::ReflinkRequired,
+            ..ScopeOptions::default()
+        };
+        let pass1 = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            ensure_policy,
+            &donor,
+            vec![
+                StreamLaneSpec::writer(&target_a, writer_opts.clone()),
+                StreamLaneSpec::writer(&target_b, writer_opts.clone()),
+            ],
+            SyncStreamConfig::default().with_collect_observed_summary(true),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        for (tag, lane) in [("target_a", &pass1.lanes[0]), ("target_b", &pass1.lanes[1])] {
+            assert_eq!(lane.outcome, LaneOutcome::Completed, "{tag}");
+            assert_eq!(lane.accounting.renewed_owned, 1, "{tag}: expected 1 renewed_owned");
+            assert_eq!(lane.accounting.policy.deviated, 1, "{tag}: expected 1 policy.deviated");
+            assert_eq!(lane.accounting.progress.files_reflinked, 1, "{tag}: expected 1 FICLONE reflink");
+            assert_eq!(lane.accounting.progress.files_copied, 0, "{tag}: expected 0 byte copies");
+            let obs = lane.observed.as_ref().expect("observed summary collected");
+            assert_eq!(obs.counts.files.changed, 0, "{tag}: Comparison::Equal MUST NOT be falsified");
+        }
+
+        // Verify empty.bin, sparse.bin, tiny.bin were kept untouched on both A and B.
+        assert_eq!(fs::symlink_metadata(target_a.join("empty.bin")).unwrap().ino(), a_empty_ino);
+        assert_eq!(fs::symlink_metadata(target_a.join("tiny.bin")).unwrap().ino(), a_tiny_ino);
+        assert_eq!(fs::symlink_metadata(target_a.join("sparse.bin")).unwrap().ino(), a_sparse_ino);
+        assert_eq!(fs::symlink_metadata(target_b.join("empty.bin")).unwrap().ino(), b_empty_ino);
+        assert_eq!(fs::symlink_metadata(target_b.join("tiny.bin")).unwrap().ino(), b_tiny_ino);
+        assert_eq!(fs::symlink_metadata(target_b.join("sparse.bin")).unwrap().ino(), b_sparse_ino);
+
+        // Verify Target B's data.bin is now a distinct private inode and donor's nlink dropped back to 1.
+        assert_eq!(fs::symlink_metadata(donor.join("data.bin")).unwrap().nlink(), 1);
+        assert_ne!(fs::symlink_metadata(target_b.join("data.bin")).unwrap().ino(), donor_data_ino);
+        assert_eq!(fs::symlink_metadata(target_b.join("data.bin")).unwrap().nlink(), 1);
+        assert_eq!(fs::read(target_a.join("data.bin")).unwrap(), payload);
+        assert_eq!(fs::read(target_b.join("data.bin")).unwrap(), payload);
+
+        // 4. Post-Pass-1 probes: BOTH A and B must now be FullyShared { 32768 } + DistinctPrivateInode!
+        let post_a = probe_root_file(&donor, &target_a, "data.bin").unwrap();
+        let post_b = probe_root_file(&donor, &target_b, "data.bin").unwrap();
+        assert_eq!(
+            post_a,
+            PairSharing {
+                verdict: SharingVerdict::FullyShared { shared_bytes: 32 * 1024 },
+                inode: InodeRelation::DistinctPrivateInode,
+            }
+        );
+        assert_eq!(post_b, post_a);
+
+        // 5. Pass 2 (idempotence): exact same policy & roots -> 0 writes, 0 renewals, 0 deviations!
+        let pass2 = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            ensure_policy,
+            &donor,
+            vec![
+                StreamLaneSpec::writer(&target_a, writer_opts.clone()),
+                StreamLaneSpec::writer(&target_b, writer_opts.clone()),
+            ],
+            SyncStreamConfig::default().with_collect_observed_summary(true),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        for (tag, lane) in [("target_a", &pass2.lanes[0]), ("target_b", &pass2.lanes[1])] {
+            assert_eq!(lane.outcome, LaneOutcome::Completed, "{tag}");
+            assert_eq!(lane.accounting.renewed_owned, 0, "{tag}: Pass 2 must be idempotent");
+            assert_eq!(lane.accounting.policy.deviated, 0, "{tag}: Pass 2 must have 0 deviations");
+            assert_eq!(lane.accounting.progress.files_reflinked, 0, "{tag}: Pass 2 must do 0 reflinks");
+            assert_eq!(lane.accounting.progress.files_copied, 0, "{tag}: Pass 2 must do 0 copies");
+        }
+
+        // 6. Partial CoW overwrite on Target A (overwrite last 4 KiB with same bytes & same mtime)
+        //    + DistinctMultiplyLinkedInode on Target B (external hardlink bumps st_nlink to 2)!
+        {
+            let mut f = fs::File::options().write(true).open(target_a.join("data.bin")).unwrap();
+            f.seek(SeekFrom::Start(28 * 1024)).unwrap();
+            f.write_all(&payload[28 * 1024..]).unwrap();
+            f.sync_data().unwrap();
+            set_fixed_mtime(&target_a.join("data.bin"));
+        }
+        let external_alias = s.path("external_b_alias.bin");
+        fs::hard_link(target_b.join("data.bin"), &external_alias).unwrap();
+
+        let partial_a = probe_root_file(&donor, &target_a, "data.bin").unwrap();
+        assert_eq!(
+            partial_a,
+            PairSharing {
+                verdict: SharingVerdict::NotFullyShared {
+                    shared_bytes: 28 * 1024,
+                    unshared_bytes: 4 * 1024,
+                },
+                inode: InodeRelation::DistinctPrivateInode,
+            },
+            "partial CoW write must report exact shared/unshared split"
+        );
+        let mult_b = probe_root_file(&donor, &target_b, "data.bin").unwrap();
+        assert_eq!(
+            mult_b,
+            PairSharing {
+                verdict: SharingVerdict::FullyShared { shared_bytes: 32 * 1024 },
+                inode: InodeRelation::DistinctMultiplyLinkedInode,
+            },
+            "externally hardlinked reflinked target must report DistinctMultiplyLinkedInode"
+        );
+
+        let pass3 = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            ensure_policy,
+            &donor,
+            vec![
+                StreamLaneSpec::writer(&target_a, writer_opts.clone()),
+                StreamLaneSpec::writer(&target_b, writer_opts.clone()),
+            ],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(pass3.lanes[0].accounting.renewed_owned, 1);
+        assert_eq!(pass3.lanes[1].accounting.renewed_owned, 1);
+        assert_eq!(
+            probe_root_file(&donor, &target_a, "data.bin").unwrap(),
+            PairSharing {
+                verdict: SharingVerdict::FullyShared { shared_bytes: 32 * 1024 },
+                inode: InodeRelation::DistinctPrivateInode,
+            }
+        );
+        assert_eq!(
+            probe_root_file(&donor, &target_b, "data.bin").unwrap(),
+            PairSharing {
+                verdict: SharingVerdict::FullyShared { shared_bytes: 32 * 1024 },
+                inode: InodeRelation::DistinctPrivateInode,
+            }
+        );
+
+        // 7. UnknownSharingAction::Renew renews the inline tiny.bin (Unknown(UnsupportedMapping))!
+        let renew_unknown_policy = MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::EnsureShared {
+            require_private_inode: true,
+            on_unknown: UnknownSharingAction::Renew,
+        });
+        let pass4 = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            renew_unknown_policy,
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &target_a,
+                ScopeOptions {
+                    copy_policy: CopyPolicy::ReflinkOrCopy,
+                    ..ScopeOptions::default()
+                },
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(pass4.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(
+            pass4.lanes[0].accounting.renewed_owned, 1,
+            "UnknownSharingAction::Renew must renew only tiny.bin (data.bin/empty.bin/sparse.bin are settled)"
+        );
+        assert_ne!(fs::symlink_metadata(target_a.join("tiny.bin")).unwrap().ino(), a_tiny_ino);
+    }
+}

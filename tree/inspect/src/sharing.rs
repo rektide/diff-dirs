@@ -1,0 +1,861 @@
+//! Opt-in, lazy pairwise Btrfs extent-sharing observation and inode-relation classification.
+//!
+//! `Comparison::Equal` strictly means *"satisfies the selected `ComparisonRecipe`"*.
+//! Pairwise Btrfs extent sharing is a separate, on-demand relation between two bound
+//! regular-file endpoints `(donor, target)`. It performs zero `FIEMAP` syscalls unless
+//! explicitly probed.
+
+#[cfg(all(target_os = "linux", feature = "file-comparison"))]
+use std::collections::BTreeMap;
+use std::fs::Metadata;
+#[cfg(all(target_os = "linux", feature = "file-comparison"))]
+use std::path::Path;
+#[cfg(all(target_os = "linux", feature = "file-comparison"))]
+use std::sync::Arc;
+
+use diff_dirs_tree_observe::file::{ADDRESS_DOMAIN, BACKEND_UNAVAILABLE, Observed};
+use diff_dirs_tree_observe::layout::{LayoutBinding, LayoutRun};
+#[cfg(all(target_os = "linux", feature = "file-comparison"))]
+use diff_dirs_tree_observe::file::{ObjectStamp, RegularFile};
+#[cfg(all(target_os = "linux", feature = "file-comparison"))]
+use diff_dirs_tree_observe::layout::{LayoutCursor, MAX_DIRECT_RUNS};
+
+#[cfg(all(target_os = "linux", feature = "file-comparison"))]
+use crate::Error;
+
+/// Relationship between the donor and target inodes for a paired regular file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InodeRelation {
+    /// Same Btrfs `LayoutDomain`, subvolume, and inode number (hardlink alias — NOT receiver-private!).
+    SameInode,
+    /// Distinct `(subvolume, inode)` from donor and target `st_nlink == 1`.
+    DistinctPrivateInode,
+    /// Distinct `(subvolume, inode)` from donor, but target `st_nlink > 1`.
+    DistinctMultiplyLinkedInode,
+}
+
+/// Conservative reason why pairwise extent sharing could neither be proven nor disproved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharingUnknownReason {
+    /// Platform, feature flag, or filesystem does not support Btrfs layout / FIEMAP observation.
+    BackendUnavailable,
+    /// Donor and target reside in different Btrfs address domains (different mount or filesystem).
+    DifferentLayoutDomain,
+    /// Inline, compressed, encoded, unwritten, or otherwise unsupported FIEMAP extent mapping.
+    UnsupportedMapping,
+    /// Concurrent file/extent shift, invalid/incomplete mapping, or `MAX_PAGES` observation limit.
+    UnresolvedMapping,
+}
+
+/// Pairwise physical extent-sharing verdict across `[0..len)` for two equal-length regular files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharingVerdict {
+    /// File length is 0 bytes (vacuously requires zero physical data extents).
+    VacuousEmpty,
+    /// Non-empty file whose logical range `[0..len)` consists entirely of unallocated sparse holes on both sides.
+    VacuousSparseHoles,
+    /// Every allocated logical byte in `[0..len)` maps to the exact same physical byte address in the same `LayoutDomain` (and holes align).
+    FullyShared { shared_bytes: u64 },
+    /// Same `LayoutDomain` and readable mappings, but at least one logical sub-range differs in physical backing (e.g. independent copy or partial CoW write).
+    NotFullyShared { shared_bytes: u64, unshared_bytes: u64 },
+    /// Sharing could not be established or disproved by conservative FIEMAP inspection.
+    Unknown(SharingUnknownReason),
+}
+
+/// Combined pairwise Btrfs extent-sharing verdict and inode-privacy relation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairSharing {
+    pub verdict: SharingVerdict,
+    pub inode: InodeRelation,
+}
+
+/// Classify the inode relation from two verified Btrfs [`LayoutBinding`]s and the target's link count.
+#[inline]
+pub fn classify_inode_relation(source: LayoutBinding, target: LayoutBinding, target_nlink: u64) -> InodeRelation {
+    if source == target {
+        InodeRelation::SameInode
+    } else if target_nlink > 1 {
+        InodeRelation::DistinctMultiplyLinkedInode
+    } else {
+        InodeRelation::DistinctPrivateInode
+    }
+}
+
+/// Fallback inode-relation classification from `lstat` metadata when Btrfs layout bindings are unavailable.
+#[inline]
+pub(crate) fn classify_inode_relation_metadata(source: &Metadata, target: &Metadata) -> InodeRelation {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if source.dev() == target.dev() && source.ino() == target.ino() {
+            InodeRelation::SameInode
+        } else if target.nlink() > 1 {
+            InodeRelation::DistinctMultiplyLinkedInode
+        } else {
+            InodeRelation::DistinctPrivateInode
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (source, target);
+        InodeRelation::DistinctPrivateInode
+    }
+}
+
+#[inline]
+fn unknown_reason_from_unsupported(code: u32) -> SharingUnknownReason {
+    match code {
+        BACKEND_UNAVAILABLE | ADDRESS_DOMAIN => SharingUnknownReason::BackendUnavailable,
+        _ => SharingUnknownReason::UnsupportedMapping,
+    }
+}
+
+#[inline]
+fn valid_run_at(run: LayoutRun, pos: u64, len: u64) -> bool {
+    run.length > 0
+        && run.logical == pos
+        && run.logical.checked_add(run.length).is_some_and(|end| end <= len)
+        && run.physical.is_none_or(|p| p.checked_add(run.length).is_some())
+}
+
+#[inline]
+fn advance_run(run: LayoutRun, step: u64) -> Option<LayoutRun> {
+    let rem = run.length - step;
+    if rem == 0 {
+        None
+    } else {
+        Some(LayoutRun {
+            logical: run.logical + step,
+            length: rem,
+            physical: run.physical.map(|p| p + step),
+        })
+    }
+}
+
+/// Pure, streaming two-cursor extent comparator over normalized [`LayoutRun`] slices covering `[0..len)`.
+///
+/// Properly slices overlapping runs of unequal lengths so split vs. coalesced contiguous physical
+/// extents verify identically as [`SharingVerdict::FullyShared`].
+pub fn compare_extent_runs(len: u64, source_runs: &[LayoutRun], target_runs: &[LayoutRun]) -> SharingVerdict {
+    let mut src = source_runs.iter().copied();
+    let mut tgt = target_runs.iter().copied();
+    match compare_extent_streams::<std::convert::Infallible>(
+        len,
+        || Ok(Observed::Ready(src.next())),
+        || Ok(Observed::Ready(tgt.next())),
+    ) {
+        Ok(verdict) => verdict,
+        Err(infallible) => match infallible {},
+    }
+}
+
+/// Combine verified Btrfs [`LayoutBinding`]s, target link count, and normalized extent runs into a [`PairSharing`].
+///
+/// Checks `LayoutDomain` equality before comparing physical addresses so identical physical offsets
+/// across distinct mounts or filesystems always yield [`SharingUnknownReason::DifferentLayoutDomain`].
+pub fn compare_bound_extent_runs(
+    source: LayoutBinding,
+    target: LayoutBinding,
+    target_nlink: u64,
+    len: u64,
+    source_runs: &[LayoutRun],
+    target_runs: &[LayoutRun],
+) -> PairSharing {
+    let inode = classify_inode_relation(source, target, target_nlink);
+    if source.domain != target.domain {
+        return PairSharing {
+            verdict: SharingVerdict::Unknown(SharingUnknownReason::DifferentLayoutDomain),
+            inode,
+        };
+    }
+    PairSharing {
+        verdict: compare_extent_runs(len, source_runs, target_runs),
+        inode,
+    }
+}
+
+/// Streaming two-cursor extent comparator shared by both pure slice tests and live `LayoutCursor` probes.
+pub(crate) fn compare_extent_streams<E>(
+    len: u64,
+    mut next_source: impl FnMut() -> Result<Observed<Option<LayoutRun>>, E>,
+    mut next_target: impl FnMut() -> Result<Observed<Option<LayoutRun>>, E>,
+) -> Result<SharingVerdict, E> {
+    if len == 0 {
+        return Ok(SharingVerdict::VacuousEmpty);
+    }
+
+    let mut pos: u64 = 0;
+    let mut src_cur: Option<LayoutRun> = None;
+    let mut tgt_cur: Option<LayoutRun> = None;
+    let mut shared_bytes: u64 = 0;
+    let mut unshared_bytes: u64 = 0;
+    let mut any_allocated = false;
+
+    while pos < len {
+        if src_cur.is_none() {
+            match next_source()? {
+                Observed::Ready(Some(run)) => {
+                    if !valid_run_at(run, pos, len) {
+                        return Ok(SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping));
+                    }
+                    src_cur = Some(run);
+                }
+                Observed::Ready(None) | Observed::Unresolved(_) => {
+                    return Ok(SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping));
+                }
+                Observed::Unsupported(code) => {
+                    return Ok(SharingVerdict::Unknown(unknown_reason_from_unsupported(code)));
+                }
+            }
+        }
+        if tgt_cur.is_none() {
+            match next_target()? {
+                Observed::Ready(Some(run)) => {
+                    if !valid_run_at(run, pos, len) {
+                        return Ok(SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping));
+                    }
+                    tgt_cur = Some(run);
+                }
+                Observed::Ready(None) | Observed::Unresolved(_) => {
+                    return Ok(SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping));
+                }
+                Observed::Unsupported(code) => {
+                    return Ok(SharingVerdict::Unknown(unknown_reason_from_unsupported(code)));
+                }
+            }
+        }
+
+        let s = src_cur.expect("source run loaded");
+        let t = tgt_cur.expect("target run loaded");
+        let step = s.length.min(t.length);
+
+        match (s.physical, t.physical) {
+            (None, None) => {}
+            (Some(sp), Some(tp)) => {
+                any_allocated = true;
+                if sp == tp {
+                    shared_bytes += step;
+                } else {
+                    unshared_bytes += step;
+                }
+            }
+            (Some(_), None) | (None, Some(_)) => {
+                any_allocated = true;
+                unshared_bytes += step;
+            }
+        }
+
+        pos += step;
+        src_cur = advance_run(s, step);
+        tgt_cur = advance_run(t, step);
+    }
+
+    if src_cur.is_some() || tgt_cur.is_some() {
+        return Ok(SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping));
+    }
+
+    match next_source()? {
+        Observed::Ready(None) => {}
+        Observed::Ready(Some(_)) | Observed::Unresolved(_) => {
+            return Ok(SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping));
+        }
+        Observed::Unsupported(code) => {
+            return Ok(SharingVerdict::Unknown(unknown_reason_from_unsupported(code)));
+        }
+    }
+    match next_target()? {
+        Observed::Ready(None) => {}
+        Observed::Ready(Some(_)) | Observed::Unresolved(_) => {
+            return Ok(SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping));
+        }
+        Observed::Unsupported(code) => {
+            return Ok(SharingVerdict::Unknown(unknown_reason_from_unsupported(code)));
+        }
+    }
+
+    if !any_allocated {
+        Ok(SharingVerdict::VacuousSparseHoles)
+    } else if unshared_bytes == 0 {
+        Ok(SharingVerdict::FullyShared { shared_bytes })
+    } else {
+        Ok(SharingVerdict::NotFullyShared {
+            shared_bytes,
+            unshared_bytes,
+        })
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "file-comparison"))]
+enum CachedDonorRuns {
+    Unloaded,
+    Ready(Vec<LayoutRun>),
+    Unknown(SharingUnknownReason),
+    TooManyRuns,
+}
+
+#[cfg(all(target_os = "linux", feature = "file-comparison"))]
+pub(crate) struct CachedDonorSharing {
+    stamp: ObjectStamp,
+    binding: Observed<LayoutBinding>,
+    runs: CachedDonorRuns,
+}
+
+#[cfg(all(target_os = "linux", feature = "file-comparison"))]
+enum CollectRunsOutcome {
+    Ready(Vec<LayoutRun>),
+    Unknown(SharingUnknownReason),
+    TransientUnresolved,
+    TooManyRuns,
+}
+
+#[cfg(all(target_os = "linux", feature = "file-comparison"))]
+fn collect_donor_runs(file: &RegularFile, len: u64) -> Result<CollectRunsOutcome, Arc<Error>> {
+    let mut runs: Vec<LayoutRun> = Vec::new();
+    let mut cursor = LayoutCursor::default();
+    loop {
+        match cursor.next(len, |start, end| file.fiemap_page(start, end).map_err(Error::from).map_err(Arc::new))? {
+            Observed::Ready(Some(run)) => {
+                if let Some(last) = runs.last_mut() {
+                    let adjacent = match (last.physical, run.physical) {
+                        (None, None) => true,
+                        (Some(a), Some(b)) => a.checked_add(last.length) == Some(b),
+                        _ => false,
+                    };
+                    if adjacent {
+                        last.length += run.length;
+                        continue;
+                    }
+                }
+                if runs.len() == MAX_DIRECT_RUNS {
+                    return Ok(CollectRunsOutcome::TooManyRuns);
+                }
+                runs.push(run);
+            }
+            Observed::Ready(None) => {
+                return match file.verify().map_err(Error::from).map_err(Arc::new)? {
+                    Observed::Ready(()) => Ok(CollectRunsOutcome::Ready(runs)),
+                    Observed::Unsupported(c) => Ok(CollectRunsOutcome::Unknown(unknown_reason_from_unsupported(c))),
+                    Observed::Unresolved(_) => Ok(CollectRunsOutcome::TransientUnresolved),
+                };
+            }
+            Observed::Unsupported(c) => {
+                return Ok(CollectRunsOutcome::Unknown(unknown_reason_from_unsupported(c)));
+            }
+            Observed::Unresolved(_) => {
+                return Ok(CollectRunsOutcome::TransientUnresolved);
+            }
+        }
+    }
+}
+
+/// Live Linux Btrfs pairwise extent-sharing probe with per-slot donor caching across peer lanes.
+#[cfg(all(target_os = "linux", feature = "file-comparison"))]
+pub(crate) fn probe_pair_sharing_live(
+    slot_idx: usize,
+    donor_path: &Path,
+    donor_meta: &Metadata,
+    target_path: &Path,
+    target_meta: &Metadata,
+    donor_cache: &mut BTreeMap<usize, CachedDonorSharing>,
+) -> Result<PairSharing, Arc<Error>> {
+    let len = donor_meta.len();
+    let fallback_inode = classify_inode_relation_metadata(donor_meta, target_meta);
+    let Some(donor_stamp) = ObjectStamp::from_metadata(donor_meta) else {
+        return Ok(PairSharing {
+            verdict: SharingVerdict::Unknown(SharingUnknownReason::BackendUnavailable),
+            inode: fallback_inode,
+        });
+    };
+
+    let target_file = match RegularFile::open(target_path, target_meta).map_err(Error::from).map_err(Arc::new)? {
+        Observed::Ready(f) => f,
+        Observed::Unsupported(c) => {
+            return Ok(PairSharing {
+                verdict: SharingVerdict::Unknown(unknown_reason_from_unsupported(c)),
+                inode: fallback_inode,
+            });
+        }
+        Observed::Unresolved(_) => {
+            return Ok(PairSharing {
+                verdict: SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping),
+                inode: fallback_inode,
+            });
+        }
+    };
+
+    let mut open_source: Option<RegularFile> = None;
+    let cache_valid = donor_cache.get(&slot_idx).is_some_and(|c| c.stamp == donor_stamp);
+    if !cache_valid {
+        let sf = match RegularFile::open(donor_path, donor_meta).map_err(Error::from).map_err(Arc::new)? {
+            Observed::Ready(f) => f,
+            Observed::Unsupported(c) => {
+                return Ok(PairSharing {
+                    verdict: SharingVerdict::Unknown(unknown_reason_from_unsupported(c)),
+                    inode: fallback_inode,
+                });
+            }
+            Observed::Unresolved(_) => {
+                return Ok(PairSharing {
+                    verdict: SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping),
+                    inode: fallback_inode,
+                });
+            }
+        };
+        let sb = sf.layout_binding().map_err(Error::from).map_err(Arc::new)?;
+        donor_cache.insert(
+            slot_idx,
+            CachedDonorSharing {
+                stamp: donor_stamp,
+                binding: sb,
+                runs: CachedDonorRuns::Unloaded,
+            },
+        );
+        open_source = Some(sf);
+    }
+
+    let sb = match donor_cache.get(&slot_idx).expect("donor binding cached").binding {
+        Observed::Ready(b) => b,
+        Observed::Unsupported(c) => {
+            return Ok(PairSharing {
+                verdict: SharingVerdict::Unknown(unknown_reason_from_unsupported(c)),
+                inode: fallback_inode,
+            });
+        }
+        Observed::Unresolved(_) => {
+            return Ok(PairSharing {
+                verdict: SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping),
+                inode: fallback_inode,
+            });
+        }
+    };
+
+    let tb = match target_file.layout_binding().map_err(Error::from).map_err(Arc::new)? {
+        Observed::Ready(b) => b,
+        Observed::Unsupported(c) => {
+            return Ok(PairSharing {
+                verdict: SharingVerdict::Unknown(unknown_reason_from_unsupported(c)),
+                inode: fallback_inode,
+            });
+        }
+        Observed::Unresolved(_) => {
+            return Ok(PairSharing {
+                verdict: SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping),
+                inode: fallback_inode,
+            });
+        }
+    };
+
+    let inode = classify_inode_relation(sb, tb, target_file.stamp().links);
+    if sb.domain != tb.domain {
+        return Ok(PairSharing {
+            verdict: SharingVerdict::Unknown(SharingUnknownReason::DifferentLayoutDomain),
+            inode,
+        });
+    }
+
+    if len == 0 {
+        if let Some(sf) = &open_source
+            && !matches!(sf.verify().map_err(Error::from).map_err(Arc::new)?, Observed::Ready(()))
+        {
+            return Ok(PairSharing {
+                verdict: SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping),
+                inode,
+            });
+        }
+        if !matches!(target_file.verify().map_err(Error::from).map_err(Arc::new)?, Observed::Ready(())) {
+            return Ok(PairSharing {
+                verdict: SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping),
+                inode,
+            });
+        }
+        return Ok(PairSharing {
+            verdict: SharingVerdict::VacuousEmpty,
+            inode,
+        });
+    }
+
+    let need_load = matches!(
+        donor_cache.get(&slot_idx).expect("donor binding cached").runs,
+        CachedDonorRuns::Unloaded
+    );
+    if need_load {
+        let sf = match open_source.take() {
+            Some(f) => f,
+            None => match RegularFile::open(donor_path, donor_meta).map_err(Error::from).map_err(Arc::new)? {
+                Observed::Ready(f) => f,
+                Observed::Unsupported(c) => {
+                    return Ok(PairSharing {
+                        verdict: SharingVerdict::Unknown(unknown_reason_from_unsupported(c)),
+                        inode,
+                    });
+                }
+                Observed::Unresolved(_) => {
+                    return Ok(PairSharing {
+                        verdict: SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping),
+                        inode,
+                    });
+                }
+            },
+        };
+        match collect_donor_runs(&sf, len)? {
+            CollectRunsOutcome::Ready(runs) => {
+                donor_cache.get_mut(&slot_idx).expect("donor binding cached").runs = CachedDonorRuns::Ready(runs);
+            }
+            CollectRunsOutcome::Unknown(reason) => {
+                donor_cache.get_mut(&slot_idx).expect("donor binding cached").runs = CachedDonorRuns::Unknown(reason);
+            }
+            CollectRunsOutcome::TransientUnresolved => {
+                return Ok(PairSharing {
+                    verdict: SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping),
+                    inode,
+                });
+            }
+            CollectRunsOutcome::TooManyRuns => {
+                donor_cache.get_mut(&slot_idx).expect("donor binding cached").runs = CachedDonorRuns::TooManyRuns;
+                open_source = Some(sf);
+            }
+        }
+    }
+
+    let verdict = match &donor_cache.get(&slot_idx).expect("donor binding cached").runs {
+        CachedDonorRuns::Unknown(reason) => SharingVerdict::Unknown(*reason),
+        CachedDonorRuns::Ready(donor_runs) => {
+            let v = if inode == InodeRelation::SameInode {
+                compare_extent_runs(len, donor_runs, donor_runs)
+            } else {
+                let mut src_iter = donor_runs.iter().copied();
+                let mut tgt_cursor = LayoutCursor::default();
+                compare_extent_streams(
+                    len,
+                    || Ok(Observed::Ready(src_iter.next())),
+                    || {
+                        tgt_cursor
+                            .next(len, |start, end| target_file.fiemap_page(start, end).map_err(Error::from).map_err(Arc::new))
+                    },
+                )?
+            };
+            if !matches!(target_file.verify().map_err(Error::from).map_err(Arc::new)?, Observed::Ready(())) {
+                SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping)
+            } else {
+                v
+            }
+        }
+        CachedDonorRuns::TooManyRuns => {
+            let sf = match open_source.take() {
+                Some(f) => f,
+                None => match RegularFile::open(donor_path, donor_meta).map_err(Error::from).map_err(Arc::new)? {
+                    Observed::Ready(f) => f,
+                    Observed::Unsupported(c) => {
+                        return Ok(PairSharing {
+                            verdict: SharingVerdict::Unknown(unknown_reason_from_unsupported(c)),
+                            inode,
+                        });
+                    }
+                    Observed::Unresolved(_) => {
+                        return Ok(PairSharing {
+                            verdict: SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping),
+                            inode,
+                        });
+                    }
+                },
+            };
+            let mut src_cursor = LayoutCursor::default();
+            let mut tgt_cursor = LayoutCursor::default();
+            let v = compare_extent_streams(
+                len,
+                || src_cursor.next(len, |start, end| sf.fiemap_page(start, end).map_err(Error::from).map_err(Arc::new)),
+                || {
+                    tgt_cursor
+                        .next(len, |start, end| target_file.fiemap_page(start, end).map_err(Error::from).map_err(Arc::new))
+                },
+            )?;
+            let src_ok = matches!(sf.verify().map_err(Error::from).map_err(Arc::new)?, Observed::Ready(()));
+            let tgt_ok = matches!(target_file.verify().map_err(Error::from).map_err(Arc::new)?, Observed::Ready(()));
+            if !src_ok || !tgt_ok {
+                SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping)
+            } else {
+                v
+            }
+        }
+        CachedDonorRuns::Unloaded => unreachable!("unloaded donor runs loaded above"),
+    };
+
+    Ok(PairSharing { verdict, inode })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::convert::Infallible;
+    use diff_dirs_tree_observe::layout::{LayoutCursor, LayoutDomain, LayoutPage, MAX_PAGES, RawExtent};
+
+    fn run(logical: u64, length: u64, physical: Option<u64>) -> LayoutRun {
+        LayoutRun {
+            logical,
+            length,
+            physical,
+        }
+    }
+
+    fn compare_pages(len: u64, src_pages: Vec<Vec<RawExtent>>, tgt_pages: Vec<Vec<RawExtent>>) -> SharingVerdict {
+        let mut src_cursor = LayoutCursor::default();
+        let mut tgt_cursor = LayoutCursor::default();
+        let mut src_iter = src_pages.into_iter();
+        let mut tgt_iter = tgt_pages.into_iter();
+        compare_extent_streams::<Infallible>(
+            len,
+            || {
+                src_cursor.next(len, |_, _| {
+                    Ok(Observed::Ready(LayoutPage {
+                        extents: src_iter.next().unwrap_or_default(),
+                    }))
+                })
+            },
+            || {
+                tgt_cursor.next(len, |_, _| {
+                    Ok(Observed::Ready(LayoutPage {
+                        extents: tgt_iter.next().unwrap_or_default(),
+                    }))
+                })
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn split_vs_coalesced_contiguous_physical_extents_are_fully_shared() {
+        let coalesced = [run(0, 8192, Some(0x10_0000))];
+        let split = [run(0, 4096, Some(0x10_0000)), run(4096, 4096, Some(0x10_1000))];
+        assert_eq!(
+            compare_extent_runs(8192, &coalesced, &split),
+            SharingVerdict::FullyShared { shared_bytes: 8192 }
+        );
+        assert_eq!(
+            compare_extent_runs(8192, &split, &coalesced),
+            SharingVerdict::FullyShared { shared_bytes: 8192 }
+        );
+
+        // Multi-boundary asymmetric splits across a shared hole + shared data extents.
+        let src = [
+            run(0, 4096, Some(0x20_0000)),
+            run(4096, 4096, None),
+            run(8192, 8192, Some(0x30_0000)),
+        ];
+        let tgt = [
+            run(0, 1024, Some(0x20_0000)),
+            run(1024, 3072, Some(0x20_0400)),
+            run(4096, 2048, None),
+            run(6144, 2048, None),
+            run(8192, 3000, Some(0x30_0000)),
+            run(11192, 5192, Some(0x30_0000 + 3000)),
+        ];
+        assert_eq!(
+            compare_extent_runs(16384, &src, &tgt),
+            SharingVerdict::FullyShared { shared_bytes: 12288 }
+        );
+    }
+
+    #[test]
+    fn partial_cow_overwrite_reports_exact_shared_and_unshared_bytes() {
+        let donor = [run(0, 16384, Some(0x40_0000))];
+        let cow_target = [
+            run(0, 12288, Some(0x40_0000)),
+            run(12288, 4096, Some(0x90_0000)),
+        ];
+        assert_eq!(
+            compare_extent_runs(16384, &donor, &cow_target),
+            SharingVerdict::NotFullyShared {
+                shared_bytes: 12288,
+                unshared_bytes: 4096,
+            }
+        );
+    }
+
+    #[test]
+    fn two_files_shared_with_different_third_files_are_not_fully_shared() {
+        // Both files have FIEMAP_EXTENT_SHARED (0x2000) set because each is reflinked to a
+        // *different* third file, so their physical addresses differ completely!
+        let verdict = compare_pages(
+            16384,
+            vec![vec![RawExtent::new(0, 0x50_0000, 16384, 1 | 0x2000)]],
+            vec![vec![RawExtent::new(0, 0x60_0000, 16384, 1 | 0x2000)]],
+        );
+        assert_eq!(
+            verdict,
+            SharingVerdict::NotFullyShared {
+                shared_bytes: 0,
+                unshared_bytes: 16384,
+            }
+        );
+    }
+
+    #[test]
+    fn vacuous_empty_vacuous_sparse_holes_and_hole_vs_allocated_mismatch() {
+        assert_eq!(compare_extent_runs(0, &[], &[]), SharingVerdict::VacuousEmpty);
+
+        let holes_one = [run(0, 16384, None)];
+        let holes_two = [run(0, 8192, None), run(8192, 8192, None)];
+        assert_eq!(
+            compare_extent_runs(16384, &holes_one, &holes_two),
+            SharingVerdict::VacuousSparseHoles
+        );
+
+        let allocated = [run(0, 16384, Some(0x70_0000))];
+        assert_eq!(
+            compare_extent_runs(16384, &holes_one, &allocated),
+            SharingVerdict::NotFullyShared {
+                shared_bytes: 0,
+                unshared_bytes: 16384,
+            }
+        );
+        assert_eq!(
+            compare_extent_runs(16384, &allocated, &holes_one),
+            SharingVerdict::NotFullyShared {
+                shared_bytes: 0,
+                unshared_bytes: 16384,
+            }
+        );
+    }
+
+    #[test]
+    fn inode_relation_classification_distinguishes_same_private_and_multiply_linked() {
+        let dom_a = LayoutDomain {
+            unique_mount: 11,
+            filesystem: [1; 16],
+        };
+        let dom_b = LayoutDomain {
+            unique_mount: 22,
+            filesystem: [2; 16],
+        };
+        let src = LayoutBinding {
+            domain: dom_a,
+            subvolume: 256,
+            inode: 42,
+        };
+        // Exact same (domain, subvolume, inode): hardlink alias!
+        assert_eq!(classify_inode_relation(src, src, 2), InodeRelation::SameInode);
+
+        // Same inode number in a DIFFERENT subvolume is distinct!
+        let other_subvol = LayoutBinding {
+            domain: dom_a,
+            subvolume: 257,
+            inode: 42,
+        };
+        assert_eq!(
+            classify_inode_relation(src, other_subvol, 1),
+            InodeRelation::DistinctPrivateInode
+        );
+        assert_eq!(
+            classify_inode_relation(src, other_subvol, 3),
+            InodeRelation::DistinctMultiplyLinkedInode
+        );
+
+        // Different domain is distinct!
+        let other_dom = LayoutBinding {
+            domain: dom_b,
+            subvolume: 256,
+            inode: 42,
+        };
+        assert_eq!(
+            classify_inode_relation(src, other_dom, 1),
+            InodeRelation::DistinctPrivateInode
+        );
+
+        // Different inode in same subvolume: private (nlink==1) vs multiply-linked (nlink>1).
+        let sibling = LayoutBinding {
+            domain: dom_a,
+            subvolume: 256,
+            inode: 99,
+        };
+        assert_eq!(classify_inode_relation(src, sibling, 1), InodeRelation::DistinctPrivateInode);
+        assert_eq!(
+            classify_inode_relation(src, sibling, 2),
+            InodeRelation::DistinctMultiplyLinkedInode
+        );
+    }
+
+    #[test]
+    fn unknown_verdicts_cover_unsupported_different_domain_and_unresolved_mappings() {
+        // Inline extent (FIEMAP_EXTENT_DATA_INLINE = 0x100) and encoded/compressed (0x8) -> UnsupportedMapping.
+        assert_eq!(
+            compare_pages(
+                64,
+                vec![vec![RawExtent::new(0, 0, 64, 1 | 0x100)]],
+                vec![vec![RawExtent::new(0, 0, 64, 1 | 0x100)]],
+            ),
+            SharingVerdict::Unknown(SharingUnknownReason::UnsupportedMapping)
+        );
+        assert_eq!(
+            compare_pages(
+                16384,
+                vec![vec![RawExtent::new(0, 0x1000, 16384, 1 | 0x2000)]],
+                vec![vec![RawExtent::new(0, 0x1000, 16384, 1 | 0x8)]],
+            ),
+            SharingVerdict::Unknown(SharingUnknownReason::UnsupportedMapping)
+        );
+
+        // DifferentLayoutDomain: even identical physical offsets MUST yield DifferentLayoutDomain!
+        let bind_a = LayoutBinding {
+            domain: LayoutDomain {
+                unique_mount: 1,
+                filesystem: [0xaa; 16],
+            },
+            subvolume: 256,
+            inode: 10,
+        };
+        let bind_b = LayoutBinding {
+            domain: LayoutDomain {
+                unique_mount: 2,
+                filesystem: [0xaa; 16],
+            },
+            subvolume: 256,
+            inode: 10,
+        };
+        let same_phys = [run(0, 8192, Some(0x10_0000))];
+        assert_eq!(
+            compare_bound_extent_runs(bind_a, bind_b, 1, 8192, &same_phys, &same_phys),
+            PairSharing {
+                verdict: SharingVerdict::Unknown(SharingUnknownReason::DifferentLayoutDomain),
+                inode: InodeRelation::DistinctPrivateInode,
+            }
+        );
+
+        // Truncated or gapped runs -> UnresolvedMapping.
+        assert_eq!(
+            compare_extent_runs(8192, &[run(0, 4096, Some(0x1000))], &[run(0, 8192, Some(0x1000))]),
+            SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping)
+        );
+        assert_eq!(
+            compare_extent_runs(
+                8192,
+                &[run(0, 2048, Some(0x1000)), run(4096, 4096, Some(0x2000))],
+                &[run(0, 8192, Some(0x1000))]
+            ),
+            SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping)
+        );
+
+        // MAX_PAGES observation limit -> UnresolvedMapping.
+        let mut src_cursor = LayoutCursor::default();
+        let mut tgt_cursor = LayoutCursor::default();
+        let huge_len = (MAX_PAGES as u64) + 16;
+        let verdict = compare_extent_streams::<Infallible>(
+            huge_len,
+            || {
+                src_cursor.next(huge_len, |start, _| {
+                    Ok(Observed::Ready(LayoutPage {
+                        extents: vec![RawExtent::new(start, 0x10000 + start, 1, 0)],
+                    }))
+                })
+            },
+            || {
+                tgt_cursor.next(huge_len, |start, _| {
+                    Ok(Observed::Ready(LayoutPage {
+                        extents: vec![RawExtent::new(start, 0x10000 + start, 1, 0)],
+                    }))
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(verdict, SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping));
+    }
+}

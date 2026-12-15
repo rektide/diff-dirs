@@ -1063,6 +1063,8 @@ pub struct ObservedGroup<C> {
     is_focused: bool,
     resources: Arc<ObservationResources>,
     counters: Arc<ObservationCounters>,
+    #[cfg(all(target_os = "linux", feature = "file-comparison"))]
+    donor_sharing: BTreeMap<usize, crate::sharing::CachedDonorSharing>,
 }
 
 impl<C> ObservedGroup<C> {
@@ -2271,6 +2273,88 @@ impl<C> EnrichableLane<'_, C> {
         }
         outcome.map(Some)
     }
+
+    /// Lazily probe pairwise Btrfs extent sharing and inode-privacy relation for a paired
+    /// regular file entry.
+    ///
+    /// - Performs ZERO `FIEMAP` syscalls unless explicitly invoked.
+    /// - Returns `Ok(None)` when the slot is not a paired regular file (`Kind::File` on both
+    ///   donor and target) or when donor and target file lengths differ.
+    /// - Reuses cached donor layout bindings and extent runs on this directory group when
+    ///   multiple target lanes probe the same donor file.
+    /// - Never mutates `Comparison::Equal` or peer lanes' demand masks.
+    pub fn probe_pair_sharing(&mut self, entry_idx: usize) -> Result<Option<crate::PairSharing>, Arc<Error>> {
+        let (slot_idx, lane_id, is_paired_file) = {
+            let lane_data = &self.group.lanes[self.lane_pos];
+            let entry = &lane_data.entries[entry_idx];
+            let paired = matches!(
+                (entry.source_kind, entry.target_kind),
+                (
+                    SourceObservation::Observed(Available::Present(Kind::File)),
+                    Available::Present(Kind::File)
+                )
+            );
+            (entry.slot_idx, lane_data.lane, paired)
+        };
+        if !is_paired_file {
+            return Ok(None);
+        }
+
+        let (donor_cell, target_cell) = {
+            let slot = &self.group.slots[slot_idx];
+            let donor = match &slot.donor {
+                DonorSlot::Cell(c) => Some(Arc::clone(c)),
+                DonorSlot::Deferred(Some(Ok(Some(c)))) => Some(Arc::clone(c)),
+                _ => None,
+            };
+            let target = slot.target_cell(lane_id).map(Arc::clone);
+            match (donor, target) {
+                (Some(d), Some(t)) => (d, t),
+                _ => return Ok(None),
+            }
+        };
+
+        let resources = Arc::clone(&self.group.resources);
+        let physical = Physical::new(&resources);
+        let counters = Arc::clone(&self.group.counters);
+        let donor_acquire = CountingAcquire {
+            inner: &physical,
+            counters: &counters,
+            side: CountSide::Donor,
+        };
+        let target_acquire = CountingAcquire {
+            inner: &physical,
+            counters: &counters,
+            side: CountSide::Target(lane_id),
+        };
+
+        let donor_meta = donor_cell.acquire_metadata(&donor_acquire)?;
+        let target_meta = target_cell.acquire_metadata(&target_acquire)?;
+        if !donor_meta.is_file() || !target_meta.is_file() || donor_meta.len() != target_meta.len() {
+            return Ok(None);
+        }
+
+        #[cfg(all(target_os = "linux", feature = "file-comparison"))]
+        {
+            crate::sharing::probe_pair_sharing_live(
+                slot_idx,
+                donor_cell.path(),
+                &donor_meta,
+                target_cell.path(),
+                &target_meta,
+                &mut self.group.donor_sharing,
+            )
+            .map(Some)
+        }
+        #[cfg(not(all(target_os = "linux", feature = "file-comparison")))]
+        {
+            let inode = crate::sharing::classify_inode_relation_metadata(&donor_meta, &target_meta);
+            Ok(Some(crate::PairSharing {
+                verdict: crate::SharingVerdict::Unknown(crate::SharingUnknownReason::BackendUnavailable),
+                inode,
+            }))
+        }
+    }
 }
 
 /// Observe one directory across all participating lanes using a neutral [`ObservationPolicy`].
@@ -2379,6 +2463,8 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                 is_focused: false,
                 resources,
                 counters,
+                #[cfg(all(target_os = "linux", feature = "file-comparison"))]
+                donor_sharing: BTreeMap::new(),
             },
             failed_lanes,
         };
@@ -2827,6 +2913,8 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                             is_focused: true,
                             resources,
                             counters,
+                            #[cfg(all(target_os = "linux", feature = "file-comparison"))]
+                            donor_sharing: BTreeMap::new(),
                         },
                         failed_lanes,
                     };
@@ -2877,6 +2965,8 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                             is_focused: true,
                             resources,
                             counters,
+                            #[cfg(all(target_os = "linux", feature = "file-comparison"))]
+                            donor_sharing: BTreeMap::new(),
                         },
                         failed_lanes,
                     };
@@ -3145,6 +3235,8 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
         is_focused,
         resources,
         counters,
+        #[cfg(all(target_os = "linux", feature = "file-comparison"))]
+        donor_sharing: BTreeMap::new(),
     };
 
     let mut invalid_lanes: Vec<(usize, Error)> = Vec::new();

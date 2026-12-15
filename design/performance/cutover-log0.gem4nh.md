@@ -25,6 +25,8 @@ sources:
     title: "Commissioned and integrated RFC2 Waves 1–5 including Wave 5 evidence-gated API promotions and Entry 11 20-tree benchmarks."
   - resource: "agy://70799d95-ee96-4029-af2d-abbcd2916bed"
     title: "Wave 5 implementation of peer-only `Walker::bind_peers`, sparse slot-cursor `correspondences_with` with reusable `CorrespondenceScratch`, upgraded `examples/correspondence`, and Entry 11 `stream-guard` measurements."
+  - resource: "agy://3d9f7ae8-b5ce-4024-94e3-1feb009052a9"
+    title: "Stage 3 implementation of opt-in pairwise Btrfs extent-sharing observation (`PairSharing`, `SharingVerdict`, `InodeRelation`, `SharingPolicy`) and Entry 12 post-annealing1 + opt-in xattr & sharing `stream-guard` measurements."
 verification:
   method: "Plain release timing (`stream-guard run`, 8 rotated rounds), separate `--features alloc-measure` allocator census (2 rotated rounds), and separate `strace` syscall audit (`stream-guard trace`)."
   scope: "Unprivileged Linux sandbox on local Btrfs (`/dev/nvme0n1p6`) via `--root .test-agent/stream-guard`, offline Cargo builds, sequential default execution."
@@ -1002,3 +1004,100 @@ Exact `strace -qq -e trace=%file,ioctl -s 400` counts on `/trace/a/payload`:
   - `peer-dense-20` (20 identical trees, 19 merged rows, 380 emitted members): exact **`1.00` slot probes/emitted member** (`380 / 380`) via the `Aligned` fast path.
   - Adding full 20-way merged row iteration with reused `CorrespondenceScratch` over Entry 10's unmerged per-lane loop cost only **`+11` alloc requests** (`5,171 → 5,182`, `+4,217 B` requested, `+1,689 B` peak live) on `peer-sparse-20` and **`+7` alloc requests** (`3,949 → 3,956`, `+3,258 B` requested, `+1,690 B` peak live) on `peer-dense-20` — confirming **zero per-row and zero per-directory scratch allocation** after initial scratch warmup while eliminating the dummy `source_root` probe.
 - **Regressed (intentional / investigated):** None. RFC2 Waves 1–5 are complete.
+
+---
+
+## Entry 12 — Post-Annealing1 + Opt-In Xattr & Pairwise Btrfs Sharing (`yqoqutxx`)
+
+- **Date / Author:** 2026-12-15 / Stage 3 Worker (`agy://3d9f7ae8-b5ce-4024-94e3-1feb009052a9`, commissioned by `agy://3edb1ee5-c520-4893-a0cd-058d4d7fda3c`)
+- **Compiler / Host:** `rustc 1.102.0-nightly (0d885462f 2026-12-07)`, Linux `7.3.0-debplus.2` x86_64, local Btrfs (`--root .test-agent/stream-guard`, `reflink_supported=true`, `CopyPolicy::ReflinkOrCopy`).
+- **What changed (since Entry 11):**
+  - Landed Annealing1 P1–P3 and continuation hardening (`nmnwpptp`, `tyswywly`, `vwsmwzxm`): forwarded `validate_lane`/`Check` in `Collapse`, refused target-only specials, applied root `Scope`, retained `RemoveDir`/`LazyAncestor` leases, enforced donor-read overlap and pinned prune guards, preserved listed observation causes, and hardened `PartsV6` pre-pinned stop, child path validation, `report_snapshot`, and resume prefetch sealing.
+  - Added opt-in demand-shaped extended attribute (`xattr`) observation and sync (`qstpkzvk`, `XattrSyncPolicy::Disabled` default).
+  - Added opt-in lazy pairwise Btrfs extent-sharing observation (`tree/inspect/src/sharing.rs`: `InodeRelation`, `SharingUnknownReason`, `SharingVerdict`, `PairSharing`, streaming two-cursor `compare_extent_runs`, per-group donor layout caching on `ObservedGroup` under `cfg(all(target_os = "linux", feature = "file-comparison"))`) and opt-in `SharingPolicy::{Disabled, EnsureShared}` / `UnknownSharingAction::{Keep, Renew}` on `MirrorEffectPolicy` (`SharingPolicy::Disabled` default, preserving `Comparison::Equal` strictly as recipe satisfaction).
+
+### Timing and observability (`release`, 8 rounds, `--root .test-agent/stream-guard`)
+
+<!-- stream-guard timing | suite=all rounds=8 copy_policy=ReflinkOrCopy reflink_supported=true root=.test-agent/stream-guard -->
+| Suite | Arm | Median ms [min–max] | Donor rd/stat | Target rd/stat | Route chk/pk | Pk batch/q | Writes (refl/copy) | Dirs / chmod | Vis / Fin |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `clean-wide` | `mirror_a` | 35.56 [28.56–43.24] | — | — | — | — | — | — | — |
+| `clean-wide` | `stream_a` | 30.03 [28.13–36.18] | 2 / 8193 | 2 / 8193 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `clean-wide` | `stream_ab` | 52.15 [49.52–59.23] | 2 / 8193 | 4 / 16386 | 33 / 6 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 4 |
+| `clean-wide` | `stream_serial_ab` | 61.88 [55.83–70.38] | 4 / 16386 | 4 / 16386 | 44 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 4 |
+| `clean-sharded` | `mirror_a` | 102.67 [91.93–116.35] | — | — | — | — | — | — | — |
+| `clean-sharded` | `stream_a` | 101.44 [94.44–127.27] | 1025 / 9216 | 1025 / 9216 | 2068 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 1025 |
+| `clean-sharded` | `stream_ab` | 163.79 [150.13–274.33] | 1025 / 9216 | 2050 / 18432 | 3102 / 6 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2050 |
+| `clean-sharded` | `stream_serial_ab` | 213.59 [197.52–344.85] | 2050 / 18432 | 2050 / 18432 | 4136 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2050 |
+| `clean-sharded` | `clean-sharded-parallel` | 48.10 [43.60–98.86] | 1025 / 9216 | 1025 / 9216 | 2068 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 1025 |
+| `tiny-dir` | `stream_a` | 0.15 [0.12–0.19] | 1 / 4 | 1 / 4 | 20 / 2 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 1 |
+| `fresh-absent` | `stream_visible_direct` | 193.24 [180.47–279.07] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `fresh-absent` | `stream_private_tier2` | 201.35 [191.27–242.88] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `fresh-absent` | `stream_private_tier1` | 215.56 [185.69–255.40] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 1 | 2305 / 258 |
+| `fresh-absent` | `fresh-absent-parallel` | 144.15 [126.03–178.19] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `fresh-absent` | `fresh-private-parallel` | 136.49 [130.03–247.48] | 258 / 2305 | 1 / 0 | 277 / 4 | 1 / 0 | 2048 (2048/0) | 257 / 0 | 2305 / 258 |
+| `pruned-search` | `stream_pruned_a` | 0.66 [0.51–0.93] | 2 / 33 | 2 / 33 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `pruned-slope` | `reject_64` | 0.33 [0.27–0.39] | 2 / 33 | 2 / 33 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `pruned-slope` | `reject_512` | 0.57 [0.51–0.79] | 2 / 33 | 2 / 33 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `pruned-slope` | `reject_4096` | 2.55 [2.41–3.01] | 2 / 33 | 2 / 33 | 22 / 4 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 2 |
+| `dirty-replace` | `direct_replace` | 33.09 [30.74–41.13] | 2 / 257 | 2 / 257 | 22 / 4 | 1 / 0 | 256 (256/0) | 0 / 0 | 256 / 2 |
+| `dirty-replace` | `atomic_staged_replace` | 40.14 [36.86–56.07] | 2 / 257 | 2 / 257 | 22 / 4 | 1 / 0 | 256 (256/0) | 0 / 0 | 256 / 2 |
+| `peer-controls` | `peer-sparse-20` | 1.92 [1.49–2.32] | 0 / 0 | 40 / 380 | 220 / 40 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 40 |
+| `peer-controls` | `peer-dense-20` | 1.97 [1.63–2.50] | 0 / 0 | 40 / 380 | 220 / 40 | 1 / 0 | 0 (0/0) | 0 / 0 | 0 / 40 |
+
+### 20-Tree Correspondence Probe Efficiency (`correspondences_with` + reused `CorrespondenceScratch`)
+
+| Suite | Arm | Slot probes | Emitted members | Probes / emitted member |
+| --- | --- | ---: | ---: | ---: |
+| `peer-controls` | `peer-sparse-20` | 766 | 380 | **2.02** |
+| `peer-controls` | `peer-dense-20` | 380 | 380 | **1.00** |
+
+### Allocator census (`--features alloc-measure`, 2 rounds)
+
+<!-- stream-guard alloc-measure | suite=all rounds=2 copy_policy=ReflinkOrCopy reflink_supported=true root=.test-agent/stream-guard -->
+| Suite | Arm | Alloc requests | Requested bytes | Peak live delta (B) | Donor rd/stat | Target rd/stat |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `clean-wide` | `mirror_a` | 164,041 | 25,080,080 | 14,201,190 | — | — |
+| `clean-wide` | `stream_a` | 164,039 | 25,080,044 | 14,201,172 | 2 / 8193 | 2 / 8193 |
+| `clean-wide` | `stream_ab` | 237,867 | 38,467,990 | 21,101,268 | 2 / 8193 | 4 / 16386 |
+| `clean-wide` | `stream_serial_ab` | 328,078 | 50,160,088 | 14,201,172 | 4 / 16386 | 4 / 16386 |
+| `clean-sharded` | `mirror_a` | 236,860 | 32,053,838 | 1,744,533 | — | — |
+| `clean-sharded` | `stream_a` | 236,858 | 32,053,802 | 1,744,515 | 1025 / 9216 | 1025 / 9216 |
+| `clean-sharded` | `stream_ab` | 351,618 | 49,882,241 | 2,719,431 | 1025 / 9216 | 2050 / 18432 |
+| `clean-sharded` | `stream_serial_ab` | 473,716 | 64,107,604 | 1,744,515 | 2050 / 18432 | 2050 / 18432 |
+| `clean-sharded` | `clean-sharded-parallel` | 246,661 | 31,917,312 | 1,996,798 | 1025 / 9216 | 1025 / 9216 |
+| `tiny-dir` | `stream_a` | 155 | 21,724 | 10,010 | 1 / 4 | 1 / 4 |
+| `fresh-absent` | `stream_visible_direct` | 46,042 | 6,334,551 | 288,893 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `stream_private_tier2` | 46,050 | 6,466,947 | 289,660 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `stream_private_tier1` | 46,048 | 6,432,006 | 289,407 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `fresh-absent-parallel` | 46,558 | 6,602,775 | 288,893 | 258 / 2305 | 1 / 0 |
+| `fresh-absent` | `fresh-private-parallel` | 46,566 | 6,735,171 | 289,660 | 258 / 2305 | 1 / 0 |
+| `pruned-search` | `stream_pruned_a` | 2,838 | 497,036 | 206,557 | 2 / 33 | 2 / 33 |
+| `pruned-slope` | `reject_64` | 1,040 | 163,936 | 59,707 | 2 / 33 | 2 / 33 |
+| `pruned-slope` | `reject_512` | 2,838 | 500,366 | 208,630 | 2 / 33 | 2 / 33 |
+| `pruned-slope` | `reject_4096` | 17,180 | 3,188,796 | 1,635,073 | 2 / 33 | 2 / 33 |
+| `dirty-replace` | `direct_replace` | 6,074 | 962,308 | 450,498 | 2 / 257 | 2 / 257 |
+| `dirty-replace` | `atomic_staged_replace` | 7,098 | 1,059,076 | 450,610 | 2 / 257 | 2 / 257 |
+| `peer-controls` | `peer-sparse-20` | 5,182 | 846,873 | 375,604 | 0 / 0 | 40 / 380 |
+| `peer-controls` | `peer-dense-20` | 3,956 | 744,971 | 328,910 | 0 / 0 | 40 / 380 |
+
+### Syscall trace (`trace` + `strace`, 64-file fresh-absent `payload/f00..f63`)
+
+- `mkdir /trace/a/payload"`: **1**
+- `statx /trace/a/payload"`: **0**
+- `openat /trace/a/payload/`: **64**
+- `FICLONE ioctl`: **64**
+- `FIEMAP ioctl`: **0** (zero default-path `FIEMAP` syscalls when `SharingPolicy::Disabled`)
+- `xattr syscalls` (`*listxattr`, `*getxattr`, `*setxattr`, `*removexattr`): **0** (zero default-path xattr syscalls when `XattrSyncPolicy::Disabled`)
+- `chmod /trace/a/payload`: **0**
+
+### Delta analysis vs Entry 11
+
+- **Zero default-path syscalls and allocation-request parity:**
+  - Every deterministic library observability counter (`Donor rd/stat`, `Target rd/stat`, `Route chk/pk`, `Pk batch/q`, `Writes`, `Dirs / chmod`, `Vis / Fin`, `peer-sparse-20` `2.02` probes/member, `peer-dense-20` `1.00` probe/member) is **bit-for-bit identical** to Entry 11.
+  - Every `stream_a`, `stream_serial_ab`, `clean-sharded-parallel`, `tiny-dir`, `fresh-absent`, `pruned-search`, `pruned-slope`, `dirty-replace`, and `peer-controls` arm has **exact +0 allocation requests** compared to Entry 11 (`164,039`, `236,858`, `46,042`, `2,838`, `6,074`, `5,182`, `3,956`).
+  - `strace` confirms **0 `FIEMAP` ioctls** and **0 `xattr` syscalls** on the default path (`SharingPolicy::Disabled`, `XattrSyncPolicy::Disabled`).
+- **Small structural struct-size delta from Stage 1–2 (investigated):**
+  - `mirror_a` and `stream_ab` add `+1` fixed allocation request per run (independent of file count) from Annealing1 root-scope / overlap checks.
+  - Requested bytes grow by a flat `+16 B` per live `AcquisitionCell` (`+262.5 KB` across `16,386` cells on `clean-wide` `stream_a`, `+1.06%`) from Stage 2's boxed `xattrs: Option<Box<...>>` slot in `CellState` and `Demand.xattrs`. Stage 3 itself adds **0 bytes** to `AcquisitionCell`, `LiveEntrySlot`, `LiveLaneEntry`, and default-build `ObservedGroup` (its per-group `donor_sharing: BTreeMap` cache is gated on `cfg(all(target_os = "linux", feature = "file-comparison"))` and allocates zero heap memory when empty).
+- **Follow-up targets:** Continue monitoring `stream-guard` on future opt-in policies; consider a dedicated `--suite sharing` benchmark arm if pairwise Btrfs sharing becomes a hot production path.

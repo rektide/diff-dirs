@@ -11,7 +11,9 @@ use diff_dirs_tree_compare::LaneError;
 use diff_dirs_tree_inspect::observation::{
     Available, ChildDescent, DeclaredRole, EnrichableLane, EntrySummary, EntryView, ObservedLane, Sides, SourceObservation,
 };
-use diff_dirs_tree_inspect::{Comparison, Error as InspectError, Kind, XattrNamespace, XattrObservation, XattrSet, xattrs_equal};
+use diff_dirs_tree_inspect::{
+    Comparison, Error as InspectError, InodeRelation, Kind, PairSharing, SharingVerdict, XattrNamespace, XattrObservation, XattrSet, xattrs_equal,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +60,32 @@ impl XattrSyncPolicy {
 pub struct DesiredXattrs {
     pub policy: XattrSyncPolicy,
     pub xattrs: Arc<XattrSet>,
+}
+
+/// Action taken when [`SharingPolicy::EnsureShared`] receives [`SharingVerdict::Unknown`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UnknownSharingAction {
+    /// Conservative default: keep the `Comparison::Equal` target file untouched when sharing
+    /// cannot be proven or disproved (e.g. inline/compressed extents or non-Btrfs backend).
+    #[default]
+    Keep,
+    /// Renew the `Comparison::Equal` target file via `renew_owned` when sharing cannot be proven.
+    Renew,
+}
+
+/// Opt-in pairwise Btrfs extent-sharing verification and repair policy for `Comparison::Equal`
+/// regular files.
+///
+/// Defaults to [`Self::Disabled`], incurring zero `FIEMAP` syscalls and zero allocations on
+/// the default sync path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SharingPolicy {
+    #[default]
+    Disabled,
+    EnsureShared {
+        require_private_inode: bool,
+        on_unknown: UnknownSharingAction,
+    },
 }
 
 /// Soft, low-obligation fail-fast policy on the streaming pull loop.
@@ -693,6 +721,20 @@ impl<'a, C> SelectionBuilder<'a, C> {
         self.lane
             .enrich_target_xattrs(slot_idx, ns)
             .map_err(|e| EffectError::from_inspect("enrich_target_xattrs", rel, &e))
+    }
+
+    /// Lazily probe pairwise Btrfs extent sharing and inode-privacy relation for a paired
+    /// regular file slot.
+    ///
+    /// Performs zero `FIEMAP` syscalls unless invoked. Returns `Ok(None)` when the slot is not a
+    /// paired regular file or when donor and target lengths differ. In [`Self::preview`] mode this
+    /// runs the same read-only probe so previews accurately project opt-in sharing renewals without
+    /// mutating the filesystem.
+    pub fn probe_pair_sharing(&mut self, slot_idx: usize) -> Result<Option<PairSharing>, EffectError> {
+        let rel = self.slot_rel(slot_idx)?;
+        self.lane
+            .probe_pair_sharing(slot_idx)
+            .map_err(|e| EffectError::from_inspect("probe_pair_sharing", rel, &e))
     }
 
     #[inline]
@@ -1546,6 +1588,10 @@ pub struct MirrorEffectPolicy {
     /// Opt-in extended attribute synchronization policy. Defaults to [`XattrSyncPolicy::Disabled`]
     /// (zero xattr syscalls and zero allocations).
     pub xattr_policy: XattrSyncPolicy,
+    /// Opt-in pairwise Btrfs extent-sharing verification and repair policy for `Comparison::Equal`
+    /// regular files. Defaults to [`SharingPolicy::Disabled`] (zero `FIEMAP` syscalls and zero
+    /// allocations).
+    pub sharing_policy: SharingPolicy,
 }
 
 impl Default for MirrorEffectPolicy {
@@ -1557,6 +1603,7 @@ impl Default for MirrorEffectPolicy {
             renew_equal_files: false,
             allow_replace_not_assessed: false,
             xattr_policy: XattrSyncPolicy::Disabled,
+            sharing_policy: SharingPolicy::Disabled,
         }
     }
 }
@@ -1598,6 +1645,11 @@ impl MirrorEffectPolicy {
 
     pub fn with_xattr_policy(mut self, policy: XattrSyncPolicy) -> Self {
         self.xattr_policy = policy;
+        self
+    }
+
+    pub fn with_sharing_policy(mut self, policy: SharingPolicy) -> Self {
+        self.sharing_policy = policy;
         self
     }
 }
@@ -1769,30 +1821,62 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
                             PairedLeafVerdict::Equal => {
                                 if self.renew_equal_files && src_kind == Kind::File {
                                     builder.renew_owned(idx, self.replace_mode, "renew_equal")?;
-                                } else if let Some(ns) = effective_xattr.namespace() {
-                                    let donor_obs = builder.enrich_donor_xattrs(idx, ns)?;
-                                    let target_obs = builder.enrich_target_xattrs(idx, ns)?;
-                                    let eq = match (donor_obs.as_deref(), target_obs.as_deref()) {
-                                        (Some(d), Some(t)) => xattrs_equal(d, t),
-                                        _ => Some(true),
-                                    };
-                                    match eq {
-                                        Some(true) => builder.keep(idx)?,
-                                        Some(false) => builder.conform_xattrs(idx, ns)?,
-                                        None => {
-                                            if effective_xattr.is_required() {
-                                                return Err(EffectError::unsupported(
-                                                    "xattrs",
-                                                    builder.entry(idx).rel,
-                                                    "extended attributes are unsupported on donor or target filesystem",
-                                                ));
-                                            }
-                                            builder.keep(idx)?;
-                                        }
-                                    }
                                 } else {
-                                    // ZERO allocations for settled `Keep` leaves!
-                                    builder.keep(idx)?;
+                                    let sharing_renew_reason: Option<&'static str> = if src_kind == Kind::File
+                                        && let SharingPolicy::EnsureShared {
+                                            require_private_inode,
+                                            on_unknown,
+                                        } = self.sharing_policy
+                                    {
+                                        match builder.probe_pair_sharing(idx)? {
+                                            Some(pair) => {
+                                                if require_private_inode && pair.inode != InodeRelation::DistinctPrivateInode {
+                                                    Some("privatize_shared_inode")
+                                                } else {
+                                                    match pair.verdict {
+                                                        SharingVerdict::FullyShared { .. }
+                                                        | SharingVerdict::VacuousEmpty
+                                                        | SharingVerdict::VacuousSparseHoles => None,
+                                                        SharingVerdict::NotFullyShared { .. } => Some("repair_btrfs_sharing"),
+                                                        SharingVerdict::Unknown(_) => match on_unknown {
+                                                            UnknownSharingAction::Keep => None,
+                                                            UnknownSharingAction::Renew => Some("repair_unknown_sharing"),
+                                                        },
+                                                    }
+                                                }
+                                            }
+                                            None => None,
+                                        }
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(reason) = sharing_renew_reason {
+                                        builder.renew_owned(idx, self.replace_mode, reason)?;
+                                    } else if let Some(ns) = effective_xattr.namespace() {
+                                        let donor_obs = builder.enrich_donor_xattrs(idx, ns)?;
+                                        let target_obs = builder.enrich_target_xattrs(idx, ns)?;
+                                        let eq = match (donor_obs.as_deref(), target_obs.as_deref()) {
+                                            (Some(d), Some(t)) => xattrs_equal(d, t),
+                                            _ => Some(true),
+                                        };
+                                        match eq {
+                                            Some(true) => builder.keep(idx)?,
+                                            Some(false) => builder.conform_xattrs(idx, ns)?,
+                                            None => {
+                                                if effective_xattr.is_required() {
+                                                    return Err(EffectError::unsupported(
+                                                        "xattrs",
+                                                        builder.entry(idx).rel,
+                                                        "extended attributes are unsupported on donor or target filesystem",
+                                                    ));
+                                                }
+                                                builder.keep(idx)?;
+                                            }
+                                        }
+                                    } else {
+                                        // ZERO allocations for settled `Keep` leaves!
+                                        builder.keep(idx)?;
+                                    }
                                 }
                             }
                             PairedLeafVerdict::Different | PairedLeafVerdict::NotAssessed => {

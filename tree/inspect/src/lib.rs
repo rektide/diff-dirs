@@ -20,6 +20,7 @@ mod recipe;
 mod recipe_acquire;
 mod scope;
 pub mod selection;
+mod sharing;
 mod source;
 
 pub use acquire::{Demand, EntryFacts, SideDemands, SideFacts, xattrs_equal};
@@ -53,6 +54,9 @@ pub use recipe::{
 };
 pub use scope::{NoScope, Scope, ScopeRef, Visit, scope_includes};
 pub use selection::{DesiredInput, Kind, LeafExpectation, LeafId, LeafKind, ManifestId, NativePlatform, NodeId, Shape};
+pub use sharing::{
+    InodeRelation, PairSharing, SharingUnknownReason, SharingVerdict, classify_inode_relation, compare_bound_extent_runs, compare_extent_runs,
+};
 pub use source::{SourceCacheLimits, SourceDiagnostics, SourceSession, SourceWork, SourceWorkDiagnostics};
 
 #[cfg(test)]
