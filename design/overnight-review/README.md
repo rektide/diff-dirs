@@ -35,7 +35,7 @@ the evidence holds up.
 | Lens | Astra high | GLM 5.3 max |
 | --- | --- | --- |
 | C · What did we gain? | [Astra · examples](outcomes0.gpt63a.md#2-what-i-would-use-today) · [measurements](outcomes0.gpt63a.md#3-what-the-numbers-buy) · [adoption](outcomes0.gpt63a.md#4-who-benefits-yet) · `303bd85f` | — |
-| B · Does it fit together? | [Astra · caller model and public-API experiments](architecture0.gpt63a.md#what-a-caller-now-has-to-understand) · `82501cc3` | `architecture0.glm53m.md` · commissioned |
+| B · Does it fit together? | [Astra · caller model and public-API experiments](architecture0.gpt63a.md#what-a-caller-now-has-to-understand) · `82501cc3` | [GLM · engine map and boundary experiments](architecture0.glm53m.md#boundary-tests-i-ran-and-what-they-showed) · `c45a764c` |
 | A · Can it go wrong? | [Astra · before/after filesystem experiments](correctness0.gpt63a.md) · `7352a3ae` | [GLM · compression, policy and test conditions](correctness0.glm53m.md) · [checks](correctness0.glm53m.md#checks-performed) · `e8ae7078` |
 
 ## Round 0 · prompts
@@ -107,9 +107,74 @@ from a plausible future payoff, including costs on the default path. What
 should the owner try, trust, defer, or demand evidence for next? Explain where
 the numbers or examples could mislead a reasonable reader.
 
-## Join and questions
+## Round 1 · questions after the join
 
-Record arrivals here. Wait for all five terminal results before comparison
-or feedback. Then ask the original reviewers targeted questions informed by
-the whole set, preserve their original assessments, and join the answers
-before drawing conclusions. A blocked slot is explicit.
+All five first reviews arrived. The largest apparent disagreement is about
+which cases the guards cover: individual requests vs. combined requests,
+ordinary files vs. multiple names for one file, and a completed copy vs.
+verified sharing. These are the follow-up prompts to the **same** reviewers.
+
+### Shared follow-up
+
+Read the relevant portions of the other round 0 reviews now. Answer only
+your questions below in a short new Markdown addendum (aim for 500–900
+words, less if enough). Preserve round 0. Give the strongest contrary
+evidence, what you now confirm, retract or qualify, and the smallest
+decisive regression or decision. Explain it in ordinary language first.
+Reuse evidence, with at most a tightly targeted check if necessary; no
+workspace suite (the parent owns test reconciliation), no other reviewers'
+round 1 files. Same snapshot, review-only, scratch, OKF, check, explicit
+commit and return rules as above. Keep additional context modest.
+
+### A · GLM · `boundaries1.glm53m.md`
+
+1. Stress your “could not make the engine lie” conclusion against Astra B §1
+   (route + target-only endpoint) and Astra A §2 (cross-linked donor).
+   Can you reproduce both independently on disposable trees? Which precise
+   guard is present, and how can each case get past it?
+2. Reconcile your A6 “delete everything” warning with Astra A §6. Is there
+   a reachable built-in **writer** from peer binding, or only a misleading
+   preview? Name the actual exposed interface and revise severity.
+
+### A · Astra · `replacement1.gpt63a.md`
+
+1. GLM A reports failed publication keeps the old leaf. Which preparations
+   and failures actually preserve the old name (ordinary mirror, staged leaf,
+   private root, expansion, collapse)? Which losses break an explicit contract
+   and which are permitted but unnecessarily risky?
+2. What is the smallest useful change to the default, and what still fails
+   after that? Distinguish the value of opening early, staging, and reporting
+   partial retirement. Give one acceptance test that rules out a tempting
+   incomplete fix. Keep untested cases clearly labeled.
+
+### B · GLM · `sharing1.glm53m.md`
+
+1. Test your keep/simplify recommendation against Astra A §1's known-negative
+   no-CoW case, C §3's allocation/type-size correction and your own compressed
+   unknowns. Can requiring a reflink policy alone establish “ensure”?
+   Give the minimum honest contract for observation, attempt and guarantee.
+2. Is deleting unconditional renewal really equivalent for non-sharing users?
+   Reassess in light of actual use/semantics and name the smallest safe choice.
+   Also clarify which test totals and serial passes you personally established:
+   your round 0 suite counts and summary differ. No new suite run.
+
+### B · Astra · `contracts1.gpt63a.md`
+
+1. GLM B's blocked-route and subtree cases pass. Where exactly should the
+   combined endpoint, narrower child under collapse (Astra A §3), and the
+   target-only prefix draw the line? Distinguish an explicit requirement
+   from a design choice. Give a small rule that permits the working cases.
+2. Across reader, writer, snapshot and resume, what is the minimal information
+   to retain for honest completion? Could a conservative answer avoid a
+   checkpoint format change? Contrast same-policy focus loss with GLM A5's
+   changed-policy case. What should be tested first?
+
+### C · Astra · `owner1.gpt63a.md`
+
+1. Given the other reviews, would you still recommend the focused refresh
+   from §2? Show a human the useful supported version and the nearest
+   counterexample, with a safe way to try the read-side value now.
+2. If we keep only one new library-level investment and fund one next
+   verification exercise, which and why? Weigh the strongest contrary case,
+   the actual JW evidence, and the distinction between a good specimen
+   and a general capability. State what would change your advice.
