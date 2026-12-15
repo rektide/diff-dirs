@@ -153,6 +153,8 @@ commit and return rules as above. Keep additional context modest.
 
 ### B · GLM · `sharing1.glm53m.md`
 
+[Answer · Sharing guarantees, renewal and corrected test counts](sharing1.glm53m.md) · `82024f63`
+
 1. Test your keep/simplify recommendation against Astra A §1's known-negative
    no-CoW case, C §3's allocation/type-size correction and your own compressed
    unknowns. Can requiring a reflink policy alone establish “ensure”?
