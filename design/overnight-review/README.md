@@ -138,6 +138,8 @@ commit and return rules as above. Keep additional context modest.
 
 ### A · Astra · `replacement1.gpt63a.md`
 
+[Answer · Which operation preserves the old name?](replacement1.gpt63a.md) · `3589ea53`
+
 1. GLM A reports failed publication keeps the old leaf. Which preparations
    and failures actually preserve the old name (ordinary mirror, staged leaf,
    private root, expansion, collapse)? Which losses break an explicit contract
@@ -160,6 +162,8 @@ commit and return rules as above. Keep additional context modest.
 
 ### B · Astra · `contracts1.gpt63a.md`
 
+[Answer · Permission to write and evidence after a pause](contracts1.gpt63a.md) · `d1dd7f58`
+
 1. GLM B's blocked-route and subtree cases pass. Where exactly should the
    combined endpoint, narrower child under collapse (Astra A §3), and the
    target-only prefix draw the line? Distinguish an explicit requirement
@@ -170,6 +174,8 @@ commit and return rules as above. Keep additional context modest.
    changed-policy case. What should be tested first?
 
 ### C · Astra · `owner1.gpt63a.md`
+
+[Answer · What to try and which test to fund first](owner1.gpt63a.md) · `992c1148`
 
 1. Given the other reviews, would you still recommend the focused refresh
    from §2? Show a human the useful supported version and the nearest
