@@ -2407,6 +2407,13 @@ impl<'a, C> SelectionBuilder<'a, C> {
     /// Directory -> leaf replacement guarded by a bounded read-only preflight on `Walker`.
     pub fn collapse(&mut self, slot_idx: usize, child_context: C) -> Result<(), EffectError> {
         self.reject_if_route_only(slot_idx, "collapse")?;
+        if !self.lane.slot_allows_unrestricted_subtree_collapse(slot_idx) {
+            return Err(EffectError::refused(
+                "collapse",
+                self.lane.entry(slot_idx).rel,
+                "refusing directory-to-leaf collapse under narrowed manifest focus",
+            ));
+        }
         let summary = self.claim_slot(slot_idx)?;
         let src_kind = match summary.source_kind {
             SourceObservation::Observed(Available::Present(k @ (Kind::File | Kind::Symlink))) => k,

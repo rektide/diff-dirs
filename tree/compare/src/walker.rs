@@ -757,6 +757,7 @@ pub struct CleanupFrame<'w, C, S = (), A = ()> {
     pub target_route: Option<Arc<AdmittedRoute>>,
     pub parent_state: Option<&'w mut S>,
     caller_pruned_children: usize,
+    focused_scope: bool,
     outcome: &'w mut LaneOutcome,
 }
 
@@ -764,6 +765,12 @@ impl<C, S, A> CleanupFrame<'_, C, S, A> {
     /// Count of child descents explicitly suppressed by the caller on this unwound frame.
     pub fn caller_pruned_children(&self) -> usize {
         self.caller_pruned_children
+    }
+
+    /// Returns `true` when this unwound frame or any finished descendant was observed under a
+    /// narrowed focused/exact manifest scope rather than complete physical enumeration.
+    pub fn is_focused_scope(&self) -> bool {
+        self.focused_scope
     }
     /// Preserve a secondary cleanup error alongside the primary failure.
     pub fn record_secondary_error(&mut self, err: LaneError) {
@@ -1662,6 +1669,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                             target_route: None,
                             parent_state,
                             caller_pruned_children: 0,
+                            focused_scope: false,
                             outcome: &mut self.outcomes[unwind_lane],
                         })));
                     }
@@ -1699,6 +1707,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                             target_route: open.target_route,
                             parent_state,
                             caller_pruned_children: open.caller_pruned_children,
+                            focused_scope: open.focused_scope,
                             outcome: &mut self.outcomes[unwind_lane],
                         })));
                     }
@@ -1725,6 +1734,14 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
 
             if top.unvisited {
                 let observation = self.observe_top_frame();
+                let group_is_focused = observation.group.is_focused();
+                if group_is_focused
+                    && let Some(top_mut) = self.stack.last_mut()
+                {
+                    for open in &mut top_mut.lanes {
+                        open.focused_scope = true;
+                    }
+                }
                 for fail in observation.failed_lanes {
                     self.mark_lane_failed(fail.lane, LaneError::from_group_failure(fail), 0);
                 }

@@ -1287,13 +1287,15 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                         .materialized_lazy_ancestors
                                         .push(finish.relative.clone());
                                 }
-                                if let Some(summary) = &mut self.lanes[lane_id].observed
-                                    && scope.obs_both_sides()
-                                    && scope.obs_subtree_changed()
-                                {
-                                    summary.changed_dirs.push(finish.relative.clone());
-                                    if let Some(p) = finish.parent_state.as_deref_mut().and_then(LaneFrame::as_writer_mut) {
-                                        p.mark_obs_subtree_changed();
+                                if let Some(summary) = &mut self.lanes[lane_id].observed {
+                                    if scope.obs_both_sides() && scope.obs_subtree_changed() {
+                                        summary.changed_dirs.push(finish.relative.clone());
+                                        if let Some(p) = finish.parent_state.as_deref_mut().and_then(LaneFrame::as_writer_mut) {
+                                            p.mark_obs_subtree_changed();
+                                        }
+                                    }
+                                    if focused_scope {
+                                        summary.scoped = true;
                                     }
                                 }
                                 if is_root {
@@ -1315,6 +1317,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                 let lane_id = cleanup.lane;
                 let rel = cleanup.relative.clone();
                 let was_visited = cleanup.was_visited;
+                let focused_scope = cleanup.is_focused_scope();
                 let is_root = cleanup.parent_state.is_none();
                 let primary_msg = cleanup.primary_error.to_string();
                 self.lanes[lane_id].caller_pruned_children += cleanup.caller_pruned_children();
@@ -1325,6 +1328,12 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
 
                 let mut secondary: Option<LaneError> = None;
                 let mut visible_override: Option<usize> = None;
+
+                if focused_scope
+                    && let Some(summary) = &mut self.lanes[lane_id].observed
+                {
+                    summary.scoped = true;
+                }
 
                 if let LaneFrame::Writer(scope) = &mut cleanup.state {
                     let parent_writer = cleanup.parent_state.as_deref_mut().and_then(LaneFrame::as_writer_mut);

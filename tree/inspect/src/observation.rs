@@ -1115,6 +1115,7 @@ struct LiveEntrySlot {
     target_not_requested: bool,
     declared_role: Option<DeclaredRole>,
     route_has_requested_descendants: bool,
+    allows_unrestricted_subtree_collapse: bool,
 }
 
 impl LiveEntrySlot {
@@ -2126,6 +2127,14 @@ impl<'a, C> ObservedLane<'a, C> {
         let le = &self.group.lanes[self.lane_pos].entries[idx];
         self.group.slots[le.slot_idx].route_has_requested_descendants
     }
+
+    /// Returns `true` when the active `DirectoryInput` grants unrestricted recursive
+    /// physical subtree authority at and below slot `idx`, permitting directory-to-leaf
+    /// `Collapse`.
+    pub fn slot_allows_unrestricted_subtree_collapse(&self, idx: usize) -> bool {
+        let le = &self.group.lanes[self.lane_pos].entries[idx];
+        self.group.slots[le.slot_idx].allows_unrestricted_subtree_collapse
+    }
 }
 
 /// Mutable, demand-enrichable view of one participating lane inside [`ObservedGroup`].
@@ -2200,6 +2209,13 @@ impl<C> EnrichableLane<'_, C> {
     /// `DirectoryInput` manifest requests descendants at or below that directory.
     pub fn slot_has_requested_descendants(&self, idx: usize) -> bool {
         self.as_observed().slot_has_requested_descendants(idx)
+    }
+
+    /// Returns `true` when the active `DirectoryInput` grants unrestricted recursive
+    /// physical subtree authority at and below slot `idx`, permitting directory-to-leaf
+    /// `Collapse`.
+    pub fn slot_allows_unrestricted_subtree_collapse(&self, idx: usize) -> bool {
+        self.as_observed().slot_allows_unrestricted_subtree_collapse(idx)
     }
 
     /// Enrich `literal_link` on the shared donor `AcquisitionCell` strictly for this lane.
@@ -2768,7 +2784,13 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                 let mut donor_err: Option<Arc<Error>> = None;
                 if any_source {
                     let donor_dir = join_rel(source_root, relative);
-                    let donor_acq = CountingAcquire {
+                    if !matches!(input, DirectoryInput::Physical) {
+        for slot in &mut slots {
+            slot.allows_unrestricted_subtree_collapse = input.allows_unrestricted_subtree_collapse(&slot.rel);
+        }
+    }
+
+    let donor_acq = CountingAcquire {
                         inner: acquire,
                         counters: &counters,
                         side: CountSide::Donor,
@@ -2836,6 +2858,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                                 target_not_requested: false,
                                 declared_role: None,
                                 route_has_requested_descendants: false,
+                                allows_unrestricted_subtree_collapse: true,
                             });
                             h_lane.admitted.push(slot_idx);
                         }
@@ -2882,6 +2905,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                             target_not_requested: false,
                             declared_role: None,
                             route_has_requested_descendants: false,
+                            allows_unrestricted_subtree_collapse: true,
                         });
                         for &h_idx in &admitting_lanes {
                             healthy_lanes[h_idx].admitted.push(slot_idx);
@@ -2896,7 +2920,13 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                 let mut donor_err: Option<Arc<Error>> = None;
                 if lane.sides.source {
                     let donor_dir = join_rel(source_root, relative);
-                    let donor_acq = CountingAcquire {
+                    if !matches!(input, DirectoryInput::Physical) {
+        for slot in &mut slots {
+            slot.allows_unrestricted_subtree_collapse = input.allows_unrestricted_subtree_collapse(&slot.rel);
+        }
+    }
+
+    let donor_acq = CountingAcquire {
                         inner: acquire,
                         counters: &counters,
                         side: CountSide::Donor,
@@ -3064,6 +3094,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                             target_not_requested: false,
                             declared_role: None,
                             route_has_requested_descendants: false,
+                            allows_unrestricted_subtree_collapse: true,
                         });
                         h_lane.admitted.push(slot_idx);
                     }
@@ -3073,7 +3104,13 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                 let mut donor_err: Option<Arc<Error>> = None;
                 if any_source {
                     let donor_dir = join_rel(source_root, relative);
-                    let donor_acq = CountingAcquire {
+                    if !matches!(input, DirectoryInput::Physical) {
+        for slot in &mut slots {
+            slot.allows_unrestricted_subtree_collapse = input.allows_unrestricted_subtree_collapse(&slot.rel);
+        }
+    }
+
+    let donor_acq = CountingAcquire {
                         inner: acquire,
                         counters: &counters,
                         side: CountSide::Donor,
@@ -3388,6 +3425,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                                 target_not_requested: false,
                                 declared_role: None,
                                 route_has_requested_descendants: false,
+                                allows_unrestricted_subtree_collapse: false,
                             });
                             h_lane.admitted.push(slot_idx);
                         }
@@ -3454,6 +3492,12 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                     );
                 }
             }
+        }
+    }
+
+    if !matches!(input, DirectoryInput::Physical) {
+        for slot in &mut slots {
+            slot.allows_unrestricted_subtree_collapse = input.allows_unrestricted_subtree_collapse(&slot.rel);
         }
     }
 
@@ -4168,6 +4212,7 @@ fn merge_k_way_early_admission<P: ObservationPolicy>(
                 target_not_requested: false,
                 declared_role: None,
                 route_has_requested_descendants: false,
+                allows_unrestricted_subtree_collapse: true,
             });
             for &h_idx in &admitting_lanes {
                 healthy_lanes[h_idx].admitted.push(slot_idx);
@@ -4256,6 +4301,7 @@ fn admit_declared_entries<P: ObservationPolicy>(
             target_not_requested: !target_requested,
             declared_role: Some(role),
             route_has_requested_descendants,
+            allows_unrestricted_subtree_collapse: false,
         });
         for &h_idx in &admitting_lanes {
             healthy_lanes[h_idx].admitted.push(slot_idx);

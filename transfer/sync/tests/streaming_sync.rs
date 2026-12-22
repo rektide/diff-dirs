@@ -13450,3 +13450,220 @@ fn d3_collapse_stages_leaf_before_removal_preserves_subtree_and_cleans_up() {
         assert_eq!(actual_names, expected_names, "zero leaked stage residue allowed");
     }
 }
+
+/// Regression (`G-N1`): `SelectionBuilder::preview` and `SyncStream` execution MUST agree on
+/// narrowed-manifest `Collapse` authority — both refuse with `EffectErrorKind::Refused` when a
+/// manifest narrows focus at or below the collapsed directory, and both allow `Collapse` on the
+/// unrestricted `PhysicalSubtree` control.
+#[test]
+fn g_n1_preview_and_execution_agree_on_narrowed_manifest_collapse() {
+    use std::collections::BTreeMap;
+    use diff_dirs_tree_compare::{LaneSpec, Step, Walker};
+    use diff_dirs_tree_inspect::observation::{DeclaredDirectory, FocusedEntry};
+
+    let s = Scratch::new("w4-g-n1-preview-collapse");
+    let donor = s.path("donor");
+    write_file(donor.join("pkg"), b"donor-file-bytes-unrestricted");
+
+    // 1. Narrowed descendant under `pkg/sub`: BOTH preview AND execution refuse pre-mutation.
+    {
+        let target = s.path("target-narrowed");
+        write_file(target.join("pkg/sub/keep.txt"), b"protected-bytes");
+        write_file(target.join("pkg/sub/other.txt"), b"other-bytes");
+
+        let manifest = BTreeMap::from([
+            (
+                PathBuf::new(),
+                DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("pkg", true, true)]),
+            ),
+            (PathBuf::from("pkg"), DeclaredDirectory::PhysicalSubtree),
+            (
+                PathBuf::from("pkg/sub"),
+                DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("keep.txt", true, true)]),
+            ),
+        ]);
+
+        // Preview via `Walker` + `SelectionBuilder::preview`:
+        let mut walker: Walker<_, (), ()> = Walker::bind_roots_with_config(
+            ObserveAll::including_one_sided(),
+            &donor,
+            vec![LaneSpec::new(&target)],
+            WalkerConfig {
+                input: DirectoryInput::Manifest(manifest.clone()),
+                ..WalkerConfig::default()
+            },
+        )
+        .unwrap();
+        let mirror = MirrorEffectPolicy::default();
+        let mut saw_preview_err = None;
+        while let Some(step) = walker.next_step().unwrap() {
+            if let Step::Group(mut visit) = step {
+                let lane = visit.lane_mut(0).unwrap();
+                saw_preview_err = SelectionBuilder::preview(lane, &mirror).err();
+                break;
+            }
+        }
+        let preview_err = saw_preview_err.expect("preview MUST refuse narrowed manifest collapse");
+        assert_eq!(preview_err.kind, EffectErrorKind::Refused);
+        assert!(
+            preview_err.to_string().contains("narrowed manifest focus"),
+            "unexpected preview error: {preview_err}"
+        );
+
+        // Execution via `SyncStream`:
+        let report = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+            SyncStreamConfig {
+                walker: WalkerConfig {
+                    input: DirectoryInput::Manifest(manifest),
+                    ..WalkerConfig::default()
+                },
+                ..SyncStreamConfig::default()
+            },
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        assert!(matches!(report.lanes[0].outcome, LaneOutcome::Failed { .. }));
+        assert_eq!(
+            report.lanes[0].primary_effect_error.as_ref().map(|e| &e.kind),
+            Some(&EffectErrorKind::Refused)
+        );
+        assert_eq!(fs::read(target.join("pkg/sub/keep.txt")).unwrap(), b"protected-bytes");
+        assert_eq!(fs::read(target.join("pkg/sub/other.txt")).unwrap(), b"other-bytes");
+    }
+
+    // 2. Unrestricted `PhysicalSubtree` control: BOTH preview AND execution permit `Collapse`.
+    {
+        let target = s.path("target-unrestricted");
+        write_file(target.join("pkg/sub/keep.txt"), b"removable-bytes");
+
+        let manifest = BTreeMap::from([
+            (
+                PathBuf::new(),
+                DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("pkg", true, true)]),
+            ),
+            (PathBuf::from("pkg"), DeclaredDirectory::PhysicalSubtree),
+        ]);
+
+        let mut walker: Walker<_, (), ()> = Walker::bind_roots_with_config(
+            ObserveAll::including_one_sided(),
+            &donor,
+            vec![LaneSpec::new(&target)],
+            WalkerConfig {
+                input: DirectoryInput::Manifest(manifest.clone()),
+                ..WalkerConfig::default()
+            },
+        )
+        .unwrap();
+        let mirror = MirrorEffectPolicy::default();
+        let mut planned_ops = Vec::new();
+        while let Some(step) = walker.next_step().unwrap() {
+            if let Step::Group(mut visit) = step {
+                let lane = visit.lane_mut(0).unwrap();
+                let preview = SelectionBuilder::preview(lane, &mirror).expect("unrestricted collapse preview must succeed");
+                planned_ops = preview.ops;
+                break;
+            }
+        }
+        assert_eq!(planned_ops, vec![(0, PlannedAction::Collapse)]);
+
+        let report = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+            SyncStreamConfig {
+                walker: WalkerConfig {
+                    input: DirectoryInput::Manifest(manifest),
+                    ..WalkerConfig::default()
+                },
+                ..SyncStreamConfig::default()
+            },
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed);
+        assert!(target.join("pkg").is_file());
+        assert_eq!(fs::read(target.join("pkg")).unwrap(), b"donor-file-bytes-unrestricted");
+    }
+}
+
+/// Regression (`G-N2`): When a lane fails inside a focused directory before `Step::Finish`,
+/// `Step::Cleanup` MUST preserve `focused_scope` into `observed.scoped` so the failed lane
+/// reports `state == ScanState::Failed`, `scoped == true`, and `is_clean() == false`.
+#[test]
+fn g_n2_step_cleanup_preserves_focused_scope_when_lane_fails_inside_focused_dir() {
+    use std::collections::BTreeMap;
+    use diff_dirs_tree_compare::ScanState;
+    use diff_dirs_tree_inspect::observation::{DeclaredDirectory, FocusedEntry};
+
+    let s = Scratch::new("w4-g-n2-cleanup-scoped");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    write_file(donor.join("docs/fail.txt"), b"new-donor-bytes");
+    write_file(target.join("docs/fail.txt"), b"old-target-bytes");
+    write_file(target.join("docs/local_unseen.txt"), b"untouched-local");
+
+    // Force a deterministic refusal inside the focused `docs/` directory without relying on
+    // root-bypassable file permissions: fail `select()` on `docs/fail.txt`.
+    struct FailInsideFocusedDir;
+    impl EffectPolicy<()> for FailInsideFocusedDir {
+        fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+            for idx in 0..builder.len() {
+                let rel = builder.entry(idx).rel.to_path_buf();
+                if rel == Path::new("docs/fail.txt") {
+                    return Err(EffectError::refused("select", &rel, "injected failure inside focused dir"));
+                }
+                if builder.entry_summary(idx).target_kind == Available::Present(Kind::Directory) {
+                    builder.traverse_dir(idx, ())?;
+                } else {
+                    builder.keep(idx)?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let manifest = BTreeMap::from([
+        (PathBuf::new(), DeclaredDirectory::PhysicalSubtree),
+        (
+            PathBuf::from("docs"),
+            DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("fail.txt", true, true)]),
+        ),
+    ]);
+
+    let report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        FailInsideFocusedDir,
+        &donor,
+        vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+        SyncStreamConfig {
+            walker: WalkerConfig {
+                input: DirectoryInput::Manifest(manifest),
+                ..WalkerConfig::default()
+            },
+            collect_observed_summary: true,
+            ..SyncStreamConfig::default()
+        },
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    let lane = &report.lanes[0];
+    assert!(matches!(lane.outcome, LaneOutcome::Failed { .. }));
+    let obs = lane.observed.as_ref().expect("observed summary must be collected");
+    assert_eq!(obs.state, ScanState::Failed);
+    assert!(
+        obs.scoped,
+        "Step::Cleanup MUST preserve focused_scope into observed.scoped on failure inside focused dir"
+    );
+    assert!(!obs.is_clean(), "failed focused lane must never report is_clean()");
+}
