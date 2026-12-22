@@ -711,9 +711,26 @@ impl WriteAccess {
 pub(crate) struct LeafPathScratch {
     dst: PathBuf,
     stage: PathBuf,
+    pid: u32,
 }
 
 impl LeafPathScratch {
+    /// Lazily resolve and cache the current process ID (`0` = uninitialized, zero syscalls
+    /// when leaf staging is never entered).
+    #[inline]
+    fn cached_pid(slot: &mut u32) -> u32 {
+        if *slot == 0 {
+            *slot = std::process::id();
+        }
+        *slot
+    }
+
+    #[cfg(test)]
+    #[inline]
+    fn pid(&mut self) -> u32 {
+        Self::cached_pid(&mut self.pid)
+    }
+
     /// Populate `buf` with `parent.join(name)` while reusing existing capacity.
     #[inline]
     fn write_child(buf: &mut PathBuf, parent: &Path, name: &OsStr) {
@@ -2178,6 +2195,7 @@ impl StreamScope {
                     payload,
                     *old_kind,
                     &mut scratch.stage,
+                    &mut scratch.pid,
                 )?;
                 self.note_child_mutation();
                 self.record_mutation(progress, 1, 0);
@@ -2219,6 +2237,7 @@ impl StreamScope {
                         &self.options,
                         self.phases.as_phases(),
                         &mut scratch.stage,
+                        &mut scratch.pid,
                     )?;
                     self.accounting.staging_slots_created += 1;
                     let stage_slot = scratch.stage.as_path();
@@ -2272,6 +2291,7 @@ impl StreamScope {
                     payload,
                     *old_kind,
                     &mut scratch.stage,
+                    &mut scratch.pid,
                 )?;
                 self.note_child_mutation();
                 self.record_mutation(progress, 1, 1);
@@ -2394,6 +2414,7 @@ impl StreamScope {
                     &self.options,
                     self.phases.as_phases(),
                     &mut scratch.stage,
+                    &mut scratch.pid,
                 )?;
                 let stage_slot = scratch.stage.as_path();
                 self.note_child_mutation();
@@ -2455,6 +2476,7 @@ impl StreamScope {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn install_replacement_leaf(
         &mut self,
         dst: &Path,
@@ -2463,6 +2485,7 @@ impl StreamScope {
         payload: &LeafPayload,
         old_kind: Kind,
         stage_buf: &mut PathBuf,
+        cached_pid: &mut u32,
     ) -> Result<Progress, EffectError> {
         match mode {
             ReplaceMode::DirectReplace => match payload {
@@ -2525,6 +2548,7 @@ impl StreamScope {
                     &self.options,
                     self.phases.as_phases(),
                     stage_buf,
+                    cached_pid,
                 )?;
                 self.accounting.staging_slots_created += 1;
                 let stage_slot = stage_buf.as_path();
@@ -3361,6 +3385,7 @@ const fn uses_handle_based_file_install(policy: CopyPolicy) -> bool {
 /// path or name heap buffers.
 ///
 /// On `Ok(progress)`, `stage_buf` holds the created sibling stage path.
+#[allow(clippy::too_many_arguments)]
 fn install_staged_sibling_leaf_into(
     parent: &Path,
     prefix: &str,
@@ -3369,10 +3394,11 @@ fn install_staged_sibling_leaf_into(
     options: &ScopeOptions,
     phases: kernel::Phases<'_>,
     stage_buf: &mut PathBuf,
+    cached_pid: &mut u32,
 ) -> Result<Progress, EffectError> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let pid = std::process::id();
+    let pid = LeafPathScratch::cached_pid(cached_pid);
 
     match payload {
         LeafPayload::File {
@@ -4413,9 +4439,15 @@ mod tests {
         let mut scratch = LeafPathScratch::default();
         assert_eq!(scratch.dst.capacity(), 0);
         assert_eq!(scratch.stage.capacity(), 0);
+        assert_eq!(scratch.pid, 0, "pid must initialize lazily with zero syscalls when unused");
 
         let parent = Path::new("/tmp/some/parent/payload");
         assert_eq!(scratch.set_dst(parent, OsStr::new("f-000")), parent.join("f-000"));
+        assert_eq!(scratch.pid, 0, "non-staged dst writes must not initialize pid");
+        let pid = scratch.pid();
+        assert_eq!(pid, std::process::id());
+        assert_eq!(scratch.pid, pid);
+        assert_eq!(scratch.pid(), pid);
         let dst_cap = scratch.dst.capacity();
         assert_eq!(scratch.set_dst(parent, OsStr::new("f-001")), parent.join("f-001"));
         assert_eq!(scratch.dst.capacity(), dst_cap, "equal-length sibling must reuse dst capacity");
