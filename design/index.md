@@ -5,10 +5,10 @@ description: Reading paths through consumer fit, I/O research, implementation de
 resource: /design/index.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-15" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-22" }
 sources:
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Connect the joined review, corrected measurement claims and later consumer checks to the build handoff."
+    title: "Connect the joined review, consumer checks and subsequent four-wave performance and safety plan."
   - resource: "opencode://ses_d84c39a47ffer3gnPw5WN0EONo"
     title: "Connect the independent morning review and its reading guide."
   - resource: "agy://b97593d7-caf6-47bb-a005-c95ea886a5ad"
@@ -101,6 +101,9 @@ sources:
 
 The [root specification](../README.md) owns the current public contract.
 
+- [Performance and safety plan](performance-safety/README.md): after the
+  first fixes, four proposed waves cover write authority and reporting,
+  the cost of safer replacement, end-to-end sharing and independent validation.
 - [Morning review synthesis](overnight-review/review0-syn0.gpt63a.md):
   start here for the cross-tree example, what the rebuild earned, and which
   writes and reports to fix first. The [reading guide](overnight-review/README.md)

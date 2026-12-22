@@ -56,7 +56,7 @@ interpretation of evidence.
 | [1 · Correctness](wave1-correctness0.gpt63a.md) | A: retained permissions. B: directory authority. C: reports and resume. | Do actual writes stay in scope, and can callers trust the answer? |
 | [2 · Replacement](wave2-replacement0.gpt63a.md) | D: cheaper failure protection. E: independent staged-replacement experiments. | Which protections earn default status, and which remain opt-in? |
 | [3 · Sharing](wave3-sharing0.gpt63a.md) | F: one cross-repository owner for the library and `jw reseed`. | What can the application actually establish, at what cost? |
-| 4 · Validation | G: independent correctness review. H: independent performance comparison. | Which exact revision pair, guarantees and limits form the next baseline? |
+| [4 · Validation](wave4-validation0.gpt63a.md) | G: independent correctness review. H: independent performance comparison. | Which exact revision pair, guarantees and limits form the next baseline? |
 
 **Start A, B and C together.** E may start measuring the unchanged baseline
 alongside them. Join A–C before D changes the writer. Compare D and E on
@@ -70,7 +70,7 @@ missing result leaves its question open.
 The reference pair is `diff-dirs` **`7298dd65d3e6`** and `jj-waltz`
 **`d7de022a156d`**. Recheck the actual tips and record any intervening
 changes. The [original reviews](../overnight-review/README.md) predate the
-eight fixes over `89584261`. The rechecks used pre-split `d383183b`, whose
+eight commits over `89584261`. The rechecks used pre-split `d383183b`, whose
 tree exactly matches `7298dd65`. Preserve the new controls for duplicate
 requests, narrowed collapse, linked-file writes, existing-root opt-in and
 invalid sharing settings. The [consumer account](../../doc/consumer/jj-waltz.md#current-contextual-adoption)

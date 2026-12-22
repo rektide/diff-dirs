@@ -5,10 +5,10 @@ description: "Start with the owner's synthesis, then compare five independent re
 resource: /design/overnight-review/README.md
 status: maintained
 generated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-15" }
-updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-15" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-22" }
 sources:
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Joined all five answers, reconciled corrections and added the synthesis and consumer verification reading paths."
+    title: "Joined all five answers, checked the consumer and connected the subsequent performance-first plan."
   - resource: /design/overnight-review/review0-syn0.gpt63a.md
     title: "Owner's synthesis of the review evidence and proposed priorities."
   - resource: /design/overnight-review/consumer0.gpt63a.md
@@ -40,6 +40,9 @@ All five reviews and all five follow-ups are in. They cover polished 0.13
 
 ## Reading guide
 
+- **What comes next?** The [four-wave plan](../performance-safety/README.md)
+  starts after the first fixes at `7298dd65`. It keeps direct replacement
+  as the working default while measuring cheaper ways to protect old files.
 - **Show me the win:** [run the generated-tree example](review0-syn0.gpt63a.md#what-you-can-use-today).
   Find conflicts across three trees, then read just the contested files.
 - **Will my old copy survive?** [Replacement by operation](replacement1.gpt63a.md).
