@@ -12,7 +12,7 @@ sources:
   - resource: "agy://0206d7f1-fa76-41cf-8d41-a9eab7113b8a"
     title: "Updated design index with Wave 4 reviews and joint decision."
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Connect both review rounds, the performance and safety plan, final-pair checks and open design decisions."
+    title: "Connect both reviews, the four-wave plan, final-pair checks and open decisions from the root README's reading map."
   - resource: "opencode://ses_d84c39a47ffer3gnPw5WN0EONo"
     title: "Connect the independent morning review and its reading guide."
   - resource: "agy://b97593d7-caf6-47bb-a005-c95ea886a5ad"
@@ -114,11 +114,10 @@ The [root specification](../README.md) owns the current public contract.
   ([Reviewer G correctness](performance-safety/wave4-correctness-review0.gem4nh.md),
   [Reviewer H performance](performance-safety/wave4-perf-review0.gem4nh.md), and
   the [Wave 4 joint decision](performance-safety/wave4-decision0.gem4nh.md)).
-- [Morning review synthesis](overnight-review/review0-syn0.gpt63a.md):
-  start here for the cross-tree example, what the rebuild earned, and which
-  writes and reports to fix first. The [reading guide](overnight-review/README.md)
-  pairs five independent reviews with their replies. See also the
-  [later jj-waltz adapter checks](overnight-review/consumer0.gpt63a.md).
+- [Rebuild reading guide](overnight-review/README.md#reading-guide):
+  follow each finding from the [15 December synthesis](overnight-review/review0-syn0.gpt63a.md)
+  through the fixes and the 22 December follow-up. The [reviewer comparison](overnight-review/README.md#compare-the-reviewers)
+  pairs the five original reports with their replies.
 
 ## What the library could enable
 
@@ -299,6 +298,9 @@ The [root specification](../README.md) owns the current public contract.
 
 ## Start here: the rebuild and its design sequence
 
+- [What can we rely on after the rebuild?](overnight-review/README.md#reading-guide)
+  Start with the findings that changed across reviews, or go straight to
+  the [latest recommendations](performance-safety/assessment0.gpt63a.md#landing-order).
 - [Current Kubeless fit](architecture/kubeless-execution1.gpt62s.md):
   implemented comparison recipes, checked requests and Process-backed reference Walk,
   and a proposed read-only receiving proof. No dependency or adapter added.

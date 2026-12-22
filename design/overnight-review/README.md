@@ -1,14 +1,20 @@
 ---
 type: ReviewGuide
-title: "Morning review: what can we rely on after the diff-dirs rebuild?"
-description: "Start with the owner's synthesis, then compare five independent reviews with their five replies, the workspace results and new jj-waltz checks."
+title: "Rebuild reading guide: from the morning review to the four-wave follow-up"
+description: "Compare the original findings, the fixes that landed, the corrected-pair experiments and four open design decisions."
 resource: /design/overnight-review/README.md
 status: maintained
 generated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-15" }
 updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-22" }
 sources:
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Joined all five answers, checked the consumer and connected the subsequent performance-first plan."
+    title: "Joined all five answers and connected the original findings to the four-wave build, rechecks and open decisions."
+  - resource: /design/performance-safety/assessment0.gpt63a.md
+    revision: 5de767dd
+    title: "Post-build assessment of the proposed defaults and recommended landing order."
+  - resource: /design/performance-safety/recheck0.gpt63a.md
+    revision: 47bd1a35
+    title: "CLI selection and reporting experiments and measured manifest regression."
   - resource: /design/overnight-review/review0-syn0.gpt63a.md
     title: "Owner's synthesis of the review evidence and proposed priorities."
   - resource: /design/overnight-review/consumer0.gpt63a.md
@@ -26,28 +32,43 @@ sources:
     title: "Project specification."
 ---
 
-# Morning review · 15 December 2026
+<a id="morning-review--15-december-2026"></a>
 
-**[Start with the synthesis: what to keep, try and repair first](review0-syn0.gpt63a.md).**
-Keep the shared walk and cross-tree reader. The first thing to fix is what
-the writer may change: two requests that each left a file alone deleted it
-when combined. Optional attribute repair also changed the source through
-hardlinks. Both cases were independently reproduced on disposable trees.
+# Rebuild reviews · 15–22 December 2026
 
-All five reviews and all five follow-ups are in. They cover polished 0.13
-`f0c6a150` through the [build handoff](../architecture/overnight-session-assessment0.gem4cm.md)
-`ecaee572` (code `eb54db01`). The conclusions are recommendations.
+**Returning after the four waves? [Start with the 22 December assessment](../performance-safety/assessment0.gpt63a.md).**
+It recommends keeping the fast writer and holding off on accepting the
+proposed baseline. For the shortest route, read the [three default choices](../performance-safety/assessment0.gpt63a.md#three-default-decisions)
+and [recommended fix order](../performance-safety/assessment0.gpt63a.md#landing-order).
 
 ## Reading guide
 
-- **What comes next?** The [four-wave plan](../performance-safety/README.md)
-  starts after the first fixes at `7298dd65`. It keeps direct replacement
-  as the working default while measuring cheaper ways to protect old files.
+The [15 December synthesis](review0-syn0.gpt63a.md) explains what prompted
+the work. The [Wave 4 handoff](../performance-safety/wave4-decision0.gem4nh.md#joint-per-promise-decision-table)
+lists what landed. The [follow-up experiments](../performance-safety/recheck0.gpt63a.md)
+tested the corrected pair (`diff-dirs` `9344c7a3`, `jj-waltz` `b328ba13`).
+Pick a question to follow across both reviews:
+
+| Question | What changed | What still needs a decision |
+|---|---|---|
+| Can a request widen into a deletion? | [Conflicting requests](boundaries1.glm53m.md) now fail, and preview also refuses narrowed directory replacement. | [Manifest ADR](../performance-safety/adr-manifest0.gpt63a.md): how to keep that protection without charging unrelated reads. For JW's separate selection issue, see [two different `.gitignore` paths](../performance-safety/recheck0.gpt63a.md#1-a-faster-reader-selected-an-extra-directory). |
+| Can I trust a resumed run? | The [old focus loss](contracts1.gpt63a.md#2-what-must-survive-a-pause) was addressed in V7. A [new process test](../performance-safety/adr-continuation0.gpt63a.md#2-same-cursor-different-receiver) reached a different receiver through relative roots. | [Continuation ADR](../performance-safety/adr-continuation0.gpt63a.md#proposed-decision-and-alternatives): what must be bound before another process can write? |
+| Did the old copy survive? | [Direct replacement used to unlink first](replacement1.gpt63a.md). The [new path](../performance-safety/recheck0.gpt63a.md#2-the-receiver-disappeared-the-adapter-said-it-had-not-been-retired) survives donor-open failure but can still lose the name if cloning fails. | [Receipts ADR](../performance-safety/adr-receipts0.gpt63a.md): how should the CLI report that loss and metadata-only changes? |
+| Are files private and sharing storage? | The [earlier JW build](consumer0.gpt63a.md) lacked the block probe. The newer default build includes it, with repair still opt-in. | [Sharing ADR](../performance-safety/adr-sharing0.gpt63a.md#three-promises-worth-separating): distinguish private files, verified repairs and a guarantee about every output. |
+
+For the original assignments, performance budgets and all four open ADRs,
+see the [performance and safety cover](../performance-safety/README.md).
+
+### Original review · 15 December
+
+The five independent reviews and five replies below cover polished 0.13
+`f0c6a150` through the [overnight handoff](../architecture/overnight-session-assessment0.gem4cm.md)
+`ecaee572` (code `eb54db01`). Read these examples and test counts against
+that snapshot.
+
 - **Show me the win:** [run the generated-tree example](review0-syn0.gpt63a.md#what-you-can-use-today).
   Find conflicts across three trees, then read just the contested files.
-- **Will my old copy survive?** [Replacement by operation](replacement1.gpt63a.md).
-  Even ordinary `mirror` can remove the old name before the copy fails.
-- **What reaches `jw reseed`?** [Later adapter check](consumer0.gpt63a.md)
+- **What reached `jw reseed`?** [First adapter check](consumer0.gpt63a.md)
   · `965a2d8a`. JW `d7de022a` exposes both repairs, off by default. A
   workspace tag changed outside the selection; the sharing test passed
   without checking block locations. This updates the earlier adoption picture.

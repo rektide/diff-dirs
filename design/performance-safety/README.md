@@ -14,7 +14,7 @@ sources:
   - resource: /design/performance-safety/wave4-decision0.gem4nh.md
     title: "Wave 4 joint decision and verified pair receipts (diff-dirs 9344c7a3 + jj-waltz b328ba13)."
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Operator's performance-first direction, wave briefs, final-pair recheck and review with three independent Astra high studies."
+    title: "Performance-first brief, final-pair review with three independent Astra high studies, and reading paths across both reviews."
   - resource: /design/performance-safety/assessment0.gpt63a.md
     title: "Owner's assessment and reading paths through four open decisions."
   - resource: /design/overnight-review/review0-syn0.gpt63a.md
@@ -43,6 +43,12 @@ landed. The [build handoff](wave4-decision0.gem4nh.md) proposes accepting
 writer but holding that baseline. A resumed job reached the wrong tree,
 and a separate JW path lookup selected an extra directory. See the
 [new CLI and performance experiments](recheck0.gpt63a.md).
+
+**Tracing a finding from the original review?** The [rebuild reading guide](../overnight-review/README.md#reading-guide)
+pairs each earlier failure with what changed and what remains open. To
+compare the build team's evidence with the follow-up, read the
+[post-review corrections](wave4-decision0.gem4nh.md#post-review-correction-receipts)
+alongside [the assessment of performance claims](assessment0.gpt63a.md#what-i-believe-about-performance).
 
 | Open ADR | Decision to make |
 |---|---|
