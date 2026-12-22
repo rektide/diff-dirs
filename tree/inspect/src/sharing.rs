@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 #[cfg(all(target_os = "linux", feature = "file-comparison"))]
 use std::sync::Arc;
 
+#[cfg(any(test, all(target_os = "linux", feature = "file-comparison")))]
 use diff_dirs_tree_observe::file::{ADDRESS_DOMAIN, BACKEND_UNAVAILABLE, Observed};
 use diff_dirs_tree_observe::layout::{LayoutBinding, LayoutRun};
 #[cfg(all(target_os = "linux", feature = "file-comparison"))]
@@ -117,13 +118,20 @@ pub(crate) fn classify_inode_relation_metadata(source: &Metadata, target: &Metad
     }
 }
 
+#[cfg(any(test, all(target_os = "linux", feature = "file-comparison")))]
 const FIEMAP_EXTENT_DELALLOC: u32 = 0x0000_0004;
+#[cfg(any(test, all(target_os = "linux", feature = "file-comparison")))]
 const FIEMAP_EXTENT_ENCODED: u32 = 0x0000_0008;
+#[cfg(any(test, all(target_os = "linux", feature = "file-comparison")))]
 const FIEMAP_EXTENT_DATA_ENCRYPTED: u32 = 0x0000_0080;
+#[cfg(any(test, all(target_os = "linux", feature = "file-comparison")))]
 const FIEMAP_EXTENT_DATA_INLINE: u32 = 0x0000_0200;
+#[cfg(any(test, all(target_os = "linux", feature = "file-comparison")))]
 const FIEMAP_EXTENT_DATA_TAIL: u32 = 0x0000_0400;
+#[cfg(any(test, all(target_os = "linux", feature = "file-comparison")))]
 const FIEMAP_EXTENT_UNWRITTEN: u32 = 0x0000_0800;
 
+#[cfg(any(test, all(target_os = "linux", feature = "file-comparison")))]
 #[inline]
 fn unknown_reason_from_unsupported(code: u32) -> SharingUnknownReason {
     match code {
@@ -132,6 +140,7 @@ fn unknown_reason_from_unsupported(code: u32) -> SharingUnknownReason {
     }
 }
 
+#[cfg(any(test, all(target_os = "linux", feature = "file-comparison")))]
 #[inline]
 fn unknown_reason_from_flags(flags: u32, fallback: SharingUnknownReason) -> SharingUnknownReason {
     if flags & (FIEMAP_EXTENT_DATA_INLINE | FIEMAP_EXTENT_DATA_TAIL) != 0 {
@@ -148,6 +157,7 @@ fn unknown_reason_from_flags(flags: u32, fallback: SharingUnknownReason) -> Shar
 /// One step from a layout stream, carrying fine-grained [`SharingUnknownReason`] on rejection.
 pub(crate) enum SharingStreamItem {
     Run(Option<LayoutRun>),
+    #[cfg_attr(not(any(test, all(target_os = "linux", feature = "file-comparison"))), allow(dead_code))]
     Unknown(SharingUnknownReason),
 }
 
