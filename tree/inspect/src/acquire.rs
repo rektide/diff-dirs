@@ -277,7 +277,7 @@ impl Acquire for Physical<'_> {
     }
     #[cfg(feature = "file-comparison")]
     fn layout_binding(&self, file: &observe::file::RegularFile) -> Result<observe::file::Observed<observe::layout::LayoutBinding>, Error> {
-        let read = || file.layout_binding().map_err(Error::from);
+        let read = || self.resources.layout_binding(file).map_err(Error::from);
         #[cfg(feature = "phase-diagnostics")]
         if let Some(p) = &self.phases {
             return p.operation(diff_dirs_measure_phases::Class::OBSERVE_LAYOUT_BINDING, read);

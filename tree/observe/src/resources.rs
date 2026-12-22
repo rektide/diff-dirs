@@ -3,6 +3,10 @@
 use std::mem::MaybeUninit;
 use std::sync::{Arc, Mutex};
 
+use crate::Error;
+use crate::file::{Observed, RegularFile};
+use crate::layout::{CachedBtrfsDevice, LayoutBinding, LayoutBindingCache};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObservationBackend {
     Standard,
@@ -42,9 +46,14 @@ struct Pool {
     idle: Vec<Vec<MaybeUninit<u8>>>,
     capacity: usize,
 }
+#[derive(Debug)]
+struct Inner {
+    pool: Mutex<Pool>,
+    layout_cache: Mutex<LayoutBindingCache>,
+}
 /// Cheap shared handle. Borrow never waits for an idle slot or holds a lock over I/O.
 #[derive(Clone, Debug)]
-pub struct ObservationResources(Arc<Mutex<Pool>>);
+pub struct ObservationResources(Arc<Inner>);
 impl Default for ObservationResources {
     fn default() -> Self {
         Self::new(ObservationConfig::default()).expect("default resource configuration")
@@ -69,19 +78,22 @@ impl ObservationResources {
     }
     pub fn new(config: ObservationConfig) -> Result<Self, ResourceError> {
         Self::validate(config)?;
-        Ok(Self(Arc::new(Mutex::new(Pool {
-            config,
-            idle: Vec::new(),
-            capacity: 0,
-        }))))
+        Ok(Self(Arc::new(Inner {
+            pool: Mutex::new(Pool {
+                config,
+                idle: Vec::new(),
+                capacity: 0,
+            }),
+            layout_cache: Mutex::new(LayoutBindingCache::new()),
+        })))
     }
     pub fn config(&self) -> ObservationConfig {
-        self.0.lock().expect("resource lock poisoned").config
+        self.0.pool.lock().expect("resource lock poisoned").config
     }
     /// Live leases return under these new settings. Excess idle buffers drop now.
     pub fn reconfigure(&self, config: ObservationConfig) -> Result<(), ResourceError> {
         Self::validate(config)?;
-        let mut pool = self.0.lock().expect("resource lock poisoned");
+        let mut pool = self.0.pool.lock().expect("resource lock poisoned");
         pool.config = config;
         let idle = std::mem::take(&mut pool.idle);
         pool.capacity = 0;
@@ -97,13 +109,48 @@ impl ObservationResources {
         Ok(())
     }
     pub fn retained_capacity(&self) -> usize {
-        self.0.lock().expect("resource lock poisoned").capacity
+        self.0.pool.lock().expect("resource lock poisoned").capacity
+    }
+
+    /// Observe Btrfs [`LayoutBinding`] using this handle's per-walk `st_dev` cache
+    /// without holding any lock across syscalls.
+    pub fn layout_binding(&self, file: &RegularFile) -> Result<Observed<LayoutBinding>, Error> {
+        file.layout_binding_with_resources(self)
+    }
+
+    /// Snapshot `(cached_devices, hits, misses)` from the per-walk Btrfs `st_dev` cache.
+    pub fn layout_binding_cache_stats(&self) -> (usize, u64, u64) {
+        let cache = self.0.layout_cache.lock().expect("layout cache lock poisoned");
+        (cache.len(), cache.hits(), cache.misses())
+    }
+
+    /// Clear cached per-device Btrfs `st_dev` entries and reset hit/miss counters.
+    pub fn clear_layout_binding_cache(&self) {
+        self.0.layout_cache.lock().expect("layout cache lock poisoned").clear();
+    }
+
+    #[cfg_attr(not(all(target_os = "linux", feature = "file-comparison")), allow(dead_code))]
+    pub(crate) fn lookup_layout_device(&self, dev: u64) -> Option<Observed<CachedBtrfsDevice>> {
+        self.0
+            .layout_cache
+            .lock()
+            .expect("layout cache lock poisoned")
+            .lookup_device(dev)
+    }
+
+    #[cfg_attr(not(all(target_os = "linux", feature = "file-comparison")), allow(dead_code))]
+    pub(crate) fn record_layout_device(&self, dev: u64, obs: Observed<CachedBtrfsDevice>) {
+        self.0
+            .layout_cache
+            .lock()
+            .expect("layout cache lock poisoned")
+            .record_device(dev, obs);
     }
 
     #[cfg_attr(not(all(target_os = "linux", feature = "native-dirent")), allow(dead_code))]
     pub(crate) fn buffer(&self) -> BufferLease {
         let (buffer, size) = {
-            let mut pool = self.0.lock().expect("resource lock poisoned");
+            let mut pool = self.0.pool.lock().expect("resource lock poisoned");
             let buffer = pool.idle.pop();
             if let Some(buffer) = &buffer {
                 pool.capacity -= buffer.capacity();
@@ -136,7 +183,7 @@ impl std::ops::DerefMut for BufferLease {
 }
 impl Drop for BufferLease {
     fn drop(&mut self) {
-        let mut pool = self.resources.0.lock().expect("resource lock poisoned");
+        let mut pool = self.resources.0.pool.lock().expect("resource lock poisoned");
         let config = pool.config;
         if self.buffer.len() == config.read_size
             && pool.idle.len() < config.max_idle_buffers

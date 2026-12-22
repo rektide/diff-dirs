@@ -1236,6 +1236,10 @@ impl<C> ObservedGroup<C> {
         self.source_route.as_ref()
     }
 
+    pub fn resources(&self) -> &Arc<ObservationResources> {
+        &self.resources
+    }
+
     pub fn lane_count(&self) -> usize {
         self.lanes.len()
     }
@@ -2530,6 +2534,7 @@ impl<C> EnrichableLane<'_, C> {
                 target_cell.path(),
                 &target_meta,
                 &mut self.group.donor_sharing,
+                crate::sharing::LayoutCacheRef::Resources(&self.group.resources),
             )
             .map(Some)
         }

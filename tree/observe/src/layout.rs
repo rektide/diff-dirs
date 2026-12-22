@@ -23,6 +23,82 @@ pub struct LayoutBinding {
     pub subvolume: u64,
     pub inode: u64,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CachedBtrfsDevice {
+    pub(crate) filesystem: [u8; 16],
+    pub(crate) subvolume: u64,
+}
+
+/// Per-walk cache of device-scoped (`st_dev`) Btrfs filesystem and subvolume identity
+/// (`fstatfs`, `BTRFS_IOC_FS_INFO`, `BTRFS_IOC_GET_SUBVOL_INFO`).
+///
+/// On Linux Btrfs, every subvolume has its own synthetic anonymous `st_dev`, so `st_dev`
+/// uniquely determines `(is_btrfs, fsid, subvolume)` within a walk while per-FD
+/// `statx(AT_EMPTY_PATH, STATX_MNT_ID_UNIQUE)` is still queried on each handle so
+/// bind-mount [`LayoutDomain`] semantics remain exact.
+///
+/// Backed by a small `Vec` (zero heap allocations when empty; linear scan across the
+/// 1-2 `st_dev`s touched by an ordinary walk) and strictly scoped to a caller or walk
+/// (never process-global).
+#[derive(Clone, Debug, Default)]
+pub struct LayoutBindingCache {
+    entries: Vec<(u64, Observed<CachedBtrfsDevice>)>,
+    hits: u64,
+    misses: u64,
+}
+
+impl LayoutBindingCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Number of distinct `st_dev` entries cached.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Number of device-scoped cache hits served without `fstatfs`/Btrfs ioctls.
+    pub fn hits(&self) -> u64 {
+        self.hits
+    }
+
+    /// Number of device-scoped cache misses that probed `fstatfs`/Btrfs ioctls.
+    pub fn misses(&self) -> u64 {
+        self.misses
+    }
+
+    /// Drop all cached device entries and reset hit/miss counters.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.hits = 0;
+        self.misses = 0;
+    }
+
+    #[cfg_attr(not(any(test, all(target_os = "linux", feature = "file-comparison"))), allow(dead_code))]
+    pub(crate) fn lookup_device(&mut self, dev: u64) -> Option<Observed<CachedBtrfsDevice>> {
+        if let Some((_, obs)) = self.entries.iter().find(|(d, _)| *d == dev) {
+            self.hits += 1;
+            Some(obs.clone())
+        } else {
+            None
+        }
+    }
+
+    #[cfg_attr(not(any(test, all(target_os = "linux", feature = "file-comparison"))), allow(dead_code))]
+    pub(crate) fn record_device(&mut self, dev: u64, obs: Observed<CachedBtrfsDevice>) {
+        self.misses += 1;
+        if let Some((_, slot)) = self.entries.iter_mut().find(|(d, _)| *d == dev) {
+            *slot = obs;
+        } else {
+            self.entries.push((dev, obs));
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, Default)]
 #[repr(C)]
 pub struct RawExtent {
@@ -64,6 +140,34 @@ impl RegularFile {
         }
         #[cfg(not(all(target_os = "linux", feature = "file-comparison")))]
         {
+            Ok(Observed::Unsupported(BACKEND_UNAVAILABLE))
+        }
+    }
+
+    /// Observe Btrfs [`LayoutBinding`] while caching device-scoped (`st_dev`) filesystem
+    /// and subvolume identity in `cache` and still probing per-FD `STATX_MNT_ID_UNIQUE`.
+    pub fn layout_binding_cached(&self, cache: &mut LayoutBindingCache) -> Result<Observed<LayoutBinding>, Error> {
+        #[cfg(all(target_os = "linux", feature = "file-comparison"))]
+        {
+            linux::binding_cached(self, cache)
+        }
+        #[cfg(not(all(target_os = "linux", feature = "file-comparison")))]
+        {
+            let _ = cache;
+            Ok(Observed::Unsupported(BACKEND_UNAVAILABLE))
+        }
+    }
+
+    /// Observe Btrfs [`LayoutBinding`] using the per-walk device cache owned by `resources`
+    /// without holding any lock across syscalls.
+    pub fn layout_binding_with_resources(&self, resources: &crate::ObservationResources) -> Result<Observed<LayoutBinding>, Error> {
+        #[cfg(all(target_os = "linux", feature = "file-comparison"))]
+        {
+            linux::binding_with_resources(self, resources)
+        }
+        #[cfg(not(all(target_os = "linux", feature = "file-comparison")))]
+        {
+            let _ = resources;
             Ok(Observed::Unsupported(BACKEND_UNAVAILABLE))
         }
     }
@@ -323,19 +427,16 @@ mod linux {
         }
         Ok(Observed::Ready(()))
     }
-    pub(super) fn binding(file: &RegularFile) -> Result<Observed<LayoutBinding>, Error> {
-        // SAFETY: fstatfs/statx write their complete initialized C output types.
-        let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
-        if unsafe { libc::fstatfs(file.file.as_raw_fd(), &mut fs) } != 0 {
-            return Err(Error::io(
-                file.path().to_owned(),
-                "inspect comparison filesystem",
-                std::io::Error::last_os_error(),
-            ));
-        }
-        if fs.f_type as u64 != 0x9123_683e {
-            return Ok(Observed::Unsupported(ADDRESS_DOMAIN));
-        }
+    enum DeviceProbeOutcome {
+        MountUnsupported(u32),
+        Device {
+            cached: Observed<CachedBtrfsDevice>,
+            unique_mount: Option<u64>,
+        },
+    }
+
+    fn unique_mount(file: &RegularFile) -> Result<Observed<u64>, Error> {
+        // SAFETY: statx writes its complete initialized C output type.
         let mut sx: libc::statx = unsafe { std::mem::zeroed() };
         const UNIQUE: u32 = 0x4000;
         if unsafe {
@@ -357,6 +458,35 @@ mod linux {
         if sx.stx_mask & UNIQUE == 0 {
             return Ok(Observed::Unsupported(ADDRESS_DOMAIN));
         }
+        Ok(Observed::Ready(sx.stx_mnt_id))
+    }
+
+    fn probe_device_and_mount(file: &RegularFile) -> Result<DeviceProbeOutcome, Error> {
+        // SAFETY: fstatfs writes its complete initialized C output type.
+        let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstatfs(file.file.as_raw_fd(), &mut fs) } != 0 {
+            return Err(Error::io(
+                file.path().to_owned(),
+                "inspect comparison filesystem",
+                std::io::Error::last_os_error(),
+            ));
+        }
+        if fs.f_type as u64 != 0x9123_683e {
+            return Ok(DeviceProbeOutcome::Device {
+                cached: Observed::Unsupported(ADDRESS_DOMAIN),
+                unique_mount: None,
+            });
+        }
+        let unique_mount = match unique_mount(file)? {
+            Observed::Ready(m) => m,
+            Observed::Unsupported(c) => return Ok(DeviceProbeOutcome::MountUnsupported(c)),
+            Observed::Unresolved(c) => {
+                return Ok(DeviceProbeOutcome::Device {
+                    cached: Observed::Unresolved(c),
+                    unique_mount: None,
+                });
+            }
+        };
         let mut info: FsInfo = unsafe { std::mem::zeroed() };
         match ioctl(
             file,
@@ -365,7 +495,12 @@ mod linux {
             "read Btrfs filesystem identity",
         )? {
             Observed::Ready(()) => (),
-            other => return Ok(other.map(|()| unreachable!())),
+            other => {
+                return Ok(DeviceProbeOutcome::Device {
+                    cached: other.map(|()| unreachable!()),
+                    unique_mount: None,
+                });
+            }
         }
         let mut sub: SubvolInfo = unsafe { std::mem::zeroed() };
         match ioctl(
@@ -375,16 +510,89 @@ mod linux {
             "read Btrfs subvolume identity",
         )? {
             Observed::Ready(()) => (),
-            other => return Ok(other.map(|()| unreachable!())),
+            other => {
+                return Ok(DeviceProbeOutcome::Device {
+                    cached: other.map(|()| unreachable!()),
+                    unique_mount: None,
+                });
+            }
         }
-        Ok(Observed::Ready(LayoutBinding {
-            domain: LayoutDomain {
-                unique_mount: sx.stx_mnt_id,
+        Ok(DeviceProbeOutcome::Device {
+            cached: Observed::Ready(CachedBtrfsDevice {
                 filesystem: info.fsid,
+                subvolume: sub.tree,
+            }),
+            unique_mount: Some(unique_mount),
+        })
+    }
+
+    fn finish_from_cached(file: &RegularFile, cached: Observed<CachedBtrfsDevice>) -> Result<Observed<LayoutBinding>, Error> {
+        match cached {
+            Observed::Ready(dev) => match unique_mount(file)? {
+                Observed::Ready(unique_mount) => Ok(Observed::Ready(LayoutBinding {
+                    domain: LayoutDomain {
+                        unique_mount,
+                        filesystem: dev.filesystem,
+                    },
+                    subvolume: dev.subvolume,
+                    inode: file.stamp().inode,
+                })),
+                Observed::Unsupported(c) => Ok(Observed::Unsupported(c)),
+                Observed::Unresolved(c) => Ok(Observed::Unresolved(c)),
             },
-            subvolume: sub.tree,
-            inode: file.stamp().inode,
-        }))
+            Observed::Unsupported(c) => Ok(Observed::Unsupported(c)),
+            Observed::Unresolved(c) => Ok(Observed::Unresolved(c)),
+        }
+    }
+
+    fn finish_from_probe(file: &RegularFile, outcome: DeviceProbeOutcome) -> Observed<LayoutBinding> {
+        match outcome {
+            DeviceProbeOutcome::MountUnsupported(c) => Observed::Unsupported(c),
+            DeviceProbeOutcome::Device { cached, unique_mount } => match cached {
+                Observed::Ready(dev) => Observed::Ready(LayoutBinding {
+                    domain: LayoutDomain {
+                        unique_mount: unique_mount.expect("unique_mount probed for Ready device"),
+                        filesystem: dev.filesystem,
+                    },
+                    subvolume: dev.subvolume,
+                    inode: file.stamp().inode,
+                }),
+                Observed::Unsupported(c) => Observed::Unsupported(c),
+                Observed::Unresolved(c) => Observed::Unresolved(c),
+            },
+        }
+    }
+
+    pub(super) fn binding(file: &RegularFile) -> Result<Observed<LayoutBinding>, Error> {
+        let outcome = probe_device_and_mount(file)?;
+        Ok(finish_from_probe(file, outcome))
+    }
+
+    pub(super) fn binding_cached(file: &RegularFile, cache: &mut LayoutBindingCache) -> Result<Observed<LayoutBinding>, Error> {
+        let dev = file.stamp().device;
+        if let Some(cached) = cache.lookup_device(dev) {
+            return finish_from_cached(file, cached);
+        }
+        let outcome = probe_device_and_mount(file)?;
+        if let DeviceProbeOutcome::Device { cached, .. } = &outcome {
+            cache.record_device(dev, cached.clone());
+        }
+        Ok(finish_from_probe(file, outcome))
+    }
+
+    pub(super) fn binding_with_resources(
+        file: &RegularFile,
+        resources: &crate::ObservationResources,
+    ) -> Result<Observed<LayoutBinding>, Error> {
+        let dev = file.stamp().device;
+        if let Some(cached) = resources.lookup_layout_device(dev) {
+            return finish_from_cached(file, cached);
+        }
+        let outcome = probe_device_and_mount(file)?;
+        if let DeviceProbeOutcome::Device { cached, .. } = &outcome {
+            resources.record_layout_device(dev, cached.clone());
+        }
+        Ok(finish_from_probe(file, outcome))
     }
     pub(super) fn page(file: &RegularFile, start: u64, end: u64) -> Result<Observed<LayoutPage>, Error> {
         let mut buffer = Buffer {
@@ -588,5 +796,120 @@ mod tests {
                 .unwrap(),
             Observed::Unresolved(OBSERVATION_LIMIT)
         );
+    }
+
+    #[test]
+    fn layout_binding_cache_tracks_distinct_devices_and_stays_zero_alloc_when_empty() {
+        let mut cache = LayoutBindingCache::new();
+        assert!(cache.is_empty());
+        assert_eq!(cache.len(), 0);
+        assert_eq!(cache.hits(), 0);
+        assert_eq!(cache.misses(), 0);
+        assert_eq!(cache.entries.capacity(), 0, "empty cache must perform zero heap allocation");
+
+        let dev_a = CachedBtrfsDevice {
+            filesystem: [0x11; 16],
+            subvolume: 256,
+        };
+        let dev_b = CachedBtrfsDevice {
+            filesystem: [0x11; 16],
+            subvolume: 257,
+        };
+        assert_eq!(cache.lookup_device(10), None);
+        cache.record_device(10, Observed::Ready(dev_a));
+        cache.record_device(11, Observed::Ready(dev_b));
+        cache.record_device(12, Observed::Unsupported(crate::file::ADDRESS_DOMAIN));
+        assert_eq!(cache.len(), 3);
+        assert_eq!(cache.misses(), 3);
+        assert_eq!(cache.hits(), 0);
+
+        assert_eq!(cache.lookup_device(10), Some(Observed::Ready(dev_a)));
+        assert_eq!(cache.lookup_device(11), Some(Observed::Ready(dev_b)));
+        assert_eq!(
+            cache.lookup_device(12),
+            Some(Observed::Unsupported(crate::file::ADDRESS_DOMAIN))
+        );
+        assert_eq!(cache.hits(), 3);
+        assert_eq!(cache.misses(), 3);
+
+        cache.clear();
+        assert!(cache.is_empty());
+        assert_eq!(cache.hits(), 0);
+        assert_eq!(cache.misses(), 0);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "file-comparison"))]
+    #[test]
+    fn layout_binding_cached_matches_uncached_and_isolates_distinct_devices() {
+        use crate::ObservationResources;
+        use crate::test_support::{Fixture, file};
+
+        let target_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        let primary = if target_dir.is_dir() {
+            Fixture::new_in(&target_dir)
+        } else {
+            Fixture::new()
+        };
+        let paths = [
+            primary.original.join("a.bin"),
+            primary.original.join("b.bin"),
+            primary.target.join("c.bin"),
+        ];
+        for (idx, path) in paths.iter().enumerate() {
+            file(path, &vec![(idx as u8) + 1; 8192]);
+        }
+
+        let open = |path: &std::path::Path| -> RegularFile {
+            let meta = std::fs::symlink_metadata(path).unwrap();
+            match RegularFile::open(path, &meta).unwrap() {
+                Observed::Ready(rf) => rf,
+                other => panic!("expected regular file {path:?}, got {other:?}"),
+            }
+        };
+
+        let mut cache = LayoutBindingCache::new();
+        let resources = ObservationResources::default();
+        assert_eq!(resources.layout_binding_cache_stats(), (0, 0, 0));
+
+        let files: Vec<RegularFile> = paths.iter().map(|p| open(p)).collect();
+        let expected: Vec<Observed<LayoutBinding>> = files.iter().map(|f| f.layout_binding().unwrap()).collect();
+
+        for (rf, exp) in files.iter().zip(expected.iter()) {
+            assert_eq!(&rf.layout_binding_cached(&mut cache).unwrap(), exp);
+            assert_eq!(&resources.layout_binding(rf).unwrap(), exp);
+        }
+        assert_eq!(cache.len(), 1, "all three files share one st_dev");
+        assert_eq!(cache.misses(), 1, "device-scoped probe runs once per st_dev");
+        assert_eq!(cache.hits(), 2, "remaining files hit st_dev cache");
+        assert_eq!(resources.layout_binding_cache_stats(), (1, 2, 1));
+
+        // Cross-device isolation: probe a distinct mount/st_dev (e.g. tmpfs `/tmp` vs Btrfs workspace).
+        let secondary = Fixture::new();
+        let sec_a_path = secondary.original.join("sec_a.bin");
+        let sec_b_path = secondary.original.join("sec_b.bin");
+        file(&sec_a_path, &[0xAA; 4096]);
+        file(&sec_b_path, &[0xBB; 4096]);
+        let sec_a = open(&sec_a_path);
+        let sec_b = open(&sec_b_path);
+
+        if sec_a.stamp().device != files[0].stamp().device {
+            let exp_a = sec_a.layout_binding().unwrap();
+            let exp_b = sec_b.layout_binding().unwrap();
+            assert_eq!(sec_a.layout_binding_cached(&mut cache).unwrap(), exp_a);
+            assert_eq!(sec_b.layout_binding_cached(&mut cache).unwrap(), exp_b);
+            assert_eq!(cache.len(), 2);
+            assert_eq!(cache.misses(), 2);
+            assert_eq!(cache.hits(), 3);
+
+            // Re-probing the primary device still returns its exact isolated binding as a cache hit.
+            assert_eq!(files[0].layout_binding_cached(&mut cache).unwrap(), expected[0]);
+            assert_eq!(cache.misses(), 2);
+            assert_eq!(cache.hits(), 4);
+
+            assert_eq!(resources.layout_binding(&sec_a).unwrap(), exp_a);
+            assert_eq!(resources.layout_binding(&sec_b).unwrap(), exp_b);
+            assert_eq!(resources.layout_binding(&files[0]).unwrap(), expected[0]);
+            assert_eq!(resources.layout_binding_cache_stats(), (2, 4, 2));
+        }
     }
 }

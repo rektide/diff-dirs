@@ -1163,6 +1163,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                         visit.policy(),
                                         &self.effect_policy,
                                         self.route_validation,
+                                        visit.resources(),
                                         &mut self.leaf_scratch,
                                     );
                                     if let Err(err) = res {

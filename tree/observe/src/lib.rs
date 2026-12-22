@@ -20,6 +20,7 @@ mod xattr;
 
 pub use error::Error;
 pub use facts::{EarlyFacts, FactOrigin, FileKind};
+pub use layout::LayoutBindingCache;
 pub use listing::{Entry, read_directory, read_directory_with};
 pub use names::{NameId, NameTable};
 pub use resources::{ObservationBackend, ObservationConfig, ObservationResources, ResourceError};

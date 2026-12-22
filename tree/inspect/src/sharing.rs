@@ -12,13 +12,14 @@ use std::collections::BTreeMap;
 #[cfg(all(target_os = "linux", feature = "file-comparison"))]
 use std::sync::Arc;
 
+use diff_dirs_tree_observe::ObservationResources;
 #[cfg(any(test, all(target_os = "linux", feature = "file-comparison")))]
 use diff_dirs_tree_observe::file::{ADDRESS_DOMAIN, BACKEND_UNAVAILABLE, Observed};
 use diff_dirs_tree_observe::layout::{LayoutBinding, LayoutRun};
 #[cfg(all(target_os = "linux", feature = "file-comparison"))]
 use diff_dirs_tree_observe::file::{ObjectStamp, RegularFile};
 #[cfg(all(target_os = "linux", feature = "file-comparison"))]
-use diff_dirs_tree_observe::layout::{LayoutCursor, MAX_DIRECT_RUNS};
+use diff_dirs_tree_observe::layout::{LayoutBindingCache, LayoutCursor, MAX_DIRECT_RUNS};
 
 use crate::Error;
 
@@ -425,8 +426,26 @@ fn collect_donor_runs(file: &RegularFile, len: u64) -> Result<CollectRunsOutcome
     }
 }
 
-/// Live Linux Btrfs pairwise extent-sharing probe with per-slot donor caching across peer lanes.
 #[cfg(all(target_os = "linux", feature = "file-comparison"))]
+pub(crate) enum LayoutCacheRef<'a> {
+    Resources(&'a ObservationResources),
+    Local(&'a mut LayoutBindingCache),
+}
+
+#[cfg(all(target_os = "linux", feature = "file-comparison"))]
+impl LayoutCacheRef<'_> {
+    fn layout_binding(&mut self, file: &RegularFile) -> Result<Observed<LayoutBinding>, Arc<Error>> {
+        match self {
+            Self::Resources(resources) => resources.layout_binding(file).map_err(Error::from).map_err(Arc::new),
+            Self::Local(cache) => file.layout_binding_cached(cache).map_err(Error::from).map_err(Arc::new),
+        }
+    }
+}
+
+/// Live Linux Btrfs pairwise extent-sharing probe with per-slot donor caching across peer lanes
+/// and per-walk `st_dev` Btrfs identity caching via `layout_cache`.
+#[cfg(all(target_os = "linux", feature = "file-comparison"))]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn probe_pair_sharing_live(
     slot_idx: usize,
     donor_path: &Path,
@@ -434,6 +453,7 @@ pub(crate) fn probe_pair_sharing_live(
     target_path: &Path,
     target_meta: &Metadata,
     donor_cache: &mut BTreeMap<usize, CachedDonorSharing>,
+    mut layout_cache: LayoutCacheRef<'_>,
 ) -> Result<PairSharing, Arc<Error>> {
     let len = donor_meta.len();
     let fallback_inode = classify_inode_relation_metadata(donor_meta, target_meta);
@@ -478,7 +498,7 @@ pub(crate) fn probe_pair_sharing_live(
                 });
             }
         };
-        let sb = sf.layout_binding().map_err(Error::from).map_err(Arc::new)?;
+        let sb = layout_cache.layout_binding(&sf)?;
         donor_cache.insert(
             slot_idx,
             CachedDonorSharing {
@@ -506,7 +526,7 @@ pub(crate) fn probe_pair_sharing_live(
         }
     };
 
-    let tb = match target_file.layout_binding().map_err(Error::from).map_err(Arc::new)? {
+    let tb = match layout_cache.layout_binding(&target_file)? {
         Observed::Ready(b) => b,
         Observed::Unsupported(c) => {
             return Ok(PairSharing {
@@ -673,6 +693,42 @@ pub(crate) fn probe_pair_sharing_live(
 /// Never reuses any cached donor layout runs, making it suitable for post-repair verification
 /// and independent test assertions.
 pub fn probe_pair_sharing_fresh(donor_path: &Path, target_path: &Path) -> Result<Option<PairSharing>, Error> {
+    #[cfg(all(target_os = "linux", feature = "file-comparison"))]
+    {
+        let mut local_layout = LayoutBindingCache::new();
+        probe_pair_sharing_fresh_inner(donor_path, target_path, LayoutCacheRef::Local(&mut local_layout))
+    }
+    #[cfg(not(all(target_os = "linux", feature = "file-comparison")))]
+    {
+        probe_pair_sharing_fresh_fallback(donor_path, target_path)
+    }
+}
+
+/// Freshly probe pairwise Btrfs extent sharing and inode-privacy relation between
+/// `(donor_path, target_path)` using fresh `lstat` metadata and uncached `FIEMAP` queries,
+/// while sharing `resources`'s per-walk `st_dev` Btrfs identity cache.
+pub fn probe_pair_sharing_fresh_with_resources(
+    donor_path: &Path,
+    target_path: &Path,
+    resources: &ObservationResources,
+) -> Result<Option<PairSharing>, Error> {
+    #[cfg(all(target_os = "linux", feature = "file-comparison"))]
+    {
+        probe_pair_sharing_fresh_inner(donor_path, target_path, LayoutCacheRef::Resources(resources))
+    }
+    #[cfg(not(all(target_os = "linux", feature = "file-comparison")))]
+    {
+        let _ = resources;
+        probe_pair_sharing_fresh_fallback(donor_path, target_path)
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "file-comparison"))]
+fn probe_pair_sharing_fresh_inner(
+    donor_path: &Path,
+    target_path: &Path,
+    layout_cache: LayoutCacheRef<'_>,
+) -> Result<Option<PairSharing>, Error> {
     let donor_meta = fs::symlink_metadata(donor_path).map_err(|source| Error::Io {
         path: donor_path.to_path_buf(),
         operation: "stat donor for sharing verification",
@@ -687,27 +743,38 @@ pub fn probe_pair_sharing_fresh(donor_path: &Path, target_path: &Path) -> Result
         return Ok(None);
     }
 
-    #[cfg(all(target_os = "linux", feature = "file-comparison"))]
-    {
-        let mut fresh_cache = BTreeMap::new();
-        match probe_pair_sharing_live(0, donor_path, &donor_meta, target_path, &target_meta, &mut fresh_cache) {
-            Ok(pair) => Ok(Some(pair)),
-            Err(arc_err) => match Arc::try_unwrap(arc_err) {
-                Ok(err) => Err(err),
-                Err(arc_err) => Err(Error::Refused {
-                    path: target_path.to_path_buf(),
-                    source: arc_err.to_string().into(),
-                }),
-            },
-        }
+    let mut fresh_cache = BTreeMap::new();
+    match probe_pair_sharing_live(0, donor_path, &donor_meta, target_path, &target_meta, &mut fresh_cache, layout_cache) {
+        Ok(pair) => Ok(Some(pair)),
+        Err(arc_err) => match Arc::try_unwrap(arc_err) {
+            Ok(err) => Err(err),
+            Err(arc_err) => Err(Error::Refused {
+                path: target_path.to_path_buf(),
+                source: arc_err.to_string().into(),
+            }),
+        },
     }
-    #[cfg(not(all(target_os = "linux", feature = "file-comparison")))]
-    {
-        Ok(Some(PairSharing {
-            verdict: SharingVerdict::Unknown(SharingUnknownReason::BackendUnavailable),
-            inode: classify_inode_relation_metadata(&donor_meta, &target_meta),
-        }))
+}
+
+#[cfg(not(all(target_os = "linux", feature = "file-comparison")))]
+fn probe_pair_sharing_fresh_fallback(donor_path: &Path, target_path: &Path) -> Result<Option<PairSharing>, Error> {
+    let donor_meta = fs::symlink_metadata(donor_path).map_err(|source| Error::Io {
+        path: donor_path.to_path_buf(),
+        operation: "stat donor for sharing verification",
+        source,
+    })?;
+    let target_meta = fs::symlink_metadata(target_path).map_err(|source| Error::Io {
+        path: target_path.to_path_buf(),
+        operation: "stat target for sharing verification",
+        source,
+    })?;
+    if !donor_meta.file_type().is_file() || !target_meta.file_type().is_file() || donor_meta.len() != target_meta.len() {
+        return Ok(None);
     }
+    Ok(Some(PairSharing {
+        verdict: SharingVerdict::Unknown(SharingUnknownReason::BackendUnavailable),
+        inode: classify_inode_relation_metadata(&donor_meta, &target_meta),
+    }))
 }
 
 #[cfg(test)]
@@ -1020,5 +1087,46 @@ mod tests {
         )
         .unwrap();
         assert_eq!(verdict, SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "file-comparison"))]
+    #[test]
+    fn probe_pair_sharing_fresh_with_resources_reuses_per_walk_layout_cache() {
+        use crate::test_support::{Fixture, file};
+
+        let target_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        let fixture = if target_dir.is_dir() {
+            Fixture::new_in(&target_dir)
+        } else {
+            Fixture::new()
+        };
+        let d1 = fixture.original.join("one.bin");
+        let t1 = fixture.target.join("one.bin");
+        let d2 = fixture.original.join("two.bin");
+        let t2 = fixture.target.join("two.bin");
+        file(&d1, &[1u8; 65536]);
+        file(&t1, &[1u8; 65536]);
+        file(&d2, &[2u8; 65536]);
+        file(&t2, &[2u8; 65536]);
+
+        let resources = ObservationResources::default();
+        assert_eq!(resources.layout_binding_cache_stats(), (0, 0, 0));
+
+        let p1 = probe_pair_sharing_fresh_with_resources(&d1, &t1, &resources).unwrap();
+        assert_eq!(p1, probe_pair_sharing_fresh(&d1, &t1).unwrap());
+        let (devs1, hits1, misses1) = resources.layout_binding_cache_stats();
+        assert_eq!(devs1, 1);
+        assert_eq!(misses1, 1);
+        assert!(
+            hits1 <= 1,
+            "first pair on one st_dev yields 1 miss (donor) and at most 1 hit (target if Btrfs), got hits={hits1}"
+        );
+
+        let p2 = probe_pair_sharing_fresh_with_resources(&d2, &t2, &resources).unwrap();
+        assert_eq!(p2, probe_pair_sharing_fresh(&d2, &t2).unwrap());
+        let (devs2, hits2, misses2) = resources.layout_binding_cache_stats();
+        assert_eq!(devs2, 1);
+        assert_eq!(misses2, 1, "second pair on the same st_dev must not re-probe device identity");
+        assert!(hits2 > hits1, "second pair must hit per-walk st_dev cache");
     }
 }

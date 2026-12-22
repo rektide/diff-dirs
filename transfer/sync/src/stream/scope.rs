@@ -21,7 +21,7 @@ use diff_dirs_tree_inspect::observation::{
     Available, EarlyHints, NameAdmission, ObservationPolicy, PolicyError, RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides,
 };
 use diff_dirs_tree_inspect::{
-    AdmittedRoute, InodeRelation, Kind, RouteValidation, SharingVerdict, XattrSet, probe_pair_sharing_fresh,
+    AdmittedRoute, InodeRelation, Kind, ObservationResources, RouteValidation, SharingVerdict, XattrSet, probe_pair_sharing_fresh_with_resources,
 };
 
 use crate::model::{CopyPolicy, Policy, Progress};
@@ -2159,6 +2159,7 @@ impl StreamScope {
         obs_policy: &P,
         eff_policy: &E,
         route_validation: RouteValidation,
+        resources: &ObservationResources,
         scratch: &mut LeafPathScratch,
     ) -> Result<(), EffectError>
     where
@@ -2243,7 +2244,7 @@ impl StreamScope {
                     let stage_slot = scratch.stage.as_path();
 
                     let verified_sharing =
-                        match verify_repaired_pair(source_abs, stage_slot, rel, plan, &mut self.accounting) {
+                        match verify_repaired_pair(source_abs, stage_slot, rel, plan, resources, &mut self.accounting) {
                             Ok(v) => v,
                             Err(mut err) => {
                                 if let Err(rm_err) = remove_target_leaf(stage_slot, payload_kind(payload), payload_metadata(payload), self.phases.as_phases())
@@ -2308,7 +2309,7 @@ impl StreamScope {
                     if plan.verify_after_install
                         && let LeafPayload::File { source_abs, .. } = payload
                     {
-                        match verify_repaired_pair(source_abs, &scratch.dst, rel, *plan, &mut self.accounting) {
+                        match verify_repaired_pair(source_abs, &scratch.dst, rel, *plan, resources, &mut self.accounting) {
                             Ok(verified_sharing) => {
                                 if verified_sharing {
                                     self.accounting.sharing_mut().sharing_repairs_verified += 1;
@@ -3304,10 +3305,11 @@ fn verify_repaired_pair(
     target_path: &Path,
     rel: &Path,
     plan: SharingRenewalPlan,
+    resources: &ObservationResources,
     accounting: &mut ScopeAccounting,
 ) -> Result<bool, EffectError> {
     accounting.sharing_mut().repair_verification_probes += 1;
-    let fresh = match probe_pair_sharing_fresh(donor_path, target_path) {
+    let fresh = match probe_pair_sharing_fresh_with_resources(donor_path, target_path, resources) {
         Ok(Some(pair)) => pair,
         Ok(None) => {
             accounting.sharing_mut().sharing_verification_unmet += 1;

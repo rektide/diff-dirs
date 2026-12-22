@@ -407,6 +407,10 @@ impl<P: ObservationPolicy, S, A> GroupVisit<'_, P, S, A> {
         &self.walker.config
     }
 
+    pub fn resources(&self) -> &Arc<ObservationResources> {
+        &self.walker.resources
+    }
+
     pub fn relative(&self) -> &Path {
         self.walker.live_group.as_ref().expect("live group").relative()
     }
@@ -1077,6 +1081,10 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
 
     pub fn config(&self) -> &WalkerConfig {
         &self.config
+    }
+
+    pub fn resources(&self) -> &Arc<ObservationResources> {
+        &self.resources
     }
 
     /// Donor root bound via [`Self::bind_roots`] / [`Self::bind_roots_with_config`], or `None`
