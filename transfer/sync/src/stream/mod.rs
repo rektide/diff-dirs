@@ -29,8 +29,9 @@ use serde::{Deserialize, Serialize};
 
 pub use checkpoint::{CheckpointError, PartsV7, PauseStatus, QuiescentSync};
 pub use policy::{
-    CreateMode, DesiredXattrs, EffectError, EffectErrorKind, EffectPolicy, FailPolicy, LanePreview, MirrorEffectPolicy, PlannedAction,
-    PlannedDescent, PublicationPolicy, ReplaceMode, SelectionBuilder, SharingPolicy, UnknownSharingAction, XattrSyncPolicy,
+    CreateMode, DesiredXattrs, EffectError, EffectErrorKind, EffectPolicy, FailPolicy, FailureDisposition, FailureSide, LanePreview,
+    MirrorEffectPolicy, PlannedAction, PlannedDescent, PublicationPolicy, ReplaceMode, SelectionBuilder, SharingPolicy, UnknownSharingAction,
+    XattrSyncPolicy,
 };
 pub use scope::{
     ChildOpenIntent, ExpandStageState, LaneFrame, LazyAncestor, ObsTrack, PrivateStageLayout, PrivateStageState, ScopeAccounting, ScopeKind, ScopeOptions,
@@ -854,8 +855,13 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         };
                         if let Err(err) = open_res {
                             let msg = err.to_string();
+                            let sec_errs: Vec<LaneError> = err.secondary.iter().cloned().map(EffectError::into_lane_error).collect();
                             self.lanes[lane_id].primary_effect_error.get_or_insert(err.clone());
-                            visit.fail_lane(lane_id, err.into_lane_error(), 0);
+                            if sec_errs.is_empty() {
+                                visit.fail_lane(lane_id, err.into_lane_error(), 0);
+                            } else {
+                                visit.fail_lane_with_secondary(lane_id, err.into_lane_error(), sec_errs, 0);
+                            }
                             if self.fail_policy == FailPolicy::SoftFailFast {
                                 trigger_soft_abort.get_or_insert(msg);
                                 break;
@@ -886,8 +892,13 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         Ok(batch) => batch,
                         Err(err) => {
                             let msg = err.to_string();
+                            let sec_errs: Vec<LaneError> = err.secondary.iter().cloned().map(EffectError::into_lane_error).collect();
                             self.lanes[lane_id].primary_effect_error.get_or_insert(err.clone());
-                            visit.fail_lane(lane_id, err.into_lane_error(), 0);
+                            if sec_errs.is_empty() {
+                                visit.fail_lane(lane_id, err.into_lane_error(), 0);
+                            } else {
+                                visit.fail_lane_with_secondary(lane_id, err.into_lane_error(), sec_errs, 0);
+                            }
                             if self.fail_policy == FailPolicy::SoftFailFast {
                                 trigger_soft_abort.get_or_insert(msg);
                                 break;
@@ -1161,8 +1172,13 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                     if let Some(err) = lane_error {
                         *visit.lane_state_mut(lane_id).expect("writer state") = LaneFrame::writer(scope);
                         let msg = err.to_string();
+                        let sec_errs: Vec<LaneError> = err.secondary.iter().cloned().map(EffectError::into_lane_error).collect();
                         self.lanes[lane_id].primary_effect_error.get_or_insert(err.clone());
-                        visit.fail_lane(lane_id, err.into_lane_error(), 0);
+                        if sec_errs.is_empty() {
+                            visit.fail_lane(lane_id, err.into_lane_error(), 0);
+                        } else {
+                            visit.fail_lane_with_secondary(lane_id, err.into_lane_error(), sec_errs, 0);
+                        }
                         if self.fail_policy == FailPolicy::SoftFailFast {
                             trigger_soft_abort.get_or_insert(msg);
                             break;
@@ -1254,10 +1270,10 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                             }
                             Err(err) => {
                                 let msg = err.to_string();
+                                let mut sec_errs: Vec<LaneError> = err.secondary.iter().cloned().map(EffectError::into_lane_error).collect();
                                 self.lanes[lane_id].primary_effect_error.get_or_insert(err.clone());
                                 // Best-effort cleanup of this scope's stage if finalize failed on a private/expand stage!
                                 let parent_for_cleanup = finish.parent_state.as_deref_mut().and_then(LaneFrame::as_writer_mut);
-                                let mut sec_errs = Vec::new();
                                 if let Err(ce) = scope.cleanup_on_failure(parent_for_cleanup) {
                                     sec_errs.push(ce);
                                 }

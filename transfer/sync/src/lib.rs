@@ -21,7 +21,7 @@ pub use listed::{
     ListedObserved, ListedOutcome, ListedRelation, ListedReport, ListedRouteCandidate, ListedSideFacts, ListedTarget, ManifestCoverage, ManifestId,
     NoListedGuard, OwnedLeafSet, PreparedLeafList, RetainedAttributes, TargetId, reconcile_listed,
 };
-pub use model::{CopyPolicy, Failure, Issue, Policy, Progress, Report};
+pub use model::{CopyPolicy, EffectFailureCause, Failure, Issue, Policy, Progress, Report};
 pub use seed::seed_leaves;
 #[cfg(feature = "parallel")]
 pub use stream::ParallelLeafWorkers;
@@ -30,10 +30,10 @@ pub use diff_dirs_tree_inspect::{
 };
 pub use stream::{
     CheckpointError, ChildOpenIntent, CleanupEvent, CreateMode, DesiredXattrs, EffectError, EffectErrorKind, EffectPolicy, ExpandStageState,
-    FailPolicy, LaneFrame, LaneMode, LanePreview, LazyAncestor, MirrorEffectPolicy, PartsV7, PauseStatus, PlannedAction, PlannedDescent,
-    PrivateStageLayout, PrivateStageState, PublicationPolicy, QuiescentSync, ReadOnlyCounts, ReplaceMode, ScopeAccounting, ScopeKind, ScopeOptions,
-    SelectionBuilder, SharingPolicy, StreamFaults, StreamLaneReport, StreamLaneSpec, StreamScope, StreamSyncReport, SyncStream, SyncStreamConfig,
-    UnknownSharingAction, WriteOperation, XattrSyncPolicy, checkpoint::PARTS_V7_VERSION,
+    FailPolicy, FailureDisposition, FailureSide, LaneFrame, LaneMode, LanePreview, LazyAncestor, MirrorEffectPolicy, PartsV7, PauseStatus,
+    PlannedAction, PlannedDescent, PrivateStageLayout, PrivateStageState, PublicationPolicy, QuiescentSync, ReadOnlyCounts, ReplaceMode,
+    ScopeAccounting, ScopeKind, ScopeOptions, SelectionBuilder, SharingPolicy, StreamFaults, StreamLaneReport, StreamLaneSpec, StreamScope,
+    StreamSyncReport, SyncStream, SyncStreamConfig, UnknownSharingAction, WriteOperation, XattrSyncPolicy, checkpoint::PARTS_V7_VERSION,
 };
 
 #[cfg(feature = "phase-diagnostics")]

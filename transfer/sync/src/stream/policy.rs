@@ -231,6 +231,39 @@ pub enum EffectErrorKind {
     Other,
 }
 
+/// Which filesystem side an [`EffectError`] occurred on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FailureSide {
+    /// Error occurred while accessing, reading, or validating the donor (source) side.
+    Donor,
+    /// Error occurred while mutating, publishing, or cleaning up the target side.
+    #[default]
+    Target,
+}
+
+/// Disposition of the affected target name when an [`EffectError`] occurred.
+///
+/// Built only on the cold error path (zero hot-path overhead).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FailureDisposition {
+    /// Failure occurred before retiring any pre-existing target entry (for example:
+    /// donor-open failure, selection refusal, staged preparation failure, or preflight
+    /// refusal). Any pre-existing target entry at this coordinate remains intact.
+    #[default]
+    PreRetirement,
+    /// A pre-existing target entry was retired/removed and installing its replacement
+    /// failed (for example: late copy/clone/xattr/mtime/postcheck failure on
+    /// `DirectReplace`, `Collapse` installation failure after subtree removal, or
+    /// `Expand` rename failure after unlinking the old leaf). The affected name is
+    /// absent or incomplete and was not counted as installed.
+    RetiredUnfilled,
+    /// Visible publication succeeded and completed progress was credited, followed by
+    /// a secondary cleanup or permission-restoration failure (for example: Tier 2
+    /// wrapper `rmdir` failure after `atomic_noreplace_rename`, or post-write mode
+    /// restoration failure).
+    PublishedCleanupFailed,
+}
+
 /// Typed error raised while lowering or executing streaming effects for one lane.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EffectError {
@@ -238,6 +271,11 @@ pub struct EffectError {
     pub stage: &'static str,
     pub relative: PathBuf,
     pub message: String,
+    pub side: FailureSide,
+    pub disposition: FailureDisposition,
+    /// Secondary cleanup or permission-restoration errors encountered while unwinding
+    /// this effect before returning to the streaming driver (empty in the common case).
+    pub secondary: Vec<EffectError>,
 }
 
 impl EffectError {
@@ -251,7 +289,33 @@ impl EffectError {
             stage,
             relative: relative.into(),
             message: message.into(),
+            side: FailureSide::Target,
+            disposition: FailureDisposition::PreRetirement,
+            secondary: Vec::new(),
         }
+    }
+
+    pub fn with_side(mut self, side: FailureSide) -> Self {
+        self.side = side;
+        self
+    }
+
+    pub fn on_donor(self) -> Self {
+        self.with_side(FailureSide::Donor)
+    }
+
+    pub fn with_disposition(mut self, disposition: FailureDisposition) -> Self {
+        self.disposition = disposition;
+        self
+    }
+
+    pub fn push_secondary(&mut self, err: EffectError) {
+        self.secondary.push(err);
+    }
+
+    pub fn with_secondary(mut self, err: EffectError) -> Self {
+        self.secondary.push(err);
+        self
     }
 
     pub fn refused(stage: &'static str, relative: impl Into<PathBuf>, message: impl Into<String>) -> Self {
@@ -304,13 +368,38 @@ impl EffectError {
     }
 
     pub fn into_lane_error(self) -> LaneError {
-        LaneError::new(self.stage, self.relative, self.message)
+        let message = match self.disposition {
+            FailureDisposition::PreRetirement => self.message,
+            FailureDisposition::RetiredUnfilled => {
+                format!("old target retired, installation incomplete: {}", self.message)
+            }
+            FailureDisposition::PublishedCleanupFailed => {
+                format!("published, cleanup failed: {}", self.message)
+            }
+        };
+        LaneError::new(self.stage, self.relative, message)
     }
 }
 
 impl std::fmt::Display for EffectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} {:?}: {}", self.stage, self.relative, self.message)
+        match self.disposition {
+            FailureDisposition::PreRetirement => write!(f, "{} {:?}: {}", self.stage, self.relative, self.message),
+            FailureDisposition::RetiredUnfilled => {
+                write!(
+                    f,
+                    "{} {:?} [old target retired, installation incomplete]: {}",
+                    self.stage, self.relative, self.message
+                )
+            }
+            FailureDisposition::PublishedCleanupFailed => {
+                write!(
+                    f,
+                    "{} {:?} [published, cleanup failed]: {}",
+                    self.stage, self.relative, self.message
+                )
+            }
+        }
     }
 }
 
@@ -766,14 +855,14 @@ impl<'a, C> SelectionBuilder<'a, C> {
         let rel = self.slot_rel(slot_idx)?;
         self.lane
             .enrich_donor_attributes(slot_idx)
-            .map_err(|e| EffectError::from_inspect("enrich_donor_attributes", rel, &e))
+            .map_err(|e| EffectError::from_inspect("enrich_donor_attributes", rel, &e).on_donor())
     }
 
     pub fn enrich_donor_link(&mut self, slot_idx: usize) -> Result<PathBuf, EffectError> {
         let rel = self.slot_rel(slot_idx)?;
         self.lane
             .enrich_donor_link(slot_idx)
-            .map_err(|e| EffectError::from_inspect("enrich_donor_link", rel, &e))
+            .map_err(|e| EffectError::from_inspect("enrich_donor_link", rel, &e).on_donor())
     }
 
     pub fn enrich_target_attributes(&mut self, slot_idx: usize) -> Result<Option<Arc<Metadata>>, EffectError> {
@@ -794,7 +883,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
         let rel = self.slot_rel(slot_idx)?;
         self.lane
             .enrich_donor_xattrs(slot_idx, ns)
-            .map_err(|e| EffectError::from_inspect("enrich_donor_xattrs", rel, &e))
+            .map_err(|e| EffectError::from_inspect("enrich_donor_xattrs", rel, &e).on_donor())
     }
 
     pub fn enrich_target_xattrs(&mut self, slot_idx: usize, ns: XattrNamespace) -> Result<Option<Arc<XattrObservation>>, EffectError> {

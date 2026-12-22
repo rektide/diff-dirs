@@ -17,10 +17,10 @@ use diff_dirs_tree_inspect::{
     Check, Comparison, ComparisonRecipe, Demand, Entry, Error as InspectError, Kind, NoScope, Purpose, Scope, Side, SideDemands, Visit,
 };
 
-use crate::model::{Issue, Policy};
+use crate::model::{EffectFailureCause, Issue, Policy};
 use crate::stream::{
-    EffectError, EffectErrorKind, EffectPolicy, MirrorEffectPolicy, ScopeOptions, SelectionBuilder, StreamLaneSpec, StreamSyncReport, SyncStream,
-    SyncStreamConfig,
+    EffectError, EffectErrorKind, EffectPolicy, FailureDisposition, FailureSide, MirrorEffectPolicy, ScopeOptions, SelectionBuilder, StreamLaneSpec,
+    StreamSyncReport, SyncStream, SyncStreamConfig,
 };
 use crate::{CopyPolicy, Failure, Report};
 
@@ -225,7 +225,7 @@ impl<C: Check, S: Scope> EffectPolicy<()> for FacadeEffectPolicy<C, S> {
                 {
                     let meta = builder
                         .enrich_donor_attributes(slot)?
-                        .ok_or_else(|| EffectError::refused("check_source", &rel, "missing source attributes"))?;
+                        .ok_or_else(|| EffectError::refused("check_source", &rel, "missing source attributes").on_donor())?;
                     let link = if sk == Kind::Symlink {
                         Some(builder.enrich_donor_link(slot)?)
                     } else {
@@ -233,7 +233,7 @@ impl<C: Check, S: Scope> EffectPolicy<()> for FacadeEffectPolicy<C, S> {
                     };
                     let purpose = if tgt_kind.is_some() { Purpose::Compare } else { Purpose::Copy };
                     check_entry(&self.checker, &self.source_root, &rel, Side::Original, purpose, &meta, link.as_deref())
-                        .map_err(|msg| EffectError::refused("check_source", &rel, msg))?;
+                        .map_err(|msg| EffectError::refused("check_source", &rel, msg).on_donor())?;
                 }
 
                 if let Some(tk) = tgt_kind {
@@ -420,13 +420,17 @@ fn walker_err_to_failure(operation: &'static str, path: &Path, err: WalkerError)
     }
 }
 
-fn effect_err_to_issue(target_root: &Path, err: &EffectError) -> Issue {
-    let path = if err.relative.as_os_str().is_empty() {
-        target_root.to_path_buf()
-    } else {
-        target_root.join(&err.relative)
+fn effect_err_to_issue(source_root: &Path, target_root: &Path, err: &EffectError) -> Issue {
+    let base = match err.side {
+        FailureSide::Donor => source_root,
+        FailureSide::Target => target_root,
     };
-    let cause: Box<dyn std::error::Error + Send + Sync> = match &err.kind {
+    let path = if err.relative.as_os_str().is_empty() {
+        base.to_path_buf()
+    } else {
+        base.join(&err.relative)
+    };
+    let raw_cause: Box<dyn std::error::Error + Send + Sync> = match &err.kind {
         EffectErrorKind::Io { kind, raw_os_error } => {
             if let Some(code) = raw_os_error {
                 Box::new(io::Error::from_raw_os_error(*code))
@@ -442,6 +446,11 @@ fn effect_err_to_issue(target_root: &Path, err: &EffectError) -> Issue {
         EffectErrorKind::Unsupported => Box::new(io::Error::new(io::ErrorKind::Unsupported, err.message.clone())),
         _ => Box::new(io::Error::other(err.message.clone())),
     };
+    let cause: Box<dyn std::error::Error + Send + Sync> = if err.disposition == FailureDisposition::PreRetirement {
+        raw_cause
+    } else {
+        Box::new(EffectFailureCause::new(err.disposition, raw_cause))
+    };
     Issue {
         operation: err.stage,
         path,
@@ -449,7 +458,7 @@ fn effect_err_to_issue(target_root: &Path, err: &EffectError) -> Issue {
     }
 }
 
-fn single_lane_report(target_root: &Path, report: StreamSyncReport) -> Result<Report, Failure> {
+fn single_lane_report(source_root: &Path, target_root: &Path, report: StreamSyncReport) -> Result<Report, Failure> {
     let lane = report
         .lanes
         .into_iter()
@@ -468,16 +477,26 @@ fn single_lane_report(target_root: &Path, report: StreamSyncReport) -> Result<Re
             secondary_cleanup,
             ..
         } => {
-            let secondary: Vec<Issue> = secondary_cleanup
-                .into_iter()
-                .map(|e| Issue {
+            let mut secondary: Vec<Issue> = Vec::with_capacity(secondary_cleanup.len());
+            let mut skip_prefix = 0usize;
+            if let Some(eff) = &lane.primary_effect_error
+                && !eff.secondary.is_empty()
+                && secondary_cleanup.len() >= eff.secondary.len()
+            {
+                for sec in &eff.secondary {
+                    secondary.push(effect_err_to_issue(source_root, target_root, sec));
+                }
+                skip_prefix = eff.secondary.len();
+            }
+            for e in secondary_cleanup.into_iter().skip(skip_prefix) {
+                secondary.push(Issue {
                     operation: e.stage,
                     path: target_root.join(&e.relative),
                     cause: Box::new(io::Error::other(e.message)),
-                })
-                .collect();
+                });
+            }
             let primary_issue = if let Some(eff) = &lane.primary_effect_error {
-                Box::new(effect_err_to_issue(target_root, eff))
+                Box::new(effect_err_to_issue(source_root, target_root, eff))
             } else if let Some(src) = primary.source {
                 let err = match Arc::try_unwrap(src) {
                     Ok(e) => e,
@@ -535,7 +554,7 @@ pub fn mirror(original: impl AsRef<Path>, target: impl AsRef<Path>, policy: Copy
     let report = stream
         .run_to_completion()
         .map_err(|e| walker_err_to_failure("run mirror", target, e))?;
-    single_lane_report(target, report)
+    single_lane_report(original, target, report)
 }
 
 /// Mirror `original` onto `target` with a pre-effect [`Check`] guard on [`SyncStream`].
@@ -578,7 +597,7 @@ pub fn mirror_checked<C: Check>(original: impl AsRef<Path>, target: impl AsRef<P
     let report = stream
         .run_to_completion()
         .map_err(|e| walker_err_to_failure("run mirror_checked", target, e))?;
-    single_lane_report(target, report)
+    single_lane_report(original, target, report)
 }
 
 /// Update `target` from `original` without removing target-only entries (`SyncStream`).
@@ -604,7 +623,7 @@ pub fn update(original: impl AsRef<Path>, target: impl AsRef<Path>, policy: Copy
     let report = stream
         .run_to_completion()
         .map_err(|e| walker_err_to_failure("run update", target, e))?;
-    single_lane_report(target, report)
+    single_lane_report(original, target, report)
 }
 
 /// Mirror `original` onto `target` using a caller-owned Rayon pool on [`SyncStream`].
@@ -639,7 +658,7 @@ pub fn mirror_in_pool(
     let report = pool
         .install(|| stream.run_to_completion_in_pool(pool))
         .map_err(|e| walker_err_to_failure("run mirror_in_pool", target, e))?;
-    single_lane_report(target, report)
+    single_lane_report(original, target, report)
 }
 
 /// Checked mirror using a caller-owned Rayon pool on [`SyncStream`].
@@ -692,7 +711,7 @@ pub fn mirror_checked_in_pool<C: Check>(
     let report = pool
         .install(|| stream.run_to_completion_in_pool(pool))
         .map_err(|e| walker_err_to_failure("run mirror_checked_in_pool", target, e))?;
-    single_lane_report(target, report)
+    single_lane_report(original, target, report)
 }
 
 /// Explicit selected removal of an existing real directory's contents on [`SyncStream`].
@@ -729,5 +748,5 @@ where
     let report = stream
         .run_to_completion()
         .map_err(|e| walker_err_to_failure("run clear", target, e))?;
-    single_lane_report(target, report)
+    single_lane_report(target, target, report)
 }

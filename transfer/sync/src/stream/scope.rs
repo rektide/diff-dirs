@@ -26,8 +26,8 @@ use crate::model::{CopyPolicy, Policy, Progress};
 use crate::{Postcheck, kernel, platform};
 
 use super::policy::{
-    BoundAction, CreateMode, DesiredXattrs, EffectError, EffectPolicy, LeafPayload, PublicationPolicy, ReplaceMode, SelectionReceipt,
-    XattrSyncPolicy,
+    BoundAction, CreateMode, DesiredXattrs, EffectError, EffectPolicy, FailureDisposition, LeafPayload, PublicationPolicy, ReplaceMode,
+    SelectionReceipt, XattrSyncPolicy,
 };
 
 /// Optional deterministic fault-injection hooks for streaming tests.
@@ -399,9 +399,13 @@ impl LazyAncestor {
                 }
             };
             if let Some(desired) = guard.desired_xattrs.as_deref()
-                && let Err(err) = apply_xattrs_with_policy(&guard.physical_path, &guard.physical_path, &desired.xattrs, desired.policy, false)
+                && let Err(mut err) = apply_xattrs_with_policy(&guard.physical_path, &guard.physical_path, &desired.xattrs, desired.policy, false)
             {
-                let _ = fs::remove_dir(&guard.physical_path);
+                if let Err(rm_err) = fs::remove_dir(&guard.physical_path)
+                    && rm_err.kind() != io::ErrorKind::NotFound
+                {
+                    err.push_secondary(EffectError::from_io("cleanup_lazy_dir", &guard.physical_path, &rm_err));
+                }
                 return Err(err);
             }
             guard.materialized_used_chmod = used_chmod;
@@ -1776,9 +1780,13 @@ impl StreamScope {
         let final_path = self.final_path.join(name);
         let stage_path = create_exclusive_stage_dir(&self.physical_path, ".diff-dirs-expand-", &rel, &[], self.cached_umask)?;
         if let Some(desired) = desired_xattrs.as_deref()
-            && let Err(err) = apply_xattrs_with_policy(&stage_path, &rel, &desired.xattrs, desired.policy, false)
+            && let Err(mut err) = apply_xattrs_with_policy(&stage_path, &rel, &desired.xattrs, desired.policy, false)
         {
-            let _ = fs::remove_dir(&stage_path);
+            if let Err(rm_err) = fs::remove_dir(&stage_path)
+                && rm_err.kind() != io::ErrorKind::NotFound
+            {
+                err.push_secondary(EffectError::from_io("cleanup_stage_dir", &rel, &rm_err));
+            }
             return Err(err);
         }
         self.note_child_mutation();
@@ -2008,9 +2016,12 @@ impl StreamScope {
             BoundAction::ConformXattrs { policy, desired, .. } => {
                 self.options.faults.check_write(rel)?;
                 let dst = self.physical_path.join(name);
-                let changed = apply_xattrs_in_place(&dst, observed, rel, desired, *policy)?;
+                let (changed, post_err) = apply_xattrs_in_place(&dst, observed, rel, desired, *policy)?;
                 if changed {
                     self.accounting.xattrs_conformed += 1;
+                }
+                if let Some(err) = post_err {
+                    return Err(err);
                 }
                 Ok(())
             }
@@ -2062,7 +2073,8 @@ impl StreamScope {
                 self.note_child_mutation();
                 self.record_mutation(removed_progress, removed_count, 0);
 
-                let installed = install_leaf_direct(&target_dir, rel, payload, &self.options)?;
+                let installed = install_leaf_direct(&target_dir, rel, payload, &self.options)
+                    .map_err(|e| e.with_disposition(FailureDisposition::RetiredUnfilled))?;
                 self.note_child_mutation();
                 self.record_mutation(installed, 1, 0);
                 Ok(())
@@ -2094,7 +2106,7 @@ impl StreamScope {
                     xattrs,
                 } if uses_handle_based_file_install(self.options.copy_policy) => {
                     let mut source = File::open(source_abs)
-                        .map_err(|e| EffectError::from_io("open_donor", rel, &e))?;
+                        .map_err(|e| EffectError::from_io("open_donor", rel, &e).on_donor())?;
                     remove_target_leaf(dst, old_kind, None)
                         .map_err(|e| EffectError::from_io("replace_unlink", rel, &e))?;
                     install_opened_file_direct(
@@ -2107,6 +2119,7 @@ impl StreamScope {
                         self.options.postcheck,
                         &self.options.faults,
                     )
+                    .map_err(|e| e.with_disposition(FailureDisposition::RetiredUnfilled))
                 }
                 // Separate non-handle paths:
                 // - Symlinks (`LeafPayload::Symlink`): never opened; literal `link_target` was
@@ -2119,6 +2132,7 @@ impl StreamScope {
                     remove_target_leaf(dst, old_kind, None)
                         .map_err(|e| EffectError::from_io("replace_unlink", rel, &e))?;
                     install_leaf_direct(dst, rel, payload, &self.options)
+                        .map_err(|e| e.with_disposition(FailureDisposition::RetiredUnfilled))
                 }
             },
             ReplaceMode::AtomicStagedReplace => {
@@ -2129,8 +2143,13 @@ impl StreamScope {
                     install_staged_sibling_leaf(&self.physical_path, ".diff-dirs-leaf-", rel, payload, &self.options)?;
                 self.accounting.staging_slots_created += 1;
                 if let Err(e) = fs::rename(&stage_slot, dst) {
-                    let _ = fs::remove_file(&stage_slot);
-                    return Err(EffectError::from_io("replace_rename", rel, &e));
+                    let mut err = EffectError::from_io("replace_rename", rel, &e);
+                    if let Err(rm_err) = fs::remove_file(&stage_slot)
+                        && rm_err.kind() != io::ErrorKind::NotFound
+                    {
+                        err.push_secondary(EffectError::from_io("cleanup_staged_leaf", rel, &rm_err));
+                    }
+                    return Err(err);
                 }
                 Ok(progress)
             }
@@ -2198,13 +2217,16 @@ impl StreamScope {
                 if let Some(orig) = self.write_access.relaxed_clone()
                     && self.physical_path.exists()
                 {
-                    fs::set_permissions(&self.physical_path, orig)
-                        .map_err(|e| EffectError::from_io("restore_dir_permissions", &self.relative, &e))?;
+                    fs::set_permissions(&self.physical_path, orig).map_err(|e| {
+                        EffectError::from_io("restore_dir_permissions", &self.relative, &e)
+                            .with_disposition(FailureDisposition::PublishedCleanupFailed)
+                    })?;
                     self.write_access = WriteAccess::Unchecked;
                     self.accounting.progress.directory_permissions_set += 1;
                 }
                 if let Some(mode) = *desired_mode {
-                    set_unix_mode(&self.physical_path, mode, &self.relative)?;
+                    set_unix_mode(&self.physical_path, mode, &self.relative)
+                        .map_err(|e| e.with_disposition(FailureDisposition::PublishedCleanupFailed))?;
                     self.accounting.progress.directory_permissions_set += 1;
                 }
             }
@@ -2214,7 +2236,14 @@ impl StreamScope {
                 ..
             } => {
                 if *needs_deferred_finalize {
-                    set_unix_mode(&self.physical_path, *desired_mode, &self.relative)?;
+                    let res = set_unix_mode(&self.physical_path, *desired_mode, &self.relative);
+                    if let Err(err) = res {
+                        return Err(if self.inside_private {
+                            err
+                        } else {
+                            err.with_disposition(FailureDisposition::PublishedCleanupFailed)
+                        });
+                    }
                     self.accounting.progress.directory_permissions_set += 1;
                     *needs_deferred_finalize = false;
                 }
@@ -2226,7 +2255,14 @@ impl StreamScope {
                         (guard.materialized, guard.needs_deferred_finalize)
                     };
                     if materialized && needs_finalize {
-                        set_unix_mode(&self.physical_path, mode, &self.relative)?;
+                        let res = set_unix_mode(&self.physical_path, mode, &self.relative);
+                        if let Err(err) = res {
+                            return Err(if self.inside_private {
+                                err
+                            } else {
+                                err.with_disposition(FailureDisposition::PublishedCleanupFailed)
+                            });
+                        }
                         self.accounting.progress.directory_permissions_set += 1;
                     }
                 }
@@ -2246,8 +2282,10 @@ impl StreamScope {
                 // 2. Unlink the old target leaf and rename the finalized stage into place.
                 remove_target_leaf(&stage.final_path, stage.old_kind, None)
                     .map_err(|e| EffectError::from_io("expand_unlink_old_leaf", &self.relative, &e))?;
-                fs::rename(&stage.stage_path, &stage.final_path)
-                    .map_err(|e| EffectError::from_io("expand_publish_rename", &self.relative, &e))?;
+                fs::rename(&stage.stage_path, &stage.final_path).map_err(|e| {
+                    EffectError::from_io("expand_publish_rename", &self.relative, &e)
+                        .with_disposition(FailureDisposition::RetiredUnfilled)
+                })?;
 
                 if let Some(p) = parent.as_deref() {
                     p.note_child_mutation();
@@ -2322,9 +2360,14 @@ impl StreamScope {
                 self.accounting.merge_from(&published);
 
                 if let PrivateStageLayout::Wrapper { wrapper_path, .. } = &stage.layout {
-                    self.options.faults.check_wrapper_cleanup(&self.relative)?;
-                    fs::remove_dir(wrapper_path)
-                        .map_err(|e| EffectError::from_io("remove_private_wrapper", &self.relative, &e))?;
+                    self.options
+                        .faults
+                        .check_wrapper_cleanup(&self.relative)
+                        .map_err(|e| e.with_disposition(FailureDisposition::PublishedCleanupFailed))?;
+                    fs::remove_dir(wrapper_path).map_err(|e| {
+                        EffectError::from_io("remove_private_wrapper", &self.relative, &e)
+                            .with_disposition(FailureDisposition::PublishedCleanupFailed)
+                    })?;
                 }
             }
             ScopeKind::RemoveDir => {
@@ -2333,8 +2376,10 @@ impl StreamScope {
                     if let Some(orig) = self.write_access.relaxed_clone()
                         && self.physical_path.exists()
                     {
-                        fs::set_permissions(&self.physical_path, orig)
-                            .map_err(|e| EffectError::from_io("restore_dir_permissions", &self.relative, &e))?;
+                        fs::set_permissions(&self.physical_path, orig).map_err(|e| {
+                            EffectError::from_io("restore_dir_permissions", &self.relative, &e)
+                                .with_disposition(FailureDisposition::PublishedCleanupFailed)
+                        })?;
                         self.write_access = WriteAccess::Unchecked;
                         self.accounting.progress.directory_permissions_set += 1;
                     }
@@ -2801,7 +2846,8 @@ fn install_staged_sibling_leaf(
         } if uses_handle_based_file_install(options.copy_policy) => {
             // Open the donor regular file once before exclusive slot creation so even a stage
             // name collision retry reuses the same open handle with zero extra donor opens.
-            let mut source = File::open(source_abs).map_err(|e| EffectError::from_io("open_donor", rel, &e))?;
+            let mut source = File::open(source_abs)
+                .map_err(|e| EffectError::from_io("open_donor", rel, &e).on_donor())?;
             for _ in 0..10_000 {
                 let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
                 let candidate = parent.join(format!("{prefix}{pid}-{seq}"));
@@ -2852,9 +2898,13 @@ fn install_leaf_direct(dst: &Path, rel: &Path, payload: &LeafPayload, options: &
             platform::symlink(link_target, dst, metadata.as_deref())
                 .map_err(|e| EffectError::from_io("create_symlink", rel, &e))?;
             if let Some(desired) = xattrs.as_deref()
-                && let Err(err) = apply_xattrs_with_policy(dst, rel, &desired.xattrs, desired.policy, false)
+                && let Err(mut err) = apply_xattrs_with_policy(dst, rel, &desired.xattrs, desired.policy, false)
             {
-                let _ = remove_target_leaf(dst, Kind::Symlink, metadata.as_deref());
+                if let Err(rm_err) = remove_target_leaf(dst, Kind::Symlink, metadata.as_deref())
+                    && rm_err.kind() != io::ErrorKind::NotFound
+                {
+                    err.push_secondary(EffectError::from_io("cleanup_partial_symlink", rel, &rm_err));
+                }
                 return Err(err);
             }
             Ok(Progress {
@@ -2868,7 +2918,8 @@ fn install_leaf_direct(dst: &Path, rel: &Path, payload: &LeafPayload, options: &
             xattrs,
         } => {
             if uses_handle_based_file_install(options.copy_policy) {
-                let mut source = File::open(source_abs).map_err(|e| EffectError::from_io("open_donor", rel, &e))?;
+                let mut source = File::open(source_abs)
+                    .map_err(|e| EffectError::from_io("open_donor", rel, &e).on_donor())?;
                 install_opened_file_direct(
                     &mut source,
                     dst,
@@ -2962,9 +3013,13 @@ fn install_opened_file_direct(
     })();
     let copied = match res {
         Ok(copied) => copied,
-        Err(e) => {
+        Err(mut e) => {
             drop(output);
-            let _ = fs::remove_file(dst);
+            if let Err(rm_err) = fs::remove_file(dst)
+                && rm_err.kind() != io::ErrorKind::NotFound
+            {
+                e.push_secondary(EffectError::from_io("cleanup_partial_file", rel, &rm_err));
+            }
             return Err(e);
         }
     };
@@ -3002,8 +3057,12 @@ fn install_path_clone_file_direct(
             .map_err(|e| EffectError::from_io("open_file", rel, &e))?;
         preserve_direct_file(&output, metadata, rel, postcheck)
     })();
-    if let Err(e) = res {
-        let _ = fs::remove_file(dst);
+    if let Err(mut e) = res {
+        if let Err(rm_err) = fs::remove_file(dst)
+            && rm_err.kind() != io::ErrorKind::NotFound
+        {
+            e.push_secondary(EffectError::from_io("cleanup_partial_file", rel, &rm_err));
+        }
         return Err(e);
     }
     Ok(file_install_progress(copied, metadata.len()))
@@ -3067,9 +3126,9 @@ fn apply_xattrs_in_place(
     rel: &Path,
     desired: &XattrSet,
     policy: XattrSyncPolicy,
-) -> Result<bool, EffectError> {
+) -> Result<(bool, Option<EffectError>), EffectError> {
     if policy.namespace().is_none() {
-        return Ok(false);
+        return Ok((false, None));
     }
     #[cfg(unix)]
     let owned_dst_meta;
@@ -3115,7 +3174,7 @@ fn apply_xattrs_in_place(
     let _ = observed;
 
     match apply_xattrs_with_policy(dst, rel, desired, policy, true) {
-        Ok(changed) => Ok(changed),
+        Ok(changed) => Ok((changed, None)),
         #[cfg(unix)]
         Err(err)
             if matches!(
@@ -3134,9 +3193,20 @@ fn apply_xattrs_in_place(
                     let res = apply_xattrs_with_policy(dst, rel, desired, policy, true);
                     let restore_res = fs::set_permissions(dst, orig)
                         .map_err(|e| EffectError::from_io("restore_file_permissions", rel, &e));
-                    let changed = res?;
-                    restore_res?;
-                    return Ok(changed);
+                    match (res, restore_res) {
+                        (Ok(changed), Ok(())) => return Ok((changed, None)),
+                        (Ok(changed), Err(restore_err)) => {
+                            return Ok((
+                                changed,
+                                Some(restore_err.with_disposition(FailureDisposition::PublishedCleanupFailed)),
+                            ));
+                        }
+                        (Err(mut primary_err), Err(restore_err)) => {
+                            primary_err.push_secondary(restore_err);
+                            return Err(primary_err);
+                        }
+                        (Err(primary_err), Ok(())) => return Err(primary_err),
+                    }
                 }
             }
             Err(err)
@@ -3148,7 +3218,7 @@ fn apply_xattrs_in_place(
 fn preserve_direct_file(output: &File, metadata: &Metadata, rel: &Path, postcheck: Postcheck) -> Result<(), EffectError> {
     let modified = metadata
         .modified()
-        .map_err(|e| EffectError::from_io("read_source_mtime", rel, &e))?;
+        .map_err(|e| EffectError::from_io("read_source_mtime", rel, &e).on_donor())?;
     output
         .set_modified(modified)
         .map_err(|e| EffectError::from_io("set_file_mtime", rel, &e))?;

@@ -99,6 +99,48 @@ impl AddAssign for Policy {
     }
 }
 
+/// Cold-path wrapper attached to [`Issue::cause`] when a failure occurred after
+/// retiring a pre-existing target entry (`RetiredUnfilled`) or after publication
+/// succeeded (`PublishedCleanupFailed`).
+///
+/// Preserves the underlying typed error (such as [`io::Error`] with its raw OS code)
+/// via [`Error::source`].
+#[derive(Debug)]
+pub struct EffectFailureCause {
+    disposition: crate::stream::FailureDisposition,
+    source: Box<dyn Error + Send + Sync>,
+}
+
+impl EffectFailureCause {
+    pub(crate) fn new(disposition: crate::stream::FailureDisposition, source: Box<dyn Error + Send + Sync>) -> Self {
+        Self { disposition, source }
+    }
+
+    pub const fn disposition(&self) -> crate::stream::FailureDisposition {
+        self.disposition
+    }
+}
+
+impl fmt::Display for EffectFailureCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.disposition {
+            crate::stream::FailureDisposition::PreRetirement => self.source.fmt(f),
+            crate::stream::FailureDisposition::RetiredUnfilled => {
+                write!(f, "old target retired, installation incomplete: {}", self.source)
+            }
+            crate::stream::FailureDisposition::PublishedCleanupFailed => {
+                write!(f, "published, cleanup failed: {}", self.source)
+            }
+        }
+    }
+}
+
+impl Error for EffectFailureCause {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&*self.source)
+    }
+}
+
 /// An operation/path and its original underlying cause. Filesystem operations
 /// identify absolute bound paths; syntax/duplicate-list validation identifies
 /// relative input coordinates. A comparison-construction issue may have an
@@ -108,6 +150,17 @@ pub struct Issue {
     pub operation: &'static str,
     pub path: PathBuf,
     pub cause: Box<dyn Error + Send + Sync>,
+}
+
+impl Issue {
+    /// Structured target disposition of this issue (defaults to
+    /// [`FailureDisposition::PreRetirement`](crate::stream::FailureDisposition::PreRetirement)
+    /// when no post-retirement or post-publication disposition was recorded).
+    pub fn disposition(&self) -> crate::stream::FailureDisposition {
+        self.cause
+            .downcast_ref::<EffectFailureCause>()
+            .map_or(crate::stream::FailureDisposition::PreRetirement, EffectFailureCause::disposition)
+    }
 }
 
 impl fmt::Display for Issue {
@@ -142,6 +195,10 @@ pub struct Failure {
 }
 
 impl Failure {
+    /// Structured target disposition of the primary failure.
+    pub fn disposition(&self) -> crate::stream::FailureDisposition {
+        self.primary.disposition()
+    }
     pub(crate) fn io(operation: &'static str, path: &Path, cause: io::Error) -> Self {
         Self {
             planned: 0,

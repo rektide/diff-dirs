@@ -715,3 +715,114 @@ fn annealing1_target_only_special_socket_refused_by_mirror_and_update_but_preser
     assert!(f_clr.target.join("keep-sock").exists());
     assert!(!f_clr.target.join("drop.txt").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn d2_facade_reports_donor_path_on_unreadable_source_and_retired_disposition_on_real_nocow_clone() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::process::Command;
+
+    use diff_dirs_transfer_sync::FailureDisposition;
+
+    // 1. Unreadable donor (`chmod 000 S/a`): facade::mirror points to S/a (donor side),
+    //    preserves T/a's original inode and bytes, and reports PreRetirement with 0 installs.
+    if unsafe { libc::geteuid() } != 0 {
+        let f = Fixture::new("d2-facade-unreadable-donor");
+        file(f.source.join("a"), b"donor-new-bytes-longer");
+        file(f.target.join("a"), b"target-original-bytes");
+        let orig_ino = fs::symlink_metadata(f.target.join("a")).unwrap().ino();
+        fs::set_permissions(f.source.join("a"), fs::Permissions::from_mode(0o000)).unwrap();
+
+        let fail = mirror(&f.source, &f.target, CopyPolicy::Copy).expect_err("unreadable donor must fail");
+        fs::set_permissions(f.source.join("a"), fs::Permissions::from_mode(0o644)).unwrap();
+
+        assert_eq!(fail.primary.operation, "open_donor");
+        assert_eq!(
+            fail.primary.path,
+            f.source.join("a"),
+            "donor open failure MUST report donor path S/a, not target path T/a"
+        );
+        assert_eq!(fail.disposition(), FailureDisposition::PreRetirement);
+        assert_eq!(
+            fail.primary
+                .cause
+                .downcast_ref::<std::io::Error>()
+                .map(std::io::Error::kind),
+            Some(std::io::ErrorKind::PermissionDenied)
+        );
+        assert_eq!(fail.completed.files_copied, 0);
+        assert_eq!(fail.completed.files_reflinked, 0);
+        assert_eq!(fs::symlink_metadata(f.target.join("a")).unwrap().ino(), orig_ino);
+        assert_eq!(fs::read(f.target.join("a")).unwrap(), b"target-original-bytes");
+
+        // 1b. mirror_checked donor refusal reports S/a; target refusal reports T/a.
+        let f_chk = Fixture::new("d2-facade-checked-side");
+        file(f_chk.source.join("a"), b"src-only");
+        let fail_src = mirror_checked(&f_chk.source, &f_chk.target, CopyPolicy::Copy, |entry: Entry<'_>| {
+            if entry.side == diff_dirs_tree_inspect::Side::Original && entry.name == "a" {
+                return Err("donor rejected".into());
+            }
+            Ok(())
+        })
+        .expect_err("donor refusal must fail");
+        assert_eq!(fail_src.primary.path, f_chk.source.join("a"));
+        assert_eq!(fail_src.disposition(), FailureDisposition::PreRetirement);
+    }
+
+    // 2. Real incompatible Btrfs `+C` clone under facade::mirror(..., ReflinkRequired):
+    //    DirectReplace retires T/a before FICLONE EINVAL, reports target path T/a with
+    //    FailureDisposition::RetiredUnfilled, 0 installs, and retains underlying io::Error.
+    #[cfg(target_os = "linux")]
+    {
+        let f = Fixture::new("d2-facade-btrfs-nocow");
+        let chattr_ok = Command::new("chattr")
+            .arg("+C")
+            .arg(&f.target)
+            .status()
+            .is_ok_and(|st| st.success());
+        let donor_bytes = vec![0xA5u8; 32 * 1024];
+        file(f.source.join("a"), &donor_bytes);
+        if chattr_ok {
+            let probe = f.target.join("probe.tmp");
+            let probe_incompat = {
+                let src_f = fs::File::open(f.source.join("a")).unwrap();
+                let dst_f = fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create_new(true)
+                    .open(&probe)
+                    .unwrap();
+                let is_err = rustix::fs::ioctl_ficlone(&dst_f, &src_f).is_err();
+                drop(dst_f);
+                let _ = fs::remove_file(&probe);
+                is_err
+            };
+            if probe_incompat {
+                file(f.target.join("a"), b"old-target-bytes");
+                let fail = mirror(&f.source, &f.target, CopyPolicy::ReflinkRequired)
+                    .expect_err("ReflinkRequired into +C target must fail");
+                assert_eq!(fail.primary.operation, "reflink_file");
+                assert_eq!(fail.primary.path, f.target.join("a"));
+                assert_eq!(fail.disposition(), FailureDisposition::RetiredUnfilled);
+                assert!(
+                    fail.to_string().contains("old target retired, installation incomplete"),
+                    "display must explain target retirement: {fail}"
+                );
+                let io_cause = fail
+                    .primary
+                    .cause
+                    .source()
+                    .and_then(|s| s.downcast_ref::<std::io::Error>())
+                    .expect("EffectFailureCause::source must retain underlying io::Error");
+                assert_eq!(io_cause.raw_os_error(), Some(libc::EINVAL));
+                assert_eq!(fail.completed.files_reflinked, 0);
+                assert_eq!(fail.completed.files_copied, 0);
+                assert!(!f.target.join("a").exists());
+            } else {
+                eprintln!("SKIPPED: host filesystem/chattr does not exhibit Btrfs +C no-CoW FICLONE incompatibility");
+            }
+        } else {
+            eprintln!("SKIPPED: chattr +C unavailable on host filesystem");
+        }
+    }
+}

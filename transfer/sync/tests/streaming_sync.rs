@@ -17,9 +17,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use diff_dirs_transfer_sync::{
-    CheckpointError, CopyPolicy, CreateMode, EffectError, EffectErrorKind, EffectPolicy, FailPolicy, LanePreview, MirrorEffectPolicy,
-    PARTS_V7_VERSION, PartsV7, PauseStatus, PlannedAction, PlannedDescent, PublicationPolicy, QuiescentSync, ReplaceMode, ScopeOptions,
-    SelectionBuilder, StreamFaults, StreamLaneSpec, SyncStream, SyncStreamConfig,
+    CheckpointError, CopyPolicy, CreateMode, EffectError, EffectErrorKind, EffectPolicy, FailPolicy, FailureDisposition, FailureSide, LanePreview,
+    MirrorEffectPolicy, PARTS_V7_VERSION, PartsV7, PauseStatus, PlannedAction, PlannedDescent, PublicationPolicy, QuiescentSync, ReplaceMode,
+    ScopeOptions, SelectionBuilder, StreamFaults, StreamLaneSpec, SyncStream, SyncStreamConfig,
 };
 use diff_dirs_tree_compare::{ChildChoice, CommitPlan, Coverage, LaneCommit, LaneOutcome, LaneSpec, Step, Walker, WalkerConfig};
 use diff_dirs_tree_inspect::observation::{
@@ -11326,5 +11326,287 @@ fn d1_direct_replace_opens_donor_before_retiring_receiver_and_preserves_controls
         if policy == CopyPolicy::ReflinkRequired {
             assert_eq!(ren_report.lanes[0].accounting.progress.files_reflinked, 1);
         }
+    }
+}
+
+/// Wave 2 · D2 (part 1): Structured failure side (`Donor` vs `Target`), failure disposition
+/// (`PreRetirement`, `RetiredUnfilled`, `PublishedCleanupFailed`), and secondary cleanup error
+/// preservation across unreadable donor, real incompatible Btrfs `+C` clone, simulated late
+/// clone failure, and post-publication wrapper cleanup failure.
+#[cfg(unix)]
+#[test]
+fn d2_failure_side_disposition_btrfs_nocow_clone_and_post_publication_cleanup() {
+    use std::os::unix::fs::MetadataExt;
+    use std::process::Command;
+
+    // 1. Unreadable donor (`chmod 000 S/a`): identifies FailureSide::Donor and PreRetirement.
+    if unsafe { libc::geteuid() } != 0 {
+        let s = Scratch::new("d2-unreadable-donor");
+        let donor = s.path("donor");
+        let target = s.path("target");
+        write_file(donor.join("a"), b"donor-new-bytes");
+        write_file(target.join("a"), b"target-old-bytes");
+        let orig_ino = fs::symlink_metadata(target.join("a")).unwrap().ino();
+        set_mode(donor.join("a"), 0o000);
+
+        let report = SyncStream::bind(
+            ObserveAll::paired_only(),
+            MirrorEffectPolicy::default().with_replace_mode(ReplaceMode::DirectReplace),
+            &donor,
+            vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        set_mode(donor.join("a"), 0o644);
+        let err = report.lanes[0].primary_effect_error.as_ref().expect("primary_effect_error");
+        assert_eq!(err.stage, "open_donor");
+        assert_eq!(err.side, FailureSide::Donor);
+        assert_eq!(err.disposition, FailureDisposition::PreRetirement);
+        assert_eq!(err.relative, Path::new("a"));
+        assert_eq!(report.lanes[0].accounting.visible_completed, 0);
+        assert_eq!(fs::symlink_metadata(target.join("a")).unwrap().ino(), orig_ino);
+        assert_eq!(fs::read(target.join("a")).unwrap(), b"target-old-bytes");
+    }
+
+    // 2. Deterministic simulated late clone fault (always runs on all Unix hosts):
+    //    - DirectReplace retires old target then fails -> RetiredUnfilled, target missing, 0 installs
+    //    - AtomicStagedReplace fails in sibling stage -> PreRetirement, old inode & bytes intact, 0 residue
+    for mode in [ReplaceMode::DirectReplace, ReplaceMode::AtomicStagedReplace] {
+        let s = Scratch::new("d2-simulated-late-clone");
+        let donor = s.path("donor");
+        let target = s.path("target");
+        write_file(donor.join("a"), b"replacement-payload-bytes");
+        write_file(target.join("a"), b"old-payload");
+        let orig_ino = fs::symlink_metadata(target.join("a")).unwrap().ino();
+
+        let faults = StreamFaults::new();
+        faults.inject_clone_error("a", "simulated post-open clone failure");
+
+        let report = SyncStream::bind(
+            ObserveAll::paired_only(),
+            MirrorEffectPolicy::default().with_replace_mode(mode),
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &target,
+                ScopeOptions {
+                    copy_policy: CopyPolicy::ReflinkRequired,
+                    faults,
+                    ..ScopeOptions::default()
+                },
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        assert!(matches!(report.lanes[0].outcome, LaneOutcome::Failed { .. }));
+        let err = report.lanes[0].primary_effect_error.as_ref().expect("primary_effect_error");
+        assert_eq!(err.kind, EffectErrorKind::InjectedFault);
+        assert_eq!(err.side, FailureSide::Target);
+        assert_eq!(report.lanes[0].accounting.visible_completed, 0);
+        assert_eq!(report.lanes[0].accounting.progress.files_copied, 0);
+        assert_eq!(report.lanes[0].accounting.progress.files_reflinked, 0);
+        assert_no_stage_artifacts(&target);
+
+        if mode == ReplaceMode::DirectReplace {
+            assert_eq!(err.disposition, FailureDisposition::RetiredUnfilled);
+            assert!(!target.join("a").exists(), "DirectReplace retired old target before late fault");
+            assert!(err.to_string().contains("old target retired, installation incomplete"));
+        } else {
+            assert_eq!(err.disposition, FailureDisposition::PreRetirement);
+            assert_eq!(fs::symlink_metadata(target.join("a")).unwrap().ino(), orig_ino);
+            assert_eq!(fs::read(target.join("a")).unwrap(), b"old-payload");
+        }
+    }
+
+    // 3. Real incompatible Btrfs clone (`chattr +C` no-CoW target directory on Btrfs).
+    //    First establish incompatibility on a disposable sibling probe; skip cleanly if host
+    //    filesystem or `chattr` does not support `+C` no-CoW incompatibility.
+    #[cfg(target_os = "linux")]
+    {
+        let s = Scratch::new("d2-btrfs-nocow-clone");
+        let probe_donor = s.path("probe_donor");
+        let probe_nocow = s.path("probe_nocow");
+        fs::create_dir(&probe_donor).unwrap();
+        fs::create_dir(&probe_nocow).unwrap();
+
+        let chattr_ok = Command::new("chattr")
+            .arg("+C")
+            .arg(&probe_nocow)
+            .status()
+            .is_ok_and(|st| st.success());
+
+        let donor_bytes = vec![0x5Au8; 32 * 1024];
+        write_file(probe_donor.join("probe.bin"), &donor_bytes);
+        let probe_incompat = chattr_ok && {
+            let src_f = fs::File::open(probe_donor.join("probe.bin")).unwrap();
+            let dst_f = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(probe_nocow.join("probe.bin"))
+                .unwrap();
+            let clone_res = rustix::fs::ioctl_ficlone(&dst_f, &src_f);
+            clone_res.is_err()
+        };
+
+        if probe_incompat {
+            // 3a. AtomicStagedReplace + ReflinkRequired on +C target: preserves old inode & bytes, 0 residue.
+            let donor = s.path("donor");
+            let target_staged = s.path("target_staged");
+            let target_direct = s.path("target_direct");
+            let target_fallback = s.path("target_fallback");
+            write_file(donor.join("a"), &donor_bytes);
+            for t in [&target_staged, &target_direct, &target_fallback] {
+                fs::create_dir(t).unwrap();
+                assert!(Command::new("chattr").arg("+C").arg(t).status().unwrap().success());
+                write_file(t.join("a"), b"existing-good-target-bytes");
+            }
+            let staged_ino = fs::symlink_metadata(target_staged.join("a")).unwrap().ino();
+
+            let staged_rep = SyncStream::bind(
+                ObserveAll::paired_only(),
+                MirrorEffectPolicy::default().with_replace_mode(ReplaceMode::AtomicStagedReplace),
+                &donor,
+                vec![StreamLaneSpec::writer(
+                    &target_staged,
+                    ScopeOptions {
+                        copy_policy: CopyPolicy::ReflinkRequired,
+                        ..ScopeOptions::default()
+                    },
+                )],
+                SyncStreamConfig::default(),
+            )
+            .unwrap()
+            .run_to_completion()
+            .unwrap();
+
+            assert!(matches!(staged_rep.lanes[0].outcome, LaneOutcome::Failed { .. }));
+            let staged_err = staged_rep.lanes[0].primary_effect_error.as_ref().expect("primary_effect_error");
+            assert_eq!(staged_err.stage, "reflink_file");
+            assert_eq!(staged_err.side, FailureSide::Target);
+            assert_eq!(staged_err.disposition, FailureDisposition::PreRetirement);
+            assert_eq!(staged_rep.lanes[0].accounting.visible_completed, 0);
+            assert_eq!(staged_rep.lanes[0].accounting.progress.files_reflinked, 0);
+            assert_eq!(staged_rep.lanes[0].accounting.progress.files_copied, 0);
+            assert_eq!(
+                fs::symlink_metadata(target_staged.join("a")).unwrap().ino(),
+                staged_ino,
+                "AtomicStagedReplace must preserve original inode on real Btrfs +C clone failure"
+            );
+            assert_eq!(fs::read(target_staged.join("a")).unwrap(), b"existing-good-target-bytes");
+            assert_no_stage_artifacts(&target_staged);
+
+            // 3b. DirectReplace + ReflinkRequired on +C target: old name retired, reports RetiredUnfilled.
+            let direct_rep = SyncStream::bind(
+                ObserveAll::paired_only(),
+                MirrorEffectPolicy::default().with_replace_mode(ReplaceMode::DirectReplace),
+                &donor,
+                vec![StreamLaneSpec::writer(
+                    &target_direct,
+                    ScopeOptions {
+                        copy_policy: CopyPolicy::ReflinkRequired,
+                        ..ScopeOptions::default()
+                    },
+                )],
+                SyncStreamConfig::default(),
+            )
+            .unwrap()
+            .run_to_completion()
+            .unwrap();
+
+            assert!(matches!(direct_rep.lanes[0].outcome, LaneOutcome::Failed { .. }));
+            let direct_err = direct_rep.lanes[0].primary_effect_error.as_ref().expect("primary_effect_error");
+            assert_eq!(direct_err.stage, "reflink_file");
+            assert_eq!(direct_err.side, FailureSide::Target);
+            assert_eq!(direct_err.disposition, FailureDisposition::RetiredUnfilled);
+            assert_eq!(direct_rep.lanes[0].accounting.visible_completed, 0);
+            assert_eq!(direct_rep.lanes[0].accounting.progress.files_reflinked, 0);
+            assert_eq!(direct_rep.lanes[0].accounting.progress.files_copied, 0);
+            assert!(!target_direct.join("a").exists(), "DirectReplace retired target before real FICLONE EINVAL");
+            assert_no_stage_artifacts(&target_direct);
+
+            // 3c. Positive control: DirectReplace + ReflinkOrCopy on +C target falls back to copy on the same open handle!
+            let fb_rep = SyncStream::bind(
+                ObserveAll::paired_only(),
+                MirrorEffectPolicy::default().with_replace_mode(ReplaceMode::DirectReplace),
+                &donor,
+                vec![StreamLaneSpec::writer(
+                    &target_fallback,
+                    ScopeOptions {
+                        copy_policy: CopyPolicy::ReflinkOrCopy,
+                        ..ScopeOptions::default()
+                    },
+                )],
+                SyncStreamConfig::default(),
+            )
+            .unwrap()
+            .run_to_completion()
+            .unwrap();
+
+            assert_eq!(fb_rep.lanes[0].outcome, LaneOutcome::Completed);
+            assert_eq!(fb_rep.lanes[0].accounting.progress.files_copied, 1);
+            assert_eq!(fb_rep.lanes[0].accounting.progress.files_reflinked, 0);
+            assert_eq!(fs::read(target_fallback.join("a")).unwrap(), donor_bytes);
+        } else {
+            eprintln!("SKIPPED: host filesystem/chattr does not exhibit Btrfs +C no-CoW FICLONE incompatibility");
+        }
+    }
+
+    // 4. Late cleanup failure after publication (`PrivateStage` Tier 2 wrapper removal fails +
+    //    secondary unwind cleanup error): preserves PublishedCleanupFailed, published_roots,
+    //    visible_completed, AND secondary cleanup error.
+    let s = Scratch::new("d2-post-publish-cleanup");
+    let donor = s.path("donor");
+    let target = s.path("target"); // absent target root -> Tier 2 PrivateStage under 0755 scratch root
+    write_file(donor.join("hello.txt"), b"published-bytes");
+    set_mode(&s.root, 0o755);
+
+    let faults = StreamFaults::new();
+    faults.inject_wrapper_cleanup_error("", "simulated wrapper rmdir failure");
+    faults.inject_cleanup_error("", "simulated secondary unwind cleanup error");
+
+    let report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(
+            &target,
+            ScopeOptions {
+                publication: PublicationPolicy::RequirePrivate,
+                faults,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    let err = report.lanes[0].primary_effect_error.as_ref().expect("primary_effect_error");
+    assert_eq!(err.stage, "remove_private_wrapper");
+    assert_eq!(err.side, FailureSide::Target);
+    assert_eq!(err.disposition, FailureDisposition::PublishedCleanupFailed);
+    assert_eq!(report.lanes[0].accounting.published_roots, 1);
+    assert_eq!(report.lanes[0].accounting.visible_completed, 2);
+    assert_eq!(report.lanes[0].accounting.progress.files_copied, 1);
+    assert_eq!(report.lanes[0].accounting.progress.directories_created, 1);
+    assert_eq!(fs::read(target.join("hello.txt")).unwrap(), b"published-bytes");
+    match &report.lanes[0].outcome {
+        LaneOutcome::Failed {
+            secondary_cleanup,
+            visible_completed,
+            ..
+        } => {
+            assert_eq!(*visible_completed, 2);
+            assert_eq!(secondary_cleanup.len(), 1, "secondary cleanup error must not be dropped");
+            assert_eq!(secondary_cleanup[0].stage, "cleanup");
+        }
+        other => panic!("expected Failed, got {other:?}"),
     }
 }
