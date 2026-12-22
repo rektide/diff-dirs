@@ -548,6 +548,38 @@ impl DirectoryInput {
         )
     }
 
+    /// Returns `true` when this input grants unrestricted recursive physical subtree
+    /// authority at and below `dir_rel`, permitting a directory-to-leaf `Collapse`.
+    ///
+    /// Permits:
+    /// - [`Self::Physical`]
+    /// - [`Self::Manifest`] where `dir_rel` itself or its nearest mapped ancestor is
+    ///   [`DeclaredDirectory::PhysicalSubtree`] AND no manifest entry at or strictly
+    ///   below `dir_rel` overrides it with a narrower mode.
+    pub fn allows_unrestricted_subtree_collapse(&self, dir_rel: &Path) -> bool {
+        match self {
+            Self::Physical => true,
+            Self::TargetCensus | Self::DeclaredExact(_) => false,
+            Self::Manifest(map) => {
+                let mut has_subtree_authority = false;
+                let mut cursor: Option<&Path> = Some(dir_rel);
+                while let Some(cur) = cursor {
+                    if let Some(dir) = map.get(cur) {
+                        has_subtree_authority = matches!(dir, DeclaredDirectory::PhysicalSubtree);
+                        break;
+                    }
+                    cursor = cur.parent();
+                }
+                if !has_subtree_authority {
+                    return false;
+                }
+                !map.iter().any(|(k, v)| {
+                    (k == dir_rel || k.starts_with(dir_rel)) && !matches!(v, DeclaredDirectory::PhysicalSubtree)
+                })
+            }
+        }
+    }
+
     pub(crate) fn for_directory<'a>(&'a self, rel: &Path) -> ResolvedDirectoryInput<'a> {
         match self {
             Self::Physical => ResolvedDirectoryInput::Physical,

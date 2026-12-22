@@ -894,7 +894,29 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         }
                     }
 
-                    if let Err(err) = scope.ensure_root_exists() {
+                    // Refuse any `Collapse` whose directory coordinate does not have unrestricted
+                    // recursive physical subtree authority under the active `DirectoryInput`
+                    // BEFORE touching disk (before `ensure_root_exists`, preflight, `chmod`, or `unlink`).
+                    {
+                        let obs = visit.lane(lane_id).expect("participating lane");
+                        for op in &sealed.ops {
+                            if matches!(op.action, BoundAction::Collapse { .. }) {
+                                let collapse_rel = obs.entry(op.slot_idx).rel;
+                                if !visit.config().input.allows_unrestricted_subtree_collapse(collapse_rel) {
+                                    lane_error = Some(EffectError::refused(
+                                        "collapse",
+                                        collapse_rel,
+                                        "refusing directory-to-leaf collapse under narrowed manifest focus",
+                                    ));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    if lane_error.is_none()
+                        && let Err(err) = scope.ensure_root_exists()
+                    {
                         lane_error = Some(err);
                     }
 

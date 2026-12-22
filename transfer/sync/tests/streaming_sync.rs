@@ -8213,3 +8213,117 @@ fn focused_and_exact_conflicting_duplicate_basenames_fail_closed_without_mutatio
         assert!(!target.join("a").exists());
     }
 }
+
+/// Regression (Tier 1 #3b): `Collapse` (directory -> leaf) MUST refuse with `EffectErrorKind::Refused`
+/// BEFORE touching disk whenever a `DirectoryInput::Manifest` narrows focus at or below the
+/// collapsed directory, and MUST succeed cleanly once that narrowing is removed.
+#[test]
+fn narrowed_manifest_focus_refuses_collapse_and_unrestricted_subtree_allows_collapse() {
+    use std::collections::BTreeMap;
+    use diff_dirs_tree_inspect::observation::{DeclaredDirectory, FocusedEntry};
+
+    let s = Scratch::new("tier1-narrowed-collapse");
+    let donor = s.path("donor");
+    write_file(donor.join("a"), b"donor-replacement-file");
+
+    // 1. Root PhysicalSubtree + narrowing "a" -> Focused([route_only("hidden", true, true)])
+    //    AND 2. Root PhysicalSubtree + narrowing "a" -> Exact([])
+    //    AND 3. Root PhysicalSubtree + deeper narrowing "a/sub" -> Exact([])
+    let cases: Vec<(&str, PathBuf, BTreeMap<PathBuf, DeclaredDirectory>)> = vec![
+        (
+            "focused_route_only",
+            PathBuf::from("a/hidden"),
+            BTreeMap::from([
+                (PathBuf::new(), DeclaredDirectory::PhysicalSubtree),
+                (
+                    PathBuf::from("a"),
+                    DeclaredDirectory::Focused(vec![FocusedEntry::route_only("hidden", true, true)]),
+                ),
+            ]),
+        ),
+        (
+            "exact_empty",
+            PathBuf::from("a/hidden"),
+            BTreeMap::from([
+                (PathBuf::new(), DeclaredDirectory::PhysicalSubtree),
+                (PathBuf::from("a"), DeclaredDirectory::Exact(Vec::new())),
+            ]),
+        ),
+        (
+            "deeper_exact_sub",
+            PathBuf::from("a/sub/hidden"),
+            BTreeMap::from([
+                (PathBuf::new(), DeclaredDirectory::PhysicalSubtree),
+                (PathBuf::from("a/sub"), DeclaredDirectory::Exact(Vec::new())),
+            ]),
+        ),
+    ];
+
+    for (tag, hidden_rel, manifest) in cases {
+        let target = s.path(&format!("target-{tag}"));
+        write_file(target.join(&hidden_rel), b"preserved-by-narrowing");
+
+        let report = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+            SyncStreamConfig {
+                walker: WalkerConfig {
+                    input: DirectoryInput::Manifest(manifest),
+                    ..WalkerConfig::default()
+                },
+                ..SyncStreamConfig::default()
+            },
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        assert!(
+            matches!(report.lanes[0].outcome, LaneOutcome::Failed { .. }),
+            "{tag}: narrowed collapse must fail lane"
+        );
+        assert_eq!(
+            report.lanes[0].primary_effect_error.as_ref().map(|e| &e.kind),
+            Some(&EffectErrorKind::Refused),
+            "{tag}: narrowed collapse must emit EffectErrorKind::Refused"
+        );
+        assert_eq!(report.lanes[0].accounting.progress.files_removed, 0, "{tag}");
+        assert_eq!(report.lanes[0].accounting.progress.directories_removed, 0, "{tag}");
+        assert!(target.join("a").is_dir(), "{tag}: T/a directory must survive untouched");
+        assert_eq!(
+            fs::read(target.join(&hidden_rel)).unwrap(),
+            b"preserved-by-narrowing",
+            "{tag}: hidden descendant must survive untouched"
+        );
+    }
+
+    // 4. Removing the narrowing on "a" (root PhysicalSubtree only): Collapse succeeds cleanly!
+    {
+        let target = s.path("target-unrestricted");
+        write_file(target.join("a/hidden"), b"removable-under-unrestricted-subtree");
+
+        let manifest = BTreeMap::from([(PathBuf::new(), DeclaredDirectory::PhysicalSubtree)]);
+        let report = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+            SyncStreamConfig {
+                walker: WalkerConfig {
+                    input: DirectoryInput::Manifest(manifest),
+                    ..WalkerConfig::default()
+                },
+                ..SyncStreamConfig::default()
+            },
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed);
+        assert!(target.join("a").is_file());
+        assert_eq!(fs::read(target.join("a")).unwrap(), b"donor-replacement-file");
+    }
+}

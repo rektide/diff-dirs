@@ -1877,3 +1877,60 @@ fn declared_exact_and_focused_reject_conflicting_duplicates_and_accept_identical
         assert_eq!(obs.group.slot_count(), 1);
     }
 }
+
+#[test]
+fn directory_input_allows_unrestricted_subtree_collapse_checks_ancestors_and_descendant_narrowings() {
+    use std::collections::BTreeMap;
+    use crate::observation::{DeclaredDirectory, FocusedEntry};
+
+    assert!(DirectoryInput::Physical.allows_unrestricted_subtree_collapse(Path::new("a")));
+    assert!(!DirectoryInput::TargetCensus.allows_unrestricted_subtree_collapse(Path::new("a")));
+    assert!(!DirectoryInput::DeclaredExact(BTreeMap::new()).allows_unrestricted_subtree_collapse(Path::new("a")));
+
+    // Root PhysicalSubtree without overrides -> allowed.
+    let mut m_open = BTreeMap::new();
+    m_open.insert(PathBuf::new(), DeclaredDirectory::PhysicalSubtree);
+    let open = DirectoryInput::Manifest(m_open);
+    assert!(open.allows_unrestricted_subtree_collapse(Path::new("a")));
+    assert!(open.allows_unrestricted_subtree_collapse(Path::new("a/b")));
+
+    // Root PhysicalSubtree + "a" narrowed to Focused -> refused.
+    let mut m_focused = BTreeMap::new();
+    m_focused.insert(PathBuf::new(), DeclaredDirectory::PhysicalSubtree);
+    m_focused.insert(
+        PathBuf::from("a"),
+        DeclaredDirectory::Focused(vec![FocusedEntry::route_only("hidden", true, true)]),
+    );
+    assert!(!DirectoryInput::Manifest(m_focused).allows_unrestricted_subtree_collapse(Path::new("a")));
+
+    // Root PhysicalSubtree + "a" narrowed to Exact([]) -> refused.
+    let mut m_exact = BTreeMap::new();
+    m_exact.insert(PathBuf::new(), DeclaredDirectory::PhysicalSubtree);
+    m_exact.insert(PathBuf::from("a"), DeclaredDirectory::Exact(Vec::new()));
+    assert!(!DirectoryInput::Manifest(m_exact).allows_unrestricted_subtree_collapse(Path::new("a")));
+
+    // Root PhysicalSubtree + deeper "a/sub" narrowed to Exact([]) -> refused for "a", allowed for sibling "ab".
+    let mut m_deep = BTreeMap::new();
+    m_deep.insert(PathBuf::new(), DeclaredDirectory::PhysicalSubtree);
+    m_deep.insert(PathBuf::from("a/sub"), DeclaredDirectory::Exact(Vec::new()));
+    let deep = DirectoryInput::Manifest(m_deep);
+    assert!(!deep.allows_unrestricted_subtree_collapse(Path::new("a")));
+    assert!(deep.allows_unrestricted_subtree_collapse(Path::new("ab")));
+
+    // Root PhysicalShallow -> never grants subtree authority.
+    let mut m_shallow = BTreeMap::new();
+    m_shallow.insert(PathBuf::new(), DeclaredDirectory::PhysicalShallow);
+    assert!(!DirectoryInput::Manifest(m_shallow).allows_unrestricted_subtree_collapse(Path::new("a")));
+
+    // Explicit "a" -> PhysicalSubtree below Focused root -> allowed unless narrowed below "a".
+    let mut m_reopened = BTreeMap::new();
+    m_reopened.insert(
+        PathBuf::new(),
+        DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("a", true, true)]),
+    );
+    m_reopened.insert(PathBuf::from("a"), DeclaredDirectory::PhysicalSubtree);
+    assert!(DirectoryInput::Manifest(m_reopened.clone()).allows_unrestricted_subtree_collapse(Path::new("a")));
+
+    m_reopened.insert(PathBuf::from("a/sub"), DeclaredDirectory::PhysicalShallow);
+    assert!(!DirectoryInput::Manifest(m_reopened).allows_unrestricted_subtree_collapse(Path::new("a")));
+}
