@@ -402,8 +402,10 @@ mod enabled {
             .attributes
             .as_ref()
             .expect("recipe attributes");
-        // Cell-local serialization never holds the shared scratch-cache lock over I/O.
-        let mut memo = source.comparison.lock().expect("comparison memo poisoned");
+        // Cell-local serialization never holds the shared scratch-cache lock over I/O
+        // and allocates `Memo` lazily only when a heavy comparison recipe actually runs.
+        let comparison_memo = source.comparison_memo();
+        let mut memo = comparison_memo.lock().expect("comparison memo poisoned");
         if let Some(e) = &memo.open_failure {
             return Err(e.clone());
         }

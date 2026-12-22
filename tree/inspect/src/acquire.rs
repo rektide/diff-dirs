@@ -347,6 +347,8 @@ struct CellState {
     metadata: Option<Outcome<Metadata>>,
     link: Option<Outcome<PathBuf>>,
     xattrs: Option<Box<(observe::XattrNamespace, Outcome<observe::XattrObservation>)>>,
+    #[cfg(feature = "file-comparison")]
+    comparison: Option<Arc<Mutex<crate::recipe_acquire::Memo>>>,
 }
 #[derive(Default)]
 struct SuccessState {
@@ -407,8 +409,6 @@ impl SuccessfulCell {
 }
 /// One present entry's retained outcomes. A failed optional fact does not poison kind.
 pub(crate) struct AcquisitionCell {
-    #[cfg(feature = "file-comparison")]
-    pub(crate) comparison: Mutex<crate::recipe_acquire::Memo>,
     path: PathBuf,
     hints: EarlyFacts,
     state: Mutex<CellState>,
@@ -417,8 +417,6 @@ pub(crate) struct AcquisitionCell {
 impl AcquisitionCell {
     pub(crate) fn lookup(path: PathBuf, metadata: Arc<Metadata>) -> Self {
         Self {
-            #[cfg(feature = "file-comparison")]
-            comparison: Mutex::default(),
             hints: EarlyFacts::from_acquired_metadata(&metadata),
             path,
             state: Mutex::new(CellState {
@@ -426,14 +424,14 @@ impl AcquisitionCell {
                 metadata: Some(Ok(metadata)),
                 link: None,
                 xattrs: None,
+                #[cfg(feature = "file-comparison")]
+                comparison: None,
             }),
             successful: None,
         }
     }
     pub fn listed(entry: observe::Entry) -> Self {
         Self {
-            #[cfg(feature = "file-comparison")]
-            comparison: Mutex::default(),
             path: entry.path(),
             hints: entry.hints(),
             state: Mutex::new(CellState {
@@ -441,6 +439,8 @@ impl AcquisitionCell {
                 metadata: None,
                 link: None,
                 xattrs: None,
+                #[cfg(feature = "file-comparison")]
+                comparison: None,
             }),
             successful: None,
         }
@@ -448,8 +448,6 @@ impl AcquisitionCell {
     #[allow(dead_code)]
     pub fn bound(path: PathBuf, metadata: Metadata) -> Self {
         Self {
-            #[cfg(feature = "file-comparison")]
-            comparison: Mutex::default(),
             hints: EarlyFacts::from_root_metadata(&metadata),
             path,
             state: Mutex::new(CellState {
@@ -457,6 +455,8 @@ impl AcquisitionCell {
                 metadata: Some(Ok(Arc::new(metadata))),
                 link: None,
                 xattrs: None,
+                #[cfg(feature = "file-comparison")]
+                comparison: None,
             }),
             successful: None,
         }
@@ -464,8 +464,6 @@ impl AcquisitionCell {
     #[allow(dead_code)]
     pub(crate) fn source(cell: Arc<SuccessfulCell>, hints: EarlyFacts, counter: crate::source::SourceCounter) -> Self {
         Self {
-            #[cfg(feature = "file-comparison")]
-            comparison: Mutex::default(),
             path: cell.path.clone(),
             hints,
             state: Mutex::new(CellState {
@@ -473,6 +471,8 @@ impl AcquisitionCell {
                 metadata: None,
                 link: None,
                 xattrs: None,
+                #[cfg(feature = "file-comparison")]
+                comparison: None,
             }),
             successful: Some((cell, counter)),
         }
@@ -574,6 +574,14 @@ impl AcquisitionCell {
         state.xattrs = Some(Box::new((ns, outcome.clone())));
         outcome
     }
+    #[cfg(feature = "file-comparison")]
+    pub(crate) fn comparison_memo(&self) -> Arc<Mutex<crate::recipe_acquire::Memo>> {
+        let mut state = self.state.lock().expect("acquisition lock poisoned");
+        state
+            .comparison
+            .get_or_insert_with(|| Arc::new(Mutex::new(crate::recipe_acquire::Memo::default())))
+            .clone()
+    }
     #[allow(dead_code)]
     pub fn acquire(&self, demand: Demand, acquire: &impl Acquire) -> Result<LiveFacts, Arc<Error>> {
         let (kind, origin) = self.kind(acquire)?;
@@ -590,5 +598,28 @@ impl AcquisitionCell {
             attributes,
             literal_link,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AcquisitionCell;
+
+    #[test]
+    fn acquisition_cell_stays_compact_and_align_8() {
+        let size = std::mem::size_of::<AcquisitionCell>();
+        let align = std::mem::align_of::<AcquisitionCell>();
+        assert_eq!(align, 8, "AcquisitionCell alignment regressed to {align}");
+        assert!(
+            size <= 224,
+            "AcquisitionCell size regressed to {size} bytes (expected <= 224)"
+        );
+        #[cfg(not(feature = "file-comparison"))]
+        assert_eq!(size, 208, "AcquisitionCell without file-comparison should stay 208 bytes");
+        #[cfg(feature = "file-comparison")]
+        assert!(
+            size <= 216,
+            "AcquisitionCell with file-comparison should stay <= 216 bytes (got {size})"
+        );
     }
 }
