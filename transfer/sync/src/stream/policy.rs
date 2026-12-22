@@ -12,7 +12,8 @@ use diff_dirs_tree_inspect::observation::{
     Available, ChildDescent, DeclaredRole, EnrichableLane, EntrySummary, EntryView, ObservedLane, Sides, SourceObservation,
 };
 use diff_dirs_tree_inspect::{
-    Comparison, Error as InspectError, InodeRelation, Kind, PairSharing, SharingVerdict, XattrNamespace, XattrObservation, XattrSet, xattrs_equal,
+    Comparison, Error as InspectError, InodeRelation, Kind, PairSharing, SharingUnknownReason, SharingVerdict, XattrNamespace, XattrObservation, XattrSet,
+    xattrs_equal,
 };
 use serde::{Deserialize, Serialize};
 
@@ -64,14 +65,21 @@ pub struct DesiredXattrs {
     pub xattrs: Arc<XattrSet>,
 }
 
-/// Action taken when [`SharingPolicy::EnsureShared`] receives [`SharingVerdict::Unknown`].
+/// Action taken when [`SharingPolicy::EnsureShared`] receives a runtime per-file
+/// [`SharingVerdict::Unknown`] (such as inline/compressed extents, different layout domains,
+/// or unresolved mappings).
+///
+/// [`SharingUnknownReason::BackendUnavailable`] always fails closed with
+/// [`EffectErrorKind::Unsupported`] regardless of this setting.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UnknownSharingAction {
     /// Conservative default: keep the `Comparison::Equal` target file untouched when sharing
-    /// cannot be proven or disproved (e.g. inline/compressed extents or non-Btrfs backend).
+    /// cannot be proven or disproved for a runtime per-file reason (e.g. inline/compressed
+    /// extents, different layout domains, or unresolved mappings).
     #[default]
     Keep,
-    /// Renew the `Comparison::Equal` target file via `renew_owned` when sharing cannot be proven.
+    /// Renew the `Comparison::Equal` target file via `renew_owned` when sharing cannot be proven
+    /// for a runtime per-file reason.
     Renew,
 }
 
@@ -1858,6 +1866,13 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
                                     {
                                         match builder.probe_pair_sharing(idx)? {
                                             Some(pair) => {
+                                                if pair.verdict == SharingVerdict::Unknown(SharingUnknownReason::BackendUnavailable) {
+                                                    return Err(EffectError::unsupported(
+                                                        "sharing",
+                                                        builder.entry(idx).rel,
+                                                        "pairwise block-sharing inspection requires Linux file-comparison backend",
+                                                    ));
+                                                }
                                                 if require_private_inode && pair.inode != InodeRelation::DistinctPrivateInode {
                                                     Some("privatize_shared_inode")
                                                 } else {

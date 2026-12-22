@@ -8431,3 +8431,58 @@ fn ensure_shared_rejects_renew_equal_files_and_non_reflink_required_copy_policie
         );
     }
 }
+
+/// Regression (Tier 1 #4): Without the `file-comparison` backend, `SharingPolicy::EnsureShared`
+/// (even with `on_unknown: UnknownSharingAction::Keep`) MUST fail loud with `EffectErrorKind::Unsupported`
+/// instead of silently turning into a no-op!
+#[cfg(not(feature = "file-comparison"))]
+#[test]
+fn ensure_shared_without_file_comparison_fails_loud_with_unsupported_even_on_keep() {
+    use diff_dirs_transfer_sync::{SharingPolicy, UnknownSharingAction};
+    use std::time::{Duration, SystemTime};
+
+    let s = Scratch::new("tier1-ensure-shared-no-fc-loud");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    fs::create_dir(&donor).unwrap();
+    fs::create_dir(&target).unwrap();
+    write_file(donor.join("unshared.bin"), b"independent-equal-copy-bytes");
+    write_file(target.join("unshared.bin"), b"independent-equal-copy-bytes");
+    let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_760_000_000);
+    fs::File::options().write(true).open(donor.join("unshared.bin")).unwrap().set_modified(mtime).unwrap();
+    fs::File::options().write(true).open(target.join("unshared.bin")).unwrap().set_modified(mtime).unwrap();
+
+    let policy = MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::EnsureShared {
+        require_private_inode: true,
+        on_unknown: UnknownSharingAction::Keep,
+    });
+    let report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        policy,
+        &donor,
+        vec![StreamLaneSpec::writer(
+            &target,
+            ScopeOptions {
+                copy_policy: CopyPolicy::ReflinkRequired,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    assert!(
+        matches!(report.lanes[0].outcome, LaneOutcome::Failed { .. }),
+        "EnsureShared without file-comparison MUST NOT silently succeed"
+    );
+    assert_eq!(
+        report.lanes[0].primary_effect_error.as_ref().map(|e| &e.kind),
+        Some(&EffectErrorKind::Unsupported),
+        "EnsureShared without file-comparison MUST fail with EffectErrorKind::Unsupported"
+    );
+    assert_eq!(report.lanes[0].accounting.renewed_owned, 0);
+    assert_eq!(report.lanes[0].accounting.progress.files_reflinked, 0);
+    assert_eq!(report.lanes[0].accounting.progress.files_copied, 0);
+}
