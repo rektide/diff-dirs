@@ -1862,32 +1862,19 @@ impl StreamScope {
             } => {
                 self.options.faults.check_write(rel)?;
                 let dst = self.physical_path.join(name);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    let dst_meta = fs::symlink_metadata(&dst).map_err(|e| EffectError::from_io("conform_metadata", rel, &e))?;
-                    if dst_meta.file_type().is_file() && dst_meta.nlink() > 1 {
-                        return Err(EffectError::refused(
-                            "conform_metadata",
-                            rel,
-                            "refusing in-place metadata write on multiply linked regular file (nlink > 1); renew/replace to privatize",
-                        ));
-                    }
-                    if let Some(src) = donor_abs
-                        && let Ok(src_meta) = fs::symlink_metadata(src)
-                        && (dst_meta.dev(), dst_meta.ino()) == (src_meta.dev(), src_meta.ino())
-                    {
-                        return Err(EffectError::refused(
-                            "conform_metadata",
-                            rel,
-                            "refusing in-place metadata write on donor-aliased inode; renew/replace to privatize",
-                        ));
-                    }
-                }
-                #[cfg(not(unix))]
-                let _ = donor_abs;
-                let changed = kernel::conform_retained_executable(&dst, target_metadata, *executable, kernel::Phases::NONE)
-                    .map_err(|f| EffectError::new("conform_metadata", rel, f.to_string()))?;
+                let changed = kernel::conform_retained_executable(
+                    &dst,
+                    target_metadata,
+                    None,
+                    donor_abs,
+                    *executable,
+                    kernel::Phases::NONE,
+                )
+                .map_err(|err| match err {
+                    kernel::ConformExecutableError::Refused(reason) => EffectError::refused("conform_metadata", rel, reason),
+                    kernel::ConformExecutableError::Io(e) => EffectError::from_io("conform_metadata", rel, &e),
+                    kernel::ConformExecutableError::Unsupported(reason) => EffectError::unsupported("conform_metadata", rel, reason),
+                })?;
                 if changed {
                     self.accounting.retained_permissions_set += 1;
                 }

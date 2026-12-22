@@ -161,6 +161,24 @@ impl Failure {
         Self::io(operation, path, io::Error::new(io::ErrorKind::InvalidInput, reason))
     }
 
+    pub(crate) fn refused(operation: &'static str, path: &Path, reason: &'static str) -> Self {
+        Self {
+            planned: 0,
+            policy: Box::default(),
+            primary: Box::new(Issue {
+                operation,
+                path: path.to_path_buf(),
+                cause: Box::new(diff_dirs_tree_inspect::Error::Refused {
+                    path: path.to_path_buf(),
+                    source: reason.into(),
+                }),
+            }),
+            secondary: Box::default(),
+            completed: Progress::default(),
+            observed: None,
+        }
+    }
+
     pub(crate) fn checked(cause: diff_dirs_tree_inspect::Error) -> Self {
         if let diff_dirs_tree_inspect::Error::Io { path, operation, source } = cause {
             return Self::io(operation, &path, source);

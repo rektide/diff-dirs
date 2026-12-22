@@ -804,12 +804,30 @@ pub(super) fn run<G: ListedGuard>(
                                             .target_meta
                                             .as_deref()
                                             .expect("compatible regular comparison requires target attributes");
-                                        match kernel::conform_retained_executable(&output, target_meta, executable, kernel::Phases::NONE) {
+                                        match kernel::conform_retained_executable(
+                                            &output,
+                                            target_meta,
+                                            v.source_meta.as_deref(),
+                                            Some(&from),
+                                            executable,
+                                            kernel::Phases::NONE,
+                                        ) {
                                             Ok(changed) => {
                                                 state.retained_permissions_set += u64::from(changed);
                                             }
-                                            Err(f) => {
-                                                effect_err = Some(f);
+                                            Err(err) => {
+                                                let failure = match err {
+                                                    kernel::ConformExecutableError::Refused(reason) => {
+                                                        Failure::refused("conform retained executable", &output, reason)
+                                                    }
+                                                    kernel::ConformExecutableError::Io(e) => {
+                                                        Failure::io("conform retained executable", &output, e)
+                                                    }
+                                                    kernel::ConformExecutableError::Unsupported(reason) => {
+                                                        Failure::invalid("conform retained executable", &output, reason)
+                                                    }
+                                                };
+                                                effect_err = Some(failure);
                                                 break;
                                             }
                                         }

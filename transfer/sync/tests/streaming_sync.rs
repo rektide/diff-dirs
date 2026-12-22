@@ -7388,6 +7388,248 @@ fn conform_metadata_refuses_in_place_chmod_on_multiply_linked_regular_file() {
     assert_eq!(err2.stage, "conform_metadata");
     assert_eq!(rep_sibling_alias.lanes[0].accounting.retained_permissions_set, 0);
     assert_eq!(get_mode(&sibling_alias), 0o644, "hardlinked sibling permissions must stay untouched");
+    assert_eq!(get_mode(target2.join("script.sh")), 0o644, "target permissions must stay untouched");
+
+    // Case 3: target file hardlinked to an unselected donor name (0o644) -> refused without chmodding!
+    let target3 = s.path("target3");
+    fs::create_dir(&target3).unwrap();
+    write_file(donor.join("unselected.sh"), b"#!/bin/sh\necho hi\n");
+    set_mode(donor.join("unselected.sh"), 0o644);
+    set_mode(donor.join("script.sh"), 0o755);
+    fs::hard_link(donor.join("unselected.sh"), target3.join("script.sh")).unwrap();
+
+    let rep_unselected = SyncStream::bind(
+        ObserveAll::paired_only(),
+        ConformExecPolicy,
+        &donor,
+        vec![StreamLaneSpec::writer(&target3, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert!(matches!(rep_unselected.lanes[0].outcome, LaneOutcome::Failed { .. }));
+    let err3 = rep_unselected.lanes[0].primary_effect_error.as_ref().expect("primary effect error");
+    assert_eq!(err3.kind, EffectErrorKind::Refused);
+    assert_eq!(err3.stage, "conform_metadata");
+    assert_eq!(rep_unselected.lanes[0].accounting.retained_permissions_set, 0);
+    assert_eq!(get_mode(donor.join("script.sh")), 0o755);
+    assert_eq!(get_mode(donor.join("unselected.sh")), 0o644);
+    assert_eq!(get_mode(target3.join("script.sh")), 0o644);
+
+    // Case 4: target file hardlinked to an in-target sibling (0o644) -> refused without chmodding!
+    let target4 = s.path("target4");
+    fs::create_dir(&target4).unwrap();
+    write_file(target4.join("sibling.sh"), b"#!/bin/sh\necho hi\n");
+    set_mode(target4.join("sibling.sh"), 0o644);
+    fs::hard_link(target4.join("sibling.sh"), target4.join("script.sh")).unwrap();
+
+    let rep_in_target_sib = SyncStream::bind(
+        ObserveAll::paired_only(),
+        ConformExecPolicy,
+        &donor,
+        vec![StreamLaneSpec::writer(&target4, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert!(matches!(rep_in_target_sib.lanes[0].outcome, LaneOutcome::Failed { .. }));
+    let err4 = rep_in_target_sib.lanes[0].primary_effect_error.as_ref().expect("primary effect error");
+    assert_eq!(err4.kind, EffectErrorKind::Refused);
+    assert_eq!(err4.stage, "conform_metadata");
+    assert_eq!(rep_in_target_sib.lanes[0].accounting.retained_permissions_set, 0);
+    assert_eq!(get_mode(target4.join("script.sh")), 0o644);
+    assert_eq!(get_mode(target4.join("sibling.sh")), 0o644);
+}
+
+/// Regression + controls for shared `kernel::conform_retained_executable` via `SyncStream`:
+/// - No-op retained hardlinks (donor, sibling, outside, and `nlink == 1` same-inode donor alias)
+///   succeed without permission writes.
+/// - Independent mismatched files change only `0o111` once and preserve other mode bits/inode/mtime.
+/// - `nlink == 1` donor-aliased inodes (`donor == target` via `allow_overlapping_roots`) are
+///   refused before `chmod` when executable state differs.
+/// - Earlier successful `conform_metadata` updates remain credited when a later aliased file fails.
+#[cfg(unix)]
+#[test]
+fn conform_metadata_allows_noop_hardlinks_refuses_donor_alias_and_preserves_prefix_credit() {
+    use std::os::unix::fs::MetadataExt;
+
+    struct ConformBoolPolicy(bool);
+    impl EffectPolicy<()> for ConformBoolPolicy {
+        fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+            for idx in 0..builder.len() {
+                let s = builder.entry_summary(idx);
+                if matches!(s.target_kind, Available::Present(Kind::File)) {
+                    builder.conform_metadata(idx, self.0)?;
+                } else {
+                    builder.keep(idx)?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let s = Scratch::new("conform-metadata-noop-alias-prefix");
+
+    // 1. No-op retained hardlinks succeed (both executable=true on 0o755/0o641 and executable=false on 0o644).
+    let donor_noop = s.path("donor_noop");
+    let target_noop = s.path("target_noop");
+    fs::create_dir(&donor_noop).unwrap();
+    fs::create_dir(&target_noop).unwrap();
+
+    write_file(donor_noop.join("a_donor.sh"), b"#!/bin/sh\n");
+    set_mode(donor_noop.join("a_donor.sh"), 0o755);
+    fs::hard_link(donor_noop.join("a_donor.sh"), target_noop.join("a_donor.sh")).unwrap();
+
+    write_file(donor_noop.join("b_part.sh"), b"#!/bin/sh\n");
+    set_mode(donor_noop.join("b_part.sh"), 0o755);
+    let outside_exec = s.path("outside_exec.sh");
+    write_file(&outside_exec, b"#!/bin/sh\n");
+    set_mode(&outside_exec, 0o641);
+    fs::hard_link(&outside_exec, target_noop.join("b_part.sh")).unwrap();
+
+    let rep_noop_true = SyncStream::bind(
+        ObserveAll::paired_only(),
+        ConformBoolPolicy(true),
+        &donor_noop,
+        vec![StreamLaneSpec::writer(&target_noop, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(rep_noop_true.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(rep_noop_true.lanes[0].accounting.retained_permissions_set, 0);
+    assert_eq!(get_mode(donor_noop.join("a_donor.sh")), 0o755);
+    assert_eq!(get_mode(target_noop.join("b_part.sh")), 0o641);
+    assert_eq!(get_mode(&outside_exec), 0o641);
+
+    let donor_plain = s.path("donor_plain");
+    let target_plain = s.path("target_plain");
+    fs::create_dir(&donor_plain).unwrap();
+    fs::create_dir(&target_plain).unwrap();
+    write_file(donor_plain.join("plain.txt"), b"data");
+    set_mode(donor_plain.join("plain.txt"), 0o644);
+    fs::hard_link(donor_plain.join("plain.txt"), target_plain.join("plain.txt")).unwrap();
+
+    let rep_noop_false = SyncStream::bind(
+        ObserveAll::paired_only(),
+        ConformBoolPolicy(false),
+        &donor_plain,
+        vec![StreamLaneSpec::writer(&target_plain, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(rep_noop_false.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(rep_noop_false.lanes[0].accounting.retained_permissions_set, 0);
+    assert_eq!(get_mode(donor_plain.join("plain.txt")), 0o644);
+
+    // 2. Donor-aliased `nlink == 1` inode (`donor == target` with `allow_overlapping_roots`):
+    //    matching executable state succeeds as a no-op; mismatched state is refused before chmod.
+    let shared_dir = s.path("same_root");
+    fs::create_dir(&shared_dir).unwrap();
+    write_file(shared_dir.join("single.sh"), b"#!/bin/sh\n");
+    set_mode(shared_dir.join("single.sh"), 0o644);
+    assert_eq!(fs::symlink_metadata(shared_dir.join("single.sh")).unwrap().nlink(), 1);
+
+    let rep_same_noop = SyncStream::bind(
+        ObserveAll::paired_only(),
+        ConformBoolPolicy(false),
+        &shared_dir,
+        vec![StreamLaneSpec::writer(&shared_dir, ScopeOptions::default())],
+        SyncStreamConfig::default().with_allow_overlapping_roots(true),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(rep_same_noop.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(rep_same_noop.lanes[0].accounting.retained_permissions_set, 0);
+    assert_eq!(get_mode(shared_dir.join("single.sh")), 0o644);
+
+    let rep_same_refused = SyncStream::bind(
+        ObserveAll::paired_only(),
+        ConformBoolPolicy(true),
+        &shared_dir,
+        vec![StreamLaneSpec::writer(&shared_dir, ScopeOptions::default())],
+        SyncStreamConfig::default().with_allow_overlapping_roots(true),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert!(matches!(rep_same_refused.lanes[0].outcome, LaneOutcome::Failed { .. }));
+    let err_same = rep_same_refused.lanes[0]
+        .primary_effect_error
+        .as_ref()
+        .expect("primary effect error");
+    assert_eq!(err_same.kind, EffectErrorKind::Refused);
+    assert_eq!(err_same.stage, "conform_metadata");
+    assert_eq!(rep_same_refused.lanes[0].accounting.retained_permissions_set, 0);
+    assert_eq!(get_mode(shared_dir.join("single.sh")), 0o644);
+
+    // 3. Independent mismatched file changes only `0o111` once and preserves inode/mtime;
+    //    earlier successful correction stays credited when a later linked file fails.
+    let donor_pref = s.path("donor_prefix");
+    let target_pref = s.path("target_prefix");
+    fs::create_dir(&donor_pref).unwrap();
+    fs::create_dir(&target_pref).unwrap();
+    write_file(donor_pref.join("a_indep.sh"), b"indep");
+    write_file(donor_pref.join("b_linked.sh"), b"linked");
+    set_mode(donor_pref.join("a_indep.sh"), 0o755);
+    set_mode(donor_pref.join("b_linked.sh"), 0o755);
+
+    write_file(target_pref.join("a_indep.sh"), b"indep");
+    set_mode(target_pref.join("a_indep.sh"), 0o2640);
+    let indep_before = fs::symlink_metadata(target_pref.join("a_indep.sh")).unwrap();
+
+    let outside_b = s.path("outside_b.sh");
+    write_file(&outside_b, b"linked");
+    set_mode(&outside_b, 0o644);
+    fs::hard_link(&outside_b, target_pref.join("b_linked.sh")).unwrap();
+
+    let rep_pref = SyncStream::bind(
+        ObserveAll::paired_only(),
+        ConformBoolPolicy(true),
+        &donor_pref,
+        vec![StreamLaneSpec::writer(&target_pref, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert!(matches!(rep_pref.lanes[0].outcome, LaneOutcome::Failed { .. }));
+    let err_pref = rep_pref.lanes[0].primary_effect_error.as_ref().expect("primary effect error");
+    assert_eq!(err_pref.kind, EffectErrorKind::Refused);
+    assert_eq!(err_pref.stage, "conform_metadata");
+    assert_eq!(
+        rep_pref.lanes[0].accounting.retained_permissions_set, 1,
+        "earlier successful chmod on a_indep.sh must stay credited"
+    );
+    let indep_after = fs::symlink_metadata(target_pref.join("a_indep.sh")).unwrap();
+    assert_eq!(indep_after.ino(), indep_before.ino());
+    assert_eq!(indep_after.modified().unwrap(), indep_before.modified().unwrap());
+    assert_eq!(indep_after.mode() & 0o7777, 0o2751);
+    assert_eq!(get_mode(target_pref.join("b_linked.sh")), 0o644);
+    assert_eq!(get_mode(&outside_b), 0o644);
+
+    // Second run on a clean independent-only target reports 0 permission writes (idempotent once).
+    fs::remove_file(donor_pref.join("b_linked.sh")).unwrap();
+    fs::remove_file(target_pref.join("b_linked.sh")).unwrap();
+    let rep_second = SyncStream::bind(
+        ObserveAll::paired_only(),
+        ConformBoolPolicy(true),
+        &donor_pref,
+        vec![StreamLaneSpec::writer(&target_pref, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(rep_second.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(rep_second.lanes[0].accounting.retained_permissions_set, 0);
+    assert_eq!(get_mode(target_pref.join("a_indep.sh")), 0o2751);
 }
 
 // ============================================================================

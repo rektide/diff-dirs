@@ -193,6 +193,329 @@ fn retained_normalization_failure_keeps_successful_metadata_prefix_and_refuses_c
 
 #[cfg(unix)]
 #[test]
+fn retained_manifest_executable_refuses_aliased_inodes_before_chmod_and_keeps_controls() {
+    use diff_dirs_tree_inspect::{Error as InspectError, StatChecks};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let mode_of = |p: &Path| fs::symlink_metadata(p).unwrap().mode() & 0o7777;
+
+    // 1. Witness: only `tool` is desired & owned; donor `tool` is 0o755; receiver's
+    //    stat-equal `tool` (0o644) is hardlinked to an unselected donor name (`unselected`).
+    //    Also cover linked target sibling (`sibling`), linked outside name (`outside`),
+    //    and clearing executable bit (`0o755` -> `0o644`) on a linked file.
+    for (case, donor_mode, target_mode, alias_kind) in [
+        ("linked-unselected-donor", 0o755, 0o644, "unselected-donor"),
+        ("linked-target-sibling", 0o755, 0o644, "target-sibling"),
+        ("linked-outside-name", 0o755, 0o644, "outside"),
+        ("linked-clear-exec", 0o644, 0o755, "outside"),
+    ] {
+        let f = Fixture::new(1);
+        file(f.source.join("tool"), b"same-len");
+        fs::set_permissions(f.source.join("tool"), fs::Permissions::from_mode(donor_mode)).unwrap();
+
+        let alias_path = match alias_kind {
+            "unselected-donor" => f.source.join("unselected"),
+            "target-sibling" => f.targets[0].join("sibling"),
+            "outside" => f._temp.path().join("outside-alias"),
+            _ => unreachable!(),
+        };
+        file(&alias_path, b"same-len");
+        stamp(&f.source.join("tool"), &alias_path);
+        fs::set_permissions(&alias_path, fs::Permissions::from_mode(target_mode)).unwrap();
+        fs::hard_link(&alias_path, f.targets[0].join("tool")).unwrap();
+
+        let desired = PreparedLeafList::from_specs([DesiredLeaf {
+            relative: "tool".into(),
+            expected: LeafExpectation::Exact {
+                kind: LeafKind::RegularFile,
+                executable: Some(donor_mode & 0o111 != 0),
+            },
+        }])
+        .unwrap();
+        let owned = OwnedLeafSet::new(["tool"]).unwrap();
+        let intent = ListedIntent::RefreshOwned(StatChecks::default());
+
+        // Control: original retention semantics (`RetainedAttributes::Preserve`) leaves
+        // every mode untouched and succeeds cleanly without mutating the shared inode.
+        let preserved = run(&f, &desired, &owned, intent);
+        assert!(preserved.coverage.complete, "{case}: Preserve control must complete");
+        assert_eq!((preserved.coverage.installed, preserved.coverage.retained), (0, 1), "{case}");
+        assert_eq!(preserved.retained_permissions_set, 0, "{case}");
+        assert_eq!(preserved.outcome.unwrap().completed, Progress::default(), "{case}");
+        assert_eq!(mode_of(&f.source.join("tool")), donor_mode, "{case}");
+        assert_eq!(mode_of(&f.targets[0].join("tool")), target_mode, "{case}");
+        assert_eq!(mode_of(&alias_path), target_mode, "{case}");
+
+        // Regression: `RetainedAttributes::ManifestExecutable` MUST refuse BEFORE `chmod`,
+        // leaving EVERY name untouched and reporting incomplete coverage.
+        let bindings = f.bindings(CopyPolicy::Copy);
+        let id = TargetId(case.into());
+        let lane = reconcile_listed(
+            &SourceSession::new(&f.source),
+            &desired,
+            &[ListedTarget {
+                id: &id,
+                binding: &bindings[0],
+                owned: &owned,
+                intent,
+                guard: &NoListedGuard,
+                retained_attributes: RetainedAttributes::ManifestExecutable,
+            }],
+        )
+        .unwrap()
+        .outcomes
+        .remove(0);
+
+        assert!(!lane.coverage.complete, "{case}: refused correction must not complete coverage");
+        assert_eq!((lane.coverage.installed, lane.coverage.retained), (0, 0), "{case}");
+        assert_eq!(lane.retained_permissions_set, 0, "{case}");
+        let failure = lane.outcome.expect_err("aliased retained chmod must be refused");
+        assert_eq!(failure.primary.operation, "conform retained executable", "{case}");
+        assert!(
+            matches!(failure.primary.cause.downcast_ref::<InspectError>(), Some(InspectError::Refused { .. })),
+            "{case}: expected InspectError::Refused, got {:?}",
+            failure.primary
+        );
+        assert!(!failure.policy.satisfied, "{case}");
+        assert_eq!(failure.completed, Progress::default(), "{case}");
+        assert_eq!(mode_of(&f.source.join("tool")), donor_mode, "{case}: donor mode must not change");
+        assert_eq!(mode_of(&f.targets[0].join("tool")), target_mode, "{case}: target mode must not change");
+        assert_eq!(mode_of(&alias_path), target_mode, "{case}: alias mode must not change");
+    }
+
+    // 2. Prefix credit: earlier independent file (`a`, 0o2640 -> 0o2751) succeeds and stays
+    //    credited when a later hardlinked file (`z/tool`, linked to unselected donor) is refused.
+    {
+        let f = Fixture::new(1);
+        for rel in ["a", "z/tool"] {
+            file(f.source.join(rel), b"payload");
+            fs::set_permissions(f.source.join(rel), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // Independent `a` at 0o2640.
+        file(f.targets[0].join("a"), b"payload");
+        stamp(&f.source.join("a"), &f.targets[0].join("a"));
+        fs::set_permissions(f.targets[0].join("a"), fs::Permissions::from_mode(0o2640)).unwrap();
+        let a_before = fs::symlink_metadata(f.targets[0].join("a")).unwrap();
+
+        // Linked `z/tool` -> unselected donor name at 0o644.
+        let unselected = f.source.join("unselected");
+        file(&unselected, b"payload");
+        stamp(&f.source.join("z/tool"), &unselected);
+        fs::set_permissions(&unselected, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::create_dir_all(f.targets[0].join("z")).unwrap();
+        fs::hard_link(&unselected, f.targets[0].join("z/tool")).unwrap();
+
+        let desired = PreparedLeafList::from_specs(["a", "z/tool"].map(|rel| DesiredLeaf {
+            relative: rel.into(),
+            expected: LeafExpectation::Exact {
+                kind: LeafKind::RegularFile,
+                executable: Some(true),
+            },
+        }))
+        .unwrap();
+        let owned = OwnedLeafSet::new(["a", "z/tool"]).unwrap();
+        let bindings = f.bindings(CopyPolicy::Copy);
+        let id = TargetId("prefix-credit".into());
+        let lane = reconcile_listed(
+            &SourceSession::new(&f.source),
+            &desired,
+            &[ListedTarget {
+                id: &id,
+                binding: &bindings[0],
+                owned: &owned,
+                intent: ListedIntent::RefreshOwned(StatChecks::default()),
+                guard: &NoListedGuard,
+                retained_attributes: RetainedAttributes::ManifestExecutable,
+            }],
+        )
+        .unwrap()
+        .outcomes
+        .remove(0);
+
+        assert!(!lane.coverage.complete);
+        assert_eq!(lane.coverage.desired, 2);
+        assert_eq!((lane.coverage.installed, lane.coverage.retained), (0, 1));
+        assert_eq!(lane.retained_permissions_set, 1, "earlier successful chmod must stay credited");
+        let failure = lane.outcome.unwrap_err();
+        assert_eq!(failure.primary.operation, "conform retained executable");
+        assert!(!failure.policy.satisfied);
+        assert_eq!(failure.completed, Progress::default());
+
+        let a_after = fs::symlink_metadata(f.targets[0].join("a")).unwrap();
+        assert_eq!(a_after.ino(), a_before.ino());
+        assert_eq!(a_after.modified().unwrap(), a_before.modified().unwrap());
+        assert_eq!(a_after.mode() & 0o7777, 0o2751, "independent file changes only 0o111 bits");
+        assert_eq!(mode_of(&f.targets[0].join("z/tool")), 0o644);
+        assert_eq!(mode_of(&unselected), 0o644);
+        assert_eq!(mode_of(&f.source.join("z/tool")), 0o755);
+    }
+
+    // 3. Positive control: independent mismatched `tool` (0o2640) next to unselected donor (0o644)
+    //    updates only `0o111` once and leaves unselected donor untouched.
+    {
+        let f = Fixture::new(1);
+        file(f.source.join("tool"), b"same-len");
+        fs::set_permissions(f.source.join("tool"), fs::Permissions::from_mode(0o755)).unwrap();
+        let unselected = f.source.join("unselected");
+        file(&unselected, b"same-len");
+        fs::set_permissions(&unselected, fs::Permissions::from_mode(0o644)).unwrap();
+
+        file(f.targets[0].join("tool"), b"same-len");
+        stamp(&f.source.join("tool"), &f.targets[0].join("tool"));
+        fs::set_permissions(f.targets[0].join("tool"), fs::Permissions::from_mode(0o2640)).unwrap();
+        let before = fs::symlink_metadata(f.targets[0].join("tool")).unwrap();
+
+        let desired = PreparedLeafList::from_specs([DesiredLeaf {
+            relative: "tool".into(),
+            expected: LeafExpectation::Exact {
+                kind: LeafKind::RegularFile,
+                executable: Some(true),
+            },
+        }])
+        .unwrap();
+        let owned = OwnedLeafSet::new(["tool"]).unwrap();
+        let bindings = f.bindings(CopyPolicy::Copy);
+        let id = TargetId("independent-control".into());
+        for expected_changes in [1, 0] {
+            let lane = reconcile_listed(
+                &SourceSession::new(&f.source),
+                &desired,
+                &[ListedTarget {
+                    id: &id,
+                    binding: &bindings[0],
+                    owned: &owned,
+                    intent: ListedIntent::RefreshOwned(StatChecks::default()),
+                    guard: &NoListedGuard,
+                    retained_attributes: RetainedAttributes::ManifestExecutable,
+                }],
+            )
+            .unwrap()
+            .outcomes
+            .remove(0);
+            assert!(lane.coverage.complete);
+            assert_eq!((lane.coverage.installed, lane.coverage.retained), (0, 1));
+            assert_eq!(lane.retained_permissions_set, expected_changes);
+            assert_eq!(lane.outcome.unwrap().completed, Progress::default());
+        }
+        let after = fs::symlink_metadata(f.targets[0].join("tool")).unwrap();
+        assert_eq!(after.ino(), before.ino());
+        assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+        assert_eq!(after.mode() & 0o7777, 0o2751);
+        assert_eq!(mode_of(&unselected), 0o644);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn retained_manifest_executable_no_op_hardlinks_succeed_without_writes_or_extra_stats() {
+    use diff_dirs_tree_inspect::StatChecks;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let mode_of = |p: &Path| fs::symlink_metadata(p).unwrap().mode() & 0o7777;
+    let f = Fixture::new(1);
+
+    // 1. Linked directly to donor's same name (0o755, executable: true).
+    file(f.source.join("same_donor"), b"exec-same");
+    fs::set_permissions(f.source.join("same_donor"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::hard_link(f.source.join("same_donor"), f.targets[0].join("same_donor")).unwrap();
+
+    // 2. Linked to unselected donor name with partial execute bit (0o641, executable: true -> no-op!).
+    file(f.source.join("other_donor"), b"exec-part");
+    fs::set_permissions(f.source.join("other_donor"), fs::Permissions::from_mode(0o755)).unwrap();
+    let unselected = f.source.join("unselected_exec");
+    file(&unselected, b"exec-part");
+    stamp(&f.source.join("other_donor"), &unselected);
+    fs::set_permissions(&unselected, fs::Permissions::from_mode(0o641)).unwrap();
+    fs::hard_link(&unselected, f.targets[0].join("other_donor")).unwrap();
+
+    // 3. Linked to target sibling (0o644, executable: false).
+    file(f.source.join("sibling_plain"), b"plain-sib");
+    fs::set_permissions(f.source.join("sibling_plain"), fs::Permissions::from_mode(0o644)).unwrap();
+    let sibling = f.targets[0].join("unowned_sibling");
+    file(&sibling, b"plain-sib");
+    stamp(&f.source.join("sibling_plain"), &sibling);
+    fs::set_permissions(&sibling, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::hard_link(&sibling, f.targets[0].join("sibling_plain")).unwrap();
+
+    // 4. Linked to outside file (0o640, executable: false).
+    file(f.source.join("outside_plain"), b"plain-out");
+    fs::set_permissions(f.source.join("outside_plain"), fs::Permissions::from_mode(0o644)).unwrap();
+    let outside = f._temp.path().join("outside_plain_alias");
+    file(&outside, b"plain-out");
+    stamp(&f.source.join("outside_plain"), &outside);
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o640)).unwrap();
+    fs::hard_link(&outside, f.targets[0].join("outside_plain")).unwrap();
+
+    let desired = PreparedLeafList::from_specs([
+        DesiredLeaf {
+            relative: "same_donor".into(),
+            expected: LeafExpectation::Exact {
+                kind: LeafKind::RegularFile,
+                executable: Some(true),
+            },
+        },
+        DesiredLeaf {
+            relative: "other_donor".into(),
+            expected: LeafExpectation::Exact {
+                kind: LeafKind::RegularFile,
+                executable: Some(true),
+            },
+        },
+        DesiredLeaf {
+            relative: "sibling_plain".into(),
+            expected: LeafExpectation::Exact {
+                kind: LeafKind::RegularFile,
+                executable: Some(false),
+            },
+        },
+        DesiredLeaf {
+            relative: "outside_plain".into(),
+            expected: LeafExpectation::Exact {
+                kind: LeafKind::RegularFile,
+                executable: Some(false),
+            },
+        },
+    ])
+    .unwrap();
+    let owned = OwnedLeafSet::new(["same_donor", "other_donor", "sibling_plain", "outside_plain"]).unwrap();
+    let bindings = f.bindings(CopyPolicy::Copy);
+    let id = TargetId("noop-hardlinks".into());
+    let source = SourceSession::new(&f.source);
+
+    let lane = reconcile_listed(
+        &source,
+        &desired,
+        &[ListedTarget {
+            id: &id,
+            binding: &bindings[0],
+            owned: &owned,
+            intent: ListedIntent::RefreshOwned(StatChecks::default()),
+            guard: &NoListedGuard,
+            retained_attributes: RetainedAttributes::ManifestExecutable,
+        }],
+    )
+    .unwrap()
+    .outcomes
+    .remove(0);
+
+    assert!(lane.coverage.complete);
+    assert_eq!((lane.coverage.installed, lane.coverage.retained), (0, 4));
+    assert_eq!(lane.retained_permissions_set, 0);
+    assert_eq!(lane.outcome.unwrap().completed, Progress::default());
+    // Exactly one donor metadata acquisition per desired leaf — zero extra stats.
+    assert_eq!(source.diagnostics().declared.metadata_acquisitions, 4);
+
+    assert_eq!(mode_of(&f.targets[0].join("same_donor")), 0o755);
+    assert_eq!(mode_of(&f.targets[0].join("other_donor")), 0o641);
+    assert_eq!(mode_of(&unselected), 0o641);
+    assert_eq!(mode_of(&f.targets[0].join("sibling_plain")), 0o644);
+    assert_eq!(mode_of(&sibling), 0o644);
+    assert_eq!(mode_of(&f.targets[0].join("outside_plain")), 0o640);
+    assert_eq!(mode_of(&outside), 0o640);
+}
+
+#[cfg(unix)]
+#[test]
 fn refresh_is_an_owned_metadata_heuristic_not_a_private_inode_or_content_proof() {
     use diff_dirs_tree_inspect::{Comparator, StatChecks, StatComparator};
     use std::os::unix::fs::MetadataExt;

@@ -88,29 +88,72 @@ pub(crate) fn discard_private(mut result: Result<Progress, Failure>) -> Result<P
     result
 }
 
-/// Only listed retained acceptance calls this, after binding actual prepared
-/// regular metadata and the manifest expectation. Caller owns stable trees.
-pub(crate) fn conform_retained_executable(path: &Path, metadata: &Metadata, executable: bool, phases: Phases<'_>) -> Result<bool, Failure> {
+/// Typed error from [`conform_retained_executable`] so `listed` and `stream`
+/// preserve refusal, I/O, and unsupported error categories without loss.
+pub(crate) enum ConformExecutableError {
+    Refused(&'static str),
+    Io(io::Error),
+    #[cfg_attr(unix, allow(dead_code))]
+    Unsupported(&'static str),
+}
+
+/// Shared retained executable-bit conformance for `listed` (`KeepLeaf`) and
+/// `stream` (`BoundAction::ConformMetadata`), using prepared regular target
+/// metadata and optional donor metadata/path. Caller owns stable trees.
+///
+/// Decides first whether the executable state actually differs; if it already
+/// matches, returns `Ok(false)` with zero permission writes and zero extra
+/// stats (so no-op retained hardlinks succeed). When a change is needed,
+/// refuses multiply linked regular files (`nlink > 1`) or donor-aliased inodes
+/// (`(dev, ino)` match) before calling `chmod`.
+pub(crate) fn conform_retained_executable(
+    path: &Path,
+    target_metadata: &Metadata,
+    donor_metadata: Option<&Metadata>,
+    donor_path: Option<&Path>,
+    executable: bool,
+    phases: Phases<'_>,
+) -> Result<bool, ConformExecutableError> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = metadata.permissions().mode();
-        if (mode & 0o111 != 0) != executable {
-            let mode = if executable { mode | 0o111 } else { mode & !0o111 };
-            phases
-                .operation(effect::EFFECT_SET_PERMISSIONS, || {
-                    fs::set_permissions(path, fs::Permissions::from_mode(mode))
-                })
-                .map_err(|e| Failure::io("conform retained executable", path, e))?;
-            return Ok(true);
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let mode = target_metadata.permissions().mode();
+        if (mode & 0o111 != 0) == executable {
+            return Ok(false);
         }
+        if target_metadata.file_type().is_file() && target_metadata.nlink() > 1 {
+            return Err(ConformExecutableError::Refused(
+                "refusing in-place metadata write on multiply linked regular file (nlink > 1); renew/replace to privatize",
+            ));
+        }
+        let target_id = (target_metadata.dev(), target_metadata.ino());
+        if let Some(src_meta) = donor_metadata {
+            if target_id == (src_meta.dev(), src_meta.ino()) {
+                return Err(ConformExecutableError::Refused(
+                    "refusing in-place metadata write on donor-aliased inode; renew/replace to privatize",
+                ));
+            }
+        } else if let Some(src_path) = donor_path
+            && let Ok(src_meta) = phases.operation(effect::OBSERVE_METADATA, || fs::symlink_metadata(src_path))
+            && target_id == (src_meta.dev(), src_meta.ino())
+        {
+            return Err(ConformExecutableError::Refused(
+                "refusing in-place metadata write on donor-aliased inode; renew/replace to privatize",
+            ));
+        }
+        let next_mode = if executable { mode | 0o111 } else { mode & !0o111 };
+        phases
+            .operation(effect::EFFECT_SET_PERMISSIONS, || {
+                fs::set_permissions(path, fs::Permissions::from_mode(next_mode))
+            })
+            .map_err(ConformExecutableError::Io)?;
+        Ok(true)
     }
     #[cfg(not(unix))]
     {
-        let _ = (path, metadata, executable, phases);
-        return Err(Failure::invalid("conform retained executable", path, "Unix executable expectation required"));
+        let _ = (path, target_metadata, donor_metadata, donor_path, executable, phases);
+        Err(ConformExecutableError::Unsupported("Unix executable expectation required"))
     }
-    Ok(false)
 }
 
 pub(crate) struct PreparedLeaf {
