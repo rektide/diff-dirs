@@ -363,6 +363,10 @@ pub(crate) enum BoundAction<C> {
     RemoveLeaf {
         old_kind: Kind,
     },
+    TraverseDir {
+        sides: Sides,
+        child_context: C,
+    },
     KeepDir {
         sides: Sides,
         child_context: C,
@@ -373,6 +377,10 @@ pub(crate) enum BoundAction<C> {
         mode: CreateMode,
         desired_mode: u32,
         desired_xattrs: Option<Box<DesiredXattrs>>,
+        sides: Sides,
+        child_context: C,
+    },
+    CreateRouteIfNeeded {
         sides: Sides,
         child_context: C,
     },
@@ -416,10 +424,12 @@ impl<C> BoundAction<C> {
             },
             Self::ConformXattrs { namespace, .. } => PlannedAction::ConformXattrs(*namespace),
             Self::RemoveLeaf { .. } => PlannedAction::RemoveLeaf,
+            Self::TraverseDir { .. } => PlannedAction::TraverseDir,
             Self::KeepDir { desired_mode, .. } => PlannedAction::KeepDir {
                 desired_mode: *desired_mode,
             },
             Self::CreateDir { mode, .. } => PlannedAction::CreateDir(*mode),
+            Self::CreateRouteIfNeeded { .. } => PlannedAction::CreateRouteIfNeeded,
             Self::CreateIfNeeded { .. } => PlannedAction::CreateIfNeeded,
             Self::RemoveDir { .. } => PlannedAction::RemoveDir,
             Self::Expand { .. } => PlannedAction::Expand,
@@ -492,9 +502,12 @@ impl SelectionReceipt {
                     receipt.planned += 1;
                     receipt.deviated += 1;
                 }
-                // `CreateIfNeeded` is credited once on its owning `LazyAncestor` coordinate
-                // only when descendant work actually attempts/performs materialization.
+                // `CreateIfNeeded` / `CreateRouteIfNeeded` are credited once on their owning
+                // `LazyAncestor` coordinate only when descendant work actually attempts/performs
+                // materialization.
                 PlannedAction::CreateIfNeeded
+                | PlannedAction::CreateRouteIfNeeded
+                | PlannedAction::TraverseDir
                 | PlannedAction::KeepDir { .. }
                 | PlannedAction::ConformMetadata { .. }
                 | PlannedAction::ConformXattrs(_) => {}
@@ -513,8 +526,19 @@ pub enum PlannedAction {
     ConformMetadata { executable: bool },
     ConformXattrs(XattrNamespace),
     RemoveLeaf,
+    /// Traverse an existing target directory strictly as a routing ancestor without
+    /// managing its permissions or extended attributes (zero attribute/xattr acquisition).
+    TraverseDir,
+    /// Retain and descend into a selected existing target directory, managing explicit
+    /// `desired_mode` and/or extended attributes per the active [`XattrSyncPolicy`].
     KeepDir { desired_mode: Option<u32> },
     CreateDir(CreateMode),
+    /// Lazily create a missing routing-only ancestor directory only when a descendant
+    /// writes, without managing donor permissions or extended attributes (zero
+    /// attribute/xattr acquisition).
+    CreateRouteIfNeeded,
+    /// Lazily create a missing managed conditional ancestor directory only when a
+    /// descendant writes, inheriting donor permissions and active extended attributes.
     CreateIfNeeded,
     RemoveDir,
     Expand,
@@ -1249,8 +1273,13 @@ impl<'a, C> SelectionBuilder<'a, C> {
         Ok(())
     }
 
-    /// Descend into an existing target directory (deriving legal `Sides` from the live slot).
-    pub fn keep_dir(&mut self, slot_idx: usize, child_context: C, desired_mode: Option<u32>) -> Result<(), EffectError> {
+    /// Traverse an existing target directory strictly as a routing ancestor WITHOUT
+    /// managing its permissions or extended attributes.
+    ///
+    /// Performs zero attribute or xattr acquisition and zero metadata writes in both
+    /// preview and execution. Legal on [`DeclaredRole::RouteOnly`] slots (requiring paired
+    /// real directories) as well as ordinary search/container directories.
+    pub fn traverse_dir(&mut self, slot_idx: usize, child_context: C) -> Result<(), EffectError> {
         if slot_idx < self.lane.len() && self.lane.entry_summary(slot_idx).declared_role == Some(DeclaredRole::RouteOnly) {
             let summary = self.lane.entry_summary(slot_idx);
             let paired_dirs = matches!(summary.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory)))
@@ -1259,17 +1288,53 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 return Err(EffectError::invalid_choice(
                     "select",
                     self.lane.entry(slot_idx).rel,
-                    "keep_dir on a DeclaredRole::RouteOnly slot requires paired real directories",
-                ));
-            }
-            if desired_mode.is_some() {
-                return Err(EffectError::invalid_choice(
-                    "select",
-                    self.lane.entry(slot_idx).rel,
-                    "keep_dir on a DeclaredRole::RouteOnly slot cannot modify directory permissions",
+                    "traverse_dir on a DeclaredRole::RouteOnly slot requires paired real directories",
                 ));
             }
         }
+        let summary = self.claim_slot(slot_idx)?;
+        if summary.target_kind != Available::Present(Kind::Directory) {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.entry(slot_idx).rel,
+                "traverse_dir requires an observed target directory",
+            ));
+        }
+        let sides = match summary.source_kind {
+            SourceObservation::Observed(Available::Present(Kind::Directory)) => Sides::BOTH,
+            SourceObservation::Observed(Available::Absent) | SourceObservation::NotRequested => Sides::TARGET_ONLY,
+            _ => {
+                return Err(EffectError::invalid_choice(
+                    "select",
+                    self.lane.entry(slot_idx).rel,
+                    "traverse_dir is invalid when donor is a non-directory",
+                ));
+            }
+        };
+        if self.preview_mode {
+            self.preview_ops.push((slot_idx, PlannedAction::TraverseDir));
+            self.preview_descents.push(PlannedDescent {
+                slot_idx,
+                sides,
+                context: child_context,
+            });
+            return Ok(());
+        }
+        self.ops.push(BoundSlotOp {
+            slot_idx,
+            action: BoundAction::TraverseDir { sides, child_context },
+        });
+        Ok(())
+    }
+
+    /// Descend into a selected existing target directory and manage its metadata
+    /// (explicit `desired_mode` and/or extended attributes per active [`XattrSyncPolicy`]
+    /// when paired).
+    ///
+    /// Refuses [`DeclaredRole::RouteOnly`] slots; use [`Self::traverse_dir`] to navigate
+    /// unselected routing ancestors without acquiring or modifying metadata.
+    pub fn keep_dir(&mut self, slot_idx: usize, child_context: C, desired_mode: Option<u32>) -> Result<(), EffectError> {
+        self.reject_if_route_only(slot_idx, "keep_dir")?;
         let summary = self.claim_slot(slot_idx)?;
         if summary.target_kind != Available::Present(Kind::Directory) {
             return Err(EffectError::invalid_choice(
@@ -1298,7 +1363,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
             });
             return Ok(());
         }
-        let desired_xattrs = if sides == Sides::BOTH && summary.declared_role != Some(DeclaredRole::RouteOnly) {
+        let desired_xattrs = if sides == Sides::BOTH {
             self.enrich_paired_dir_xattrs(slot_idx)?
         } else {
             None
@@ -1357,8 +1422,55 @@ impl<'a, C> SelectionBuilder<'a, C> {
         Ok(())
     }
 
-    /// Queue a lazy `CreateIfNeeded` ancestor directory (materialized only on first descendant write).
+    /// Queue a lazy routing-only ancestor directory materialized only on first descendant
+    /// write, WITHOUT acquiring or copying donor permissions or extended attributes.
+    ///
+    /// Performs zero attribute or xattr acquisition in both preview and execution. When
+    /// materialized, creates a standard umask-respecting directory (`fs::create_dir`) with
+    /// zero chmods and zero xattr writes. Legal on [`DeclaredRole::RouteOnly`] slots as well
+    /// as ordinary search/container routes.
+    pub fn create_route_if_needed(&mut self, slot_idx: usize, child_context: C) -> Result<(), EffectError> {
+        let summary = self.claim_slot(slot_idx)?;
+        if !matches!(summary.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory))) {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.entry(slot_idx).rel,
+                "create_route_if_needed requires an observed donor directory",
+            ));
+        }
+        if summary.target_kind != Available::Absent {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.entry(slot_idx).rel,
+                "create_route_if_needed requires target to be observed Absent",
+            ));
+        }
+        if self.preview_mode {
+            self.preview_ops.push((slot_idx, PlannedAction::CreateRouteIfNeeded));
+            self.preview_descents.push(PlannedDescent {
+                slot_idx,
+                sides: Sides::SOURCE_ONLY,
+                context: child_context,
+            });
+            return Ok(());
+        }
+        self.ops.push(BoundSlotOp {
+            slot_idx,
+            action: BoundAction::CreateRouteIfNeeded {
+                sides: Sides::SOURCE_ONLY,
+                child_context,
+            },
+        });
+        Ok(())
+    }
+
+    /// Queue a lazy managed `CreateIfNeeded` ancestor directory (materialized only on first
+    /// descendant write), inheriting donor permissions and active extended attributes.
+    ///
+    /// Refuses [`DeclaredRole::RouteOnly`] slots; use [`Self::create_route_if_needed`] for
+    /// unselected routing ancestors that must not acquire or copy donor metadata.
     pub fn create_if_needed(&mut self, slot_idx: usize, child_context: C) -> Result<(), EffectError> {
+        self.reject_if_route_only(slot_idx, "create_if_needed")?;
         let summary = self.claim_slot(slot_idx)?;
         if !matches!(summary.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory))) {
             return Err(EffectError::invalid_choice(
@@ -1384,11 +1496,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
             return Ok(());
         }
         let desired_mode = self.enrich_donor_dir_mode(slot_idx)?;
-        let desired_xattrs = if summary.declared_role != Some(DeclaredRole::RouteOnly) {
-            self.enrich_donor_desired_xattrs(slot_idx)?
-        } else {
-            None
-        };
+        let desired_xattrs = self.enrich_donor_desired_xattrs(slot_idx)?;
         self.ops.push(BoundSlotOp {
             slot_idx,
             action: BoundAction::CreateIfNeeded {
@@ -1738,7 +1846,7 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
                             .default_descent(idx)
                             .map(|d| d.context.clone())
                             .unwrap_or_else(|| builder.context().clone());
-                        builder.keep_dir(idx, child_context, None)?;
+                        builder.traverse_dir(idx, child_context)?;
                     }
                     (
                         SourceObservation::Observed(Available::Present(Kind::Directory)),
@@ -1748,7 +1856,7 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
                             .default_descent(idx)
                             .map(|d| d.context.clone())
                             .unwrap_or_else(|| builder.context().clone());
-                        builder.create_if_needed(idx, child_context)?;
+                        builder.create_route_if_needed(idx, child_context)?;
                     }
                     (
                         SourceObservation::Observed(Available::Absent) | SourceObservation::NotRequested,

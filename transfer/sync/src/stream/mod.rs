@@ -950,8 +950,10 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                             for op in &sealed.ops {
                                 match &op.action {
                                     BoundAction::CreateLeaf { .. } => create_leaf_count += 1,
-                                    BoundAction::KeepDir { .. }
+                                    BoundAction::TraverseDir { .. }
+                                    | BoundAction::KeepDir { .. }
                                     | BoundAction::CreateDir { .. }
+                                    | BoundAction::CreateRouteIfNeeded { .. }
                                     | BoundAction::CreateIfNeeded { .. }
                                     | BoundAction::RemoveDir { .. }
                                     | BoundAction::Expand { .. } => {}
@@ -975,6 +977,18 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         for op in &sealed.ops {
                             let view = obs.entry(op.slot_idx);
                             match &op.action {
+                                BoundAction::TraverseDir { sides, child_context } => {
+                                    child_descents.push(ChildChoice {
+                                        name: view.name.to_os_string(),
+                                        sides: *sides,
+                                        context: child_context.clone(),
+                                        state: LaneFrame::pending_writer(ChildOpenIntent::Visible {
+                                            desired_mode: None,
+                                            desired_xattrs: None,
+                                        }),
+                                        acc: ReadOnlyCounts::default(),
+                                    });
+                                }
                                 BoundAction::KeepDir {
                                     sides,
                                     child_context,
@@ -1012,6 +1026,18 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                         acc: ReadOnlyCounts::default(),
                                     });
                                 }
+                                BoundAction::CreateRouteIfNeeded { sides, child_context } => {
+                                    child_descents.push(ChildChoice {
+                                        name: view.name.to_os_string(),
+                                        sides: *sides,
+                                        context: child_context.clone(),
+                                        state: LaneFrame::pending_writer(ChildOpenIntent::CreateIfNeeded {
+                                            desired_mode: None,
+                                            desired_xattrs: None,
+                                        }),
+                                        acc: ReadOnlyCounts::default(),
+                                    });
+                                }
                                 BoundAction::CreateIfNeeded {
                                     desired_mode,
                                     desired_xattrs,
@@ -1023,7 +1049,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                         sides: *sides,
                                         context: child_context.clone(),
                                         state: LaneFrame::pending_writer(ChildOpenIntent::CreateIfNeeded {
-                                            desired_mode: *desired_mode,
+                                            desired_mode: Some(*desired_mode),
                                             desired_xattrs: desired_xattrs.clone(),
                                         }),
                                         acc: ReadOnlyCounts::default(),

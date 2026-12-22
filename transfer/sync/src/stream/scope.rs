@@ -305,7 +305,7 @@ pub struct LazyAncestor {
     parent_lease: Option<Arc<Mutex<SharedWriteLease>>>,
     pub parent_route: Option<Arc<AdmittedRoute>>,
     pub physical_path: PathBuf,
-    pub desired_mode: u32,
+    pub desired_mode: Option<u32>,
     pub desired_xattrs: Option<Box<DesiredXattrs>>,
     pub materialized: bool,
     pub attempted: bool,
@@ -321,7 +321,7 @@ impl LazyAncestor {
         parent: Option<Arc<Mutex<LazyAncestor>>>,
         parent_route: Option<Arc<AdmittedRoute>>,
         physical_path: PathBuf,
-        desired_mode: u32,
+        desired_mode: Option<u32>,
         inside_private: bool,
     ) -> Arc<Mutex<Self>> {
         Self::new_with_umask(parent, None, parent_route, physical_path, desired_mode, None, inside_private, read_process_umask())
@@ -333,7 +333,7 @@ impl LazyAncestor {
         parent_lease: Option<Arc<Mutex<SharedWriteLease>>>,
         parent_route: Option<Arc<AdmittedRoute>>,
         physical_path: PathBuf,
-        desired_mode: u32,
+        desired_mode: Option<u32>,
         desired_xattrs: Option<Box<DesiredXattrs>>,
         inside_private: bool,
         cached_umask: Option<u32>,
@@ -349,7 +349,7 @@ impl LazyAncestor {
             attempted: false,
             materialized_used_chmod: false,
             credited: false,
-            needs_deferred_finalize: needs_deferred_dir_mode(desired_mode),
+            needs_deferred_finalize: desired_mode.is_some_and(needs_deferred_dir_mode),
             inside_private,
             cached_umask,
         }))
@@ -384,9 +384,19 @@ impl LazyAncestor {
             if let Some(lease) = guard.parent_lease.as_ref() {
                 lease.lock().expect("parent write lease lock").ensure_writable()?;
             }
-            let (used_chmod, deferred) = create_dir_direct(&guard.physical_path, guard.desired_mode, guard.cached_umask)?;
-            if let Some(desired) = guard.desired_xattrs.as_deref() {
-                apply_xattrs_with_policy(&guard.physical_path, &guard.physical_path, &desired.xattrs, desired.policy, false)?;
+            let (used_chmod, deferred) = match guard.desired_mode {
+                Some(mode) => create_dir_direct(&guard.physical_path, mode, guard.cached_umask)?,
+                None => {
+                    fs::create_dir(&guard.physical_path)
+                        .map_err(|e| EffectError::from_io("mkdir", &guard.physical_path, &e))?;
+                    (false, false)
+                }
+            };
+            if let Some(desired) = guard.desired_xattrs.as_deref()
+                && let Err(err) = apply_xattrs_with_policy(&guard.physical_path, &guard.physical_path, &desired.xattrs, desired.policy, false)
+            {
+                let _ = fs::remove_dir(&guard.physical_path);
+                return Err(err);
             }
             guard.materialized_used_chmod = used_chmod;
             guard.needs_deferred_finalize = deferred;
@@ -478,10 +488,10 @@ pub enum ScopeKind {
         needs_deferred_finalize: bool,
         desired_xattrs: Option<Box<DesiredXattrs>>,
     },
-    /// Lazy conditional ancestor (`CreateIfNeeded`).
+    /// Lazy conditional ancestor (`CreateIfNeeded` or `CreateRouteIfNeeded`).
     LazyConditional {
         lazy: Arc<Mutex<LazyAncestor>>,
-        desired_mode: u32,
+        desired_mode: Option<u32>,
     },
     /// Non-destructive leaf -> directory expansion stage.
     ExpandStage(Box<ExpandStageState>),
@@ -510,9 +520,9 @@ pub enum ChildOpenIntent {
         /// Observed `.diff-dirs-stage-*` sibling names in the parent directory (None in the common case).
         avoid_stage_names: Option<Arc<[OsString]>>,
     },
-    /// Lazy conditional ancestor to open on entry (`CreateIfNeeded`).
+    /// Lazy conditional ancestor to open on entry (`CreateIfNeeded` or `CreateRouteIfNeeded`).
     CreateIfNeeded {
-        desired_mode: u32,
+        desired_mode: Option<u32>,
         desired_xattrs: Option<Box<DesiredXattrs>>,
     },
     /// Non-destructive leaf -> directory replacement (`Expand`), opening an `ExpandStage` on entry.
@@ -651,13 +661,15 @@ impl Drop for StreamScope {
                 }
             }
             ScopeKind::LazyConditional { lazy, desired_mode } => {
-                if !self.inside_private {
+                if !self.inside_private
+                    && let Some(mode) = *desired_mode
+                {
                     let (materialized, needs_finalize) = lazy
                         .lock()
                         .map(|g| (g.materialized, g.needs_deferred_finalize))
                         .unwrap_or((false, false));
                     if materialized && needs_finalize && self.physical_path.exists() {
-                        let _ = set_unix_mode(&self.physical_path, *desired_mode, &self.relative);
+                        let _ = set_unix_mode(&self.physical_path, mode, &self.relative);
                     }
                 }
             }
@@ -1575,8 +1587,8 @@ impl StreamScope {
         })
     }
 
-    /// Open a lazy `CreateIfNeeded` child scope without touching the filesystem yet.
-    pub fn open_conditional_child(&mut self, name: &OsStr, rel: PathBuf, desired_mode: u32) -> Self {
+    /// Open a lazy `CreateIfNeeded` / `CreateRouteIfNeeded` child scope without touching the filesystem yet.
+    pub fn open_conditional_child(&mut self, name: &OsStr, rel: PathBuf, desired_mode: Option<u32>) -> Self {
         self.open_conditional_child_with_xattrs(name, rel, desired_mode, None)
     }
 
@@ -1584,7 +1596,7 @@ impl StreamScope {
         &mut self,
         name: &OsStr,
         rel: PathBuf,
-        desired_mode: u32,
+        desired_mode: Option<u32>,
         desired_xattrs: Option<Box<DesiredXattrs>>,
     ) -> Self {
         let physical_path = self.physical_path.join(name);
@@ -1826,8 +1838,10 @@ impl StreamScope {
         E: EffectPolicy<P::Context>,
     {
         match action {
-            BoundAction::KeepDir { .. }
+            BoundAction::TraverseDir { .. }
+            | BoundAction::KeepDir { .. }
             | BoundAction::CreateDir { .. }
+            | BoundAction::CreateRouteIfNeeded { .. }
             | BoundAction::CreateIfNeeded { .. }
             | BoundAction::RemoveDir { .. }
             | BoundAction::Expand { .. } => Ok(()),
@@ -2073,13 +2087,15 @@ impl StreamScope {
                 }
             }
             ScopeKind::LazyConditional { lazy, desired_mode } => {
-                let (materialized, needs_finalize) = {
-                    let guard = lazy.lock().expect("lazy lock");
-                    (guard.materialized, guard.needs_deferred_finalize)
-                };
-                if materialized && needs_finalize {
-                    set_unix_mode(&self.physical_path, *desired_mode, &self.relative)?;
-                    self.accounting.progress.directory_permissions_set += 1;
+                if let Some(mode) = *desired_mode {
+                    let (materialized, needs_finalize) = {
+                        let guard = lazy.lock().expect("lazy lock");
+                        (guard.materialized, guard.needs_deferred_finalize)
+                    };
+                    if materialized && needs_finalize {
+                        set_unix_mode(&self.physical_path, mode, &self.relative)?;
+                        self.accounting.progress.directory_permissions_set += 1;
+                    }
                 }
             }
             ScopeKind::ExpandStage(stage) => {
@@ -2298,13 +2314,15 @@ impl StreamScope {
                 }
             }
             ScopeKind::LazyConditional { lazy, desired_mode } => {
-                if !self.inside_private {
+                if !self.inside_private
+                    && let Some(mode) = *desired_mode
+                {
                     let (materialized, needs_finalize) = {
                         let g = lazy.lock().expect("lazy lock");
                         (g.materialized, g.needs_deferred_finalize)
                     };
                     if materialized && needs_finalize && self.physical_path.exists() {
-                        set_unix_mode(&self.physical_path, *desired_mode, &self.relative)
+                        set_unix_mode(&self.physical_path, mode, &self.relative)
                             .map_err(EffectError::into_lane_error)
                     } else {
                         Ok(())

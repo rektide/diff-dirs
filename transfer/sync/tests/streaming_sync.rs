@@ -5145,9 +5145,9 @@ fn wave3_route_only_prefix_refuses_blocking_leaf_and_avoids_empty_dir_creation_o
 
 /// Wave 3b Witness 3: `SelectionBuilder` directly rejects all forbidden mutations on `RouteOnly`
 /// slots (`remove_leaf`, `remove_dir`, `replace_leaf`, `renew_owned`, `conform_metadata`,
-/// `create_leaf`, `expand`, `collapse`, unconditional `create_dir`, and `keep_dir` with mode or
-/// unpaired sides) with `EffectErrorKind::InvalidChoice`, while allowing `keep`, paired `keep_dir`
-/// (`desired_mode: None`), and `create_if_needed`.
+/// `conform_xattrs`, `create_leaf`, `expand`, `collapse`, unconditional `create_dir`, managed
+/// `keep_dir`, and managed `create_if_needed`) with `EffectErrorKind::InvalidChoice`, while
+/// allowing `keep`, paired `traverse_dir`, and `create_route_if_needed`.
 #[test]
 fn wave3_selection_builder_enforces_route_only_guards_directly() {
     use std::collections::BTreeMap;
@@ -5166,7 +5166,7 @@ fn wave3_selection_builder_enforces_route_only_guards_directly() {
                     "expected RouteOnly on {name:?}"
                 );
 
-                // Every forbidden mutating method MUST fail with InvalidChoice!
+                // Every forbidden mutating / managed method MUST fail with InvalidChoice!
                 assert_eq!(builder.create_leaf(idx).unwrap_err().kind, EffectErrorKind::InvalidChoice);
                 assert_eq!(
                     builder.replace_leaf(idx, ReplaceMode::DirectReplace).unwrap_err().kind,
@@ -5183,6 +5183,10 @@ fn wave3_selection_builder_enforces_route_only_guards_directly() {
                     builder.conform_metadata(idx, true).unwrap_err().kind,
                     EffectErrorKind::InvalidChoice
                 );
+                assert_eq!(
+                    builder.conform_xattrs(idx, diff_dirs_transfer_sync::XattrNamespace::UserOnly).unwrap_err().kind,
+                    EffectErrorKind::InvalidChoice
+                );
                 assert_eq!(builder.remove_leaf(idx).unwrap_err().kind, EffectErrorKind::InvalidChoice);
                 assert_eq!(builder.remove_dir(idx, ()).unwrap_err().kind, EffectErrorKind::InvalidChoice);
                 assert_eq!(
@@ -5191,25 +5195,32 @@ fn wave3_selection_builder_enforces_route_only_guards_directly() {
                 );
                 assert_eq!(builder.expand(idx, ()).unwrap_err().kind, EffectErrorKind::InvalidChoice);
                 assert_eq!(builder.collapse(idx, ()).unwrap_err().kind, EffectErrorKind::InvalidChoice);
+                assert_eq!(
+                    builder.keep_dir(idx, (), None).unwrap_err().kind,
+                    EffectErrorKind::InvalidChoice
+                );
+                assert_eq!(
+                    builder.keep_dir(idx, (), Some(0o755)).unwrap_err().kind,
+                    EffectErrorKind::InvalidChoice
+                );
+                assert_eq!(
+                    builder.create_if_needed(idx, ()).unwrap_err().kind,
+                    EffectErrorKind::InvalidChoice
+                );
 
                 if name == OsStr::new("paired") {
-                    // Modifying permissions via keep_dir is also forbidden on RouteOnly!
-                    assert_eq!(
-                        builder.keep_dir(idx, (), Some(0o755)).unwrap_err().kind,
-                        EffectErrorKind::InvalidChoice
-                    );
-                    builder.keep_dir(idx, (), None)?;
+                    builder.traverse_dir(idx, ())?;
                 } else if name == OsStr::new("absent_tgt") {
-                    // Unpaired keep_dir forbidden; create_if_needed allowed!
+                    // Unpaired traverse_dir forbidden; create_route_if_needed allowed!
                     assert_eq!(
-                        builder.keep_dir(idx, (), None).unwrap_err().kind,
+                        builder.traverse_dir(idx, ()).unwrap_err().kind,
                         EffectErrorKind::InvalidChoice
                     );
-                    builder.create_if_needed(idx, ())?;
+                    builder.create_route_if_needed(idx, ())?;
                 } else {
-                    // Target-only directory cannot use keep_dir on RouteOnly; keep is allowed!
+                    // Target-only directory cannot use traverse_dir on RouteOnly; keep is allowed!
                     assert_eq!(
-                        builder.keep_dir(idx, (), None).unwrap_err().kind,
+                        builder.traverse_dir(idx, ()).unwrap_err().kind,
                         EffectErrorKind::InvalidChoice
                     );
                     builder.keep(idx)?;
@@ -5255,9 +5266,9 @@ fn wave3_selection_builder_enforces_route_only_guards_directly() {
                 let enrichable = visit.lane_mut(0).unwrap();
                 let preview = SelectionBuilder::preview(enrichable, &ProbeRouteOnlyPolicy).unwrap();
                 assert_eq!(preview.kept_leaves, 1, "target_only kept");
-                assert_eq!(preview.ops.len(), 2, "paired keep_dir + absent_tgt create_if_needed");
-                assert!(preview.ops.iter().any(|(_, a)| matches!(a, PlannedAction::KeepDir { desired_mode: None })));
-                assert!(preview.ops.iter().any(|(_, a)| matches!(a, PlannedAction::CreateIfNeeded)));
+                assert_eq!(preview.ops.len(), 2, "paired traverse_dir + absent_tgt create_route_if_needed");
+                assert!(preview.ops.iter().any(|(_, a)| matches!(a, PlannedAction::TraverseDir)));
+                assert!(preview.ops.iter().any(|(_, a)| matches!(a, PlannedAction::CreateRouteIfNeeded)));
                 previewed_root = true;
             }
             visit.commit_default();
@@ -6651,7 +6662,7 @@ fn annealing1_quiescent_resume_forces_seal_target_prefetch_for_writers() {
 mod xattr_sync_tests {
     use super::*;
     use diff_dirs_transfer_sync::{XattrNamespace, XattrObservation, XattrSet, XattrSyncPolicy};
-    use diff_dirs_tree_inspect::read_xattrs_nofollow;
+    use diff_dirs_tree_inspect::{read_xattrs_nofollow, xattrs_equal};
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{MetadataExt, symlink};
@@ -7411,6 +7422,498 @@ mod xattr_sync_tests {
         assert_eq!(rep_ctrl.lanes[0].accounting.xattrs_conformed, 1);
         assert_eq!(get_user_xattrs(&target.join("f.txt")).get(b"user.tag"), Some(b"new-tag".as_slice()));
         assert_eq!(get_user_xattrs(&donor.join("f.txt")).get(b"user.tag"), Some(b"new-tag".as_slice()));
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum RouteSearchCtx {
+        Search,
+        SelectedMirror,
+    }
+
+    /// Custom `**/cache`-style observation policy with NO manifest `DeclaredRole::RouteOnly`
+    /// markers and `Demand::NONE` on routing ancestors so we can assert ZERO attribute and
+    /// ZERO xattr acquisition on routes.
+    struct CacheSearchObs;
+    impl ObservationPolicy for CacheSearchObs {
+        type Context = RouteSearchCtx;
+
+        fn bind_root(&self, _root: RootBinding<'_>) -> Result<RootAdmission<Self::Context>, PolicyError> {
+            Ok(RootAdmission::Enter {
+                context: RouteSearchCtx::Search,
+                sides: Sides::BOTH,
+            })
+        }
+
+        fn shape(&self, ctx: &Self::Context, input: ShapeInput<'_>) -> Result<ShapeDecision<Self::Context>, PolicyError> {
+            let src_dir = matches!(input.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory)));
+            let tgt_dir = input.target_kind == Available::Present(Kind::Directory);
+            match *ctx {
+                RouteSearchCtx::Search => {
+                    if !src_dir {
+                        return Ok(ShapeDecision::omit());
+                    }
+                    let next_ctx = if input.name == "cache" {
+                        RouteSearchCtx::SelectedMirror
+                    } else {
+                        RouteSearchCtx::Search
+                    };
+                    // Zero attribute demands on search routes!
+                    Ok(ShapeDecision::compare(
+                        ComparisonRecipe::stat_key(),
+                        SideDemands {
+                            source: Demand::NONE,
+                            target: Demand::NONE,
+                        },
+                    )
+                    .with_descent(
+                        Sides {
+                            source: true,
+                            target: tgt_dir,
+                        },
+                        next_ctx,
+                    ))
+                }
+                RouteSearchCtx::SelectedMirror => {
+                    let src_present = matches!(input.source_kind, SourceObservation::Observed(Available::Present(_)));
+                    let tgt_present = matches!(input.target_kind, Available::Present(_));
+                    let mut decision = ShapeDecision::compare(
+                        ComparisonRecipe::stat_key(),
+                        SideDemands {
+                            source: Demand {
+                                attributes: src_present,
+                                literal_link: false,
+                                xattrs: None,
+                            },
+                            target: Demand {
+                                attributes: tgt_present,
+                                literal_link: false,
+                                xattrs: None,
+                            },
+                        },
+                    );
+                    if src_dir || tgt_dir {
+                        decision = decision.with_descent(
+                            Sides {
+                                source: src_dir,
+                                target: tgt_dir,
+                            },
+                            RouteSearchCtx::SelectedMirror,
+                        );
+                    }
+                    Ok(decision)
+                }
+            }
+        }
+    }
+
+    struct CacheSearchEffect {
+        xattr_policy: XattrSyncPolicy,
+        manage_lazy_ancestors: bool,
+    }
+
+    impl EffectPolicy<RouteSearchCtx> for CacheSearchEffect {
+        fn select(&self, builder: &mut SelectionBuilder<'_, RouteSearchCtx>) -> Result<(), EffectError> {
+            let effective_xattr = if self.xattr_policy.is_enabled() {
+                self.xattr_policy
+            } else {
+                builder.xattr_policy()
+            };
+            if effective_xattr.is_enabled() {
+                builder.set_xattr_policy(effective_xattr);
+            }
+            let ctx = *builder.context();
+            for idx in 0..builder.len() {
+                let s = builder.entry_summary(idx);
+                if s.omitted {
+                    continue;
+                }
+                match ctx {
+                    RouteSearchCtx::Search => {
+                        let descent = builder.default_descent(idx).cloned().expect("search descent");
+                        match descent.context {
+                            RouteSearchCtx::Search => match s.target_kind {
+                                Available::Present(Kind::Directory) => {
+                                    builder.traverse_dir(idx, RouteSearchCtx::Search)?;
+                                }
+                                Available::Absent => {
+                                    if self.manage_lazy_ancestors {
+                                        builder.create_if_needed(idx, RouteSearchCtx::Search)?;
+                                    } else {
+                                        builder.create_route_if_needed(idx, RouteSearchCtx::Search)?;
+                                    }
+                                }
+                                _ => builder.keep(idx)?,
+                            },
+                            RouteSearchCtx::SelectedMirror => match s.target_kind {
+                                Available::Present(Kind::Directory) => {
+                                    builder.keep_dir(idx, RouteSearchCtx::SelectedMirror, None)?;
+                                }
+                                Available::Absent => {
+                                    builder.create_dir(idx, CreateMode::VisibleDirect, RouteSearchCtx::SelectedMirror)?;
+                                }
+                                _ => builder.expand(idx, RouteSearchCtx::SelectedMirror)?,
+                            },
+                        }
+                    }
+                    RouteSearchCtx::SelectedMirror => match (s.source_kind, s.target_kind) {
+                        (SourceObservation::Observed(Available::Present(Kind::File)), Available::Absent) => {
+                            builder.create_leaf(idx)?;
+                        }
+                        (SourceObservation::Observed(Available::Present(Kind::File)), Available::Present(Kind::File)) => {
+                            if s.comparison == Comparison::Equal {
+                                if let Some(ns) = effective_xattr.namespace() {
+                                    let d = builder.enrich_donor_xattrs(idx, ns)?;
+                                    let t = builder.enrich_target_xattrs(idx, ns)?;
+                                    if matches!((d.as_deref(), t.as_deref()), (Some(d), Some(t)) if xattrs_equal(d, t) == Some(false)) {
+                                        builder.conform_xattrs(idx, ns)?;
+                                    } else {
+                                        builder.keep(idx)?;
+                                    }
+                                } else {
+                                    builder.keep(idx)?;
+                                }
+                            } else {
+                                builder.replace_leaf(idx, ReplaceMode::DirectReplace)?;
+                            }
+                        }
+                        (SourceObservation::Observed(Available::Present(Kind::Directory)), Available::Absent) => {
+                            builder.create_dir(idx, CreateMode::VisibleDirect, RouteSearchCtx::SelectedMirror)?;
+                        }
+                        (SourceObservation::Observed(Available::Present(Kind::Directory)), Available::Present(Kind::Directory)) => {
+                            builder.keep_dir(idx, RouteSearchCtx::SelectedMirror, None)?;
+                        }
+                        (SourceObservation::Observed(Available::Absent), Available::Present(Kind::File | Kind::Symlink)) => {
+                            builder.remove_leaf(idx)?;
+                        }
+                        (SourceObservation::Observed(Available::Absent), Available::Present(Kind::Directory)) => {
+                            builder.remove_dir(idx, RouteSearchCtx::SelectedMirror)?;
+                        }
+                        _ => builder.keep(idx)?,
+                    },
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// Wave 1B Witness & Controls (execution):
+    /// - `traverse_dir` and `create_route_if_needed` incur ZERO attribute/xattr acquisitions on routes.
+    /// - No match at all: existing `pkg/` keeps `user.review=keep`, missing `missing/` not created.
+    /// - Existing route with match: `pkg/` keeps `user.review=keep`, selected `pkg/cache/` conforms tags.
+    /// - Missing route with two selected children sharing `pkg/`: `pkg/` materialized ONCE, counted once,
+    ///   without inheriting donor xattrs or read-only mode; unmatched sibling never created.
+    /// - Managed `create_if_needed` positive control inherits donor mode + xattrs when materialized.
+    /// - Existing-root opt-in (`conform_existing_root_xattrs: false` vs `true`) preserved alongside routes.
+    #[test]
+    fn route_traversal_preserves_unselected_ancestor_tags_and_acquires_zero_route_attributes() {
+        for xattr_policy in [
+            XattrSyncPolicy::Disabled,
+            XattrSyncPolicy::BestEffort(XattrNamespace::UserOnly),
+            XattrSyncPolicy::Require(XattrNamespace::UserOnly),
+        ] {
+            // 1. NO MATCH AT ALL: existing `pkg/` tagged `user.review=keep`, missing `absent_pkg/`
+            //    with donor xattr + `0o550` mode, no `**/cache` anywhere.
+            let s = Scratch::new("w1b-route-no-match");
+            let donor = s.path("donor");
+            let target = s.path("target");
+            fs::create_dir_all(donor.join("pkg/other")).unwrap();
+            fs::create_dir_all(donor.join("absent_pkg/deep")).unwrap();
+            fs::create_dir_all(target.join("pkg/other")).unwrap();
+            set_xattr(&target, b"user.review", b"keep-root");
+            set_xattr(&target.join("pkg"), b"user.review", b"keep");
+            set_xattr(&donor.join("absent_pkg"), b"user.donor_route", b"ignore-me");
+            set_mode(donor.join("absent_pkg"), 0o550);
+
+            let rep = SyncStream::bind(
+                CacheSearchObs,
+                CacheSearchEffect {
+                    xattr_policy,
+                    manage_lazy_ancestors: false,
+                },
+                &donor,
+                vec![StreamLaneSpec::writer(
+                    &target,
+                    ScopeOptions::default().with_xattr_policy(xattr_policy),
+                )],
+                SyncStreamConfig::default(),
+            )
+            .unwrap()
+            .run_to_completion()
+            .unwrap();
+            set_mode(donor.join("absent_pkg"), 0o755);
+
+            assert_eq!(rep.lanes[0].outcome, LaneOutcome::Completed, "{xattr_policy:?}");
+            assert_eq!(rep.lanes[0].accounting.xattrs_conformed, 0, "{xattr_policy:?}");
+            assert_eq!(rep.lanes[0].accounting.lazy_ancestors_materialized, 0, "{xattr_policy:?}");
+            assert!(!target.join("absent_pkg").exists(), "unmatched missing route must not be created");
+            assert_eq!(
+                get_user_xattrs(&target).get(b"user.review"),
+                Some(b"keep-root".as_slice()),
+                "existing root tag must survive"
+            );
+            assert_eq!(
+                get_user_xattrs(&target.join("pkg")).get(b"user.review"),
+                Some(b"keep".as_slice()),
+                "existing unselected routing ancestor `pkg/` MUST keep its tag ({xattr_policy:?})"
+            );
+            // Compare against a pure read-only `Walker` baseline: `traverse_dir` and
+            // `create_route_if_needed` MUST add ZERO attribute acquisitions beyond observation
+            // (and strictly ZERO total metadata acquisitions under `native-dirent`!).
+            let mut baseline_walker: Walker<CacheSearchObs, (), ()> =
+                Walker::bind_roots(CacheSearchObs, &donor, vec![LaneSpec::new(&target)]).unwrap();
+            while let Some(step) = baseline_walker.next_step().unwrap() {
+                if let Step::Group(visit) = step {
+                    visit.commit_default();
+                }
+            }
+            let base_obs = baseline_walker.metrics().observation;
+            assert_eq!(
+                rep.metrics.observation.donor_metadata_acquisitions,
+                base_obs.donor_metadata_acquisitions,
+                "traverse_dir / create_route_if_needed must add zero donor metadata acquisitions ({xattr_policy:?})"
+            );
+            assert_eq!(
+                rep.metrics.observation.target_metadata_acquisitions,
+                base_obs.target_metadata_acquisitions,
+                "traverse_dir / create_route_if_needed must add zero target metadata acquisitions ({xattr_policy:?})"
+            );
+            #[cfg(feature = "native-dirent")]
+            {
+                assert_eq!(
+                    rep.metrics.observation.donor_metadata_acquisitions, 0,
+                    "zero donor metadata acquisitions on unmatched routes under native-dirent ({xattr_policy:?})"
+                );
+                assert_eq!(
+                    rep.metrics.observation.target_metadata_acquisitions, 0,
+                    "zero target metadata acquisitions on unmatched routes under native-dirent ({xattr_policy:?})"
+                );
+            }
+            assert_eq!(
+                rep.metrics.observation.donor_xattr_acquisitions, 0,
+                "zero donor xattr acquisitions on unmatched routes ({xattr_policy:?})"
+            );
+            assert_eq!(
+                rep.metrics.observation.target_xattr_acquisitions, 0,
+                "zero target xattr acquisitions on unmatched routes ({xattr_policy:?})"
+            );
+
+            // 2. EXISTING ROUTE WITH MATCH: `pkg/` tagged `user.review=keep`, `pkg/cache/` selected
+            //    with real tag drift (`user.stale=old` -> `user.cache=fresh`).
+            let s2 = Scratch::new("w1b-route-existing-match");
+            let donor2 = s2.path("donor");
+            let target2 = s2.path("target");
+            fs::create_dir_all(donor2.join("pkg/cache")).unwrap();
+            fs::create_dir_all(target2.join("pkg/cache")).unwrap();
+            set_xattr(&target2, b"user.review", b"keep-root");
+            set_xattr(&target2.join("pkg"), b"user.review", b"keep");
+            set_xattr(&donor2.join("pkg/cache"), b"user.cache", b"fresh");
+            set_xattr(&target2.join("pkg/cache"), b"user.stale", b"old");
+
+            let rep2 = SyncStream::bind(
+                CacheSearchObs,
+                CacheSearchEffect {
+                    xattr_policy,
+                    manage_lazy_ancestors: false,
+                },
+                &donor2,
+                vec![StreamLaneSpec::writer(
+                    &target2,
+                    ScopeOptions::default().with_xattr_policy(xattr_policy),
+                )],
+                SyncStreamConfig::default(),
+            )
+            .unwrap()
+            .run_to_completion()
+            .unwrap();
+
+            assert_eq!(rep2.lanes[0].outcome, LaneOutcome::Completed, "{xattr_policy:?}");
+            assert_eq!(
+                get_user_xattrs(&target2).get(b"user.review"),
+                Some(b"keep-root".as_slice())
+            );
+            assert_eq!(
+                get_user_xattrs(&target2.join("pkg")).get(b"user.review"),
+                Some(b"keep".as_slice()),
+                "existing routing ancestor `pkg/` MUST keep its tag when `pkg/cache/` matches ({xattr_policy:?})"
+            );
+            if xattr_policy.is_enabled() {
+                assert_eq!(rep2.lanes[0].accounting.xattrs_conformed, 1);
+                assert_eq!(
+                    get_user_xattrs(&target2.join("pkg/cache")).get(b"user.cache"),
+                    Some(b"fresh".as_slice())
+                );
+                assert_eq!(get_user_xattrs(&target2.join("pkg/cache")).get(b"user.stale"), None);
+                // ONLY `pkg/cache` incurred xattr reads (1 donor, 1 target); ZERO on `pkg/`!
+                assert_eq!(rep2.metrics.observation.donor_xattr_acquisitions, 1);
+                assert_eq!(rep2.metrics.observation.target_xattr_acquisitions, 1);
+            } else {
+                assert_eq!(rep2.lanes[0].accounting.xattrs_conformed, 0);
+                assert_eq!(
+                    get_user_xattrs(&target2.join("pkg/cache")).get(b"user.stale"),
+                    Some(b"old".as_slice())
+                );
+                assert_eq!(rep2.metrics.observation.donor_xattr_acquisitions, 0);
+                assert_eq!(rep2.metrics.observation.target_xattr_acquisitions, 0);
+            }
+
+            // 3. MISSING ROUTE WITH TWO SELECTED CHILDREN SHARING MISSING PARENT `pkg/`:
+            //    `pkg/` is materialized ONCE, counted once, has NO donor xattr copied, and is NOT
+            //    forced to donor's `0o550`; `pkg/empty/` is never created.
+            let s3 = Scratch::new("w1b-route-missing-shared");
+            let donor3 = s3.path("donor");
+            let target3 = s3.path("target");
+            fs::create_dir_all(donor3.join("pkg/a/cache")).unwrap();
+            fs::create_dir_all(donor3.join("pkg/b/cache")).unwrap();
+            fs::create_dir_all(donor3.join("pkg/empty")).unwrap();
+            write_file(donor3.join("pkg/a/cache/one.txt"), b"one");
+            write_file(donor3.join("pkg/b/cache/two.txt"), b"two");
+            write_file(donor3.join("pkg/empty/ignored.txt"), b"ignored");
+            fs::create_dir_all(&target3).unwrap();
+            set_xattr(&donor3.join("pkg"), b"user.donor_route", b"must-not-copy");
+            set_xattr(&donor3.join("pkg/a/cache"), b"user.cache", b"a");
+            set_xattr(&donor3.join("pkg/b/cache"), b"user.cache", b"b");
+            set_mode(donor3.join("pkg"), 0o550);
+
+            let rep3 = SyncStream::bind(
+                CacheSearchObs,
+                CacheSearchEffect {
+                    xattr_policy,
+                    manage_lazy_ancestors: false,
+                },
+                &donor3,
+                vec![StreamLaneSpec::writer(
+                    &target3,
+                    ScopeOptions::default().with_xattr_policy(xattr_policy),
+                )],
+                SyncStreamConfig::default(),
+            )
+            .unwrap()
+            .run_to_completion()
+            .unwrap();
+            set_mode(donor3.join("pkg"), 0o755);
+
+            let lane3 = &rep3.lanes[0];
+            assert_eq!(lane3.outcome, LaneOutcome::Completed, "{xattr_policy:?}");
+            assert!(!target3.join("pkg/empty").exists(), "unmatched sibling route must not be created");
+            assert_eq!(
+                lane3
+                    .materialized_lazy_ancestors
+                    .iter()
+                    .filter(|p| p.as_path() == Path::new("pkg"))
+                    .count(),
+                1,
+                "shared missing parent `pkg/` must be counted exactly once"
+            );
+            assert_eq!(lane3.accounting.lazy_ancestors_materialized, 3); // pkg, pkg/a, pkg/b
+            assert_eq!(lane3.accounting.progress.directories_created, 5); // pkg, pkg/a, pkg/a/cache, pkg/b, pkg/b/cache
+            assert_eq!(
+                get_user_xattrs(&target3.join("pkg")).get(b"user.donor_route"),
+                None,
+                "route-only lazy parent must not inherit donor xattrs"
+            );
+            assert_ne!(
+                get_mode(target3.join("pkg")),
+                0o550,
+                "route-only lazy parent must not inherit donor read-only mode"
+            );
+            if xattr_policy.is_enabled() {
+                assert_eq!(
+                    get_user_xattrs(&target3.join("pkg/a/cache")).get(b"user.cache"),
+                    Some(b"a".as_slice())
+                );
+                assert_eq!(
+                    get_user_xattrs(&target3.join("pkg/b/cache")).get(b"user.cache"),
+                    Some(b"b".as_slice())
+                );
+                // Donor xattr acquisitions ONLY for selected `pkg/a/cache`, `one.txt`, `pkg/b/cache`, `two.txt` (4);
+                // ZERO for `pkg`, `pkg/a`, `pkg/b`, `pkg/empty`!
+                assert_eq!(rep3.metrics.observation.donor_xattr_acquisitions, 4);
+            } else {
+                assert_eq!(rep3.metrics.observation.donor_xattr_acquisitions, 0);
+            }
+        }
+
+        // 4. POSITIVE CONTROL: Managed `create_if_needed` (not route-only) DOES inherit donor
+        //    mode (`0o750`) and donor xattrs when materialized, while still creating nothing on no-match.
+        let s4 = Scratch::new("w1b-managed-create-if-needed");
+        let donor4 = s4.path("donor");
+        let target4 = s4.path("target");
+        fs::create_dir_all(donor4.join("hit/cache")).unwrap();
+        fs::create_dir_all(donor4.join("miss/other")).unwrap();
+        write_file(donor4.join("hit/cache/item.txt"), b"ok");
+        fs::create_dir_all(&target4).unwrap();
+        set_xattr(&donor4.join("hit"), b"user.managed", b"inherited");
+        set_mode(donor4.join("hit"), 0o750);
+
+        let policy_req = XattrSyncPolicy::Require(XattrNamespace::UserOnly);
+        let rep4 = SyncStream::bind(
+            CacheSearchObs,
+            CacheSearchEffect {
+                xattr_policy: policy_req,
+                manage_lazy_ancestors: true,
+            },
+            &donor4,
+            vec![StreamLaneSpec::writer(
+                &target4,
+                ScopeOptions::default().with_xattr_policy(policy_req),
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(rep4.lanes[0].outcome, LaneOutcome::Completed);
+        assert!(!target4.join("miss").exists());
+        assert_eq!(get_mode(target4.join("hit")), 0o750);
+        assert_eq!(
+            get_user_xattrs(&target4.join("hit")).get(b"user.managed"),
+            Some(b"inherited".as_slice())
+        );
+
+        // 5. EXISTING-ROOT OPT-IN PRESERVED ALONGSIDE NESTED ROUTE:
+        //    When `conform_existing_root_xattrs(true)` is set, the existing root conforms to
+        //    untagged donor and selected `pkg/cache/` conforms, while unselected `pkg/` STILL keeps
+        //    `user.review=keep`!
+        let s5 = Scratch::new("w1b-existing-root-opt-in-nested-route");
+        let donor5 = s5.path("donor");
+        let target5 = s5.path("target");
+        fs::create_dir_all(donor5.join("pkg/cache")).unwrap();
+        fs::create_dir_all(target5.join("pkg/cache")).unwrap();
+        set_xattr(&target5, b"user.root", b"wipe-on-opt-in");
+        set_xattr(&target5.join("pkg"), b"user.review", b"keep");
+        set_xattr(&donor5.join("pkg/cache"), b"user.cache", b"fresh");
+
+        let policy_be = XattrSyncPolicy::BestEffort(XattrNamespace::UserOnly);
+        let rep5 = SyncStream::bind(
+            CacheSearchObs,
+            CacheSearchEffect {
+                xattr_policy: policy_be,
+                manage_lazy_ancestors: false,
+            },
+            &donor5,
+            vec![StreamLaneSpec::writer(
+                &target5,
+                ScopeOptions::default()
+                    .with_xattr_policy(policy_be)
+                    .with_conform_existing_root_xattrs(true),
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(rep5.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(rep5.lanes[0].accounting.xattrs_conformed, 2);
+        assert_eq!(get_user_xattrs(&target5).get(b"user.root"), None);
+        assert_eq!(
+            get_user_xattrs(&target5.join("pkg")).get(b"user.review"),
+            Some(b"keep".as_slice()),
+            "root opt-in must NOT strip nested unselected routing ancestor `pkg/`"
+        );
+        assert_eq!(
+            get_user_xattrs(&target5.join("pkg/cache")).get(b"user.cache"),
+            Some(b"fresh".as_slice())
+        );
     }
 }
 

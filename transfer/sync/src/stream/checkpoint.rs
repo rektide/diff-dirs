@@ -357,7 +357,8 @@ pub enum SavedOpenIntent {
         desired_xattrs: Option<SavedDesiredXattrs>,
     },
     CreateIfNeeded {
-        desired_mode: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        desired_mode: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         desired_xattrs: Option<SavedDesiredXattrs>,
     },
