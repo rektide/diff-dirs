@@ -7185,6 +7185,88 @@ mod xattr_sync_tests {
     }
 }
 
+/// Regression (Tier 1 #1c): `SelectionBuilder::conform_metadata` MUST refuse in-place `chmod` on
+/// multiply linked (`nlink > 1`) regular files before altering donor or sibling permissions.
+#[cfg(unix)]
+#[test]
+fn conform_metadata_refuses_in_place_chmod_on_multiply_linked_regular_file() {
+    struct ConformExecPolicy;
+    impl EffectPolicy<()> for ConformExecPolicy {
+        fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+            for idx in 0..builder.len() {
+                let s = builder.entry_summary(idx);
+                if matches!(s.target_kind, Available::Present(Kind::File)) {
+                    builder.conform_metadata(idx, true)?;
+                } else {
+                    builder.keep(idx)?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    // Case 1: target file hardlinked to donor file (0o644) -> refused without chmodding donor!
+    let s = Scratch::new("conform-metadata-hardlink-refusal");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    fs::create_dir(&donor).unwrap();
+    fs::create_dir(&target).unwrap();
+
+    write_file(donor.join("script.sh"), b"#!/bin/sh\necho hi\n");
+    set_mode(donor.join("script.sh"), 0o644);
+    fs::hard_link(donor.join("script.sh"), target.join("script.sh")).unwrap();
+
+    let rep_donor_alias = SyncStream::bind(
+        ObserveAll::paired_only(),
+        ConformExecPolicy,
+        &donor,
+        vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    assert!(matches!(rep_donor_alias.lanes[0].outcome, LaneOutcome::Failed { .. }));
+    let err = rep_donor_alias.lanes[0]
+        .primary_effect_error
+        .as_ref()
+        .expect("primary effect error");
+    assert_eq!(err.kind, EffectErrorKind::Refused);
+    assert_eq!(err.stage, "conform_metadata");
+    assert_eq!(rep_donor_alias.lanes[0].accounting.retained_permissions_set, 0);
+    assert_eq!(get_mode(donor.join("script.sh")), 0o644, "donor permissions must stay untouched");
+
+    // Case 2: target file hardlinked to an external target sibling (0o644) -> refused without chmodding sibling!
+    let target2 = s.path("target2");
+    fs::create_dir(&target2).unwrap();
+    write_file(target2.join("script.sh"), b"#!/bin/sh\necho hi\n");
+    set_mode(target2.join("script.sh"), 0o644);
+    let sibling_alias = s.path("external_alias.sh");
+    fs::hard_link(target2.join("script.sh"), &sibling_alias).unwrap();
+
+    let rep_sibling_alias = SyncStream::bind(
+        ObserveAll::paired_only(),
+        ConformExecPolicy,
+        &donor,
+        vec![StreamLaneSpec::writer(&target2, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    assert!(matches!(rep_sibling_alias.lanes[0].outcome, LaneOutcome::Failed { .. }));
+    let err2 = rep_sibling_alias.lanes[0]
+        .primary_effect_error
+        .as_ref()
+        .expect("primary effect error");
+    assert_eq!(err2.kind, EffectErrorKind::Refused);
+    assert_eq!(err2.stage, "conform_metadata");
+    assert_eq!(rep_sibling_alias.lanes[0].accounting.retained_permissions_set, 0);
+    assert_eq!(get_mode(&sibling_alias), 0o644, "hardlinked sibling permissions must stay untouched");
+}
+
 // ============================================================================
 // Stage 3: Opt-In Pairwise Btrfs Extent-Sharing Evidence & Sharing Repair
 // ============================================================================
