@@ -15,9 +15,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[cfg(feature = "phase-diagnostics")]
-use diff_dirs_tree_inspect::observation::observe_group_with_phases;
+use diff_dirs_tree_inspect::observation::{observe_group_with_phases, observe_peer_group_with_phases};
 #[cfg(not(feature = "phase-diagnostics"))]
-use diff_dirs_tree_inspect::observation::observe_group;
+use diff_dirs_tree_inspect::observation::{observe_group, observe_peer_group};
 use diff_dirs_tree_inspect::observation::{
     CorrespondenceScratch, Correspondences, DirectoryInput, EnrichableLane, GroupLaneFailure, GroupLaneRequest, ObservationCounters,
     ObservationCountersSnapshot, ObservationPolicy, ObservedGroup, ObservedLane, PolicyError, RootAdmission, RootBinding, Sides, SourceObservation,
@@ -2036,35 +2036,57 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             })
             .collect();
 
-        let source_root_path = self.source_root.as_deref().unwrap_or_else(|| Path::new(""));
         #[cfg(feature = "phase-diagnostics")]
         {
-            observe_group_with_phases(
-                &self.policy,
-                source_root_path,
-                &relative,
-                source_route,
-                requests,
-                &self.config.input,
-                self.config.execution,
-                Arc::clone(&self.resources),
-                Arc::clone(&self.counters),
-                self.config.phases.as_ref(),
-            )
+            match self.source_root.as_deref() {
+                Some(source_root_path) => observe_group_with_phases(
+                    &self.policy,
+                    source_root_path,
+                    &relative,
+                    source_route,
+                    requests,
+                    &self.config.input,
+                    self.config.execution,
+                    Arc::clone(&self.resources),
+                    Arc::clone(&self.counters),
+                    self.config.phases.as_ref(),
+                ),
+                None => observe_peer_group_with_phases(
+                    &self.policy,
+                    &relative,
+                    requests,
+                    &self.config.input,
+                    self.config.execution,
+                    Arc::clone(&self.resources),
+                    Arc::clone(&self.counters),
+                    self.config.phases.as_ref(),
+                ),
+            }
         }
         #[cfg(not(feature = "phase-diagnostics"))]
         {
-            observe_group(
-                &self.policy,
-                source_root_path,
-                &relative,
-                source_route,
-                requests,
-                &self.config.input,
-                self.config.execution,
-                Arc::clone(&self.resources),
-                Arc::clone(&self.counters),
-            )
+            match self.source_root.as_deref() {
+                Some(source_root_path) => observe_group(
+                    &self.policy,
+                    source_root_path,
+                    &relative,
+                    source_route,
+                    requests,
+                    &self.config.input,
+                    self.config.execution,
+                    Arc::clone(&self.resources),
+                    Arc::clone(&self.counters),
+                ),
+                None => observe_peer_group(
+                    &self.policy,
+                    &relative,
+                    requests,
+                    &self.config.input,
+                    self.config.execution,
+                    Arc::clone(&self.resources),
+                    Arc::clone(&self.counters),
+                ),
+            }
         }
     }
 

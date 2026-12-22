@@ -1624,7 +1624,7 @@ fn bind_peers_zero_donor_probes_enforces_target_only_and_matches_target_census_a
             PeerPolicy,
             vec![LaneSpec::new(&p0), LaneSpec::new(&p1)],
             WalkerConfig {
-                input,
+                input: input.clone(),
                 ..WalkerConfig::default()
             },
         )
@@ -1637,7 +1637,22 @@ fn bind_peers_zero_donor_probes_enforces_target_only_and_matches_target_census_a
                     {
                         let mut rows = visit.correspondences_with(&participating, &mut scratch);
                         while let Some(row) = rows.next_row() {
-                            let lanes: Vec<usize> = row.members().map(|(l, _)| l).collect();
+                            let mut lanes = Vec::new();
+                            for (l, view) in row.members() {
+                                assert_eq!(
+                                    view.source_kind(),
+                                    SourceObservation::NotRequested,
+                                    "peer-only walk ({input:?}) must classify donor as NotRequested at {:?}",
+                                    view.rel
+                                );
+                                assert_eq!(
+                                    view.comparison,
+                                    Comparison::NotAssessed,
+                                    "peer-only walk ({input:?}) must classify comparison as NotAssessed at {:?}",
+                                    view.rel
+                                );
+                                lanes.push(l);
+                            }
                             seen_rows.push((row.relative().to_path_buf(), lanes));
                         }
                     }

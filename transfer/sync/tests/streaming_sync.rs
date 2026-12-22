@@ -10029,3 +10029,214 @@ fn w1c_assessment_exact_bytes_reports_exact_recipe_identity_and_detects_same_sta
     assert_eq!(diff_obs.different, 1);
     assert_eq!(fs::read(target_diff.join("f")).unwrap(), b"one");
 }
+
+/// Wave 1 C.2a (Obligations — unrequested vs absent vs unassessed on either side):
+/// Both `endpoint("a", true, false)` (target unrequested) and `endpoint("a", false, true)`
+/// (source unrequested) MUST classify as `Comparison::NotAssessed` with zero `files.added`/
+/// `removed`, zero writes, and `is_clean() == false`; positive control `endpoint("a", true, true)`
+/// assesses equality cleanly.
+#[test]
+fn w1c_obligations_unrequested_side_is_not_assessed_on_both_permutations() {
+    use diff_dirs_tree_inspect::{DeclaredDirectory, FocusedEntry};
+    use std::collections::BTreeMap;
+    use std::time::{Duration, SystemTime};
+
+    let s = Scratch::new("w1c-unrequested-both-sides");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_760_000_000);
+    write_file(donor.join("a"), b"identical-body");
+    write_file(target.join("a"), b"identical-body");
+    for p in [donor.join("a"), target.join("a")] {
+        fs::File::options().write(true).open(p).unwrap().set_modified(mtime).unwrap();
+    }
+
+    for (label, src_req, tgt_req) in [("source_only_req", true, false), ("target_only_req", false, true)] {
+        let mut manifest = BTreeMap::new();
+        manifest.insert(
+            PathBuf::new(),
+            DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("a", src_req, tgt_req)]),
+        );
+        let mut cfg = SyncStreamConfig::default().with_collect_observed_summary(true);
+        cfg.walker.input = DirectoryInput::Manifest(manifest);
+
+        let report = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![
+                StreamLaneSpec::writer(&target, ScopeOptions::default()),
+                StreamLaneSpec::read_only(&target),
+            ],
+            SyncStreamConfig {
+                allow_overlapping_roots: true,
+                ..cfg
+            },
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        for (lane_idx, mode_lbl) in [(0, "writer"), (1, "read_only")] {
+            let lane = &report.lanes[lane_idx];
+            assert_eq!(lane.outcome, LaneOutcome::Completed, "{label}/{mode_lbl}");
+            assert_eq!(lane.accounting.visible_completed, 0, "{label}/{mode_lbl} must perform 0 writes");
+            let obs = lane.observed.as_ref().expect("observed summary");
+            assert_eq!(obs.not_assessed, 1, "{label}/{mode_lbl} must record NotAssessed");
+            assert_eq!(obs.different, 0, "{label}/{mode_lbl} must not classify unrequested side as Different");
+            assert_eq!(obs.equal, 0, "{label}/{mode_lbl} must not classify unrequested side as Equal");
+            assert_eq!(obs.counts.files.added, 0, "{label}/{mode_lbl} must report 0 added files");
+            assert_eq!(obs.counts.files.removed, 0, "{label}/{mode_lbl} must report 0 removed files");
+            assert!(!obs.is_complete(), "{label}/{mode_lbl}");
+            assert!(!obs.is_clean(), "{label}/{mode_lbl}");
+        }
+        assert_eq!(fs::read(target.join("a")).unwrap(), b"identical-body");
+    }
+
+    // Positive control: `endpoint("a", true, true)` observes both sides and assesses `Equal`.
+    let mut manifest_both = BTreeMap::new();
+    manifest_both.insert(
+        PathBuf::new(),
+        DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("a", true, true)]),
+    );
+    let mut cfg_both = SyncStreamConfig::default().with_collect_observed_summary(true);
+    cfg_both.walker.input = DirectoryInput::Manifest(manifest_both);
+    let ctrl = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::read_only(&target)],
+        cfg_both,
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    let ctrl_obs = ctrl.lanes[0].observed.as_ref().expect("ctrl observed");
+    assert_eq!(ctrl_obs.equal, 1);
+    assert_eq!(ctrl_obs.not_assessed, 0);
+    assert_eq!(ctrl_obs.different, 0);
+}
+
+/// Wave 1 C.2b (Obligations — peer-only classification/preview parity & bind guard):
+/// - `Walker::bind_peers_with_config` under BOTH `TargetCensus` and `Physical` MUST classify
+///   donor as `NotRequested`, comparison as `NotAssessed`, and yield an empty `SelectionBuilder::preview`
+///   under `MirrorEffectPolicy` (never fabricating `PlannedAction::RemoveLeaf`).
+/// - A custom `ObservationPolicy` admitting a `TARGET_ONLY` `WriteOperation::Mirror` writer MUST
+///   fail `SyncStream::bind`, whereas `WriteOperation::Clear` with `TARGET_ONLY` succeeds.
+#[test]
+fn w1c_obligations_peer_only_preview_never_removes_and_target_only_mirror_fails_bind() {
+    use diff_dirs_tree_compare::{LaneSpec, Step, Walker};
+
+    let s = Scratch::new("w1c-peer-preview-and-bind");
+    let peer = s.path("peer");
+    write_file(peer.join("a"), b"peer-file");
+
+    struct PeerObs;
+    impl ObservationPolicy for PeerObs {
+        type Context = ();
+        fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            assert!(root.is_peer_only());
+            Ok(RootAdmission::Enter {
+                context: (),
+                sides: Sides::TARGET_ONLY,
+            })
+        }
+        fn shape(&self, c: &(), i: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            ObserveAll::including_one_sided().shape(c, i)
+        }
+    }
+
+    for input in [DirectoryInput::TargetCensus, DirectoryInput::Physical] {
+        let mut w = Walker::bind_peers_with_config(
+            PeerObs,
+            vec![LaneSpec::new(&peer)],
+            WalkerConfig {
+                input: input.clone(),
+                ..WalkerConfig::default()
+            },
+        )
+        .unwrap();
+        let mut saw_a = false;
+        while let Some(step) = w.next_step().unwrap() {
+            if let Step::Group(mut visit) = step {
+                {
+                    let obs = visit.lane(0).expect("peer lane 0");
+                    for entry in obs.entries() {
+                        if entry.name == "a" {
+                            saw_a = true;
+                            assert_eq!(
+                                entry.source_kind(),
+                                SourceObservation::NotRequested,
+                                "peer-only {input:?} must keep donor NotRequested"
+                            );
+                            assert_eq!(
+                                entry.comparison,
+                                Comparison::NotAssessed,
+                                "peer-only {input:?} must keep comparison NotAssessed"
+                            );
+                        }
+                    }
+                }
+                {
+                    let enrichable = visit.lane_mut(0).expect("peer lane 0 mut");
+                    let preview = SelectionBuilder::preview(enrichable, &MirrorEffectPolicy::default()).unwrap();
+                    assert!(
+                        preview.ops.is_empty(),
+                        "peer-only {input:?} preview must NEVER fabricate RemoveLeaf, got {:?}",
+                        preview.ops
+                    );
+                }
+                visit.try_commit_default().unwrap();
+            }
+        }
+        assert!(saw_a, "must observe peer file `a` under {input:?}");
+    }
+    assert!(peer.join("a").exists(), "peer preview must never mutate disk");
+
+    // Pin the bind guard: a custom `ObservationPolicy` admitting `Sides::TARGET_ONLY` for a
+    // `WriteOperation::Mirror` writer MUST fail `SyncStream::bind`!
+    struct TargetOnlyObs;
+    impl ObservationPolicy for TargetOnlyObs {
+        type Context = ();
+        fn bind_root(&self, _root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            Ok(RootAdmission::Enter {
+                context: (),
+                sides: Sides::TARGET_ONLY,
+            })
+        }
+        fn shape(&self, c: &(), i: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            ObserveAll::including_one_sided().shape(c, i)
+        }
+    }
+
+    let donor = s.path("donor");
+    let target = s.path("target");
+    fs::create_dir(&donor).unwrap();
+    write_file(target.join("keep.txt"), b"keep");
+
+    let mirror_bind_err = match SyncStream::bind(
+        TargetOnlyObs,
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    ) {
+        Ok(_) => panic!("TARGET_ONLY mirror writer MUST fail SyncStream::bind"),
+        Err(err) => err,
+    };
+    assert!(
+        mirror_bind_err.to_string().contains("without observing donor root"),
+        "unexpected bind error: {mirror_bind_err}"
+    );
+    assert!(target.join("keep.txt").exists(), "failed bind must leave target intact");
+
+    // Positive control: explicit `WriteOperation::Clear` with `TARGET_ONLY` succeeds bind.
+    let clear_bind = SyncStream::bind(
+        TargetOnlyObs,
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::clear(&target, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    );
+    assert!(clear_bind.is_ok(), "explicit Clear with TARGET_ONLY must succeed bind");
+}

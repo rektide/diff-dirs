@@ -24,9 +24,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 #[cfg(not(feature = "phase-diagnostics"))]
-use diff_dirs_tree_inspect::observation::observe_group;
+use diff_dirs_tree_inspect::observation::{observe_group, observe_peer_group};
 #[cfg(feature = "phase-diagnostics")]
-use diff_dirs_tree_inspect::observation::observe_group_with_phases;
+use diff_dirs_tree_inspect::observation::{observe_group_with_phases, observe_peer_group_with_phases};
 use diff_dirs_tree_inspect::observation::{
     DirectoryInput, GroupLaneRequest, GroupObservation, ObservationCounters, ObservationPolicy, Sides,
 };
@@ -615,32 +615,54 @@ fn execute_job<P: ObservationPolicy>(ctx: &ExecContext<'_, P>, job: PrefetchJob<
 
     // 3. Observe directory with Execution::Sequential inside the worker (avoiding nested
     //    rayon oversubscription across J directory workers, matching Frontier).
-    let source_root_path = ctx.source_root.unwrap_or_else(|| Path::new(""));
     #[cfg(feature = "phase-diagnostics")]
-    let obs = observe_group_with_phases(
-        ctx.policy,
-        source_root_path,
-        &job.relative,
-        source_route.clone(),
-        requests,
-        ctx.input,
-        Execution::Sequential,
-        Arc::clone(ctx.resources),
-        Arc::clone(ctx.counters),
-        ctx.phases,
-    );
+    let obs = match ctx.source_root {
+        Some(source_root_path) => observe_group_with_phases(
+            ctx.policy,
+            source_root_path,
+            &job.relative,
+            source_route.clone(),
+            requests,
+            ctx.input,
+            Execution::Sequential,
+            Arc::clone(ctx.resources),
+            Arc::clone(ctx.counters),
+            ctx.phases,
+        ),
+        None => observe_peer_group_with_phases(
+            ctx.policy,
+            &job.relative,
+            requests,
+            ctx.input,
+            Execution::Sequential,
+            Arc::clone(ctx.resources),
+            Arc::clone(ctx.counters),
+            ctx.phases,
+        ),
+    };
     #[cfg(not(feature = "phase-diagnostics"))]
-    let obs = observe_group(
-        ctx.policy,
-        source_root_path,
-        &job.relative,
-        source_route.clone(),
-        requests,
-        ctx.input,
-        Execution::Sequential,
-        Arc::clone(ctx.resources),
-        Arc::clone(ctx.counters),
-    );
+    let obs = match ctx.source_root {
+        Some(source_root_path) => observe_group(
+            ctx.policy,
+            source_root_path,
+            &job.relative,
+            source_route.clone(),
+            requests,
+            ctx.input,
+            Execution::Sequential,
+            Arc::clone(ctx.resources),
+            Arc::clone(ctx.counters),
+        ),
+        None => observe_peer_group(
+            ctx.policy,
+            &job.relative,
+            requests,
+            ctx.input,
+            Execution::Sequential,
+            Arc::clone(ctx.resources),
+            Arc::clone(ctx.counters),
+        ),
+    };
 
     // 4. Divergence seal: only clean, failure-free directories expose predicted default children!
     let clean_unsealed = route_errors.is_empty() && obs.failed_lanes.is_empty() && is_observation_clean(&obs);

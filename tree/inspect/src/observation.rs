@@ -2487,6 +2487,39 @@ pub fn observe_group<P: ObservationPolicy>(
     )
 }
 
+/// Observe one directory across peer-only lanes with NO donor root.
+///
+/// Always classifies the donor side as [`SourceObservation::NotRequested`] and
+/// [`Comparison::NotAssessed`] across every [`DirectoryInput`] mode (including
+/// [`DirectoryInput::Physical`] and [`DirectoryInput::Manifest`]) so peer-only
+/// walkers and read-only previews never fabricate donor absence or removal plans.
+#[allow(clippy::too_many_arguments)]
+pub fn observe_peer_group<P: ObservationPolicy>(
+    policy: &P,
+    relative: &Path,
+    lanes: Vec<GroupLaneRequest<'_, P::Context>>,
+    input: &DirectoryInput,
+    execution: Execution,
+    resources: Arc<ObservationResources>,
+    counters: Arc<ObservationCounters>,
+) -> GroupObservation<P::Context> {
+    let res_ref = Arc::clone(&resources);
+    let physical = Physical::new(&res_ref);
+    observe_group_using_mode(
+        policy,
+        Path::new(""),
+        relative,
+        None,
+        lanes,
+        input,
+        execution,
+        resources,
+        counters,
+        &physical,
+        true,
+    )
+}
+
 /// Observe one directory group with optional explicit phase-diagnostics attribution.
 #[cfg(feature = "phase-diagnostics")]
 #[allow(clippy::too_many_arguments)]
@@ -2505,7 +2538,7 @@ pub fn observe_group_with_phases<P: ObservationPolicy>(
     let res_ref = Arc::clone(&resources);
     let worker_phases = crate::phase::worker(phases);
     let physical = Physical::with_phases(&res_ref, worker_phases.as_ref());
-    observe_group_using(
+    observe_group_using_mode(
         policy,
         source_root,
         relative,
@@ -2516,6 +2549,38 @@ pub fn observe_group_with_phases<P: ObservationPolicy>(
         resources,
         counters,
         &physical,
+        false,
+    )
+}
+
+/// Observe one peer-only directory group with optional explicit phase-diagnostics attribution.
+#[cfg(feature = "phase-diagnostics")]
+#[allow(clippy::too_many_arguments)]
+pub fn observe_peer_group_with_phases<P: ObservationPolicy>(
+    policy: &P,
+    relative: &Path,
+    lanes: Vec<GroupLaneRequest<'_, P::Context>>,
+    input: &DirectoryInput,
+    execution: Execution,
+    resources: Arc<ObservationResources>,
+    counters: Arc<ObservationCounters>,
+    phases: Option<&diff_dirs_measure_phases::PhaseContext>,
+) -> GroupObservation<P::Context> {
+    let res_ref = Arc::clone(&resources);
+    let worker_phases = crate::phase::worker(phases);
+    let physical = Physical::with_phases(&res_ref, worker_phases.as_ref());
+    observe_group_using_mode(
+        policy,
+        Path::new(""),
+        relative,
+        None,
+        lanes,
+        input,
+        execution,
+        resources,
+        counters,
+        &physical,
+        true,
     )
 }
 
@@ -2531,6 +2596,35 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
     resources: Arc<ObservationResources>,
     counters: Arc<ObservationCounters>,
     acquire: &A,
+) -> GroupObservation<P::Context> {
+    observe_group_using_mode(
+        policy,
+        source_root,
+        relative,
+        source_route,
+        lanes,
+        input,
+        execution,
+        resources,
+        counters,
+        acquire,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
+    policy: &P,
+    source_root: &Path,
+    relative: &Path,
+    source_route: Option<Arc<AdmittedRoute>>,
+    lanes: Vec<GroupLaneRequest<'_, P::Context>>,
+    input: &DirectoryInput,
+    execution: Execution,
+    resources: Arc<ObservationResources>,
+    counters: Arc<ObservationCounters>,
+    acquire: &A,
+    peer_only: bool,
 ) -> GroupObservation<P::Context> {
     let mut failed_lanes = Vec::new();
     if !normal_relative(relative) {
@@ -2833,10 +2927,12 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                             let presence = SidePresence {
                                 source: src_present,
                                 target: tgt_present,
-                                source_requested: sides.source,
+                                source_requested: !peer_only && sides.source,
                                 target_requested: true,
                                 source_state: if src_present {
                                     EarlySidePresence::Present
+                                } else if peer_only {
+                                    EarlySidePresence::NotRequested
                                 } else {
                                     EarlySidePresence::Absent
                                 },
@@ -2867,9 +2963,13 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                             .expect("at least one present")
                             .file_name();
                         let rel = join_rel_name(relative, &name);
-                        let donor = match d_entry {
-                            Some(e) => DonorSlot::Cell(Arc::new(AcquisitionCell::listed(e))),
-                            None => DonorSlot::Absent,
+                        let donor = if peer_only {
+                            DonorSlot::NotRequested
+                        } else {
+                            match d_entry {
+                                Some(e) => DonorSlot::Cell(Arc::new(AcquisitionCell::listed(e))),
+                                None => DonorSlot::Absent,
+                            }
                         };
                         let targets = match t_entry {
                             Some(e) => TargetSlots::OneCell(h_lane.req.lane, Arc::new(AcquisitionCell::listed(e))),
@@ -2973,7 +3073,7 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                         &mut healthy_lanes,
                         donor_iter,
                         &mut healthy_target_iters,
-                        false,
+                        peer_only,
                         &mut slots,
                     );
                 }
@@ -3063,6 +3163,7 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                 relative,
                 &mut healthy_lanes,
                 union_map.into_iter().map(|(NativeName(n), (s, t, r))| (n, s, t, r)),
+                peer_only,
                 &mut slots,
             );
         }
@@ -3151,6 +3252,7 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                 relative,
                 &mut healthy_lanes,
                 union_map.into_iter().map(|(NativeName(n), (s, t, r))| (n, s, t, r)),
+                peer_only,
                 &mut slots,
             );
         }
@@ -3666,7 +3768,7 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
     let (omitted, comparison) = match recipe_opt {
         None => (true, Comparison::NotAssessed),
         Some(recipe) => {
-            if matches!(source_kind, SourceObservation::NotRequested) {
+            if matches!(source_kind, SourceObservation::NotRequested) || matches!(target_kind, Available::NotRequested) {
                 (false, Comparison::NotAssessed)
             } else if src_k == Some(Kind::Other) || tgt_k == Some(Kind::Other) {
                 (
@@ -4014,6 +4116,7 @@ fn admit_declared_entries<P: ObservationPolicy>(
     relative: &Path,
     healthy_lanes: &mut [HealthyLaneState<'_, P::Context>],
     entries: impl IntoIterator<Item = (OsString, bool, bool, DeclaredRole)>,
+    peer_only: bool,
     slots: &mut Vec<LiveEntrySlot>,
 ) {
     let mut admitting_lanes: Vec<usize> = Vec::with_capacity(healthy_lanes.len());
@@ -4021,7 +4124,7 @@ fn admit_declared_entries<P: ObservationPolicy>(
         admitting_lanes.clear();
         let mut target_admitting_count = 0usize;
         for (h_idx, h_lane) in healthy_lanes.iter_mut().enumerate() {
-            let src_req = h_lane.req.sides.source && source_requested;
+            let src_req = !peer_only && h_lane.req.sides.source && source_requested;
             let tgt_req = h_lane.req.sides.target && target_requested;
             if !src_req && !tgt_req {
                 continue;
@@ -4054,7 +4157,7 @@ fn admit_declared_entries<P: ObservationPolicy>(
         if admitting_lanes.is_empty() {
             continue;
         }
-        let donor = if source_requested {
+        let donor = if !peer_only && source_requested {
             DonorSlot::Deferred(None)
         } else {
             // CRITICAL: `NotRequested` never performs any donor syscall!

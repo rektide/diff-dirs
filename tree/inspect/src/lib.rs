@@ -40,13 +40,13 @@ pub use epoch::{AdmittedRoute, RouteValidation, RouteValidator};
 pub use error::Error;
 pub use model::{AddedRemoved, ChangedAddedRemoved, DirDiff, EntryCounts, Execution};
 #[cfg(feature = "phase-diagnostics")]
-pub use observation::observe_group_with_phases;
+pub use observation::{observe_group_with_phases, observe_peer_group_with_phases};
 pub use observation::{
     Assessment, Available, ChildDescent, CorrespondenceMembers, CorrespondenceRow, CorrespondenceScratch, Correspondences, DeclaredDirectory, DeclaredEntry,
     DeclaredRole, DirectoryInput, EarlyHints, EarlySidePresence, EnrichableLane, EntrySummary, EntryView, FocusedEntry, GroupLaneFailure, GroupLaneRequest,
     GroupObservation, LaneCountersSnapshot, NameAdmission, ObservationCounters, ObservationCountersSnapshot, ObservationPolicy, ObserveAll, ObservedGroup,
     ObservedLane, ObservedRecipe, PolicyError, RebasedLane, RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, SideView, Sides,
-    SourceObservation, observe_group,
+    SourceObservation, observe_group, observe_peer_group,
 };
 pub use recipe::{
     ComparisonRecipe, ContentCheck, FileComparisonFacts, FullDigest, LayoutBinding, LayoutCheck, LayoutDomain, ObjectStamp, Observed, PairComparisonFacts,
