@@ -1,0 +1,130 @@
+---
+type: WorkPlan
+title: "Correctness and failure safety on a fast path"
+description: "Four proposed waves for diff-dirs and jj-waltz: shared constraints, Sol high assignments, measurement rules and decisions between waves."
+resource: /design/performance-safety/README.md
+status: proposed
+generated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-22" }
+sources:
+  - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
+    title: "Operator's performance-first direction, post-fix checks, commit composition and request for four wave briefs."
+  - resource: /design/overnight-review/review0-syn0.gpt63a.md
+    revision: 89584261
+    title: "Original review priorities, including the earlier recommendation to stage by default."
+  - resource: /design/architecture/assessment-first-rfc1.gem4nh.md
+    title: "Separate direct creation, optional private publication and existing-leaf replacement."
+  - resource: /design/architecture/rfc2-acceptance0.gem4ch.md
+    title: "Focused traversal, per-target admission and internal receipts."
+  - resource: /transfer/sync/README.md
+    revision: 7298dd65d3e6f848fff62149c9e0f8ee818657e2
+    title: "Stable-tree assumptions, current defaults and partial failure contract."
+  - resource: /perf/operation/src/bin/stream-guard.rs
+    title: "Workloads, release timing and independent allocator build."
+  - resource: /perf/results/assessment-first-013/README.md
+    title: "Matched provider and consumer controls with separate timings and traces."
+---
+
+# Correctness and failure safety on a fast path
+
+**Fix wrong changes and wrong answers first. Buy more protection against
+failed operations where we can show what it costs.** Keep `DirectReplace`
+as the working default and `AtomicStagedReplace` available to callers who
+need it. This revises the [morning review's recommendation](../overnight-review/review0-syn0.gpt63a.md#2-prepare-the-new-copy-before-discarding-the-old-one)
+to stage every replacement. A cheaper order of operations may protect
+against common failures without charging every changed file for staging.
+
+| Situation | Required response |
+|---|---|
+| A successful sync changes a name the caller never selected | Correct the authority check. A speedup cannot justify the write. |
+| A partial scan says clean, or a known failure says success | Correct the report. If evidence is missing, give a weaker answer. |
+| An authorized change fails after removing the old name | Report the loss accurately. Compare ways to prevent it, including their success-path cost. |
+
+The [sync contract](../../transfer/sync/README.md#safety-boundary-and-verification)
+assumes stable, nonhostile trees. A pre-existing hardlink needs no race to
+change an unselected file. Preserving one old name through preparation
+doesn't imply whole-tree rollback or crash durability.
+
+## Dispatch and decisions
+
+Give each **Sol high** agent this cover, its wave brief, its assignment
+letter and the exact starting revisions. These are proposed assignments.
+The coordinator owns interface decisions, integration order and the final
+interpretation of evidence.
+
+| Wave | Parallel work | Decision before proceeding |
+|---|---|---|
+| [1 · Correctness](wave1-correctness0.gpt63a.md) | A: retained permissions. B: directory authority. C: reports and resume. | Do actual writes stay in scope, and can callers trust the answer? |
+| 2 · Replacement | D: cheaper failure protection. E: independent staged-replacement experiments. | Which protections earn default status, and which remain opt-in? |
+| 3 · Sharing | F: one cross-repository owner for the library and `jw reseed`. | What can the application actually establish, at what cost? |
+| 4 · Validation | G: independent correctness review. H: independent performance comparison. | Which exact revision pair, guarantees and limits form the next baseline? |
+
+**Start A, B and C together.** E may start measuring the unchanged baseline
+alongside them. Join A–C before D changes the writer. Compare D and E on
+the same integrated base before selecting a replacement policy. F needs
+that decision and B's directory semantics. Freeze the integrated candidate
+before G and H start; join both reports before corrections. A blocked or
+missing result leaves its question open.
+
+## Starting point and change discipline
+
+The reference pair is `diff-dirs` **`7298dd65d3e6`** and `jj-waltz`
+**`d7de022a156d`**. Recheck the actual tips and record any intervening
+changes. The [original reviews](../overnight-review/README.md) predate the
+eight fixes over `89584261`. The rechecks used pre-split `d383183b`, whose
+tree exactly matches `7298dd65`. Preserve the new controls for duplicate
+requests, narrowed collapse, linked-file writes, existing-root opt-in and
+invalid sharing settings. The [consumer account](../../doc/consumer/jj-waltz.md#current-contextual-adoption)
+distinguishes ordinary payloads from tracked files.
+
+- Use isolated jj workspaces for overlapping edits. For consumer tests,
+  pair sibling `jj-waltz/` and `diff-dirs/` trees and check Cargo's resolved
+  paths. Record both revisions even when both packages say `0.13.0`.
+- **One reviewable behavior per commit.** Include its regression and positive
+  control. Separate mechanical extraction, harness changes, experimental
+  optimizations and default changes. Each intermediate commit must build.
+  Explain the trigger, new behavior and remaining limit in the message.
+- Keep integration tests beside the relevant behavior. Avoid unrelated
+  formatting or a final bulk test commit. Preserve useful negative results
+  with the experiment; keep rejected implementations off the delivery stack.
+- Keep traversal shared. Put physical protections where all relevant writers
+  pass, and application ownership choices where the caller knows them.
+  Review any public API, checkpoint format or default change explicitly.
+
+## Performance rules
+
+| Path | Budget and evidence |
+|---|---|
+| Clean, all admitted | No extra filesystem calls or per-entry allocations. Compare wide, sharded and tiny directories; inspect requested bytes and peak live memory too. |
+| Pruned or focused | Preserve pre-stat rejection and per-receiver admission. Hold useful work fixed while varying rejected width. Charge reopened directories for their full listing. |
+| Fresh creation | Preserve direct exclusive creation, optional private publication and bounded parallelism. No new per-leaf staging or parent checks on this path. |
+| Retention | Use already acquired facts. No new blanket stat, file open or privacy scan for leaves needing no change. |
+| Replacement | Count opens, unlinks, renames, staging attempts, peak descriptors and allocation deltas per replacement. Separate ordinary files from type changes. |
+| Optional evidence and resume | No xattr or block-map calls when disabled. No serialized state or path-rich reporting for ordinary in-process users who didn't request it. |
+
+**Measure against a matched control.** Record toolchain, feature graph,
+filesystem and mount options, umask, copy policy, concurrency, fixture and
+sample order. Alternate release binaries on equivalent fresh fixtures;
+time the operation separately from setup and verification. Report paired
+differences and spread. Investigate repeatable regressions; noisy timings
+cannot establish zero cost. Serialize measurements on a shared host.
+
+Use [stream-guard](../../perf/operation/src/bin/stream-guard.rs) for the
+library and [whole-command controls](../../perf/results/assessment-first-013/README.md#whole-commands)
+for JW. Run timing, allocator census and syscall tracing separately. For
+example, from the provider root with a dedicated scratch directory:
+
+```sh
+cargo run --offline --locked --release -p diff-dirs-perf-operation --bin stream-guard -- \
+  run --root .test-agent/stream-guard --suite clean --rounds 8 --format md
+cargo run --offline --locked --release -p diff-dirs-perf-operation --features alloc-measure --bin stream-guard -- \
+  run --root .test-agent/stream-guard --suite clean --rounds 2 --format md
+```
+
+## What each agent returns
+
+Lead with one example of what a user will see. Give the ordered commits,
+exact tests and configurations, before/after filesystem state and reports,
+performance deltas with denominators, and any skipped or failed checks.
+Identify the smallest remaining decision and what evidence would change
+your recommendation. The coordinator reconciles shared files and reruns
+the checks affected by integration before handing off the next base.
