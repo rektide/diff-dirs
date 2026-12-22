@@ -19,8 +19,8 @@ use diff_dirs_tree_observe::layout::{LayoutBinding, LayoutDomain, LayoutPage, Ra
 use crate::acquire::{Acquire, Physical};
 use crate::observation::{
     Available, DeclaredEntry, DirectoryInput, EarlyHints, EntryView, GroupLaneRequest, GroupObservation, NameAdmission, ObservationCounters,
-    ObservationPolicy, ObservedLane, PolicyError, RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, SideView, Sides, SourceObservation,
-    observe_group_using,
+    ObservationPolicy, ObservedLane, ObservedRecipe, PolicyError, RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, SideView, Sides,
+    SourceObservation, observe_group_using,
 };
 use crate::test_support::{Fixture, file, set_time, timestamp};
 use crate::{
@@ -1514,12 +1514,31 @@ fn wide_parallel_lanes_keep_contextual_recipes_and_compact_evidence_isolated() {
         for lane_id in 0..2 {
             let lane = obs.group.lane(lane_id).unwrap();
             assert_eq!(lane.len(), 96);
+            assert_eq!(lane.observed_recipe(), ObservedRecipe::Mixed);
             for i in 0..96 {
                 let entry = lane.entry(i);
                 assert_eq!(entry.comparison, Comparison::Equal);
                 assert_eq!(entry.source.observed().unwrap().unwrap().comparison.is_present(), i % 2 != 0);
             }
         }
+    }
+    let uniform = RecipePolicy::fixed(ComparisonRecipe::stat(StatChecks::SIZE));
+    for execution in [Execution::Sequential, Execution::Parallel] {
+        let obs = pool.install(|| {
+            observe_multi(
+                &f.original,
+                &[f.target.as_path()],
+                &uniform,
+                &DirectoryInput::Physical,
+                execution,
+                Arc::clone(&resources),
+                &count,
+            )
+        });
+        assert!(obs.failed_lanes.is_empty());
+        let lane = obs.group.lane(0).unwrap();
+        assert_eq!(lane.len(), 96);
+        assert_eq!(lane.observed_recipe(), ObservedRecipe::Single(ComparisonRecipe::stat(StatChecks::SIZE)));
     }
     for i in 0..96 {
         assert_eq!(

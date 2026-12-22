@@ -3524,57 +3524,39 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
         // Because `ObservationPolicy` is `Sync` and `AcquisitionCell` is thread-safe,
         // within-group evaluation can run in parallel when `execution == Execution::Parallel`.
         let lane_xattrs: Mutex<BTreeMap<usize, EntryXattrSlot>> = Mutex::new(BTreeMap::new());
-        let results = indexed_map(&admitted_slots, execution, |entry_idx, &slot_idx| {
-                let slot = &slots[slot_idx];
-                evaluate_lane_slot(
-                    policy,
-                    &ctx,
-                    lane,
-                    sides,
-                    relative,
-                    entry_idx,
-                    slot_idx,
-                    slot,
-                    slot.target_not_requested,
-                    &donor_acq,
-                    &target_acq,
-                    &counters,
-                    &scratch,
-                    &lane_xattrs,
-                )
-            });
-
-        let mut lane_entries = Vec::with_capacity(results.len());
-        let mut observed_recipe = ObservedRecipe::None;
-        let mut lane_err = None;
-        for res in results {
-            match res {
-                Ok((entry, recipe)) => {
-                    if let Some(r) = recipe {
-                        observed_recipe.record(r);
-                    }
-                    lane_entries.push(entry);
-                }
-                Err(fail) => {
-                    lane_err = Some(fail);
-                    break;
-                }
-            }
-        }
-
-        if let Some(fail) = lane_err {
-            failed_lanes.push(fail);
-        } else {
-            live_lanes.push(LiveLaneData {
+        match evaluate_lane_slots(&admitted_slots, execution, |entry_idx, &slot_idx, observed_recipe| {
+            let slot = &slots[slot_idx];
+            evaluate_lane_slot(
+                policy,
+                &ctx,
                 lane,
                 sides,
-                context: ctx,
-                target_route: lane_req.target_route,
-                entries: lane_entries,
-                xattrs: lane_xattrs.into_inner().expect("lane xattrs mutex poisoned"),
-                pruned_names,
+                relative,
+                entry_idx,
+                slot_idx,
+                slot,
+                slot.target_not_requested,
+                &donor_acq,
+                &target_acq,
+                &counters,
+                &scratch,
+                &lane_xattrs,
                 observed_recipe,
-            });
+            )
+        }) {
+            Ok((lane_entries, observed_recipe)) => {
+                live_lanes.push(LiveLaneData {
+                    lane,
+                    sides,
+                    context: ctx,
+                    target_route: lane_req.target_route,
+                    entries: lane_entries,
+                    xattrs: lane_xattrs.into_inner().expect("lane xattrs mutex poisoned"),
+                    pruned_names,
+                    observed_recipe,
+                });
+            }
+            Err(fail) => failed_lanes.push(fail),
         }
     }
 
@@ -3630,7 +3612,8 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
     counters: &ObservationCounters,
     scratch: &crate::recipe_acquire::Scratch,
     lane_xattrs: &Mutex<BTreeMap<usize, EntryXattrSlot>>,
-) -> Result<(LiveLaneEntry<P::Context>, Option<ComparisonRecipe>), GroupLaneFailure> {
+    observed_recipe: &mut ObservedRecipe,
+) -> Result<LiveLaneEntry<P::Context>, GroupLaneFailure> {
     let donor_cell: Option<&Arc<AcquisitionCell>> = if sides.source {
         match &slot.donor {
             DonorSlot::Cell(c) => Some(c),
@@ -3920,27 +3903,29 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
         }
     };
 
-    let evaluated_recipe = if compatible_leaves { recipe_opt } else { None };
-    Ok((
-        LiveLaneEntry {
-            slot_idx,
-            demand,
-            source_kind,
-            target_kind,
-            source_meta,
-            source_link,
-            target_meta,
-            target_link,
-            source_comparison,
-            target_comparison,
-            paired_comparison,
-            terminal_comparison,
-            comparison,
-            omitted,
-            default_descent: shape_decision.default_descent,
-        },
-        evaluated_recipe,
-    ))
+    if compatible_leaves
+        && let Some(recipe) = recipe_opt
+    {
+        observed_recipe.record(recipe);
+    }
+
+    Ok(LiveLaneEntry {
+        slot_idx,
+        demand,
+        source_kind,
+        target_kind,
+        source_meta,
+        source_link,
+        target_meta,
+        target_link,
+        source_comparison,
+        target_comparison,
+        paired_comparison,
+        terminal_comparison,
+        comparison,
+        omitted,
+        default_descent: shape_decision.default_descent,
+    })
 }
 
 struct HealthyLaneState<'a, C> {
@@ -4318,12 +4303,54 @@ fn join_rel(root: &Path, rel: &Path) -> PathBuf {
     }
 }
 
-fn indexed_map<T: Sync, R: Send>(items: &[T], execution: Execution, f: impl Fn(usize, &T) -> R + Sync + Send) -> Vec<R> {
+fn evaluate_lane_slots<T: Sync, E: Send, Err: Send>(
+    items: &[T],
+    execution: Execution,
+    f: impl Fn(usize, &T, &mut ObservedRecipe) -> Result<E, Err> + Sync + Send,
+) -> Result<(Vec<E>, ObservedRecipe), Err> {
     #[cfg(feature = "parallel")]
     if execution == Execution::Parallel && items.len() > 1 {
         use rayon::prelude::*;
-        return items.par_iter().enumerate().map(|(i, item)| f(i, item)).collect();
+
+        struct ParallelRecipeFolder<'a> {
+            shared: &'a Mutex<ObservedRecipe>,
+            local: ObservedRecipe,
+        }
+        impl Drop for ParallelRecipeFolder<'_> {
+            fn drop(&mut self) {
+                if self.local != ObservedRecipe::None
+                    && let Ok(mut guard) = self.shared.lock()
+                {
+                    guard.merge(self.local);
+                }
+            }
+        }
+
+        let shared_recipe = Mutex::new(ObservedRecipe::None);
+        let results: Vec<_> = items
+            .par_iter()
+            .enumerate()
+            .map_init(
+                || ParallelRecipeFolder {
+                    shared: &shared_recipe,
+                    local: ObservedRecipe::None,
+                },
+                |folder, (i, item)| f(i, item, &mut folder.local),
+            )
+            .collect();
+        let observed_recipe = shared_recipe.into_inner().expect("lane observed recipe mutex poisoned");
+        let mut entries = Vec::with_capacity(results.len());
+        for res in results {
+            entries.push(res?);
+        }
+        return Ok((entries, observed_recipe));
     }
+
     let _ = execution;
-    items.iter().enumerate().map(|(i, item)| f(i, item)).collect()
+    let mut entries = Vec::with_capacity(items.len());
+    let mut observed_recipe = ObservedRecipe::None;
+    for (i, item) in items.iter().enumerate() {
+        entries.push(f(i, item, &mut observed_recipe)?);
+    }
+    Ok((entries, observed_recipe))
 }
