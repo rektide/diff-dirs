@@ -209,6 +209,53 @@ impl ScopeOptions {
     }
 }
 
+/// Optional phase-diagnostics context carried on `StreamScope` without altering
+/// the public struct fields of [`ScopeOptions`]. Zero-sized when `phase-diagnostics` is off.
+#[derive(Clone, Default)]
+struct ScopePhases {
+    #[cfg(feature = "phase-diagnostics")]
+    inner: Option<diff_dirs_measure_phases::PhaseContext>,
+}
+
+impl std::fmt::Debug for ScopePhases {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        #[cfg(feature = "phase-diagnostics")]
+        {
+            f.debug_tuple("ScopePhases").field(&self.inner.is_some()).finish()
+        }
+        #[cfg(not(feature = "phase-diagnostics"))]
+        {
+            f.debug_tuple("ScopePhases").field(&false).finish()
+        }
+    }
+}
+
+impl ScopePhases {
+    #[inline]
+    fn as_phases(&self) -> kernel::Phases<'_> {
+        #[cfg(feature = "phase-diagnostics")]
+        {
+            kernel::Phases::new(self.inner.as_ref())
+        }
+        #[cfg(not(feature = "phase-diagnostics"))]
+        {
+            kernel::Phases::NONE
+        }
+    }
+
+    #[cfg(all(feature = "phase-diagnostics", feature = "parallel"))]
+    #[inline]
+    fn worker_context(&self) -> Option<diff_dirs_measure_phases::PhaseContext> {
+        self.inner.as_ref().map(|ctx| {
+            if let Some(index) = rayon::current_thread_index() {
+                ctx.for_worker(index)
+            } else {
+                ctx.clone()
+            }
+        })
+    }
+}
+
 /// Accumulated per-scope accounting folded postorder into parent scopes / lane totals.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScopeAccounting {
@@ -316,17 +363,21 @@ struct SharedWriteLease {
 }
 
 impl SharedWriteLease {
-    fn ensure_writable(&mut self) -> Result<(), EffectError> {
+    fn ensure_writable(&mut self, phases: kernel::Phases<'_>) -> Result<(), EffectError> {
         match self.access {
             WriteAccess::Writable | WriteAccess::Relaxed(_) => return Ok(()),
             WriteAccess::Unchecked => {}
         }
-        let meta = fs::symlink_metadata(&self.physical_path)
+        let meta = phases
+            .operation(kernel::effect::OBSERVE_METADATA, || fs::symlink_metadata(&self.physical_path))
             .map_err(|e| EffectError::from_io("stat_dir", &self.relative, &e))?;
         let orig = meta.permissions();
         let writable = platform::writable(orig.clone(), true);
         if !platform::same_permissions(&orig, &writable) {
-            fs::set_permissions(&self.physical_path, writable)
+            phases
+                .operation(kernel::effect::EFFECT_SET_PERMISSIONS, || {
+                    fs::set_permissions(&self.physical_path, writable)
+                })
                 .map_err(|e| EffectError::from_io("relax_dir", &self.relative, &e))?;
             self.access = WriteAccess::Relaxed(orig);
             self.relax_chmod_pending_credit = true;
@@ -408,6 +459,13 @@ impl LazyAncestor {
     /// preserving each node's own uncredited receipt so its owning `ScopeKind::LazyConditional`
     /// scope claims credit exactly once on `Step::Finish` / `Step::Cleanup`.
     pub fn ensure_materialized(node: &Arc<Mutex<Self>>) -> Result<(u64, u64, usize), EffectError> {
+        Self::ensure_materialized_with_phases(node, kernel::Phases::NONE)
+    }
+
+    pub(crate) fn ensure_materialized_with_phases(
+        node: &Arc<Mutex<Self>>,
+        phases: kernel::Phases<'_>,
+    ) -> Result<(u64, u64, usize), EffectError> {
         let parent = {
             let guard = node.lock().expect("lazy lock");
             if guard.materialized {
@@ -417,7 +475,7 @@ impl LazyAncestor {
         };
         let (mut dirs, mut chmods, mut visible) = (0u64, 0u64, 0usize);
         if let Some(p) = parent {
-            let (d, c, v) = Self::ensure_materialized(&p)?;
+            let (d, c, v) = Self::ensure_materialized_with_phases(&p, phases)?;
             dirs += d;
             chmods += c;
             visible += v;
@@ -426,12 +484,13 @@ impl LazyAncestor {
         if !guard.materialized {
             guard.attempted = true;
             if let Some(lease) = guard.parent_lease.as_ref() {
-                lease.lock().expect("parent write lease lock").ensure_writable()?;
+                lease.lock().expect("parent write lease lock").ensure_writable(phases)?;
             }
             let (used_chmod, deferred) = match guard.desired_mode {
-                Some(mode) => create_dir_direct(&guard.physical_path, mode, guard.cached_umask)?,
+                Some(mode) => create_dir_direct(&guard.physical_path, mode, guard.cached_umask, phases)?,
                 None => {
-                    fs::create_dir(&guard.physical_path)
+                    phases
+                        .operation(kernel::effect::EFFECT_CREATE_DIRECTORY, || fs::create_dir(&guard.physical_path))
                         .map_err(|e| EffectError::from_io("mkdir", &guard.physical_path, &e))?;
                     (false, false)
                 }
@@ -439,7 +498,7 @@ impl LazyAncestor {
             if let Some(desired) = guard.desired_xattrs.as_deref()
                 && let Err(mut err) = apply_xattrs_with_policy(&guard.physical_path, &guard.physical_path, &desired.xattrs, desired.policy, false)
             {
-                if let Err(rm_err) = fs::remove_dir(&guard.physical_path)
+                if let Err(rm_err) = phases.operation(kernel::effect::EFFECT_REMOVE_DIRECTORY, || fs::remove_dir(&guard.physical_path))
                     && rm_err.kind() != io::ErrorKind::NotFound
                 {
                     err.push_secondary(EffectError::from_io("cleanup_lazy_dir", &guard.physical_path, &rm_err));
@@ -787,6 +846,7 @@ pub struct StreamScope {
     retained_descendant: bool,
     materialized_lazy_self: bool,
     obs_track: ObsTrack,
+    phases: ScopePhases,
 }
 
 impl Drop for StreamScope {
@@ -825,7 +885,7 @@ impl Drop for StreamScope {
                 ..
             } => {
                 if !self.inside_private && *needs_deferred_finalize && self.physical_path.exists() {
-                    let _ = set_unix_mode(&self.physical_path, *desired_mode, &self.relative);
+                    let _ = set_unix_mode(&self.physical_path, *desired_mode, &self.relative, self.phases.as_phases());
                 }
             }
             ScopeKind::LazyConditional { lazy, desired_mode } => {
@@ -837,7 +897,7 @@ impl Drop for StreamScope {
                         .map(|g| (g.materialized, g.needs_deferred_finalize))
                         .unwrap_or((false, false));
                     if materialized && needs_finalize && self.physical_path.exists() {
-                        let _ = set_unix_mode(&self.physical_path, mode, &self.relative);
+                        let _ = set_unix_mode(&self.physical_path, mode, &self.relative, self.phases.as_phases());
                     }
                 }
             }
@@ -980,7 +1040,14 @@ impl StreamScope {
             retained_descendant: false,
             materialized_lazy_self: false,
             obs_track: ObsTrack::new(),
+            phases: ScopePhases::default(),
         }
+    }
+
+    #[cfg(feature = "phase-diagnostics")]
+    pub(crate) fn with_phases(mut self, phases: Option<diff_dirs_measure_phases::PhaseContext>) -> Self {
+        self.phases = ScopePhases { inner: phases };
+        self
     }
 
     /// Zero-syscall placeholder used during temporary `std::mem::replace` borrows.
@@ -1027,6 +1094,7 @@ impl StreamScope {
             retained_descendant: false,
             materialized_lazy_self: false,
             obs_track: ObsTrack::new(),
+            phases: ScopePhases::default(),
         }
     }
 
@@ -1056,6 +1124,7 @@ impl StreamScope {
             retained_descendant: false,
             materialized_lazy_self: false,
             obs_track: ObsTrack::new(),
+            phases: ScopePhases::default(),
         }
     }
 
@@ -1297,11 +1366,12 @@ impl StreamScope {
                             &self.relative,
                             &[],
                             self.cached_umask,
+                            self.phases.as_phases(),
                         )?;
                         if let Some(desired) = desired_xattrs.as_deref()
                             && let Err(err) = apply_xattrs_with_policy(&stage_path, &self.relative, &desired.xattrs, desired.policy, false)
                         {
-                            let _ = fs::remove_dir(&stage_path);
+                            let _ = self.phases.as_phases().operation(kernel::effect::EFFECT_REMOVE_DIRECTORY, || fs::remove_dir(&stage_path));
                             return Err(err);
                         }
                         self.accounting.planned += 1;
@@ -1331,21 +1401,22 @@ impl StreamScope {
                             &self.relative,
                             &[],
                             self.cached_umask,
+                            self.phases.as_phases(),
                         )?;
                         let root_path = wrapper_path.join("root");
                         let (used_chmod, needs_deferred_finalize) =
-                            match create_dir_direct(&root_path, desired_mode, self.cached_umask) {
+                            match create_dir_direct(&root_path, desired_mode, self.cached_umask, self.phases.as_phases()) {
                                 Ok(res) => res,
                                 Err(err) => {
-                                    let _ = fs::remove_dir(&wrapper_path);
+                                    let _ = self.phases.as_phases().operation(kernel::effect::EFFECT_REMOVE_DIRECTORY, || fs::remove_dir(&wrapper_path));
                                     return Err(err);
                                 }
                             };
                         if let Some(desired) = desired_xattrs.as_deref()
                             && let Err(err) = apply_xattrs_with_policy(&root_path, &self.relative, &desired.xattrs, desired.policy, false)
                         {
-                            let _ = fs::remove_dir(&root_path);
-                            let _ = fs::remove_dir(&wrapper_path);
+                            let _ = self.phases.as_phases().operation(kernel::effect::EFFECT_REMOVE_DIRECTORY, || fs::remove_dir(&root_path));
+                            let _ = self.phases.as_phases().operation(kernel::effect::EFFECT_REMOVE_DIRECTORY, || fs::remove_dir(&wrapper_path));
                             return Err(err);
                         }
                         self.accounting.planned += 1;
@@ -1385,7 +1456,7 @@ impl StreamScope {
             }
 
             self.accounting.planned += 1;
-            let (used_chmod, deferred) = create_dir_direct(&self.physical_path, desired_mode, self.cached_umask)?;
+            let (used_chmod, deferred) = create_dir_direct(&self.physical_path, desired_mode, self.cached_umask, self.phases.as_phases())?;
             if let Some(desired) = desired_xattrs.as_deref() {
                 apply_xattrs_with_policy(&self.physical_path, &self.relative, &desired.xattrs, desired.policy, false)?;
             }
@@ -1413,7 +1484,7 @@ impl StreamScope {
     pub fn ensure_materialized(&mut self) -> Result<(), EffectError> {
         self.ensure_root_exists()?;
         if let ScopeKind::LazyConditional { lazy, .. } = &self.kind {
-            let _ = LazyAncestor::ensure_materialized(lazy)?;
+            let _ = LazyAncestor::ensure_materialized_with_phases(lazy, self.phases.as_phases())?;
             self.write_access = WriteAccess::Writable;
         }
         Ok(())
@@ -1454,12 +1525,19 @@ impl StreamScope {
             WriteAccess::Writable | WriteAccess::Relaxed(_) => return Ok(()),
             WriteAccess::Unchecked => {}
         }
-        let meta = fs::symlink_metadata(&self.physical_path)
+        let meta = self
+            .phases
+            .as_phases()
+            .operation(kernel::effect::OBSERVE_METADATA, || fs::symlink_metadata(&self.physical_path))
             .map_err(|e| EffectError::from_io("stat_dir", &self.relative, &e))?;
         let orig = meta.permissions();
         let writable = platform::writable(orig.clone(), true);
         if !platform::same_permissions(&orig, &writable) {
-            fs::set_permissions(&self.physical_path, writable)
+            self.phases
+                .as_phases()
+                .operation(kernel::effect::EFFECT_SET_PERMISSIONS, || {
+                    fs::set_permissions(&self.physical_path, writable)
+                })
                 .map_err(|e| EffectError::from_io("relax_dir", &self.relative, &e))?;
             self.accounting.progress.directory_permissions_set += 1;
             self.write_access = WriteAccess::Relaxed(orig);
@@ -1606,6 +1684,7 @@ impl StreamScope {
             retained_descendant: false,
             materialized_lazy_self: false,
             obs_track: ObsTrack::child_of(self.obs_track),
+            phases: self.phases.clone(),
         }
     }
 
@@ -1640,11 +1719,12 @@ impl StreamScope {
                         &rel,
                         avoid_stage_names,
                         self.cached_umask,
+                        self.phases.as_phases(),
                     )?;
                     if let Some(desired) = desired_xattrs.as_deref()
                         && let Err(err) = apply_xattrs_with_policy(&stage_path, &rel, &desired.xattrs, desired.policy, false)
                     {
-                        let _ = fs::remove_dir(&stage_path);
+                        let _ = self.phases.as_phases().operation(kernel::effect::EFFECT_REMOVE_DIRECTORY, || fs::remove_dir(&stage_path));
                         return Err(err);
                     }
                     self.note_child_mutation();
@@ -1678,6 +1758,7 @@ impl StreamScope {
                         retained_descendant: false,
                         materialized_lazy_self: false,
                         obs_track: ObsTrack::new(),
+                        phases: self.phases.clone(),
                     });
                 }
                 PrivatePlacementDecision::Tier2Wrapper => {
@@ -1688,21 +1769,22 @@ impl StreamScope {
                         &rel,
                         avoid_stage_names,
                         self.cached_umask,
+                        self.phases.as_phases(),
                     )?;
                     let root_path = wrapper_path.join("root");
                     let (used_chmod, needs_deferred_finalize) =
-                        match create_dir_direct(&root_path, desired_mode, self.cached_umask) {
+                        match create_dir_direct(&root_path, desired_mode, self.cached_umask, self.phases.as_phases()) {
                             Ok(res) => res,
                             Err(err) => {
-                                let _ = fs::remove_dir(&wrapper_path);
+                                let _ = self.phases.as_phases().operation(kernel::effect::EFFECT_REMOVE_DIRECTORY, || fs::remove_dir(&wrapper_path));
                                 return Err(err);
                             }
                         };
                     if let Some(desired) = desired_xattrs.as_deref()
                         && let Err(err) = apply_xattrs_with_policy(&root_path, &rel, &desired.xattrs, desired.policy, false)
                     {
-                        let _ = fs::remove_dir(&root_path);
-                        let _ = fs::remove_dir(&wrapper_path);
+                        let _ = self.phases.as_phases().operation(kernel::effect::EFFECT_REMOVE_DIRECTORY, || fs::remove_dir(&root_path));
+                        let _ = self.phases.as_phases().operation(kernel::effect::EFFECT_REMOVE_DIRECTORY, || fs::remove_dir(&wrapper_path));
                         return Err(err);
                     }
                     self.note_child_mutation();
@@ -1736,6 +1818,7 @@ impl StreamScope {
                         retained_descendant: false,
                         materialized_lazy_self: false,
                         obs_track: ObsTrack::new(),
+                        phases: self.phases.clone(),
                     });
                 }
                 PrivatePlacementDecision::Ineligible { reason, unsupported } => match effective_policy {
@@ -1757,11 +1840,12 @@ impl StreamScope {
 
         self.ensure_writable()?;
         let physical_path = self.physical_path.join(name);
-        let (used_chmod, needs_deferred_finalize) = create_dir_direct(&physical_path, desired_mode, self.cached_umask)?;
+        let (used_chmod, needs_deferred_finalize) =
+            create_dir_direct(&physical_path, desired_mode, self.cached_umask, self.phases.as_phases())?;
         if let Some(desired) = desired_xattrs.as_deref()
             && let Err(err) = apply_xattrs_with_policy(&physical_path, &rel, &desired.xattrs, desired.policy, false)
         {
-            let _ = fs::remove_dir(&physical_path);
+            let _ = self.phases.as_phases().operation(kernel::effect::EFFECT_REMOVE_DIRECTORY, || fs::remove_dir(&physical_path));
             return Err(err);
         }
         self.note_child_mutation();
@@ -1792,6 +1876,7 @@ impl StreamScope {
             retained_descendant: false,
             materialized_lazy_self: false,
             obs_track: ObsTrack::new(),
+            phases: self.phases.clone(),
         })
     }
 
@@ -1854,6 +1939,7 @@ impl StreamScope {
             retained_descendant: false,
             materialized_lazy_self: false,
             obs_track: ObsTrack::new(),
+            phases: self.phases.clone(),
         }
     }
 
@@ -1874,11 +1960,21 @@ impl StreamScope {
         self.ensure_writable()?;
 
         let final_path = self.final_path.join(name);
-        let stage_path = create_exclusive_stage_dir(&self.physical_path, ".diff-dirs-expand-", &rel, &[], self.cached_umask)?;
+        let stage_path = create_exclusive_stage_dir(
+            &self.physical_path,
+            ".diff-dirs-expand-",
+            &rel,
+            &[],
+            self.cached_umask,
+            self.phases.as_phases(),
+        )?;
         if let Some(desired) = desired_xattrs.as_deref()
             && let Err(mut err) = apply_xattrs_with_policy(&stage_path, &rel, &desired.xattrs, desired.policy, false)
         {
-            if let Err(rm_err) = fs::remove_dir(&stage_path)
+            if let Err(rm_err) = self
+                .phases
+                .as_phases()
+                .operation(kernel::effect::EFFECT_REMOVE_DIRECTORY, || fs::remove_dir(&stage_path))
                 && rm_err.kind() != io::ErrorKind::NotFound
             {
                 err.push_secondary(EffectError::from_io("cleanup_stage_dir", &rel, &rm_err));
@@ -1911,6 +2007,7 @@ impl StreamScope {
             retained_descendant: false,
             materialized_lazy_self: false,
             obs_track: ObsTrack::new(),
+            phases: self.phases.clone(),
         })
     }
 
@@ -1933,6 +2030,7 @@ impl StreamScope {
             retained_descendant: false,
             materialized_lazy_self: false,
             obs_track: ObsTrack::new(),
+            phases: self.phases.clone(),
         }
     }
 
@@ -1967,6 +2065,8 @@ impl StreamScope {
 
         let physical_dir = &self.physical_path;
         let options = &self.options;
+        #[cfg(feature = "phase-diagnostics")]
+        let scope_phases = &self.phases;
         let stop = AtomicBool::new(false);
 
         let outcomes: Vec<Option<Result<Progress, EffectError>>> = pool.install(|| {
@@ -1981,7 +2081,13 @@ impl StreamScope {
                         return Some(Err(err));
                     }
                     let dst = physical_dir.join(name);
-                    match install_leaf_direct(&dst, rel, payload, options) {
+                    #[cfg(feature = "phase-diagnostics")]
+                    let worker_ctx = scope_phases.worker_context();
+                    #[cfg(feature = "phase-diagnostics")]
+                    let phases = kernel::Phases::new(worker_ctx.as_ref());
+                    #[cfg(not(feature = "phase-diagnostics"))]
+                    let phases = kernel::Phases::NONE;
+                    match install_leaf_direct(&dst, rel, payload, options, phases) {
                         Ok(progress) => Some(Ok(progress)),
                         Err(err) => {
                             stop.store(true, Ordering::Relaxed);
@@ -2055,7 +2161,7 @@ impl StreamScope {
                 self.options.faults.check_write(rel)?;
                 self.ensure_writable()?;
                 let dst = scratch.set_dst(&self.physical_path, name);
-                let progress = install_leaf_direct(dst, rel, payload, &self.options)?;
+                let progress = install_leaf_direct(dst, rel, payload, &self.options, self.phases.as_phases())?;
                 self.note_child_mutation();
                 self.record_mutation(progress, 1, 0);
                 Ok(())
@@ -2111,6 +2217,7 @@ impl StreamScope {
                         rel,
                         payload,
                         &self.options,
+                        self.phases.as_phases(),
                         &mut scratch.stage,
                     )?;
                     self.accounting.staging_slots_created += 1;
@@ -2120,7 +2227,7 @@ impl StreamScope {
                         match verify_repaired_pair(source_abs, stage_slot, rel, plan, &mut self.accounting) {
                             Ok(v) => v,
                             Err(mut err) => {
-                                if let Err(rm_err) = remove_target_leaf(stage_slot, payload_kind(payload), payload_metadata(payload))
+                                if let Err(rm_err) = remove_target_leaf(stage_slot, payload_kind(payload), payload_metadata(payload), self.phases.as_phases())
                                     && rm_err.kind() != io::ErrorKind::NotFound
                                 {
                                     err.push_secondary(EffectError::from_io("cleanup_staged_leaf", rel, &rm_err));
@@ -2129,9 +2236,13 @@ impl StreamScope {
                             }
                         };
 
-                    if let Err(e) = fs::rename(stage_slot, &scratch.dst) {
+                    if let Err(e) = self
+                        .phases
+                        .as_phases()
+                        .operation(kernel::effect::EFFECT_PUBLISH, || fs::rename(stage_slot, &scratch.dst))
+                    {
                         let mut err = EffectError::from_io("replace_rename", rel, &e);
-                        if let Err(rm_err) = remove_target_leaf(stage_slot, payload_kind(payload), payload_metadata(payload))
+                        if let Err(rm_err) = remove_target_leaf(stage_slot, payload_kind(payload), payload_metadata(payload), self.phases.as_phases())
                             && rm_err.kind() != io::ErrorKind::NotFound
                         {
                             err.push_secondary(EffectError::from_io("cleanup_staged_leaf", rel, &rm_err));
@@ -2204,7 +2315,7 @@ impl StreamScope {
                     observed.donor_meta,
                     observed.donor_abs,
                     *executable,
-                    kernel::Phases::NONE,
+                    self.phases.as_phases(),
                 )
                 .map_err(|err| match err {
                     kernel::ConformExecutableError::Refused(reason) => EffectError::refused("conform_metadata", rel, reason),
@@ -2234,7 +2345,8 @@ impl StreamScope {
                 self.options.faults.check_write(rel)?;
                 self.ensure_writable()?;
                 let dst = scratch.set_dst(&self.physical_path, name);
-                remove_target_leaf(dst, *old_kind, None).map_err(|e| EffectError::from_io("remove_leaf", rel, &e))?;
+                remove_target_leaf(dst, *old_kind, None, self.phases.as_phases())
+                    .map_err(|e| EffectError::from_io("remove_leaf", rel, &e))?;
                 self.note_child_mutation();
                 let progress = if *old_kind == Kind::Symlink {
                     Progress {
@@ -2280,6 +2392,7 @@ impl StreamScope {
                     rel,
                     payload,
                     &self.options,
+                    self.phases.as_phases(),
                     &mut scratch.stage,
                 )?;
                 let stage_slot = scratch.stage.as_path();
@@ -2292,8 +2405,15 @@ impl StreamScope {
                 // is NEVER credited as visible until Phase 4 publishes it, and is cleaned up on
                 // any removal failure.
                 let mut acc = CollapseRemoveAcc::default();
-                let remove_res =
-                    collapse_remove_on_walker(rel, target_dir, route_validation, &self.options.faults, &mut acc);
+                let remove_res = collapse_remove_on_walker(
+                    rel,
+                    target_dir,
+                    route_validation,
+                    &self.options.faults,
+                    #[cfg(feature = "phase-diagnostics")]
+                    self.phases.inner.clone(),
+                    &mut acc,
+                );
                 self.accounting.planned += acc.planned;
                 if acc.mutated {
                     self.note_child_mutation();
@@ -2302,7 +2422,7 @@ impl StreamScope {
                     self.record_mutation(acc.progress, acc.visible_count, 0);
                 }
                 if let Err(mut err) = remove_res {
-                    if let Err(rm_err) = remove_target_leaf(stage_slot, payload_kind(payload), payload_metadata(payload))
+                    if let Err(rm_err) = remove_target_leaf(stage_slot, payload_kind(payload), payload_metadata(payload), self.phases.as_phases())
                         && rm_err.kind() != io::ErrorKind::NotFound
                     {
                         err.push_secondary(EffectError::from_io("cleanup_staged_leaf", rel, &rm_err));
@@ -2317,10 +2437,10 @@ impl StreamScope {
                     .options
                     .faults
                     .check_publish(rel)
-                    .and_then(|()| publish_staged_collapse_leaf(stage_slot, target_dir, rel))
+                    .and_then(|()| publish_staged_collapse_leaf(stage_slot, target_dir, rel, self.phases.as_phases()))
                     .map_err(|e| e.with_disposition(FailureDisposition::RetiredUnfilled));
                 if let Err(mut err) = publish_res {
-                    if let Err(rm_err) = remove_target_leaf(stage_slot, payload_kind(payload), payload_metadata(payload))
+                    if let Err(rm_err) = remove_target_leaf(stage_slot, payload_kind(payload), payload_metadata(payload), self.phases.as_phases())
                         && rm_err.kind() != io::ErrorKind::NotFound
                     {
                         err.push_secondary(EffectError::from_io("cleanup_staged_leaf", rel, &rm_err));
@@ -2359,9 +2479,11 @@ impl StreamScope {
                     metadata,
                     xattrs,
                 } if uses_handle_based_file_install(self.options.copy_policy) => {
-                    let mut source = File::open(source_abs)
+                    let phases = self.phases.as_phases();
+                    let mut source = phases
+                        .operation(kernel::effect::OBSERVE_OPEN_SOURCE, || File::open(source_abs))
                         .map_err(|e| EffectError::from_io("open_donor", rel, &e).on_donor())?;
-                    remove_target_leaf(dst, old_kind, None)
+                    remove_target_leaf(dst, old_kind, None, phases)
                         .map_err(|e| EffectError::from_io("replace_unlink", rel, &e))?;
                     install_opened_file_direct(
                         &mut source,
@@ -2372,6 +2494,7 @@ impl StreamScope {
                         self.options.copy_policy,
                         self.options.postcheck,
                         &self.options.faults,
+                        phases,
                     )
                     .map_err(|e| e.with_disposition(FailureDisposition::RetiredUnfilled))
                 }
@@ -2383,9 +2506,10 @@ impl StreamScope {
                 //   reuse an already-open donor handle without adding a second open; callers
                 //   needing pre-retirement protection there should select `AtomicStagedReplace`.
                 _ => {
-                    remove_target_leaf(dst, old_kind, None)
+                    let phases = self.phases.as_phases();
+                    remove_target_leaf(dst, old_kind, None, phases)
                         .map_err(|e| EffectError::from_io("replace_unlink", rel, &e))?;
-                    install_leaf_direct(dst, rel, payload, &self.options)
+                    install_leaf_direct(dst, rel, payload, &self.options, phases)
                         .map_err(|e| e.with_disposition(FailureDisposition::RetiredUnfilled))
                 }
             },
@@ -2399,13 +2523,18 @@ impl StreamScope {
                     rel,
                     payload,
                     &self.options,
+                    self.phases.as_phases(),
                     stage_buf,
                 )?;
                 self.accounting.staging_slots_created += 1;
                 let stage_slot = stage_buf.as_path();
-                if let Err(e) = fs::rename(stage_slot, dst) {
+                if let Err(e) = self
+                    .phases
+                    .as_phases()
+                    .operation(kernel::effect::EFFECT_PUBLISH, || fs::rename(stage_slot, dst))
+                {
                     let mut err = EffectError::from_io("replace_rename", rel, &e);
-                    if let Err(rm_err) = remove_target_leaf(stage_slot, payload_kind(payload), payload_metadata(payload))
+                    if let Err(rm_err) = remove_target_leaf(stage_slot, payload_kind(payload), payload_metadata(payload), self.phases.as_phases())
                         && rm_err.kind() != io::ErrorKind::NotFound
                     {
                         err.push_secondary(EffectError::from_io("cleanup_staged_leaf", rel, &rm_err));
@@ -2471,6 +2600,7 @@ impl StreamScope {
             }
         }
 
+        let phases = self.phases.as_phases();
         match &mut self.kind {
             ScopeKind::Visible { desired_mode, .. } => {
                 // Retain `WriteAccess::Relaxed` until restoration actually succeeds so failed
@@ -2478,15 +2608,19 @@ impl StreamScope {
                 if let Some(orig) = self.write_access.relaxed_clone()
                     && self.physical_path.exists()
                 {
-                    fs::set_permissions(&self.physical_path, orig).map_err(|e| {
-                        EffectError::from_io("restore_dir_permissions", &self.relative, &e)
-                            .with_disposition(FailureDisposition::PublishedCleanupFailed)
-                    })?;
+                    phases
+                        .operation(kernel::effect::EFFECT_SET_PERMISSIONS, || {
+                            fs::set_permissions(&self.physical_path, orig)
+                        })
+                        .map_err(|e| {
+                            EffectError::from_io("restore_dir_permissions", &self.relative, &e)
+                                .with_disposition(FailureDisposition::PublishedCleanupFailed)
+                        })?;
                     self.write_access = WriteAccess::Unchecked;
                     self.accounting.progress.directory_permissions_set += 1;
                 }
                 if let Some(mode) = *desired_mode {
-                    set_unix_mode(&self.physical_path, mode, &self.relative)
+                    set_unix_mode(&self.physical_path, mode, &self.relative, phases)
                         .map_err(|e| e.with_disposition(FailureDisposition::PublishedCleanupFailed))?;
                     self.accounting.progress.directory_permissions_set += 1;
                 }
@@ -2497,7 +2631,7 @@ impl StreamScope {
                 ..
             } => {
                 if *needs_deferred_finalize {
-                    let res = set_unix_mode(&self.physical_path, *desired_mode, &self.relative);
+                    let res = set_unix_mode(&self.physical_path, *desired_mode, &self.relative, phases);
                     if let Err(err) = res {
                         return Err(if self.inside_private {
                             err
@@ -2516,7 +2650,7 @@ impl StreamScope {
                         (guard.materialized, guard.needs_deferred_finalize)
                     };
                     if materialized && needs_finalize {
-                        let res = set_unix_mode(&self.physical_path, mode, &self.relative);
+                        let res = set_unix_mode(&self.physical_path, mode, &self.relative, phases);
                         if let Err(err) = res {
                             return Err(if self.inside_private {
                                 err
@@ -2537,16 +2671,18 @@ impl StreamScope {
                     ));
                 }
                 // 1. Finalize staged root's target permissions (including `0550`!).
-                set_unix_mode(&stage.stage_path, stage.desired_mode, &self.relative)?;
+                set_unix_mode(&stage.stage_path, stage.desired_mode, &self.relative, phases)?;
                 stage.staged.progress.directory_permissions_set += 1;
 
                 // 2. Unlink the old target leaf and rename the finalized stage into place.
-                remove_target_leaf(&stage.final_path, stage.old_kind, None)
+                remove_target_leaf(&stage.final_path, stage.old_kind, None, phases)
                     .map_err(|e| EffectError::from_io("expand_unlink_old_leaf", &self.relative, &e))?;
-                fs::rename(&stage.stage_path, &stage.final_path).map_err(|e| {
-                    EffectError::from_io("expand_publish_rename", &self.relative, &e)
-                        .with_disposition(FailureDisposition::RetiredUnfilled)
-                })?;
+                phases
+                    .operation(kernel::effect::EFFECT_PUBLISH, || fs::rename(&stage.stage_path, &stage.final_path))
+                    .map_err(|e| {
+                        EffectError::from_io("expand_publish_rename", &self.relative, &e)
+                            .with_disposition(FailureDisposition::RetiredUnfilled)
+                    })?;
 
                 if let Some(p) = parent.as_deref() {
                     p.note_child_mutation();
@@ -2581,11 +2717,13 @@ impl StreamScope {
                 // zero `exists()` + overwriting `fs::rename` emulation!).
                 let active_dir = stage.active_dir().to_path_buf();
                 if stage.needs_deferred_finalize {
-                    set_unix_mode(&active_dir, stage.desired_mode, &self.relative)?;
+                    set_unix_mode(&active_dir, stage.desired_mode, &self.relative, phases)?;
                     stage.staged.progress.directory_permissions_set += 1;
                     stage.needs_deferred_finalize = false;
                 }
-                match platform::atomic_noreplace_rename(&active_dir, &stage.final_path) {
+                match phases.operation(kernel::effect::EFFECT_PUBLISH, || {
+                    platform::atomic_noreplace_rename(&active_dir, &stage.final_path)
+                }) {
                     Ok(()) => {}
                     Err(platform::AtomicRenameError::AlreadyExists(e)) => {
                         return Err(EffectError::collision(
@@ -2625,10 +2763,12 @@ impl StreamScope {
                         .faults
                         .check_wrapper_cleanup(&self.relative)
                         .map_err(|e| e.with_disposition(FailureDisposition::PublishedCleanupFailed))?;
-                    fs::remove_dir(wrapper_path).map_err(|e| {
-                        EffectError::from_io("remove_private_wrapper", &self.relative, &e)
-                            .with_disposition(FailureDisposition::PublishedCleanupFailed)
-                    })?;
+                    phases
+                        .operation(kernel::effect::EFFECT_REMOVE_DIRECTORY, || fs::remove_dir(wrapper_path))
+                        .map_err(|e| {
+                            EffectError::from_io("remove_private_wrapper", &self.relative, &e)
+                                .with_disposition(FailureDisposition::PublishedCleanupFailed)
+                        })?;
                 }
             }
             ScopeKind::RemoveDir => {
@@ -2637,10 +2777,14 @@ impl StreamScope {
                     if let Some(orig) = self.write_access.relaxed_clone()
                         && self.physical_path.exists()
                     {
-                        fs::set_permissions(&self.physical_path, orig).map_err(|e| {
-                            EffectError::from_io("restore_dir_permissions", &self.relative, &e)
-                                .with_disposition(FailureDisposition::PublishedCleanupFailed)
-                        })?;
+                        phases
+                            .operation(kernel::effect::EFFECT_SET_PERMISSIONS, || {
+                                fs::set_permissions(&self.physical_path, orig)
+                            })
+                            .map_err(|e| {
+                                EffectError::from_io("restore_dir_permissions", &self.relative, &e)
+                                    .with_disposition(FailureDisposition::PublishedCleanupFailed)
+                            })?;
                         self.write_access = WriteAccess::Unchecked;
                         self.accounting.progress.directory_permissions_set += 1;
                     }
@@ -2652,7 +2796,8 @@ impl StreamScope {
                     if let Some(p) = parent.as_deref_mut() {
                         p.ensure_writable()?;
                     }
-                    fs::remove_dir(&self.physical_path)
+                    phases
+                        .operation(kernel::effect::EFFECT_REMOVE_DIRECTORY, || fs::remove_dir(&self.physical_path))
                         .map_err(|e| EffectError::from_io("remove_dir", &self.relative, &e))?;
                     // Release the permission lease strictly AFTER `rmdir` succeeds so failed
                     // removal retains `WriteAccess::Relaxed` for `cleanup_on_failure` / `Drop`!
@@ -2746,7 +2891,7 @@ impl StreamScope {
                 ..
             } => {
                 if !self.inside_private && *needs_deferred_finalize && self.physical_path.exists() {
-                    set_unix_mode(&self.physical_path, *desired_mode, &self.relative)
+                    set_unix_mode(&self.physical_path, *desired_mode, &self.relative, self.phases.as_phases())
                         .map_err(EffectError::into_lane_error)
                 } else {
                     Ok(())
@@ -2761,7 +2906,7 @@ impl StreamScope {
                         (g.materialized, g.needs_deferred_finalize)
                     };
                     if materialized && needs_finalize && self.physical_path.exists() {
-                        set_unix_mode(&self.physical_path, mode, &self.relative)
+                        set_unix_mode(&self.physical_path, mode, &self.relative, self.phases.as_phases())
                             .map_err(EffectError::into_lane_error)
                     } else {
                         Ok(())
@@ -2774,7 +2919,11 @@ impl StreamScope {
                 if let Some(orig) = self.write_access.relaxed_clone()
                     && self.physical_path.exists()
                 {
-                    fs::set_permissions(&self.physical_path, orig)
+                    self.phases
+                        .as_phases()
+                        .operation(kernel::effect::EFFECT_SET_PERMISSIONS, || {
+                            fs::set_permissions(&self.physical_path, orig)
+                        })
                         .map_err(|e| LaneError::new("cleanup_restore_dir_permissions", &self.relative, e.to_string()))?;
                     self.write_access = WriteAccess::Unchecked;
                     Ok(())
@@ -2827,15 +2976,19 @@ pub(crate) fn needs_deferred_dir_mode(desired_mode: u32) -> bool {
 /// - On Unix: delegates directly to `platform::remove_leaf` with ZERO extra syscalls.
 /// - On Windows: ensures `Kind::Symlink` always has `Metadata` (querying `symlink_metadata`
 ///   when `None`) so `platform::remove_leaf` never panics distinguishing `symlink_dir` vs `symlink_file`.
-fn remove_target_leaf(path: &Path, kind: Kind, metadata: Option<&Metadata>) -> io::Result<()> {
+fn remove_target_leaf(path: &Path, kind: Kind, metadata: Option<&Metadata>, phases: kernel::Phases<'_>) -> io::Result<()> {
     #[cfg(windows)]
     {
         if kind == Kind::Symlink && metadata.is_none() {
-            let fetched = fs::symlink_metadata(path)?;
-            return platform::remove_leaf(path, kind, Some(&fetched));
+            let fetched = phases.operation(kernel::effect::OBSERVE_METADATA, || fs::symlink_metadata(path))?;
+            return phases.operation(kernel::effect::EFFECT_REMOVE_LEAF, || {
+                platform::remove_leaf(path, kind, Some(&fetched))
+            });
         }
     }
-    platform::remove_leaf(path, kind, metadata)
+    phases.operation(kernel::effect::EFFECT_REMOVE_LEAF, || {
+        platform::remove_leaf(path, kind, metadata)
+    })
 }
 
 /// Read the active process umask once per run on Linux from `/proc/self/status`.
@@ -2881,15 +3034,21 @@ fn parse_proc_status_umask(status: &str) -> Option<u32> {
 /// avoid an unconditional post-`mkdir` `lstat` on the fast path; if strict setgid stripping is
 /// required in the future, propagate a parent-has-setgid bit from parent metadata instead of
 /// statting every created child.
-fn create_dir_direct(path: &Path, desired_mode: u32, cached_umask: Option<u32>) -> Result<(bool, bool), EffectError> {
+fn create_dir_direct(
+    path: &Path,
+    desired_mode: u32,
+    cached_umask: Option<u32>,
+    phases: kernel::Phases<'_>,
+) -> Result<(bool, bool), EffectError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         let deferred = needs_deferred_dir_mode(desired_mode);
         let create_mode = if deferred { 0o700 } else { desired_mode };
-        fs::DirBuilder::new()
-            .mode(create_mode)
-            .create(path)
+        phases
+            .operation(kernel::effect::EFFECT_CREATE_DIRECTORY, || {
+                fs::DirBuilder::new().mode(create_mode).create(path)
+            })
             .map_err(|e| EffectError::from_io("mkdir", path, &e))?;
 
         let expected_now = create_mode & 0o7777;
@@ -2897,7 +3056,10 @@ fn create_dir_direct(path: &Path, desired_mode: u32, cached_umask: Option<u32>) 
             // `mkdir(2)` applies `~umask` and ignores special bits (`0o7000`).
             // When `(expected_now & (umask | 0o7000)) == 0`, ZERO `lstat` and ZERO `chmod`!
             if (expected_now & (umask | 0o7000)) != 0 {
-                fs::set_permissions(path, Permissions::from_mode(expected_now))
+                phases
+                    .operation(kernel::effect::EFFECT_SET_PERMISSIONS, || {
+                        fs::set_permissions(path, Permissions::from_mode(expected_now))
+                    })
                     .map_err(|e| EffectError::from_io("chmod_created_dir", path, &e))?;
                 Ok((true, deferred))
             } else {
@@ -2905,13 +3067,17 @@ fn create_dir_direct(path: &Path, desired_mode: u32, cached_umask: Option<u32>) 
             }
         } else {
             // Fallback when process umask is unavailable (non-Linux Unix or unmounted /proc).
-            let actual = fs::symlink_metadata(path)
+            let actual = phases
+                .operation(kernel::effect::OBSERVE_METADATA, || fs::symlink_metadata(path))
                 .map_err(|e| EffectError::from_io("stat_created_dir", path, &e))?
                 .permissions()
                 .mode()
                 & 0o7777;
             if actual != expected_now {
-                fs::set_permissions(path, Permissions::from_mode(expected_now))
+                phases
+                    .operation(kernel::effect::EFFECT_SET_PERMISSIONS, || {
+                        fs::set_permissions(path, Permissions::from_mode(expected_now))
+                    })
                     .map_err(|e| EffectError::from_io("chmod_created_dir", path, &e))?;
                 Ok((true, deferred))
             } else {
@@ -2922,22 +3088,27 @@ fn create_dir_direct(path: &Path, desired_mode: u32, cached_umask: Option<u32>) 
     #[cfg(not(unix))]
     {
         let _ = (desired_mode, cached_umask);
-        fs::create_dir(path).map_err(|e| EffectError::from_io("mkdir", path, &e))?;
+        phases
+            .operation(kernel::effect::EFFECT_CREATE_DIRECTORY, || fs::create_dir(path))
+            .map_err(|e| EffectError::from_io("mkdir", path, &e))?;
         Ok((false, false))
     }
 }
 
-fn set_unix_mode(path: &Path, mode: u32, rel: &Path) -> Result<(), EffectError> {
+fn set_unix_mode(path: &Path, mode: u32, rel: &Path, phases: kernel::Phases<'_>) -> Result<(), EffectError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, Permissions::from_mode(mode & 0o7777))
+        phases
+            .operation(kernel::effect::EFFECT_SET_PERMISSIONS, || {
+                fs::set_permissions(path, Permissions::from_mode(mode & 0o7777))
+            })
             .map_err(|e| EffectError::from_io("chmod_dir", rel, &e))?;
         Ok(())
     }
     #[cfg(not(unix))]
     {
-        let _ = (path, mode, rel);
+        let _ = (path, mode, rel, phases);
         Ok(())
     }
 }
@@ -3020,6 +3191,7 @@ fn create_exclusive_stage_dir(
     rel: &Path,
     avoid_names: &[OsString],
     cached_umask: Option<u32>,
+    phases: kernel::Phases<'_>,
 ) -> Result<PathBuf, EffectError> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -3033,12 +3205,12 @@ fn create_exclusive_stage_dir(
         }
         let candidate = parent.join(&name);
         #[cfg(unix)]
-        let create_res = {
+        let create_res = phases.operation(kernel::effect::EFFECT_STAGE_ARENA, || {
             use std::os::unix::fs::DirBuilderExt;
             fs::DirBuilder::new().mode(0o700).create(&candidate)
-        };
+        });
         #[cfg(not(unix))]
-        let create_res = fs::create_dir(&candidate);
+        let create_res = phases.operation(kernel::effect::EFFECT_STAGE_ARENA, || fs::create_dir(&candidate));
 
         match create_res {
             Ok(()) => {
@@ -3048,7 +3220,8 @@ fn create_exclusive_stage_dir(
                     let needs_chmod = match cached_umask {
                         Some(umask) => (0o700 & umask) != 0,
                         None => {
-                            let actual = fs::symlink_metadata(&candidate)
+                            let actual = phases
+                                .operation(kernel::effect::OBSERVE_METADATA, || fs::symlink_metadata(&candidate))
                                 .map_err(|e| EffectError::from_io("stat_stage_dir", rel, &e))?
                                 .permissions()
                                 .mode()
@@ -3057,7 +3230,10 @@ fn create_exclusive_stage_dir(
                         }
                     };
                     if needs_chmod {
-                        fs::set_permissions(&candidate, Permissions::from_mode(0o700))
+                        phases
+                            .operation(kernel::effect::EFFECT_SET_PERMISSIONS, || {
+                                fs::set_permissions(&candidate, Permissions::from_mode(0o700))
+                            })
                             .map_err(|e| EffectError::from_io("chmod_stage_dir", rel, &e))?;
                     }
                 }
@@ -3153,15 +3329,15 @@ fn verify_repaired_pair(
 /// `EffectErrorKind::Collision` rather than silently overwritten. Falls back to `fs::rename`
 /// only when the platform or filesystem reports `AtomicRenameError::Unsupported` (e.g.
 /// Windows or filesystems lacking `renameat2(RENAME_NOREPLACE)`).
-fn publish_staged_collapse_leaf(stage_slot: &Path, dst: &Path, rel: &Path) -> Result<(), EffectError> {
-    match platform::atomic_noreplace_rename(stage_slot, dst) {
+fn publish_staged_collapse_leaf(stage_slot: &Path, dst: &Path, rel: &Path, phases: kernel::Phases<'_>) -> Result<(), EffectError> {
+    match phases.operation(kernel::effect::EFFECT_PUBLISH, || platform::atomic_noreplace_rename(stage_slot, dst)) {
         Ok(()) => Ok(()),
         Err(platform::AtomicRenameError::AlreadyExists(e)) => {
             Err(EffectError::collision("collapse_publish_rename", rel, e.to_string()))
         }
-        Err(platform::AtomicRenameError::Unsupported(_)) => {
-            fs::rename(stage_slot, dst).map_err(|e| EffectError::from_io("collapse_publish_rename", rel, &e))
-        }
+        Err(platform::AtomicRenameError::Unsupported(_)) => phases
+            .operation(kernel::effect::EFFECT_PUBLISH, || fs::rename(stage_slot, dst))
+            .map_err(|e| EffectError::from_io("collapse_publish_rename", rel, &e)),
         Err(platform::AtomicRenameError::Io(e)) => {
             Err(EffectError::from_io("collapse_publish_rename", rel, &e))
         }
@@ -3191,6 +3367,7 @@ fn install_staged_sibling_leaf_into(
     rel: &Path,
     payload: &LeafPayload,
     options: &ScopeOptions,
+    phases: kernel::Phases<'_>,
     stage_buf: &mut PathBuf,
 ) -> Result<Progress, EffectError> {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -3205,7 +3382,8 @@ fn install_staged_sibling_leaf_into(
         } if uses_handle_based_file_install(options.copy_policy) => {
             // Open the donor regular file once before exclusive slot creation so even a stage
             // name collision retry reuses the same open handle with zero extra donor opens.
-            let mut source = File::open(source_abs)
+            let mut source = phases
+                .operation(kernel::effect::OBSERVE_OPEN_SOURCE, || File::open(source_abs))
                 .map_err(|e| EffectError::from_io("open_donor", rel, &e).on_donor())?;
             for _ in 0..10_000 {
                 let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -3219,6 +3397,7 @@ fn install_staged_sibling_leaf_into(
                     options.copy_policy,
                     options.postcheck,
                     &options.faults,
+                    phases,
                 ) {
                     Ok(progress) => return Ok(progress),
                     Err(err) if err.kind == super::policy::EffectErrorKind::Collision => continue,
@@ -3230,7 +3409,7 @@ fn install_staged_sibling_leaf_into(
             for _ in 0..10_000 {
                 let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
                 write_stage_leaf_path(stage_buf, parent, prefix, pid, seq);
-                match install_leaf_direct(stage_buf, rel, payload, options) {
+                match install_leaf_direct(stage_buf, rel, payload, options, phases) {
                     Ok(progress) => return Ok(progress),
                     Err(err) if err.kind == super::policy::EffectErrorKind::Collision => continue,
                     Err(err) => return Err(err),
@@ -3247,19 +3426,28 @@ fn install_staged_sibling_leaf_into(
 }
 
 /// Direct leaf installation (`O_CREAT | O_EXCL` + clone/copy/symlink respecting `CopyPolicy` & `Postcheck`).
-fn install_leaf_direct(dst: &Path, rel: &Path, payload: &LeafPayload, options: &ScopeOptions) -> Result<Progress, EffectError> {
+fn install_leaf_direct(
+    dst: &Path,
+    rel: &Path,
+    payload: &LeafPayload,
+    options: &ScopeOptions,
+    phases: kernel::Phases<'_>,
+) -> Result<Progress, EffectError> {
     match payload {
         LeafPayload::Symlink {
             link_target,
             metadata,
             xattrs,
         } => {
-            platform::symlink(link_target, dst, metadata.as_deref())
+            phases
+                .operation(kernel::effect::EFFECT_SYMLINK, || {
+                    platform::symlink(link_target, dst, metadata.as_deref())
+                })
                 .map_err(|e| EffectError::from_io("create_symlink", rel, &e))?;
             if let Some(desired) = xattrs.as_deref()
                 && let Err(mut err) = apply_xattrs_with_policy(dst, rel, &desired.xattrs, desired.policy, false)
             {
-                if let Err(rm_err) = remove_target_leaf(dst, Kind::Symlink, metadata.as_deref())
+                if let Err(rm_err) = remove_target_leaf(dst, Kind::Symlink, metadata.as_deref(), phases)
                     && rm_err.kind() != io::ErrorKind::NotFound
                 {
                     err.push_secondary(EffectError::from_io("cleanup_partial_symlink", rel, &rm_err));
@@ -3277,7 +3465,8 @@ fn install_leaf_direct(dst: &Path, rel: &Path, payload: &LeafPayload, options: &
             xattrs,
         } => {
             if uses_handle_based_file_install(options.copy_policy) {
-                let mut source = File::open(source_abs)
+                let mut source = phases
+                    .operation(kernel::effect::OBSERVE_OPEN_SOURCE, || File::open(source_abs))
                     .map_err(|e| EffectError::from_io("open_donor", rel, &e).on_donor())?;
                 install_opened_file_direct(
                     &mut source,
@@ -3288,6 +3477,7 @@ fn install_leaf_direct(dst: &Path, rel: &Path, payload: &LeafPayload, options: &
                     options.copy_policy,
                     options.postcheck,
                     &options.faults,
+                    phases,
                 )
             } else {
                 options.faults.check_clone(rel)?;
@@ -3299,6 +3489,7 @@ fn install_leaf_direct(dst: &Path, rel: &Path, payload: &LeafPayload, options: &
                     xattrs.as_deref(),
                     options.copy_policy,
                     options.postcheck,
+                    phases,
                 )
             }
         }
@@ -3318,6 +3509,7 @@ fn install_opened_file_direct(
     policy: CopyPolicy,
     postcheck: Postcheck,
     faults: &StreamFaults,
+    phases: kernel::Phases<'_>,
 ) -> Result<Progress, EffectError> {
     // Check injected clone/install fault after donor open (and after target retirement on
     // `DirectReplace`) so it models a post-open installation failure rather than a pre-open error.
@@ -3332,19 +3524,25 @@ fn install_opened_file_direct(
         // exact donor permissions via `fchmod` (0 extra syscalls!).
         open.mode(0o600);
     }
-    let mut output = open
-        .open(dst)
+    let mut output = phases
+        .operation(kernel::effect::EFFECT_OPEN_OUTPUT, || open.open(dst))
         .map_err(|e| EffectError::from_io("create_file_excl", rel, &e))?;
     // Strictly AFTER `create_new(true)` succeeded, we exclusively created `dst`.
     // Clean up `dst` on any subsequent failure so partial files never leak,
     // while NEVER deleting a pre-existing collider when `create_new(true)` fails!
     let res: Result<Option<u64>, EffectError> = (|| {
         let copied = if policy == CopyPolicy::Copy {
-            Some(io::copy(source, &mut output).map_err(|e| EffectError::from_io(operation, rel, &e))?)
+            Some(
+                phases
+                    .operation(kernel::effect::EFFECT_COPY, || io::copy(source, &mut output))
+                    .map_err(|e| EffectError::from_io(operation, rel, &e))?,
+            )
         } else {
             #[cfg(target_os = "linux")]
             {
-                match rustix::fs::ioctl_ficlone(&output, &*source).map_err(io::Error::from) {
+                match phases.operation(kernel::effect::EFFECT_CLONE, || {
+                    rustix::fs::ioctl_ficlone(&output, &*source).map_err(io::Error::from)
+                }) {
                     Ok(()) => None,
                     Err(e)
                         if policy == CopyPolicy::ReflinkOrCopy
@@ -3353,10 +3551,14 @@ fn install_opened_file_direct(
                                 io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::AlreadyExists
                             ) =>
                     {
-                        output
-                            .set_len(0)
+                        phases
+                            .operation(kernel::effect::EFFECT_TRUNCATE, || output.set_len(0))
                             .map_err(|e| EffectError::from_io("truncate_fallback", rel, &e))?;
-                        Some(io::copy(source, &mut output).map_err(|e| EffectError::from_io(operation, rel, &e))?)
+                        Some(
+                            phases
+                                .operation(kernel::effect::EFFECT_COPY, || io::copy(source, &mut output))
+                                .map_err(|e| EffectError::from_io(operation, rel, &e))?,
+                        )
                     }
                     Err(e) => return Err(EffectError::from_io(operation, rel, &e)),
                 }
@@ -3367,14 +3569,14 @@ fn install_opened_file_direct(
         if let Some(desired) = xattrs {
             apply_xattrs_with_policy(dst, rel, &desired.xattrs, desired.policy, false)?;
         }
-        preserve_direct_file(&output, metadata, rel, postcheck)?;
+        preserve_direct_file(&output, metadata, rel, postcheck, phases)?;
         Ok(copied)
     })();
     let copied = match res {
         Ok(copied) => copied,
         Err(mut e) => {
             drop(output);
-            if let Err(rm_err) = fs::remove_file(dst)
+            if let Err(rm_err) = phases.operation(kernel::effect::EFFECT_REMOVE_LEAF, || fs::remove_file(dst))
                 && rm_err.kind() != io::ErrorKind::NotFound
             {
                 e.push_secondary(EffectError::from_io("cleanup_partial_file", rel, &rm_err));
@@ -3387,6 +3589,7 @@ fn install_opened_file_direct(
 
 /// Path-only clone fallback for non-Linux platforms where `reflink_copy` takes paths instead
 /// of open file descriptors.
+#[allow(clippy::too_many_arguments)]
 fn install_path_clone_file_direct(
     from: &Path,
     dst: &Path,
@@ -3395,29 +3598,34 @@ fn install_path_clone_file_direct(
     xattrs: Option<&DesiredXattrs>,
     policy: CopyPolicy,
     postcheck: Postcheck,
+    phases: kernel::Phases<'_>,
 ) -> Result<Progress, EffectError> {
-    let copied = match policy {
-        CopyPolicy::ReflinkRequired => reflink_copy::reflink(from, dst).map(|()| None),
-        CopyPolicy::ReflinkOrCopy => reflink_copy::reflink_or_copy(from, dst),
-        CopyPolicy::Copy => unreachable!("Copy always uses handle-based install"),
-    }
-    .map_err(|e| EffectError::from_io("reflink_file", rel, &e))?;
+    let copied = phases
+        .operation(kernel::effect::EFFECT_CLONE_OR_COPY_BACKEND, || match policy {
+            CopyPolicy::ReflinkRequired => reflink_copy::reflink(from, dst).map(|()| None),
+            CopyPolicy::ReflinkOrCopy => reflink_copy::reflink_or_copy(from, dst),
+            CopyPolicy::Copy => unreachable!("Copy always uses handle-based install"),
+        })
+        .map_err(|e| EffectError::from_io("reflink_file", rel, &e))?;
     // Strictly AFTER `reflink`/`reflink_or_copy` actually created `dst`:
     let res: Result<(), EffectError> = (|| {
-        fs::set_permissions(dst, platform::writable(metadata.permissions(), false))
+        phases
+            .operation(kernel::effect::EFFECT_SET_PERMISSIONS, || {
+                fs::set_permissions(dst, platform::writable(metadata.permissions(), false))
+            })
             .map_err(|e| EffectError::from_io("chmod_file", rel, &e))?;
         if let Some(desired) = xattrs {
             apply_xattrs_with_policy(dst, rel, &desired.xattrs, desired.policy, true)?;
         }
-        let output = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(dst)
+        let output = phases
+            .operation(kernel::effect::EFFECT_OPEN_OUTPUT, || {
+                OpenOptions::new().read(true).write(true).open(dst)
+            })
             .map_err(|e| EffectError::from_io("open_file", rel, &e))?;
-        preserve_direct_file(&output, metadata, rel, postcheck)
+        preserve_direct_file(&output, metadata, rel, postcheck, phases)
     })();
     if let Err(mut e) = res {
-        if let Err(rm_err) = fs::remove_file(dst)
+        if let Err(rm_err) = phases.operation(kernel::effect::EFFECT_REMOVE_LEAF, || fs::remove_file(dst))
             && rm_err.kind() != io::ErrorKind::NotFound
         {
             e.push_secondary(EffectError::from_io("cleanup_partial_file", rel, &rm_err));
@@ -3574,17 +3782,22 @@ fn apply_xattrs_in_place(
     }
 }
 
-fn preserve_direct_file(output: &File, metadata: &Metadata, rel: &Path, postcheck: Postcheck) -> Result<(), EffectError> {
+fn preserve_direct_file(
+    output: &File,
+    metadata: &Metadata,
+    rel: &Path,
+    postcheck: Postcheck,
+    phases: kernel::Phases<'_>,
+) -> Result<(), EffectError> {
     let modified = metadata
         .modified()
         .map_err(|e| EffectError::from_io("read_source_mtime", rel, &e).on_donor())?;
-    output
-        .set_modified(modified)
+    phases
+        .operation(kernel::effect::EFFECT_SET_MTIME, || output.set_modified(modified))
         .map_err(|e| EffectError::from_io("set_file_mtime", rel, &e))?;
     if postcheck == Postcheck::Mtime {
-        let actual = output
-            .metadata()
-            .and_then(|m| m.modified())
+        let actual = phases
+            .operation(kernel::effect::OBSERVE_METADATA, || output.metadata().and_then(|m| m.modified()))
             .map_err(|e| EffectError::from_io("verify_file_mtime", rel, &e))?;
         if modified != actual {
             return Err(EffectError::new(
@@ -3594,8 +3807,8 @@ fn preserve_direct_file(output: &File, metadata: &Metadata, rel: &Path, postchec
             ));
         }
     }
-    output
-        .set_permissions(metadata.permissions())
+    phases
+        .operation(kernel::effect::EFFECT_SET_PERMISSIONS, || output.set_permissions(metadata.permissions()))
         .map_err(|e| EffectError::from_io("set_file_permissions", rel, &e))
 }
 
@@ -3810,6 +4023,7 @@ fn restore_collapse_dir_permissions(
     state: &mut CollapseDirState,
     rel: &Path,
     faults: &StreamFaults,
+    phases: kernel::Phases<'_>,
     acc: &mut CollapseRemoveAcc,
     secondary: &mut Vec<EffectError>,
 ) {
@@ -3820,7 +4034,7 @@ fn restore_collapse_dir_permissions(
         return;
     }
     let injected = faults.check_cleanup(rel);
-    match fs::set_permissions(&state.abs, orig) {
+    match phases.operation(kernel::effect::EFFECT_SET_PERMISSIONS, || fs::set_permissions(&state.abs, orig)) {
         Ok(()) => {
             acc.progress.directory_permissions_set += 1;
         }
@@ -3844,8 +4058,13 @@ fn collapse_remove_on_walker(
     target_dir: &Path,
     route_validation: RouteValidation,
     faults: &StreamFaults,
+    #[cfg(feature = "phase-diagnostics")] phase_ctx: Option<diff_dirs_measure_phases::PhaseContext>,
     acc: &mut CollapseRemoveAcc,
 ) -> Result<(), EffectError> {
+    #[cfg(feature = "phase-diagnostics")]
+    let phases = kernel::Phases::new(phase_ctx.as_ref());
+    #[cfg(not(feature = "phase-diagnostics"))]
+    let phases = kernel::Phases::NONE;
     let mut walker: Walker<TargetOnlyRemovalPolicy, CollapseDirState, ()> = Walker::bind_roots_with_config(
         TargetOnlyRemovalPolicy,
         target_dir,
@@ -3859,6 +4078,8 @@ fn collapse_remove_on_walker(
         )],
         WalkerConfig {
             route_validation,
+            #[cfg(feature = "phase-diagnostics")]
+            phases: phase_ctx.clone(),
             ..WalkerConfig::default()
         },
     )
@@ -3879,11 +4100,11 @@ fn collapse_remove_on_walker(
 
                 // Ensure read-only target dir is owner-writable before removing children,
                 // remembering its original permissions so any surviving dir is restored on error.
-                if let Ok(meta) = fs::symlink_metadata(&dir_abs) {
+                if let Ok(meta) = phases.operation(kernel::effect::OBSERVE_METADATA, || fs::symlink_metadata(&dir_abs)) {
                     let orig = meta.permissions();
                     let writable = platform::writable(orig.clone(), true);
                     if !platform::same_permissions(&orig, &writable) {
-                        match fs::set_permissions(&dir_abs, writable) {
+                        match phases.operation(kernel::effect::EFFECT_SET_PERMISSIONS, || fs::set_permissions(&dir_abs, writable)) {
                             Ok(()) => {
                                 visit.lane_state_mut(0).expect("state").relaxed_orig = Some(orig);
                                 acc.progress.directory_permissions_set += 1;
@@ -3932,7 +4153,7 @@ fn collapse_remove_on_walker(
                             group_err = Some(err);
                             break;
                         }
-                        if let Err(e) = remove_target_leaf(&leaf_abs, kind, None) {
+                        if let Err(e) = remove_target_leaf(&leaf_abs, kind, None, phases) {
                             group_err = Some(EffectError::from_io("collapse_remove_leaf", &leaf_rel, &e));
                             break;
                         }
@@ -3965,9 +4186,11 @@ fn collapse_remove_on_walker(
             }
             Step::Finish(mut finish) => {
                 let rel = join_rel(base_rel, &finish.relative);
-                let rm_res = faults
-                    .check_write(&rel)
-                    .and_then(|()| fs::remove_dir(&finish.state.abs).map_err(|e| EffectError::from_io("collapse_remove_dir", &rel, &e)));
+                let rm_res = faults.check_write(&rel).and_then(|()| {
+                    phases
+                        .operation(kernel::effect::EFFECT_REMOVE_DIRECTORY, || fs::remove_dir(&finish.state.abs))
+                        .map_err(|e| EffectError::from_io("collapse_remove_dir", &rel, &e))
+                });
                 match rm_res {
                     Ok(()) => {
                         finish.state.relaxed_orig = None;
@@ -3976,7 +4199,7 @@ fn collapse_remove_on_walker(
                         acc.mutated = true;
                     }
                     Err(err) => {
-                        restore_collapse_dir_permissions(&mut finish.state, &rel, faults, acc, &mut secondary_errs);
+                        restore_collapse_dir_permissions(&mut finish.state, &rel, faults, phases, acc, &mut secondary_errs);
                         primary_err.get_or_insert(err.clone());
                         finish.fail_finalization(err.into_lane_error(), acc.visible_count);
                     }
@@ -3984,7 +4207,7 @@ fn collapse_remove_on_walker(
             }
             Step::Cleanup(mut cleanup) => {
                 let rel = join_rel(base_rel, &cleanup.relative);
-                restore_collapse_dir_permissions(&mut cleanup.state, &rel, faults, acc, &mut secondary_errs);
+                restore_collapse_dir_permissions(&mut cleanup.state, &rel, faults, phases, acc, &mut secondary_errs);
                 if primary_err.is_none() {
                     let err = if let Some(src) = &cleanup.primary_error.source {
                         EffectError::from_inspect("collapse_remove", &rel, src)
@@ -4048,39 +4271,39 @@ mod tests {
 
         // 1. Normal umask (0022): 0o755 & 0o022 == 0 -> ZERO chmod!
         let p_normal = dir.path().join("normal_755");
-        let (did_chmod, deferred) = create_dir_direct(&p_normal, 0o755, Some(0o022)).unwrap();
+        let (did_chmod, deferred) = create_dir_direct(&p_normal, 0o755, Some(0o022), kernel::Phases::NONE).unwrap();
         assert!(!did_chmod, "0o755 under umask 0022 needs no chmod");
         assert!(!deferred);
 
         // 2. Restrictive umask (0077): 0o755 & 0o077 != 0 -> direct chmod (ZERO lstat!) yields exact 0o755!
         let p_restrictive = dir.path().join("restrictive_755");
-        let (did_chmod, deferred) = create_dir_direct(&p_restrictive, 0o755, Some(0o077)).unwrap();
+        let (did_chmod, deferred) = create_dir_direct(&p_restrictive, 0o755, Some(0o077), kernel::Phases::NONE).unwrap();
         assert!(did_chmod, "0o755 under umask 0077 must chmod directly");
         assert!(!deferred);
         assert_eq!(mode_of(&p_restrictive), 0o755);
 
         // 3. Restrictive umask (0077) with 0o700: 0o700 & 0o077 == 0 -> ZERO chmod!
         let p_700 = dir.path().join("restrictive_700");
-        let (did_chmod, deferred) = create_dir_direct(&p_700, 0o700, Some(0o077)).unwrap();
+        let (did_chmod, deferred) = create_dir_direct(&p_700, 0o700, Some(0o077), kernel::Phases::NONE).unwrap();
         assert!(!did_chmod, "0o700 under umask 0077 needs no chmod");
         assert!(!deferred);
         assert_eq!(mode_of(&p_700), 0o700);
 
         // 4. Read-only donor dir (0o550): starts 0o700 and marks deferred finalize!
         let p_550 = dir.path().join("deferred_550");
-        let (did_chmod, deferred) = create_dir_direct(&p_550, 0o550, Some(0o022)).unwrap();
+        let (did_chmod, deferred) = create_dir_direct(&p_550, 0o550, Some(0o022), kernel::Phases::NONE).unwrap();
         assert!(!did_chmod);
         assert!(deferred);
         assert_eq!(mode_of(&p_550), 0o700);
 
         // 5. Active live umask & fallback (None) both produce exact desired modes.
         let p_live = dir.path().join("live_755");
-        let (_, deferred) = create_dir_direct(&p_live, 0o755, read_process_umask()).unwrap();
+        let (_, deferred) = create_dir_direct(&p_live, 0o755, read_process_umask(), kernel::Phases::NONE).unwrap();
         assert!(!deferred);
         assert_eq!(mode_of(&p_live), 0o755);
 
         let p_fallback = dir.path().join("fallback_750");
-        let (_, deferred) = create_dir_direct(&p_fallback, 0o750, None).unwrap();
+        let (_, deferred) = create_dir_direct(&p_fallback, 0o750, None, kernel::Phases::NONE).unwrap();
         assert!(!deferred);
         assert_eq!(mode_of(&p_fallback), 0o750);
     }
@@ -4159,7 +4382,7 @@ mod tests {
         let dst_file = dir.path().join("published_file");
         fs::write(&stage_file, b"staged-collapse-bytes").unwrap();
 
-        publish_staged_collapse_leaf(&stage_file, &dst_file, Path::new("published_file")).unwrap();
+        publish_staged_collapse_leaf(&stage_file, &dst_file, Path::new("published_file"), kernel::Phases::NONE).unwrap();
         assert!(!stage_file.exists());
         assert_eq!(fs::read(&dst_file).unwrap(), b"staged-collapse-bytes");
 
@@ -4167,14 +4390,14 @@ mod tests {
         let stage_link = dir.path().join(".diff-dirs-leaf-stage-link");
         let dst_link = dir.path().join("published_link");
         symlink("target-referent", &stage_link).unwrap();
-        publish_staged_collapse_leaf(&stage_link, &dst_link, Path::new("published_link")).unwrap();
+        publish_staged_collapse_leaf(&stage_link, &dst_link, Path::new("published_link"), kernel::Phases::NONE).unwrap();
         assert!(!stage_link.exists());
         assert_eq!(fs::read_link(&dst_link).unwrap(), Path::new("target-referent"));
 
         // Collider at `dst` MUST be preserved untouched and return EffectErrorKind::Collision.
         let stage_collider = dir.path().join(".diff-dirs-leaf-stage-collide");
         fs::write(&stage_collider, b"must-not-clobber").unwrap();
-        let err = publish_staged_collapse_leaf(&stage_collider, &dst_file, Path::new("published_file")).unwrap_err();
+        let err = publish_staged_collapse_leaf(&stage_collider, &dst_file, Path::new("published_file"), kernel::Phases::NONE).unwrap_err();
         assert_eq!(err.stage, "collapse_publish_rename");
         assert_eq!(err.kind, super::super::policy::EffectErrorKind::Collision);
         assert!(stage_collider.exists(), "failed noreplace publish leaves stage slot for caller cleanup");

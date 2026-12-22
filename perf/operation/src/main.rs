@@ -57,9 +57,10 @@ fn apply(source: &Path, target: &Path, mode: &str, threads: usize, pool: &rayon:
     })
 }
 
-/// Diagnosed entrypoint running the unified `SyncStream`-backed mirror facade.
+/// Diagnosed entrypoint running the unified `SyncStream`-backed mirror facade
+/// with the run's explicit phase-diagnostics recorder attached.
 #[cfg(feature = "phase-diagnostics")]
-fn apply_diagnosed(source: &Path, target: &Path, mode: &str, threads: usize, pool: &rayon::ThreadPool, _recorder: &PhaseRunRecorder) -> Result<Report> {
+fn apply_diagnosed(source: &Path, target: &Path, mode: &str, threads: usize, pool: &rayon::ThreadPool, recorder: &PhaseRunRecorder) -> Result<Report> {
     let limits = diff_dirs::ParallelLimits::new(std::num::NonZeroUsize::new(threads.max(1)).unwrap(), 256);
     #[cfg(feature = "checks")]
     if mode != "none" {
@@ -74,15 +75,15 @@ fn apply_diagnosed(source: &Path, target: &Path, mode: &str, threads: usize, poo
             "noop" => {
                 let noop = |_: Entry<'_>| -> std::result::Result<(), CheckError> { Ok(()) };
                 Ok(if threads == 0 {
-                    diff_dirs_sync::mirror_checked(source, target, CopyPolicy::ReflinkRequired, noop)?
+                    diff_dirs_sync::mirror_checked_diagnosed(source, target, CopyPolicy::ReflinkRequired, noop, recorder)?
                 } else {
-                    diff_dirs_sync::mirror_checked_in_pool(source, target, CopyPolicy::ReflinkRequired, noop, pool, limits)?
+                    diff_dirs_sync::mirror_checked_in_pool_diagnosed(source, target, CopyPolicy::ReflinkRequired, noop, pool, limits, recorder)?
                 })
             }
             "admin" => Ok(if threads == 0 {
-                diff_dirs_sync::mirror_checked(source, target, CopyPolicy::ReflinkRequired, admin)?
+                diff_dirs_sync::mirror_checked_diagnosed(source, target, CopyPolicy::ReflinkRequired, admin, recorder)?
             } else {
-                diff_dirs_sync::mirror_checked_in_pool(source, target, CopyPolicy::ReflinkRequired, admin, pool, limits)?
+                diff_dirs_sync::mirror_checked_in_pool_diagnosed(source, target, CopyPolicy::ReflinkRequired, admin, pool, limits, recorder)?
             }),
             _ => Err("invalid check mode".into()),
         };
@@ -91,9 +92,9 @@ fn apply_diagnosed(source: &Path, target: &Path, mode: &str, threads: usize, poo
         return Err("this artifact has no checked APIs".into());
     }
     Ok(if threads == 0 {
-        diff_dirs_sync::mirror(source, target, CopyPolicy::ReflinkRequired)?
+        diff_dirs_sync::mirror_diagnosed(source, target, CopyPolicy::ReflinkRequired, recorder)?
     } else {
-        diff_dirs_sync::mirror_in_pool(source, target, CopyPolicy::ReflinkRequired, pool, limits)?
+        diff_dirs_sync::mirror_in_pool_diagnosed(source, target, CopyPolicy::ReflinkRequired, pool, limits, recorder)?
     })
 }
 

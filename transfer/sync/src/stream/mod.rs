@@ -199,6 +199,14 @@ impl SyncStreamConfig {
         self.policy_identity = Some(id.into());
         self
     }
+
+    /// Attach an explicit phase-diagnostics context to both `Walker` observation and
+    /// `StreamScope` physical effect execution.
+    #[cfg(feature = "phase-diagnostics")]
+    pub fn with_phases(mut self, phases: diff_dirs_tree_inspect::PhaseContext) -> Self {
+        self.walker.phases = Some(phases);
+        self
+    }
 }
 
 #[cfg(feature = "parallel")]
@@ -456,22 +464,25 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                     } else {
                         None
                     };
-                    let frame = if root_exists {
-                        LaneFrame::writer(StreamScope::visible_root_with_umask_and_xattrs(
+                    let scope = if root_exists {
+                        StreamScope::visible_root_with_umask_and_xattrs(
                             resolved.clone(),
                             root_xattrs,
                             opts.clone(),
                             cached_umask,
-                        ))
+                        )
                     } else {
-                        LaneFrame::writer(StreamScope::absent_root_with_umask_and_xattrs(
+                        StreamScope::absent_root_with_umask_and_xattrs(
                             resolved.clone(),
                             spec.absent_root_mode,
                             root_xattrs,
                             opts.clone(),
                             cached_umask,
-                        ))
+                        )
                     };
+                    #[cfg(feature = "phase-diagnostics")]
+                    let scope = scope.with_phases(config.walker.phases.clone());
+                    let frame = LaneFrame::writer(scope);
                     (resolved, frame)
                 }
             };

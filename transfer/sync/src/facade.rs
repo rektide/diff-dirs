@@ -533,8 +533,33 @@ fn single_lane_report(source_root: &Path, target_root: &Path, report: StreamSync
 
 /// Mirror `original` onto `target` using the unified streaming [`SyncStream`] engine.
 pub fn mirror(original: impl AsRef<Path>, target: impl AsRef<Path>, policy: CopyPolicy) -> Result<Report, Failure> {
-    let original = original.as_ref();
-    let target = target.as_ref();
+    mirror_impl(
+        original.as_ref(),
+        target.as_ref(),
+        policy,
+        #[cfg(feature = "phase-diagnostics")]
+        None,
+    )
+}
+
+/// Mirror `original` onto `target` with an explicit [`PhaseRunRecorder`] attached to
+/// both observation and physical effect primitives.
+#[cfg(feature = "phase-diagnostics")]
+pub fn mirror_diagnosed(
+    original: impl AsRef<Path>,
+    target: impl AsRef<Path>,
+    policy: CopyPolicy,
+    recorder: &crate::PhaseRunRecorder,
+) -> Result<Report, Failure> {
+    mirror_impl(original.as_ref(), target.as_ref(), policy, Some(recorder.context()))
+}
+
+fn mirror_impl(
+    original: &Path,
+    target: &Path,
+    policy: CopyPolicy,
+    #[cfg(feature = "phase-diagnostics")] phases: Option<diff_dirs_tree_inspect::PhaseContext>,
+) -> Result<Report, Failure> {
     let mut spec = StreamLaneSpec::writer(
         target,
         ScopeOptions {
@@ -543,14 +568,14 @@ pub fn mirror(original: impl AsRef<Path>, target: impl AsRef<Path>, policy: Copy
         },
     );
     spec.absent_root_mode = donor_root_mode(original);
-    let stream = SyncStream::bind(
-        ObserveAll::paired_only(),
-        MirrorEffectPolicy::default(),
-        original,
-        vec![spec],
-        SyncStreamConfig::default().with_collect_observed_summary(true),
-    )
-    .map_err(|e| walker_err_to_failure("bind mirror", target, e))?;
+    let config = SyncStreamConfig::default().with_collect_observed_summary(true);
+    #[cfg(feature = "phase-diagnostics")]
+    let config = match phases {
+        Some(ctx) => config.with_phases(ctx),
+        None => config,
+    };
+    let stream = SyncStream::bind(ObserveAll::paired_only(), MirrorEffectPolicy::default(), original, vec![spec], config)
+        .map_err(|e| walker_err_to_failure("bind mirror", target, e))?;
     let report = stream
         .run_to_completion()
         .map_err(|e| walker_err_to_failure("run mirror", target, e))?;
@@ -559,11 +584,45 @@ pub fn mirror(original: impl AsRef<Path>, target: impl AsRef<Path>, policy: Copy
 
 /// Mirror `original` onto `target` with a pre-effect [`Check`] guard on [`SyncStream`].
 pub fn mirror_checked<C: Check>(original: impl AsRef<Path>, target: impl AsRef<Path>, policy: CopyPolicy, check: C) -> Result<Report, Failure> {
+    mirror_checked_impl(
+        original.as_ref(),
+        target.as_ref(),
+        policy,
+        check,
+        #[cfg(feature = "phase-diagnostics")]
+        None,
+    )
+}
+
+/// Checked mirror with an explicit [`PhaseRunRecorder`] attached to both observation and
+/// physical effect primitives.
+#[cfg(feature = "phase-diagnostics")]
+pub fn mirror_checked_diagnosed<C: Check>(
+    original: impl AsRef<Path>,
+    target: impl AsRef<Path>,
+    policy: CopyPolicy,
+    check: C,
+    recorder: &crate::PhaseRunRecorder,
+) -> Result<Report, Failure> {
+    mirror_checked_impl(original.as_ref(), target.as_ref(), policy, check, Some(recorder.context()))
+}
+
+fn mirror_checked_impl<C: Check>(
+    original: &Path,
+    target: &Path,
+    policy: CopyPolicy,
+    check: C,
+    #[cfg(feature = "phase-diagnostics")] phases: Option<diff_dirs_tree_inspect::PhaseContext>,
+) -> Result<Report, Failure> {
     if !C::ENABLED {
-        return mirror(original, target, policy);
+        return mirror_impl(
+            original,
+            target,
+            policy,
+            #[cfg(feature = "phase-diagnostics")]
+            phases,
+        );
     }
-    let original = original.as_ref();
-    let target = target.as_ref();
     let mut spec = StreamLaneSpec::writer(
         target,
         ScopeOptions {
@@ -586,14 +645,14 @@ pub fn mirror_checked<C: Check>(original: impl AsRef<Path>, target: impl AsRef<P
         inner: MirrorEffectPolicy::default(),
         clear_mode: false,
     };
-    let stream = SyncStream::bind(
-        obs,
-        eff,
-        original,
-        vec![spec],
-        SyncStreamConfig::default().with_collect_observed_summary(true),
-    )
-    .map_err(|e| walker_err_to_failure("bind mirror_checked", target, e))?;
+    let config = SyncStreamConfig::default().with_collect_observed_summary(true);
+    #[cfg(feature = "phase-diagnostics")]
+    let config = match phases {
+        Some(ctx) => config.with_phases(ctx),
+        None => config,
+    };
+    let stream = SyncStream::bind(obs, eff, original, vec![spec], config)
+        .map_err(|e| walker_err_to_failure("bind mirror_checked", target, e))?;
     let report = stream
         .run_to_completion()
         .map_err(|e| walker_err_to_failure("run mirror_checked", target, e))?;
@@ -633,10 +692,49 @@ pub fn mirror_in_pool(
     target: impl AsRef<Path>,
     policy: CopyPolicy,
     pool: &rayon::ThreadPool,
-    _limits: diff_dirs_tree_compare::ParallelLimits,
+    limits: diff_dirs_tree_compare::ParallelLimits,
 ) -> Result<Report, Failure> {
-    let original = original.as_ref();
-    let target = target.as_ref();
+    mirror_in_pool_impl(
+        original.as_ref(),
+        target.as_ref(),
+        policy,
+        pool,
+        limits,
+        #[cfg(feature = "phase-diagnostics")]
+        None,
+    )
+}
+
+/// Parallel mirror with an explicit [`PhaseRunRecorder`] attached to both observation and
+/// physical effect primitives.
+#[cfg(all(feature = "parallel", feature = "phase-diagnostics"))]
+pub fn mirror_in_pool_diagnosed(
+    original: impl AsRef<Path>,
+    target: impl AsRef<Path>,
+    policy: CopyPolicy,
+    pool: &rayon::ThreadPool,
+    limits: diff_dirs_tree_compare::ParallelLimits,
+    recorder: &crate::PhaseRunRecorder,
+) -> Result<Report, Failure> {
+    mirror_in_pool_impl(
+        original.as_ref(),
+        target.as_ref(),
+        policy,
+        pool,
+        limits,
+        Some(recorder.context()),
+    )
+}
+
+#[cfg(feature = "parallel")]
+fn mirror_in_pool_impl(
+    original: &Path,
+    target: &Path,
+    policy: CopyPolicy,
+    pool: &rayon::ThreadPool,
+    _limits: diff_dirs_tree_compare::ParallelLimits,
+    #[cfg(feature = "phase-diagnostics")] phases: Option<diff_dirs_tree_inspect::PhaseContext>,
+) -> Result<Report, Failure> {
     let mut spec = StreamLaneSpec::writer(
         target,
         ScopeOptions {
@@ -652,6 +750,11 @@ pub fn mirror_in_pool(
         },
         collect_observed_summary: true,
         ..SyncStreamConfig::default()
+    };
+    #[cfg(feature = "phase-diagnostics")]
+    let config = match phases {
+        Some(ctx) => config.with_phases(ctx),
+        None => config,
     };
     let stream = SyncStream::bind(ObserveAll::paired_only(), MirrorEffectPolicy::default(), original, vec![spec], config)
         .map_err(|e| walker_err_to_failure("bind mirror_in_pool", target, e))?;
@@ -671,11 +774,62 @@ pub fn mirror_checked_in_pool<C: Check>(
     pool: &rayon::ThreadPool,
     limits: diff_dirs_tree_compare::ParallelLimits,
 ) -> Result<Report, Failure> {
+    mirror_checked_in_pool_impl(
+        original.as_ref(),
+        target.as_ref(),
+        policy,
+        check,
+        pool,
+        limits,
+        #[cfg(feature = "phase-diagnostics")]
+        None,
+    )
+}
+
+/// Checked parallel mirror with an explicit [`PhaseRunRecorder`] attached to both observation
+/// and physical effect primitives.
+#[cfg(all(feature = "parallel", feature = "phase-diagnostics"))]
+pub fn mirror_checked_in_pool_diagnosed<C: Check>(
+    original: impl AsRef<Path>,
+    target: impl AsRef<Path>,
+    policy: CopyPolicy,
+    check: C,
+    pool: &rayon::ThreadPool,
+    limits: diff_dirs_tree_compare::ParallelLimits,
+    recorder: &crate::PhaseRunRecorder,
+) -> Result<Report, Failure> {
+    mirror_checked_in_pool_impl(
+        original.as_ref(),
+        target.as_ref(),
+        policy,
+        check,
+        pool,
+        limits,
+        Some(recorder.context()),
+    )
+}
+
+#[cfg(feature = "parallel")]
+fn mirror_checked_in_pool_impl<C: Check>(
+    original: &Path,
+    target: &Path,
+    policy: CopyPolicy,
+    check: C,
+    pool: &rayon::ThreadPool,
+    limits: diff_dirs_tree_compare::ParallelLimits,
+    #[cfg(feature = "phase-diagnostics")] phases: Option<diff_dirs_tree_inspect::PhaseContext>,
+) -> Result<Report, Failure> {
     if !C::ENABLED {
-        return mirror_in_pool(original, target, policy, pool, limits);
+        return mirror_in_pool_impl(
+            original,
+            target,
+            policy,
+            pool,
+            limits,
+            #[cfg(feature = "phase-diagnostics")]
+            phases,
+        );
     }
-    let original = original.as_ref();
-    let target = target.as_ref();
     let mut spec = StreamLaneSpec::writer(
         target,
         ScopeOptions {
@@ -705,6 +859,11 @@ pub fn mirror_checked_in_pool<C: Check>(
         },
         collect_observed_summary: true,
         ..SyncStreamConfig::default()
+    };
+    #[cfg(feature = "phase-diagnostics")]
+    let config = match phases {
+        Some(ctx) => config.with_phases(ctx),
+        None => config,
     };
     let stream = SyncStream::bind(obs, eff, original, vec![spec], config)
         .map_err(|e| walker_err_to_failure("bind mirror_checked_in_pool", target, e))?;

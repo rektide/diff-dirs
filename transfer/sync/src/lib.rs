@@ -16,6 +16,10 @@ pub use binding::{EffectBinding, Postcheck, Postcheck as InstallPostcheck};
 pub use facade::{clear, clear_with_policy, mirror, mirror_checked, update};
 #[cfg(feature = "parallel")]
 pub use facade::{mirror_checked_in_pool, mirror_in_pool};
+#[cfg(feature = "phase-diagnostics")]
+pub use facade::{mirror_checked_diagnosed, mirror_diagnosed};
+#[cfg(all(feature = "parallel", feature = "phase-diagnostics"))]
+pub use facade::{mirror_checked_in_pool_diagnosed, mirror_in_pool_diagnosed};
 pub use listed::{
     DesiredLeaf, LeafExpectation, LeafKind, ListedCandidate, ListedEntryCandidate, ListedError, ListedFacts, ListedGuard, ListedIntent, ListedMode,
     ListedObserved, ListedOutcome, ListedRelation, ListedReport, ListedRouteCandidate, ListedSideFacts, ListedTarget, ManifestCoverage, ManifestId,

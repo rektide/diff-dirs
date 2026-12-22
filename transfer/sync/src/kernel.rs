@@ -33,6 +33,11 @@ impl<'a> Phases<'a> {
     #[cfg(feature = "phase-diagnostics")]
     pub(crate) const NONE: Self = Self { inner: None };
 
+    #[cfg(feature = "phase-diagnostics")]
+    pub(crate) const fn new(inner: Option<&'a diff_dirs_measure_phases::PhaseContext>) -> Self {
+        Self { inner }
+    }
+
     #[allow(unused_variables)]
     pub(crate) fn operation<T, E>(&self, class: PhaseClass, f: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
         #[cfg(feature = "phase-diagnostics")]
@@ -62,9 +67,12 @@ pub(crate) mod effect {
         EFFECT_CLONE,
         EFFECT_COPY,
         EFFECT_TRUNCATE,
+        EFFECT_PUBLISH,
         EFFECT_SYMLINK,
         EFFECT_REMOVE_LEAF,
+        EFFECT_CREATE_DIRECTORY,
         EFFECT_REMOVE_DIRECTORY,
+        EFFECT_STAGE_ARENA,
         EFFECT_SET_MTIME,
         EFFECT_SET_PERMISSIONS,
         EFFECT_CLONE_OR_COPY_BACKEND,
