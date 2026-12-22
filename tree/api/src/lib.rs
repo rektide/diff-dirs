@@ -53,5 +53,5 @@ pub use diff_dirs_tree_inspect::{
     SampleBytes, SampleDigest, Scope, ScopeRef, SemanticId, Shape, ShapeDecision, ShapeInput, SharingUnknownReason, SharingVerdict, Side, SideDemands,
     SideFacts, SidePresence, SideView, Sides, SizeAndLink, SourceCacheLimits, SourceDiagnostics, SourceObservation, SourceSession, SourceWork,
     SourceWorkDiagnostics, StatChecks, StatComparator, StatKey, Visit, XattrNamespace, XattrObservation, XattrSet, classify_inode_relation,
-    compare_bound_extent_runs, compare_extent_runs, observe_group, read_xattrs_nofollow, scope_includes, xattrs_equal,
+    compare_bound_extent_runs, compare_extent_runs, observe_group, pair_sharing_backend_available, read_xattrs_nofollow, scope_includes, xattrs_equal,
 };

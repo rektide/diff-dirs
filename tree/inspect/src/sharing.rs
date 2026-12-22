@@ -69,6 +69,17 @@ pub struct PairSharing {
     pub inode: InodeRelation,
 }
 
+/// Returns `true` when this build includes the platform pairwise physical extent-sharing
+/// backend (Linux with `feature = "file-comparison"`).
+///
+/// Compile-time backend availability is a necessary precondition for pairwise extent
+/// inspection; runtime probes on non-Btrfs filesystems can still yield
+/// [`SharingUnknownReason::BackendUnavailable`].
+#[inline]
+pub const fn pair_sharing_backend_available() -> bool {
+    cfg!(all(target_os = "linux", feature = "file-comparison"))
+}
+
 /// Classify the inode relation from two verified Btrfs [`LayoutBinding`]s and the target's link count.
 #[inline]
 pub fn classify_inode_relation(source: LayoutBinding, target: LayoutBinding, target_nlink: u64) -> InodeRelation {

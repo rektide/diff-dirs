@@ -26,14 +26,15 @@ pub use seed::seed_leaves;
 #[cfg(feature = "parallel")]
 pub use stream::ParallelLeafWorkers;
 pub use diff_dirs_tree_inspect::{
-    InodeRelation, PairSharing, SharingUnknownReason, SharingVerdict, XattrNamespace, XattrObservation, XattrSet,
+    InodeRelation, PairSharing, SharingUnknownReason, SharingVerdict, XattrNamespace, XattrObservation, XattrSet, pair_sharing_backend_available,
 };
 pub use stream::{
-    CheckpointError, ChildOpenIntent, CleanupEvent, CreateMode, DesiredXattrs, EffectError, EffectErrorKind, EffectPolicy, ExpandStageState,
-    FailPolicy, FailureDisposition, FailureSide, LaneFrame, LaneMode, LanePreview, LazyAncestor, MirrorEffectPolicy, PartsV7, PauseStatus,
-    PlannedAction, PlannedDescent, PrivateStageLayout, PrivateStageState, PublicationPolicy, QuiescentSync, ReadOnlyCounts, ReplaceMode,
-    ScopeAccounting, ScopeKind, ScopeOptions, SelectionBuilder, SharingPolicy, StreamFaults, StreamLaneReport, StreamLaneSpec, StreamScope,
-    StreamSyncReport, SyncStream, SyncStreamConfig, UnknownSharingAction, WriteOperation, XattrSyncPolicy, checkpoint::PARTS_V7_VERSION,
+    CheckpointError, ChildOpenIntent, CleanupEvent, CreateMode, DesiredXattrs, EffectError, EffectErrorKind, EffectPolicy, EqualFileSharingDecision,
+    ExpandStageState, FailPolicy, FailureDisposition, FailureSide, LaneFrame, LaneMode, LanePreview, LazyAncestor, MirrorEffectPolicy, PartsV7,
+    PauseStatus, PlannedAction, PlannedDescent, PrivateStageLayout, PrivateStageState, PublicationPolicy, QuiescentSync, ReadOnlyCounts, ReplaceMode,
+    ScopeAccounting, ScopeKind, ScopeOptions, SelectionBuilder, SharingPolicy, SharingRenewalTrigger, SharingSlotAction, SharingValidation,
+    StreamFaults, StreamLaneReport, StreamLaneSpec, StreamScope, StreamSyncReport, SyncStream, SyncStreamConfig, UnknownSharingAction,
+    WriteOperation, XattrSyncPolicy, checkpoint::PARTS_V7_VERSION, decide_equal_file_sharing, evaluate_pair_sharing, validate_sharing_policy,
 };
 
 #[cfg(feature = "phase-diagnostics")]

@@ -56,6 +56,7 @@ pub use scope::{NoScope, Scope, ScopeRef, Visit, scope_includes};
 pub use selection::{DesiredInput, Kind, LeafExpectation, LeafId, LeafKind, ManifestId, NativePlatform, NodeId, Shape};
 pub use sharing::{
     InodeRelation, PairSharing, SharingUnknownReason, SharingVerdict, classify_inode_relation, compare_bound_extent_runs, compare_extent_runs,
+    pair_sharing_backend_available,
 };
 pub use source::{SourceCacheLimits, SourceDiagnostics, SourceSession, SourceWork, SourceWorkDiagnostics};
 

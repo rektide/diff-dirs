@@ -29,9 +29,10 @@ use serde::{Deserialize, Serialize};
 
 pub use checkpoint::{CheckpointError, PartsV7, PauseStatus, QuiescentSync};
 pub use policy::{
-    CreateMode, DesiredXattrs, EffectError, EffectErrorKind, EffectPolicy, FailPolicy, FailureDisposition, FailureSide, LanePreview,
-    MirrorEffectPolicy, PlannedAction, PlannedDescent, PublicationPolicy, ReplaceMode, SelectionBuilder, SharingPolicy, UnknownSharingAction,
-    XattrSyncPolicy,
+    CreateMode, DesiredXattrs, EffectError, EffectErrorKind, EffectPolicy, EqualFileSharingDecision, FailPolicy, FailureDisposition, FailureSide,
+    LanePreview, MirrorEffectPolicy, PlannedAction, PlannedDescent, PublicationPolicy, ReplaceMode, SelectionBuilder, SharingPolicy,
+    SharingRenewalTrigger, SharingSlotAction, SharingValidation, UnknownSharingAction, XattrSyncPolicy, decide_equal_file_sharing,
+    evaluate_pair_sharing, validate_sharing_policy,
 };
 pub use scope::{
     ChildOpenIntent, ExpandStageState, LaneFrame, LazyAncestor, ObsTrack, PrivateStageLayout, PrivateStageState, ScopeAccounting, ScopeKind, ScopeOptions,

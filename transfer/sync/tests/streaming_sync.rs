@@ -9764,6 +9764,247 @@ fn ensure_shared_without_file_comparison_fails_loud_with_unsupported_even_on_kee
     assert_eq!(report.lanes[0].accounting.progress.files_copied, 0);
 }
 
+/// Wave 3 Part 1/2: Without `file-comparison`, `SharingPolicy::EnsureShared` MUST fail before
+/// ANY mutation even when dirty entries (`fresh.txt`, `changed.txt`, `stale.txt`) precede or
+/// replace equal files, and previews MUST reject identically while `Disabled` still succeeds.
+#[cfg(not(feature = "file-comparison"))]
+#[test]
+fn w3_sharing_validation_rejects_unavailable_backend_before_any_mutation_even_with_dirty_entries() {
+    use diff_dirs_transfer_sync::{
+        SharingPolicy, SharingValidation, UnknownSharingAction, XattrSyncPolicy, pair_sharing_backend_available,
+    };
+
+    assert!(!pair_sharing_backend_available());
+
+    let s = Scratch::new("w3-sharing-no-fc-premutation");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    fs::create_dir(&donor).unwrap();
+    fs::create_dir(&target).unwrap();
+    // Deliberately NO equal files at root — only create, replace, and delete work!
+    write_file(donor.join("fresh.txt"), b"brand-new");
+    write_file(donor.join("changed.txt"), b"donor-new");
+    write_file(target.join("changed.txt"), b"target-old");
+    write_file(target.join("stale.txt"), b"keep-me-intact");
+
+    let ensure_policy = MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::EnsureShared {
+        require_private_inode: true,
+        on_unknown: UnknownSharingAction::Keep,
+    });
+
+    // 1. Live sync rejects before any mutation.
+    let report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        ensure_policy,
+        &donor,
+        vec![StreamLaneSpec::writer(
+            &target,
+            ScopeOptions {
+                copy_policy: CopyPolicy::ReflinkRequired,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert!(matches!(report.lanes[0].outcome, LaneOutcome::Failed { .. }));
+    assert_eq!(
+        report.lanes[0].primary_effect_error.as_ref().map(|e| &e.kind),
+        Some(&EffectErrorKind::Unsupported)
+    );
+    assert!(!target.join("fresh.txt").exists(), "fresh file must not be created");
+    assert_eq!(fs::read(target.join("changed.txt")).unwrap(), b"target-old");
+    assert_eq!(fs::read(target.join("stale.txt")).unwrap(), b"keep-me-intact");
+
+    // 2. Previews (both omitted CopyPolicy and explicit ReflinkRequired) reject with Unsupported.
+    let mut walker = Walker::bind_roots(ObserveAll::including_one_sided(), &donor, vec![LaneSpec::new(&target)]).unwrap();
+    while let Some(step) = walker.next_step().unwrap() {
+        if let Step::Group(mut visit) = step {
+            {
+                let lane = visit.lane_mut(0).unwrap();
+                let err_none = SelectionBuilder::preview(lane, &ensure_policy).unwrap_err();
+                assert_eq!(err_none.kind, EffectErrorKind::Unsupported);
+                assert_eq!(err_none.stage, "sharing");
+            }
+            {
+                let lane = visit.lane_mut(0).unwrap();
+                let err_req = SelectionBuilder::preview_with_options(
+                    lane,
+                    &ensure_policy,
+                    XattrSyncPolicy::Disabled,
+                    Some(CopyPolicy::ReflinkRequired),
+                )
+                .unwrap_err();
+                assert_eq!(err_req.kind, EffectErrorKind::Unsupported);
+                assert_eq!(err_req.stage, "sharing");
+            }
+            {
+                let lane = visit.lane_mut(0).unwrap();
+                let disabled_preview = SelectionBuilder::preview(lane, &MirrorEffectPolicy::default()).unwrap();
+                assert_eq!(disabled_preview.sharing_validation, SharingValidation::Disabled);
+            }
+            visit.commit_default();
+        }
+    }
+
+    // 3. Positive control: SharingPolicy::Disabled still runs cleanly without file-comparison.
+    let disabled_report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(
+            &target,
+            ScopeOptions {
+                copy_policy: CopyPolicy::Copy,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(disabled_report.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(fs::read(target.join("fresh.txt")).unwrap(), b"brand-new");
+    assert_eq!(fs::read(target.join("changed.txt")).unwrap(), b"donor-new");
+    assert!(!target.join("stale.txt").exists());
+}
+
+/// Wave 3 Part 2: When `file-comparison` is enabled, preview discloses `ConditionalCopyPolicy`
+/// when execution `CopyPolicy` is omitted, `Ready` when `ReflinkRequired` is supplied, rejects
+/// non-`ReflinkRequired` copy policies, and `decide_equal_file_sharing` handles disabled/symlink/equal
+/// slots consistently.
+#[cfg(all(target_os = "linux", feature = "file-comparison"))]
+#[test]
+fn w3_sharing_preview_conditional_status_and_shared_equal_file_decision_helper() {
+    use diff_dirs_transfer_sync::{
+        EqualFileSharingDecision, SharingPolicy, SharingValidation, UnknownSharingAction, XattrSyncPolicy,
+        decide_equal_file_sharing, pair_sharing_backend_available,
+    };
+    use std::os::unix::fs::symlink;
+    use std::sync::Mutex;
+    use std::time::{Duration, SystemTime};
+
+    assert!(pair_sharing_backend_available());
+
+    let s = Scratch::new("w3-sharing-preview-and-helper");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    fs::create_dir(&donor).unwrap();
+    fs::create_dir(&target).unwrap();
+    write_file(donor.join("same.bin"), b"equal-payload-bytes");
+    write_file(target.join("same.bin"), b"equal-payload-bytes");
+    let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_760_000_000);
+    fs::File::options().write(true).open(donor.join("same.bin")).unwrap().set_modified(mtime).unwrap();
+    fs::File::options().write(true).open(target.join("same.bin")).unwrap().set_modified(mtime).unwrap();
+    symlink("same.bin", donor.join("link")).unwrap();
+    symlink("same.bin", target.join("link")).unwrap();
+
+    let ensure = SharingPolicy::EnsureShared {
+        require_private_inode: true,
+        on_unknown: UnknownSharingAction::Keep,
+    };
+    let ensure_policy = MirrorEffectPolicy::default().with_sharing_policy(ensure);
+    let disabled_policy = MirrorEffectPolicy::default();
+
+    struct ProbeRecorderPolicy {
+        sharing_policy: SharingPolicy,
+        recorded: Mutex<Vec<(String, EqualFileSharingDecision)>>,
+    }
+    impl EffectPolicy<()> for ProbeRecorderPolicy {
+        fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+            builder.validate_sharing_policy(self.sharing_policy, false)?;
+            for idx in 0..builder.len() {
+                let name = builder.entry(idx).name.to_string_lossy().into_owned();
+                let dec = decide_equal_file_sharing(builder, idx, self.sharing_policy)?;
+                self.recorded.lock().unwrap().push((name, dec));
+                builder.keep(idx)?;
+            }
+            Ok(())
+        }
+    }
+
+    let mut walker = Walker::bind_roots(ObserveAll::paired_only(), &donor, vec![LaneSpec::new(&target)]).unwrap();
+    while let Some(step) = walker.next_step().unwrap() {
+        if let Step::Group(mut visit) = step {
+            if visit.relative().as_os_str().is_empty() {
+                // 1. Omitted copy_policy -> ConditionalCopyPolicy.
+                {
+                    let lane = visit.lane_mut(0).unwrap();
+                    let prev = SelectionBuilder::preview(lane, &ensure_policy).unwrap();
+                    assert_eq!(prev.sharing_validation, SharingValidation::ConditionalCopyPolicy);
+                    assert!(prev.sharing_validation.is_conditional());
+                    assert!(prev.sharing_validation.conditional_note().is_some());
+                }
+                // 2. Explicit ReflinkRequired -> Ready.
+                {
+                    let lane = visit.lane_mut(0).unwrap();
+                    let prev = SelectionBuilder::preview_with_options(
+                        lane,
+                        &ensure_policy,
+                        XattrSyncPolicy::Disabled,
+                        Some(CopyPolicy::ReflinkRequired),
+                    )
+                    .unwrap();
+                    assert_eq!(prev.sharing_validation, SharingValidation::Ready);
+                    assert!(!prev.sharing_validation.is_conditional());
+                }
+                // 3. Non-ReflinkRequired copy policies -> InvalidChoice in preview too.
+                for bad_cp in [CopyPolicy::Copy, CopyPolicy::ReflinkOrCopy] {
+                    let lane = visit.lane_mut(0).unwrap();
+                    let err = SelectionBuilder::preview_with_options(
+                        lane,
+                        &ensure_policy,
+                        XattrSyncPolicy::Disabled,
+                        Some(bad_cp),
+                    )
+                    .unwrap_err();
+                    assert_eq!(err.kind, EffectErrorKind::InvalidChoice, "{bad_cp:?}");
+                }
+                // 4. Disabled sharing -> Disabled validation and Disabled decision on all slots.
+                {
+                    let lane = visit.lane_mut(0).unwrap();
+                    let prev = SelectionBuilder::preview(lane, &disabled_policy).unwrap();
+                    assert_eq!(prev.sharing_validation, SharingValidation::Disabled);
+                }
+                {
+                    let rec = ProbeRecorderPolicy {
+                        sharing_policy: SharingPolicy::Disabled,
+                        recorded: Mutex::new(Vec::new()),
+                    };
+                    let lane = visit.lane_mut(0).unwrap();
+                    SelectionBuilder::preview(lane, &rec).unwrap();
+                    let rows = rec.recorded.into_inner().unwrap();
+                    assert!(rows.iter().all(|(_, d)| *d == EqualFileSharingDecision::Disabled));
+                }
+                // 5. Symlink slot returns NotApplicable under EnsureShared without probing.
+                {
+                    let rec = ProbeRecorderPolicy {
+                        sharing_policy: ensure,
+                        recorded: Mutex::new(Vec::new()),
+                    };
+                    let lane = visit.lane_mut(0).unwrap();
+                    let _ = SelectionBuilder::preview_with_options(
+                        lane,
+                        &rec,
+                        XattrSyncPolicy::Disabled,
+                        Some(CopyPolicy::ReflinkRequired),
+                    );
+                    let rows = rec.recorded.into_inner().unwrap();
+                    let link_row = rows.iter().find(|(n, _)| n == "link");
+                    assert_eq!(
+                        link_row.map(|(_, d)| *d),
+                        Some(EqualFileSharingDecision::NotApplicable)
+                    );
+                }
+            }
+            visit.commit_default();
+        }
+    }
+}
+
 // ============================================================================
 // Wave 1 Assignment C: One answer across read, write, snapshot and resume
 // ============================================================================
