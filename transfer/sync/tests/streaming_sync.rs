@@ -11610,3 +11610,185 @@ fn d2_failure_side_disposition_btrfs_nocow_clone_and_post_publication_cleanup() 
         other => panic!("expected Failed, got {other:?}"),
     }
 }
+
+/// Wave 2 · D2 (part 2): Incremental collapse interior removal accounting and postorder
+/// surviving-directory mode restoration under read-only (`0550`) parents, including secondary
+/// cleanup error reporting when restoration fails.
+#[cfg(unix)]
+#[test]
+fn d2_collapse_incremental_interior_removal_credits_first_deletion_and_restores_readonly_parents() {
+    // 1. Single-level read-only (`0550`) collapsed directory:
+    //    `first.txt` deletes successfully, `second.txt` fails -> first deletion credited,
+    //    `second.txt` intact, surviving `T/a` restored to `0550`, zero secondary errors.
+    {
+        let s = Scratch::new("d2-collapse-second-unlink-fail");
+        let donor = s.path("donor");
+        let target = s.path("target");
+        write_file(donor.join("a"), b"incoming-leaf");
+        write_file(target.join("a/first.txt"), b"remove-me-first");
+        write_file(target.join("a/second.txt"), b"must-survive");
+        set_mode(target.join("a"), 0o550);
+
+        let faults = StreamFaults::new();
+        faults.inject_write_error("a/second.txt", "injected second interior unlink failure");
+
+        let report = SyncStream::bind(
+            ObserveAll::paired_only(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &target,
+                ScopeOptions {
+                    faults,
+                    ..ScopeOptions::default()
+                },
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        let lane = &report.lanes[0];
+        let err = lane.primary_effect_error.as_ref().expect("primary_effect_error");
+        assert_eq!(err.relative, Path::new("a/second.txt"));
+        assert_eq!(err.kind, EffectErrorKind::InjectedFault);
+        assert!(err.secondary.is_empty());
+
+        // First deletion MUST be credited!
+        assert_eq!(lane.accounting.progress.files_removed, 1, "first interior unlink must be credited");
+        assert_eq!(lane.accounting.progress.directories_removed, 0);
+        assert_eq!(lane.accounting.progress.files_copied, 0);
+        assert_eq!(lane.accounting.visible_completed, 1);
+        assert_eq!(
+            lane.accounting.progress.directory_permissions_set, 2,
+            "1 relax + 1 restore chmod on surviving T/a"
+        );
+        match &lane.outcome {
+            LaneOutcome::Failed {
+                visible_completed,
+                secondary_cleanup,
+                ..
+            } => {
+                assert_eq!(*visible_completed, 1);
+                assert!(secondary_cleanup.is_empty());
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+
+        // Disk state: first.txt gone, second.txt intact, T/a restored to 0550!
+        assert_eq!(get_mode(target.join("a")), 0o550, "surviving T/a must be restored to 0550");
+        // Relax temporarily to read/assert children and allow TempDir cleanup.
+        set_mode(target.join("a"), 0o750);
+        assert!(!target.join("a/first.txt").exists(), "first.txt was actually deleted");
+        assert_eq!(fs::read(target.join("a/second.txt")).unwrap(), b"must-survive");
+    }
+
+    // 2. Nested `0550` parent chain (`T/a` = 0550, `T/a/sub` = 0550) with an injected
+    //    restoration failure on `a/sub`:
+    //    - `T/a/root_removed.txt` and `T/a/sub/first.txt` both credited (`files_removed == 2`)
+    //    - `T/a/sub/second.txt` survives intact
+    //    - both `T/a/sub` and `T/a` restored to `0550` in strict postorder
+    //    - injected restoration failure is captured as secondary cleanup error on BOTH
+    //      `primary_effect_error.secondary` and `LaneOutcome::Failed { secondary_cleanup, .. }`!
+    {
+        let s = Scratch::new("d2-collapse-nested-0550-secondary");
+        let donor = s.path("donor");
+        let target = s.path("target");
+        write_file(donor.join("a"), b"incoming-leaf");
+        write_file(target.join("a/root_removed.txt"), b"root-leaf");
+        write_file(target.join("a/sub/first.txt"), b"sub-first");
+        write_file(target.join("a/sub/second.txt"), b"sub-second-survives");
+        set_mode(target.join("a/sub"), 0o550);
+        set_mode(target.join("a"), 0o550);
+
+        let faults = StreamFaults::new();
+        faults.inject_write_error("a/sub/second.txt", "injected nested second unlink failure");
+        faults.inject_cleanup_error("a/sub", "injected surviving dir mode restore failure");
+
+        let report = SyncStream::bind(
+            ObserveAll::paired_only(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &target,
+                ScopeOptions {
+                    faults,
+                    ..ScopeOptions::default()
+                },
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        let lane = &report.lanes[0];
+        let err = lane.primary_effect_error.as_ref().expect("primary_effect_error");
+        assert_eq!(err.relative, Path::new("a/sub/second.txt"));
+        assert_eq!(err.secondary.len(), 1, "secondary restoration error must be attached to EffectError");
+        assert_eq!(err.secondary[0].relative, Path::new("a/sub"));
+        assert_eq!(err.secondary[0].stage, "cleanup");
+
+        assert_eq!(lane.accounting.progress.files_removed, 2);
+        assert_eq!(lane.accounting.progress.directories_removed, 0);
+        assert_eq!(lane.accounting.visible_completed, 2);
+        assert_eq!(lane.accounting.progress.directory_permissions_set, 4);
+        match &lane.outcome {
+            LaneOutcome::Failed {
+                visible_completed,
+                secondary_cleanup,
+                ..
+            } => {
+                assert_eq!(*visible_completed, 2);
+                assert_eq!(secondary_cleanup.len(), 1, "secondary cleanup error must reach LaneOutcome::Failed");
+                assert_eq!(secondary_cleanup[0].relative, Path::new("a/sub"));
+                assert_eq!(secondary_cleanup[0].stage, "cleanup");
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+
+        assert_eq!(get_mode(target.join("a")), 0o550, "outer surviving T/a must be restored to 0550");
+        assert_eq!(get_mode(target.join("a/sub")), 0o550, "inner surviving T/a/sub must be restored to 0550");
+        set_mode(target.join("a"), 0o750);
+        set_mode(target.join("a/sub"), 0o750);
+        assert!(!target.join("a/root_removed.txt").exists());
+        assert!(!target.join("a/sub/first.txt").exists());
+        assert_eq!(fs::read(target.join("a/sub/second.txt")).unwrap(), b"sub-second-survives");
+    }
+
+    // 3. Collapse complete removal followed by late donor-open failure (before D3 stages collapse):
+    //    All interior removals + directory removal are credited, and the install error reports
+    //    FailureSide::Donor + FailureDisposition::RetiredUnfilled with 0 installations.
+    if unsafe { libc::geteuid() } != 0 {
+        let s = Scratch::new("d2-collapse-post-remove-donor-open-fail");
+        let donor = s.path("donor");
+        let target = s.path("target");
+        write_file(donor.join("a"), b"unreadable-incoming-leaf");
+        write_file(target.join("a/old.txt"), b"old-child");
+        set_mode(donor.join("a"), 0o000);
+
+        let report = SyncStream::bind(
+            ObserveAll::paired_only(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        set_mode(donor.join("a"), 0o644);
+        let lane = &report.lanes[0];
+        let err = lane.primary_effect_error.as_ref().expect("primary_effect_error");
+        assert_eq!(err.stage, "open_donor");
+        assert_eq!(err.side, FailureSide::Donor);
+        assert_eq!(err.disposition, FailureDisposition::RetiredUnfilled);
+        assert_eq!(lane.accounting.progress.files_removed, 1);
+        assert_eq!(lane.accounting.progress.directories_removed, 1);
+        assert_eq!(lane.accounting.progress.files_copied, 0);
+        assert_eq!(lane.accounting.visible_completed, 2);
+        assert!(!target.join("a").exists());
+    }
+}

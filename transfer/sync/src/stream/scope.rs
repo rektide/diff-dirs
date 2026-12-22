@@ -2064,14 +2064,20 @@ impl StreamScope {
                 )?;
 
                 // Phase 2: Preflight passed — now remove the target subtree bottom-up on `Walker`,
-                // then install the replacement leaf directly into the cleared slot!
+                // crediting interior removals incrementally as they succeed and restoring relaxed
+                // modes on surviving directories if any removal fails, then install the leaf.
                 self.ensure_writable()?;
-                let mut interior_planned = 0u64;
-                let remove_res = collapse_remove_on_walker(rel, &target_dir, route_validation, &mut interior_planned);
-                self.accounting.planned += interior_planned;
-                let (removed_progress, removed_count) = remove_res?;
-                self.note_child_mutation();
-                self.record_mutation(removed_progress, removed_count, 0);
+                let mut acc = CollapseRemoveAcc::default();
+                let remove_res =
+                    collapse_remove_on_walker(rel, &target_dir, route_validation, &self.options.faults, &mut acc);
+                self.accounting.planned += acc.planned;
+                if acc.mutated {
+                    self.note_child_mutation();
+                }
+                if acc.visible_count > 0 || acc.progress != Progress::default() {
+                    self.record_mutation(acc.progress, acc.visible_count, 0);
+                }
+                remove_res?;
 
                 let installed = install_leaf_direct(&target_dir, rel, payload, &self.options)
                     .map_err(|e| e.with_disposition(FailureDisposition::RetiredUnfilled))?;
@@ -3434,19 +3440,70 @@ impl ObservationPolicy for TargetOnlyRemovalPolicy {
     }
 }
 
+#[derive(Default)]
+struct CollapseRemoveAcc {
+    planned: u64,
+    progress: Progress,
+    visible_count: usize,
+    mutated: bool,
+}
+
+struct CollapseDirState {
+    abs: PathBuf,
+    relaxed_orig: Option<Permissions>,
+}
+
+fn restore_collapse_dir_permissions(
+    state: &mut CollapseDirState,
+    rel: &Path,
+    faults: &StreamFaults,
+    acc: &mut CollapseRemoveAcc,
+    secondary: &mut Vec<EffectError>,
+) {
+    let Some(orig) = state.relaxed_orig.take() else {
+        return;
+    };
+    if !state.abs.exists() {
+        return;
+    }
+    let injected = faults.check_cleanup(rel);
+    match fs::set_permissions(&state.abs, orig) {
+        Ok(()) => {
+            acc.progress.directory_permissions_set += 1;
+        }
+        Err(e) => {
+            secondary.push(EffectError::from_io("collapse_restore_dir_permissions", rel, &e));
+        }
+    }
+    if let Err(err) = injected {
+        secondary.push(err);
+    }
+}
+
 /// Bottom-up target subtree removal driven by the exact same `Walker` (`Sides::TARGET_ONLY`).
-// TODO(bucket-c): Track relaxed read-only permissions per frame inside `collapse_remove_on_walker`
-// and restore surviving directories' original permissions if a mid-subtree unlink fails.
+///
+/// Credits each interior deletion and permission change incrementally into `acc` as it
+/// succeeds so mid-subtree failures never lose partial progress, and restores relaxed
+/// read-only permissions on surviving directories in strict postorder via `Step::Cleanup`
+/// (preserving any restoration errors as secondary errors on the returned `EffectError`).
 fn collapse_remove_on_walker(
     base_rel: &Path,
     target_dir: &Path,
     route_validation: RouteValidation,
-    interior_planned: &mut u64,
-) -> Result<(Progress, usize), EffectError> {
-    let mut walker: Walker<TargetOnlyRemovalPolicy, PathBuf, ()> = Walker::bind_roots_with_config(
+    faults: &StreamFaults,
+    acc: &mut CollapseRemoveAcc,
+) -> Result<(), EffectError> {
+    let mut walker: Walker<TargetOnlyRemovalPolicy, CollapseDirState, ()> = Walker::bind_roots_with_config(
         TargetOnlyRemovalPolicy,
         target_dir,
-        vec![LaneSpec::with_state(target_dir, target_dir.to_path_buf(), ())],
+        vec![LaneSpec::with_state(
+            target_dir,
+            CollapseDirState {
+                abs: target_dir.to_path_buf(),
+                relaxed_orig: None,
+            },
+            (),
+        )],
         WalkerConfig {
             route_validation,
             ..WalkerConfig::default()
@@ -3454,45 +3511,61 @@ fn collapse_remove_on_walker(
     )
     .map_err(|e| EffectError::new("collapse_remove", base_rel, e.to_string()))?;
 
-    let mut progress = Progress::default();
-    let mut visible_count = 0usize;
+    let mut primary_err: Option<EffectError> = None;
+    let mut secondary_errs: Vec<EffectError> = Vec::new();
 
     while let Some(step) = walker
         .next_step()
         .map_err(|e| EffectError::new("collapse_remove", base_rel, e.to_string()))?
     {
         match step {
-            Step::Group(visit) => {
-                let dir_abs = visit.lane_state(0).expect("state").clone();
-                // Ensure read-only target dir is owner-writable before removing children.
+            Step::Group(mut visit) => {
+                let dir_abs = visit.lane_state(0).expect("state").abs.clone();
+                let dir_rel = join_rel(base_rel, visit.relative());
+                let mut group_err: Option<EffectError> = None;
+
+                // Ensure read-only target dir is owner-writable before removing children,
+                // remembering its original permissions so any surviving dir is restored on error.
                 if let Ok(meta) = fs::symlink_metadata(&dir_abs) {
                     let orig = meta.permissions();
                     let writable = platform::writable(orig.clone(), true);
                     if !platform::same_permissions(&orig, &writable) {
-                        fs::set_permissions(&dir_abs, writable)
-                            .map_err(|e| EffectError::from_io("collapse_relax_dir", base_rel, &e))?;
-                        progress.directory_permissions_set += 1;
+                        match fs::set_permissions(&dir_abs, writable) {
+                            Ok(()) => {
+                                visit.lane_state_mut(0).expect("state").relaxed_orig = Some(orig);
+                                acc.progress.directory_permissions_set += 1;
+                                acc.mutated = true;
+                            }
+                            Err(e) => {
+                                group_err = Some(EffectError::from_io("collapse_relax_dir", &dir_rel, &e));
+                            }
+                        }
                     }
                 }
 
                 let mut leaves = Vec::new();
                 let mut child_descents = Vec::new();
-                if let Some(lane) = visit.lane(0) {
+                if group_err.is_none()
+                    && let Some(lane) = visit.lane(0)
+                {
                     for idx in 0..lane.len() {
                         let entry = lane.entry(idx);
                         match entry.target_kind() {
                             Available::Present(Kind::Directory) => {
-                                *interior_planned += 1;
+                                acc.planned += 1;
                                 child_descents.push(diff_dirs_tree_compare::ChildChoice {
                                     name: entry.name.to_os_string(),
                                     sides: Sides::TARGET_ONLY,
                                     context: (),
-                                    state: dir_abs.join(entry.name),
+                                    state: CollapseDirState {
+                                        abs: dir_abs.join(entry.name),
+                                        relaxed_orig: None,
+                                    },
                                     acc: (),
                                 });
                             }
                             Available::Present(kind) => {
-                                *interior_planned += 1;
+                                acc.planned += 1;
                                 leaves.push((dir_abs.join(entry.name), join_rel(base_rel, entry.rel), kind));
                             }
                             _ => {}
@@ -3500,52 +3573,92 @@ fn collapse_remove_on_walker(
                     }
                 }
 
-                for (leaf_abs, leaf_rel, kind) in leaves {
-                    remove_target_leaf(&leaf_abs, kind, None).map_err(|e| EffectError::from_io("collapse_remove_leaf", &leaf_rel, &e))?;
-                    if let Some(route) = visit.target_route(0) {
-                        route.note_child_mutation();
+                if group_err.is_none() {
+                    for (leaf_abs, leaf_rel, kind) in leaves {
+                        if let Err(err) = faults.check_write(&leaf_rel) {
+                            group_err = Some(err);
+                            break;
+                        }
+                        if let Err(e) = remove_target_leaf(&leaf_abs, kind, None) {
+                            group_err = Some(EffectError::from_io("collapse_remove_leaf", &leaf_rel, &e));
+                            break;
+                        }
+                        if let Some(route) = visit.target_route(0) {
+                            route.note_child_mutation();
+                        }
+                        if kind == Kind::Symlink {
+                            acc.progress.symlinks_removed += 1;
+                        } else {
+                            acc.progress.files_removed += 1;
+                        }
+                        acc.visible_count += 1;
+                        acc.mutated = true;
                     }
-                    if kind == Kind::Symlink {
-                        progress.symlinks_removed += 1;
-                    } else {
-                        progress.files_removed += 1;
-                    }
-                    visible_count += 1;
                 }
 
-                visit.commit(CommitPlan {
-                    lanes: vec![LaneCommit {
-                        lane: 0,
-                        child_descents,
-                        extra_pruned_children: 0,
-                    }],
-                });
+                if let Some(err) = group_err {
+                    primary_err.get_or_insert(err.clone());
+                    visit.fail_lane(0, err.into_lane_error(), acc.visible_count);
+                    visit.commit(CommitPlan::default());
+                } else {
+                    visit.commit(CommitPlan {
+                        lanes: vec![LaneCommit {
+                            lane: 0,
+                            child_descents,
+                            extra_pruned_children: 0,
+                        }],
+                    });
+                }
             }
-            Step::Finish(finish) => {
-                let dir_abs = finish.state;
+            Step::Finish(mut finish) => {
                 let rel = join_rel(base_rel, &finish.relative);
-                fs::remove_dir(&dir_abs).map_err(|e| EffectError::from_io("collapse_remove_dir", &rel, &e))?;
-                progress.directories_removed += 1;
-                visible_count += 1;
+                let rm_res = faults
+                    .check_write(&rel)
+                    .and_then(|()| fs::remove_dir(&finish.state.abs).map_err(|e| EffectError::from_io("collapse_remove_dir", &rel, &e)));
+                match rm_res {
+                    Ok(()) => {
+                        finish.state.relaxed_orig = None;
+                        acc.progress.directories_removed += 1;
+                        acc.visible_count += 1;
+                        acc.mutated = true;
+                    }
+                    Err(err) => {
+                        restore_collapse_dir_permissions(&mut finish.state, &rel, faults, acc, &mut secondary_errs);
+                        primary_err.get_or_insert(err.clone());
+                        finish.fail_finalization(err.into_lane_error(), acc.visible_count);
+                    }
+                }
             }
-            Step::Cleanup(cleanup) => {
-                return Err(EffectError::new(
-                    "collapse_remove",
-                    join_rel(base_rel, &cleanup.relative),
-                    cleanup.primary_error.message,
-                ));
+            Step::Cleanup(mut cleanup) => {
+                let rel = join_rel(base_rel, &cleanup.relative);
+                restore_collapse_dir_permissions(&mut cleanup.state, &rel, faults, acc, &mut secondary_errs);
+                if primary_err.is_none() {
+                    let err = if let Some(src) = &cleanup.primary_error.source {
+                        EffectError::from_inspect("collapse_remove", &rel, src)
+                    } else {
+                        EffectError::new("collapse_remove", &rel, cleanup.primary_error.message.clone())
+                    };
+                    primary_err = Some(err);
+                }
+                cleanup.finish(None, Some(acc.visible_count));
             }
         }
     }
 
-    if let Some(LaneOutcome::Failed { primary, .. }) = walker.lane_outcome(0) {
-        return Err(EffectError::new(
-            "collapse_remove",
-            join_rel(base_rel, &primary.relative),
-            primary.message.clone(),
-        ));
+    if let Some(mut err) = primary_err {
+        for sec in secondary_errs {
+            err.push_secondary(sec);
+        }
+        return Err(err);
     }
-    Ok((progress, visible_count))
+    if let Some(LaneOutcome::Failed { primary, .. }) = walker.lane_outcome(0) {
+        let mut err = EffectError::new("collapse_remove", join_rel(base_rel, &primary.relative), primary.message.clone());
+        for sec in secondary_errs {
+            err.push_secondary(sec);
+        }
+        return Err(err);
+    }
+    Ok(())
 }
 
 fn join_rel(base: &Path, sub: &Path) -> PathBuf {
