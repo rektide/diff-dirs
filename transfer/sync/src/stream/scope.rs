@@ -572,6 +572,17 @@ impl WriteAccess {
     }
 }
 
+/// Prepared observation metadata borrowed from the live `EntryView` for an
+/// immediate leaf action, avoiding redundant `symlink_metadata` lookups under
+/// the caller-owned stable-tree contract while retaining `donor_abs` fallback
+/// when an observation policy omitted donor or target attribute acquisition.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ObservedLeafMeta<'a> {
+    pub(crate) donor_abs: Option<&'a Path>,
+    pub(crate) donor_meta: Option<&'a Metadata>,
+    pub(crate) target_meta: Option<&'a Metadata>,
+}
+
 /// Streaming writer scope owned directly inside `Walker`'s `S` frame state.
 #[derive(Debug)]
 pub struct StreamScope {
@@ -1804,7 +1815,7 @@ impl StreamScope {
         lane_id: usize,
         name: &OsStr,
         rel: &Path,
-        donor_abs: Option<&Path>,
+        observed: ObservedLeafMeta<'_>,
         action: &BoundAction<P::Context>,
         obs_policy: &P,
         eff_policy: &E,
@@ -1865,8 +1876,8 @@ impl StreamScope {
                 let changed = kernel::conform_retained_executable(
                     &dst,
                     target_metadata,
-                    None,
-                    donor_abs,
+                    observed.donor_meta,
+                    observed.donor_abs,
                     *executable,
                     kernel::Phases::NONE,
                 )
@@ -1884,7 +1895,7 @@ impl StreamScope {
             BoundAction::ConformXattrs { policy, desired, .. } => {
                 self.options.faults.check_write(rel)?;
                 let dst = self.physical_path.join(name);
-                let changed = apply_xattrs_in_place(&dst, donor_abs, rel, desired, *policy)?;
+                let changed = apply_xattrs_in_place(&dst, observed, rel, desired, *policy)?;
                 if changed {
                     self.accounting.xattrs_conformed += 1;
                 }
@@ -2827,7 +2838,7 @@ fn apply_xattrs_with_policy(
 /// `MAY_WRITE` denies `lsetxattr` / `lremovexattr` on a `0o444` file.
 fn apply_xattrs_in_place(
     dst: &Path,
-    donor_abs: Option<&Path>,
+    observed: ObservedLeafMeta<'_>,
     rel: &Path,
     desired: &XattrSet,
     policy: XattrSyncPolicy,
@@ -2836,9 +2847,17 @@ fn apply_xattrs_in_place(
         return Ok(false);
     }
     #[cfg(unix)]
-    let dst_meta = {
+    let owned_dst_meta;
+    #[cfg(unix)]
+    let dst_meta: &Metadata = {
         use std::os::unix::fs::MetadataExt;
-        let dst_meta = fs::symlink_metadata(dst).map_err(|e| EffectError::from_io("conform_xattrs", rel, &e))?;
+        let dst_meta = match observed.target_meta {
+            Some(meta) => meta,
+            None => {
+                owned_dst_meta = fs::symlink_metadata(dst).map_err(|e| EffectError::from_io("conform_xattrs", rel, &e))?;
+                &owned_dst_meta
+            }
+        };
         if dst_meta.file_type().is_file() && dst_meta.nlink() > 1 {
             return Err(EffectError::refused(
                 "conform_xattrs",
@@ -2846,9 +2865,18 @@ fn apply_xattrs_in_place(
                 "refusing in-place extended attribute write on multiply linked regular file (nlink > 1); renew/replace to privatize",
             ));
         }
-        if let Some(src) = donor_abs
+        let dst_id = (dst_meta.dev(), dst_meta.ino());
+        if let Some(src_meta) = observed.donor_meta {
+            if dst_id == (src_meta.dev(), src_meta.ino()) {
+                return Err(EffectError::refused(
+                    "conform_xattrs",
+                    rel,
+                    "refusing in-place extended attribute write on donor-aliased inode; renew/replace to privatize",
+                ));
+            }
+        } else if let Some(src) = observed.donor_abs
             && let Ok(src_meta) = fs::symlink_metadata(src)
-            && (dst_meta.dev(), dst_meta.ino()) == (src_meta.dev(), src_meta.ino())
+            && dst_id == (src_meta.dev(), src_meta.ino())
         {
             return Err(EffectError::refused(
                 "conform_xattrs",
@@ -2859,7 +2887,7 @@ fn apply_xattrs_in_place(
         dst_meta
     };
     #[cfg(not(unix))]
-    let _ = donor_abs;
+    let _ = observed;
 
     match apply_xattrs_with_policy(dst, rel, desired, policy, true) {
         Ok(changed) => Ok(changed),

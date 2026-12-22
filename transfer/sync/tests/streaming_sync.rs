@@ -7306,6 +7306,112 @@ mod xattr_sync_tests {
             "explicit conform_existing_root_xattrs(true) must conform existing root to untagged donor"
         );
     }
+
+    /// Regression + control for prepared-metadata reuse in `apply_xattrs_in_place`:
+    /// donor-aliased `nlink == 1` inodes (`donor == target` via `allow_overlapping_roots`) are
+    /// refused before touching xattrs both when observation demanded attributes (`ObserveAll`) and
+    /// when a custom policy compared without demanding attributes (exercising the `symlink_metadata`
+    /// fallback).
+    #[test]
+    fn donor_aliased_xattr_conform_refuses_with_and_without_prepared_observation_metadata() {
+        struct NoAttrDemandObs;
+        impl ObservationPolicy for NoAttrDemandObs {
+            type Context = ();
+            fn bind_root(&self, _root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+                Ok(RootAdmission::Enter {
+                    context: (),
+                    sides: Sides::BOTH,
+                })
+            }
+            fn shape(&self, _ctx: &(), _input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+                Ok(ShapeDecision::compare(ComparisonRecipe::stat_key(), SideDemands::default()))
+            }
+        }
+        struct ForceConformXattrs;
+        impl EffectPolicy<()> for ForceConformXattrs {
+            fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+                for idx in 0..builder.len() {
+                    let s = builder.entry_summary(idx);
+                    if matches!(s.target_kind, Available::Present(Kind::File)) {
+                        builder.conform_xattrs(idx, XattrNamespace::UserOnly)?;
+                    } else {
+                        builder.keep(idx)?;
+                    }
+                }
+                Ok(())
+            }
+        }
+
+        let s = Scratch::new("xattr-donor-alias-prepared-vs-fallback");
+        let shared = s.path("shared");
+        fs::create_dir(&shared).unwrap();
+        write_file(shared.join("f.txt"), b"same-inode");
+        set_xattr(&shared.join("f.txt"), b"user.tag", b"keep-me");
+        assert_eq!(fs::symlink_metadata(shared.join("f.txt")).unwrap().nlink(), 1);
+
+        let xattr_policy = XattrSyncPolicy::Require(XattrNamespace::UserOnly);
+        let opts = ScopeOptions::default().with_xattr_policy(xattr_policy);
+
+        // 1. Prepared donor & target metadata (`ObserveAll::paired_only()`): refused with zero extra stats.
+        let rep_prepared = SyncStream::bind(
+            ObserveAll::paired_only(),
+            ForceConformXattrs,
+            &shared,
+            vec![StreamLaneSpec::writer(&shared, opts.clone())],
+            SyncStreamConfig::default().with_allow_overlapping_roots(true),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert!(matches!(rep_prepared.lanes[0].outcome, LaneOutcome::Failed { .. }));
+        let err_prep = rep_prepared.lanes[0].primary_effect_error.as_ref().expect("primary error");
+        assert_eq!(err_prep.kind, EffectErrorKind::Refused);
+        assert_eq!(err_prep.stage, "conform_xattrs");
+        assert_eq!(rep_prepared.lanes[0].accounting.xattrs_conformed, 0);
+        assert_eq!(get_user_xattrs(&shared.join("f.txt")).get(b"user.tag"), Some(b"keep-me".as_slice()));
+
+        // 2. Unprepared observation attributes (`SideDemands::default()`): fallback stat still refuses!
+        let rep_fallback = SyncStream::bind(
+            NoAttrDemandObs,
+            ForceConformXattrs,
+            &shared,
+            vec![StreamLaneSpec::writer(&shared, opts.clone())],
+            SyncStreamConfig::default().with_allow_overlapping_roots(true),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert!(matches!(rep_fallback.lanes[0].outcome, LaneOutcome::Failed { .. }));
+        let err_fb = rep_fallback.lanes[0].primary_effect_error.as_ref().expect("primary error");
+        assert_eq!(err_fb.kind, EffectErrorKind::Refused);
+        assert_eq!(err_fb.stage, "conform_xattrs");
+        assert_eq!(rep_fallback.lanes[0].accounting.xattrs_conformed, 0);
+        assert_eq!(get_user_xattrs(&shared.join("f.txt")).get(b"user.tag"), Some(b"keep-me".as_slice()));
+
+        // 3. Positive control: independent target file under `NoAttrDemandObs` conforms xattrs cleanly.
+        let donor = s.path("donor");
+        let target = s.path("target");
+        fs::create_dir(&donor).unwrap();
+        fs::create_dir(&target).unwrap();
+        write_file(donor.join("f.txt"), b"indep");
+        write_file(target.join("f.txt"), b"indep");
+        set_xattr(&donor.join("f.txt"), b"user.tag", b"new-tag");
+        set_xattr(&target.join("f.txt"), b"user.tag", b"old-tag");
+        let rep_ctrl = SyncStream::bind(
+            NoAttrDemandObs,
+            ForceConformXattrs,
+            &donor,
+            vec![StreamLaneSpec::writer(&target, opts)],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(rep_ctrl.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(rep_ctrl.lanes[0].accounting.xattrs_conformed, 1);
+        assert_eq!(get_user_xattrs(&target.join("f.txt")).get(b"user.tag"), Some(b"new-tag".as_slice()));
+        assert_eq!(get_user_xattrs(&donor.join("f.txt")).get(b"user.tag"), Some(b"new-tag".as_slice()));
+    }
 }
 
 /// Regression (Tier 1 #1c): `SelectionBuilder::conform_metadata` MUST refuse in-place `chmod` on
@@ -7630,6 +7736,64 @@ fn conform_metadata_allows_noop_hardlinks_refuses_donor_alias_and_preserves_pref
     assert_eq!(rep_second.lanes[0].outcome, LaneOutcome::Completed);
     assert_eq!(rep_second.lanes[0].accounting.retained_permissions_set, 0);
     assert_eq!(get_mode(target_pref.join("a_indep.sh")), 0o2751);
+
+    // 4. Fallback control: when observation did not demand donor attributes
+    //    (`SideDemands::default()`), `conform_metadata` still refuses a donor-aliased
+    //    `nlink == 1` inode via the `donor_abs` fallback and still conforms an independent file cleanly.
+    struct NoAttrDemandObs;
+    impl ObservationPolicy for NoAttrDemandObs {
+        type Context = ();
+        fn bind_root(&self, _root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            Ok(RootAdmission::Enter {
+                context: (),
+                sides: Sides::BOTH,
+            })
+        }
+        fn shape(&self, _ctx: &(), _input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            Ok(ShapeDecision::compare(ComparisonRecipe::stat_key(), SideDemands::default()))
+        }
+    }
+    let rep_omit_refused = SyncStream::bind(
+        NoAttrDemandObs,
+        ConformBoolPolicy(true),
+        &shared_dir,
+        vec![StreamLaneSpec::writer(&shared_dir, ScopeOptions::default())],
+        SyncStreamConfig::default().with_allow_overlapping_roots(true),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert!(matches!(rep_omit_refused.lanes[0].outcome, LaneOutcome::Failed { .. }));
+    let err_omit = rep_omit_refused.lanes[0]
+        .primary_effect_error
+        .as_ref()
+        .expect("primary effect error");
+    assert_eq!(err_omit.kind, EffectErrorKind::Refused);
+    assert_eq!(err_omit.stage, "conform_metadata");
+    assert_eq!(rep_omit_refused.lanes[0].accounting.retained_permissions_set, 0);
+    assert_eq!(get_mode(shared_dir.join("single.sh")), 0o644);
+
+    let donor_fb = s.path("donor_fb");
+    let target_fb = s.path("target_fb");
+    fs::create_dir(&donor_fb).unwrap();
+    fs::create_dir(&target_fb).unwrap();
+    write_file(donor_fb.join("run.sh"), b"#!/bin/sh\n");
+    write_file(target_fb.join("run.sh"), b"#!/bin/sh\n");
+    set_mode(donor_fb.join("run.sh"), 0o755);
+    set_mode(target_fb.join("run.sh"), 0o640);
+    let rep_omit_ok = SyncStream::bind(
+        NoAttrDemandObs,
+        ConformBoolPolicy(true),
+        &donor_fb,
+        vec![StreamLaneSpec::writer(&target_fb, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(rep_omit_ok.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(rep_omit_ok.lanes[0].accounting.retained_permissions_set, 1);
+    assert_eq!(get_mode(target_fb.join("run.sh")), 0o751);
 }
 
 // ============================================================================
