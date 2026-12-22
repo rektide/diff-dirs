@@ -1722,6 +1722,13 @@ pub trait EffectPolicy<C> {
     ) -> Result<(), EffectError> {
         Ok(())
     }
+
+    /// Optional stable behavioral descriptor of this effect policy for checkpoint drift
+    /// detection across pause/resume (`None` by default; built-in [`MirrorEffectPolicy`]
+    /// covers all of its configuration fields automatically).
+    fn policy_descriptor(&self) -> Option<String> {
+        None
+    }
 }
 
 impl<C, E: EffectPolicy<C> + ?Sized> EffectPolicy<C> for &E {
@@ -1737,6 +1744,10 @@ impl<C, E: EffectPolicy<C> + ?Sized> EffectPolicy<C> for &E {
         entry: EntryView<'_>,
     ) -> Result<(), EffectError> {
         (**self).check_collapse_descendant(lane, ctx, logical_rel, entry)
+    }
+
+    fn policy_descriptor(&self) -> Option<String> {
+        (**self).policy_descriptor()
     }
 }
 
@@ -2192,6 +2203,19 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
                 "collapse refused: unsupported target descendant kind",
             )),
         }
+    }
+
+    fn policy_descriptor(&self) -> Option<String> {
+        Some(format!(
+            "diff-dirs.mirror-effect.v1:create={:?}:replace={:?}:remove_target_only={}:renew_equal={}:replace_not_assessed={}:xattr={:?}:sharing={:?}",
+            self.create_mode,
+            self.replace_mode,
+            self.remove_target_only,
+            self.renew_equal_files,
+            self.allow_replace_not_assessed,
+            self.xattr_policy,
+            self.sharing_policy,
+        ))
     }
 }
 

@@ -322,6 +322,13 @@ pub trait ObservationPolicy: Sync {
     fn fixed_recipe(&self) -> Option<ComparisonRecipe> {
         None
     }
+
+    /// Optional stable behavioral descriptor of this observation policy for checkpoint
+    /// drift detection across pause/resume (`None` by default; callers with custom
+    /// policies may also bind `SyncStreamConfig::with_policy_identity`).
+    fn policy_descriptor(&self) -> Option<String> {
+        None
+    }
 }
 
 impl<P: ObservationPolicy + ?Sized> ObservationPolicy for &P {
@@ -345,6 +352,10 @@ impl<P: ObservationPolicy + ?Sized> ObservationPolicy for &P {
 
     fn fixed_recipe(&self) -> Option<ComparisonRecipe> {
         (**self).fixed_recipe()
+    }
+
+    fn policy_descriptor(&self) -> Option<String> {
+        (**self).policy_descriptor()
     }
 }
 
@@ -441,6 +452,14 @@ impl ObservationPolicy for ObserveAll {
 
     fn fixed_recipe(&self) -> Option<ComparisonRecipe> {
         Some(self.recipe)
+    }
+
+    fn policy_descriptor(&self) -> Option<String> {
+        let id = self.recipe.identity();
+        Some(format!(
+            "diff-dirs.observe-all.v1:one_sided={}:xattrs={:?}:recipe={}:v{}:{:?}",
+            self.descend_one_sided, self.xattrs, id.family, id.version, id.parameters
+        ))
     }
 }
 

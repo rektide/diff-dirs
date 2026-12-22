@@ -10911,3 +10911,157 @@ fn w1c_resume_every_legal_cut_preserves_partiality_summary_and_obligations_in_pa
         "caller-abandoned prune must still withhold satisfaction after pause/resume"
     );
 }
+
+/// Wave 1 C.4b (Resume — changed-policy and changed-input detection):
+/// Resuming a `PartsV7` checkpoint with a mutated `MirrorEffectPolicy` (e.g. flipping
+/// `remove_target_only`, `sharing_policy`, or `xattr_policy`), a mutated `ObserveAll`
+/// recipe, a mutated `DirectoryInput` (e.g. narrowed manifest -> `Physical`), or a
+/// mismatched caller-supplied `policy_identity` MUST fail with
+/// `CheckpointError::PolicyMismatch` BEFORE admitting routes or mutating the filesystem.
+#[test]
+fn w1c_resume_rejects_changed_effect_policy_observation_policy_input_and_caller_identity() {
+    use diff_dirs_transfer_sync::{SharingPolicy, UnknownSharingAction, XattrSyncPolicy};
+    use diff_dirs_tree_inspect::{DeclaredDirectory, FocusedEntry, StatChecks, XattrNamespace};
+    use std::collections::BTreeMap;
+
+    let s = Scratch::new("w1c-resume-policy-mismatch");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    write_file(donor.join("docs/a"), b"donor-a");
+    write_file(target.join("docs/local"), b"target-local");
+
+    let mut manifest = BTreeMap::new();
+    manifest.insert(PathBuf::new(), DeclaredDirectory::PhysicalSubtree);
+    manifest.insert(
+        PathBuf::from("docs"),
+        DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("a", true, true)]),
+    );
+
+    let mut cfg = SyncStreamConfig::default().with_policy_identity("job-v1/docs-only");
+    cfg.walker.input = DirectoryInput::Manifest(manifest.clone());
+
+    let mut q = QuiescentSync::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+        cfg,
+    )
+    .unwrap();
+    assert!(q.step_once().unwrap()); // Visit root, queue `docs`
+    let PauseStatus::Paused(parts) = q.pause() else {
+        panic!("root must be quiescent");
+    };
+    assert!(!target.join("docs/a").exists());
+
+    // 1. Changed `MirrorEffectPolicy` (flipping `remove_target_only`, `sharing_policy`, `xattr_policy`):
+    for (label, bad_effect) in [
+        ("remove_target_only", MirrorEffectPolicy::default().with_remove_target_only(false)),
+        (
+            "sharing_policy",
+            MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::EnsureShared {
+                require_private_inode: true,
+                on_unknown: UnknownSharingAction::Keep,
+            }),
+        ),
+        (
+            "xattr_policy",
+            MirrorEffectPolicy::default().with_xattr_policy(XattrSyncPolicy::BestEffort(XattrNamespace::UserOnly)),
+        ),
+    ] {
+        let err = QuiescentSync::resume_with_policy_identity(
+            parts.clone(),
+            ObserveAll::including_one_sided(),
+            bad_effect,
+            WalkerConfig {
+                input: DirectoryInput::Manifest(manifest.clone()),
+                ..WalkerConfig::default()
+            },
+            Some("job-v1/docs-only".to_owned()),
+        )
+        .err()
+        .expect("must reject changed effect policy");
+        assert!(
+            matches!(err, CheckpointError::PolicyMismatch { field: "effect_policy", .. }),
+            "{label}: expected PolicyMismatch(effect_policy), got {err:?}"
+        );
+    }
+
+    // 2. Changed `DirectoryInput` (manifest -> Physical):
+    let err_input = QuiescentSync::resume_with_policy_identity(
+        parts.clone(),
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        WalkerConfig {
+            input: DirectoryInput::Physical,
+            ..WalkerConfig::default()
+        },
+        Some("job-v1/docs-only".to_owned()),
+    )
+    .err()
+    .expect("must reject changed DirectoryInput");
+    assert!(
+        matches!(err_input, CheckpointError::PolicyMismatch { field: "directory_input", .. }),
+        "expected PolicyMismatch(directory_input), got {err_input:?}"
+    );
+
+    // 3. Changed `ObservationPolicy` (`ObserveAll` recipe changed from stat_key to SIZE):
+    let err_obs = QuiescentSync::resume_with_policy_identity(
+        parts.clone(),
+        ObserveAll::including_one_sided().with_recipe(ComparisonRecipe::stat(StatChecks::SIZE)),
+        MirrorEffectPolicy::default(),
+        WalkerConfig {
+            input: DirectoryInput::Manifest(manifest.clone()),
+            ..WalkerConfig::default()
+        },
+        Some("job-v1/docs-only".to_owned()),
+    )
+    .err()
+    .expect("must reject changed observation policy");
+    assert!(
+        matches!(err_obs, CheckpointError::PolicyMismatch { field: "observation_policy", .. }),
+        "expected PolicyMismatch(observation_policy), got {err_obs:?}"
+    );
+
+    // 4. Changed or omitted caller `policy_identity`:
+    for bad_id in [None, Some("job-v2/other".to_owned())] {
+        let err_id = QuiescentSync::resume_with_policy_identity(
+            parts.clone(),
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            WalkerConfig {
+                input: DirectoryInput::Manifest(manifest.clone()),
+                ..WalkerConfig::default()
+            },
+            bad_id.clone(),
+        )
+        .err()
+        .expect("must reject mismatched caller policy_identity");
+        assert!(
+            matches!(err_id, CheckpointError::PolicyMismatch { field: "policy_identity", .. }),
+            "bad_id={bad_id:?}: expected PolicyMismatch(policy_identity), got {err_id:?}"
+        );
+    }
+
+    // None of the rejected resumes touched disk:
+    assert!(!target.join("docs/a").exists());
+    assert_eq!(fs::read(target.join("docs/local")).unwrap(), b"target-local");
+
+    // 5. Positive control: matching policy, input, and caller identity resumes and completes cleanly!
+    let resumed = QuiescentSync::resume_with_policy_identity(
+        parts,
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        WalkerConfig {
+            input: DirectoryInput::Manifest(manifest),
+            ..WalkerConfig::default()
+        },
+        Some("job-v1/docs-only".to_owned()),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(resumed.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(fs::read(target.join("docs/a")).unwrap(), b"donor-a");
+    assert_eq!(fs::read(target.join("docs/local")).unwrap(), b"target-local");
+}

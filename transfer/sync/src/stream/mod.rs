@@ -162,6 +162,10 @@ pub struct SyncStreamConfig {
     /// symlinks and symlinks to non-directories). Interior symlinks inside the tree
     /// remain strictly no-follow. Defaults to `false`.
     pub follow_root_symlinks: bool,
+    /// Optional caller-owned policy/input identity bound into [`PartsV7`] checkpoints and
+    /// checked before resuming via [`QuiescentSync::resume_with_policy_identity`].
+    /// Defaults to `None` (zero cost for in-process callers).
+    pub policy_identity: Option<String>,
     /// Optional bounded parallel sibling `CreateLeaf` execution inside absent / private scopes.
     #[cfg(feature = "parallel")]
     pub parallel_leaf_workers: ParallelLeafWorkers,
@@ -184,6 +188,13 @@ impl SyncStreamConfig {
     /// once at [`SyncStream::bind`] while keeping interior traversal strictly no-follow.
     pub fn with_follow_root_symlinks(mut self, follow: bool) -> Self {
         self.follow_root_symlinks = follow;
+        self
+    }
+
+    /// Attach a caller-owned policy/input identity persisted in [`PartsV7`] checkpoints and
+    /// validated on resume before touching the filesystem.
+    pub fn with_policy_identity(mut self, id: impl Into<String>) -> Self {
+        self.policy_identity = Some(id.into());
         self
     }
 }
@@ -298,6 +309,7 @@ pub struct SyncStream<P: ObservationPolicy, E: EffectPolicy<P::Context>> {
     fail_policy: FailPolicy,
     retain_finished_paths: bool,
     route_validation: RouteValidation,
+    policy_identity: Option<String>,
     lanes: Vec<StreamLaneState>,
     #[cfg(feature = "parallel")]
     leaf_pool: Option<std::sync::Arc<rayon::ThreadPool>>,
@@ -611,6 +623,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             fail_policy: config.fail_policy,
             retain_finished_paths: config.retain_finished_paths,
             route_validation,
+            policy_identity: config.policy_identity,
             lanes: lane_states,
             #[cfg(feature = "parallel")]
             leaf_pool,
@@ -1447,6 +1460,14 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         self.retain_finished_paths
     }
 
+    pub(crate) fn effect_policy(&self) -> &E {
+        &self.effect_policy
+    }
+
+    pub(crate) fn policy_identity(&self) -> Option<&str> {
+        self.policy_identity.as_deref()
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_resumed(
         walker: Walker<P, LaneFrame, ReadOnlyCounts>,
@@ -1454,6 +1475,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         fail_policy: FailPolicy,
         retain_finished_paths: bool,
         route_validation: RouteValidation,
+        policy_identity: Option<String>,
         lanes: Vec<StreamLaneState>,
     ) -> Self {
         Self {
@@ -1462,6 +1484,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             fail_policy,
             retain_finished_paths,
             route_validation,
+            policy_identity,
             lanes,
             #[cfg(feature = "parallel")]
             leaf_pool: None,

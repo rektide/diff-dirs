@@ -374,3 +374,39 @@ fn fresh_process_caller_prune_survives_pause_and_withholds_satisfaction() {
     assert_eq!(third["reports"][1]["caller_pruned_children"], 0);
     assert_eq!(third["reports"][1]["satisfied"], true);
 }
+
+#[test]
+fn fresh_process_resume_rejects_mutated_policy_descriptor_before_touching_disk() {
+    let f = Fixture::new();
+    f.paired("d1");
+    file(f.source.join("d1/a.txt"), b"from-d1");
+    file(f.a.join("d1/keep.txt"), b"keep-local");
+
+    let mut start = f.start_args(1, false);
+    start.push("--preserve".into());
+    start.push("A=d1/keep.txt".into());
+    let first = f.invoke(start, 0);
+    assert_eq!(first["stop"], "Paused");
+
+    // Mutate the cursor envelope's policies to drop A's preserve rule AND update the envelope
+    // rule descriptor so only PartsV7's frozen observation_policy check catches the drift!
+    let mut json: Value = serde_json::from_slice(&fs::read(&f.cursor).unwrap()).unwrap();
+    let empty_rules = diff_dirs_examples_reconcile::Rules::default();
+    json["policies"][0]["rules"] = serde_json::to_value(&empty_rules).unwrap();
+    json["policies"][0]["descriptor"] = serde_json::json!(empty_rules.descriptor().unwrap());
+    fs::write(&f.cursor, serde_json::to_vec(&json).unwrap()).unwrap();
+
+    let bad = invoke(f.resume_args(0, false));
+    assert!(!bad.status.success(), "changed policy must be rejected before resuming");
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        stderr.contains("observation_policy") || stderr.contains("mismatch"),
+        "expected policy mismatch error, got stderr={stderr}"
+    );
+    assert_eq!(
+        fs::read(f.a.join("d1/keep.txt")).unwrap(),
+        b"keep-local",
+        "rejected resume must NOT touch disk"
+    );
+    assert!(!f.a.join("d1/a.txt").exists(), "rejected resume must NOT copy pending files");
+}

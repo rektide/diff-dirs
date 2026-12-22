@@ -19,7 +19,9 @@ use std::path::{Path, PathBuf};
 use diff_dirs_tree_compare::{
     Coverage, LaneError, LaneOutcome, ScanState, SnapshotFrame, SnapshotLane, SnapshotPendingChild, Summary, Walker, WalkerConfig, WalkerError,
 };
-use diff_dirs_tree_inspect::observation::{ObservationPolicy, ObservedRecipe, Sides};
+use diff_dirs_tree_inspect::observation::{
+    DeclaredDirectory, DeclaredEntry, DeclaredRole, DirectoryInput, FocusedEntry, ObservationPolicy, ObservedRecipe, Sides,
+};
 use diff_dirs_tree_inspect::{AddedRemoved, ChangedAddedRemoved, ComparisonRecipe, EntryCounts, Kind, SemanticId};
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +44,11 @@ pub const PARTS_V7_VERSION: u32 = 7;
 pub enum CheckpointError {
     UnsupportedVersion { found: u32, expected: u32 },
     InvalidState(&'static str),
+    PolicyMismatch {
+        field: &'static str,
+        expected: String,
+        found: String,
+    },
     Walker(WalkerError),
 }
 
@@ -52,6 +59,9 @@ impl std::fmt::Display for CheckpointError {
                 write!(f, "unsupported checkpoint version {found} (expected {expected}; forward-only, no legacy migration)")
             }
             Self::InvalidState(msg) => write!(f, "invalid checkpoint state: {msg}"),
+            Self::PolicyMismatch { field, expected, found } => {
+                write!(f, "checkpoint {field} mismatch: saved {expected:?}, resume supplied {found:?}")
+            }
             Self::Walker(err) => err.fmt(f),
         }
     }
@@ -692,6 +702,17 @@ pub struct PartsV7<C> {
     pub fail_policy: FailPolicy,
     #[serde(default)]
     pub retain_finished_paths: bool,
+    /// Canonical blake3 fingerprint of the bound [`DirectoryInput`] checked before resuming.
+    pub input_fingerprint: String,
+    /// Optional descriptor reported by `ObservationPolicy::policy_descriptor()` at pause time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation_policy: Option<String>,
+    /// Optional descriptor reported by `EffectPolicy::policy_descriptor()` at pause time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect_policy: Option<String>,
+    /// Optional caller-supplied policy/input identity from `SyncStreamConfig::policy_identity`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_identity: Option<String>,
     pub lanes: Vec<QuiescentLaneState>,
     pub frames: Vec<QuiescentFrame<C>>,
 }
@@ -704,6 +725,9 @@ impl<C> PartsV7<C> {
                 found: self.version,
                 expected: PARTS_V7_VERSION,
             });
+        }
+        if self.input_fingerprint.is_empty() {
+            return Err(CheckpointError::InvalidState("checkpoint missing directory input fingerprint"));
         }
         if self.lanes.is_empty() {
             return Err(CheckpointError::InvalidState("checkpoint contains zero lanes"));
@@ -869,13 +893,61 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
 
     /// Validate a [`PartsV7`] checkpoint (`version == 7`, zero migration code) and resume
     /// cleanly in a brand-new `Walker` with freshly re-admitted routes.
+    ///
+    /// Rejects any mismatch in `DirectoryInput`, `ObservationPolicy::policy_descriptor()`,
+    /// `EffectPolicy::policy_descriptor()`, or `policy_identity` BEFORE admitting routes
+    /// or touching the filesystem.
     pub fn resume(
         parts: PartsV7<P::Context>,
         obs_policy: P,
         effect_policy: E,
         walker_config: WalkerConfig,
     ) -> Result<Self, CheckpointError> {
+        Self::resume_with_policy_identity(parts, obs_policy, effect_policy, walker_config, None)
+    }
+
+    /// Validate a [`PartsV7`] checkpoint alongside an explicit caller-owned `policy_identity`
+    /// and resume cleanly in a brand-new `Walker`.
+    pub fn resume_with_policy_identity(
+        parts: PartsV7<P::Context>,
+        obs_policy: P,
+        effect_policy: E,
+        walker_config: WalkerConfig,
+        policy_identity: Option<String>,
+    ) -> Result<Self, CheckpointError> {
         parts.validate()?;
+
+        let current_input_fp = directory_input_fingerprint(&walker_config.input);
+        if parts.input_fingerprint != current_input_fp {
+            return Err(CheckpointError::PolicyMismatch {
+                field: "directory_input",
+                expected: parts.input_fingerprint,
+                found: current_input_fp,
+            });
+        }
+        let current_obs_desc = obs_policy.policy_descriptor();
+        if parts.observation_policy != current_obs_desc {
+            return Err(CheckpointError::PolicyMismatch {
+                field: "observation_policy",
+                expected: parts.observation_policy.unwrap_or_else(|| "<none>".to_owned()),
+                found: current_obs_desc.unwrap_or_else(|| "<none>".to_owned()),
+            });
+        }
+        let current_eff_desc = effect_policy.policy_descriptor();
+        if parts.effect_policy != current_eff_desc {
+            return Err(CheckpointError::PolicyMismatch {
+                field: "effect_policy",
+                expected: parts.effect_policy.unwrap_or_else(|| "<none>".to_owned()),
+                found: current_eff_desc.unwrap_or_else(|| "<none>".to_owned()),
+            });
+        }
+        if parts.policy_identity != policy_identity {
+            return Err(CheckpointError::PolicyMismatch {
+                field: "policy_identity",
+                expected: parts.policy_identity.unwrap_or_else(|| "<none>".to_owned()),
+                found: policy_identity.unwrap_or_else(|| "<none>".to_owned()),
+            });
+        }
 
         let target_roots: Vec<PathBuf> = parts.lanes.iter().map(|l| l.target_root.clone()).collect();
         let outcomes: Vec<LaneOutcome> = parts.lanes.iter().map(|l| l.outcome.clone().into()).collect();
@@ -1085,6 +1157,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 parts.fail_policy,
                 parts.retain_finished_paths,
                 route_validation,
+                policy_identity,
                 lane_states,
             ),
         })
@@ -1241,10 +1314,90 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
             source_root: self.stream.source_root().to_path_buf(),
             fail_policy: self.stream.fail_policy,
             retain_finished_paths: self.stream.retain_finished_paths(),
+            input_fingerprint: directory_input_fingerprint(&self.stream.walker().config().input),
+            observation_policy: self.stream.walker().policy().policy_descriptor(),
+            effect_policy: self.stream.effect_policy().policy_descriptor(),
+            policy_identity: self.stream.policy_identity().map(str::to_owned),
             lanes,
             frames,
         }
     }
+}
+
+/// Deterministic canonical blake3 fingerprint of a [`DirectoryInput`] (lossless over
+/// native Unix byte paths and entry names).
+pub(crate) fn directory_input_fingerprint(input: &DirectoryInput) -> String {
+    fn hash_bytes(h: &mut blake3::Hasher, bytes: &[u8]) {
+        h.update(&(bytes.len() as u64).to_le_bytes());
+        h.update(bytes);
+    }
+    fn hash_declared_entry(h: &mut blake3::Hasher, entry: &DeclaredEntry) {
+        hash_bytes(h, entry.name.as_encoded_bytes());
+        h.update(&[u8::from(entry.source_requested), u8::from(entry.target_requested)]);
+    }
+    fn hash_focused_entry(h: &mut blake3::Hasher, focused: &FocusedEntry) {
+        hash_declared_entry(h, &focused.entry);
+        let role_tag = match focused.role {
+            DeclaredRole::Endpoint => 1u8,
+            DeclaredRole::RouteOnly => 2u8,
+        };
+        h.update(&[role_tag]);
+    }
+
+    let mut h = blake3::Hasher::new();
+    h.update(b"diff-dirs.directory-input.v1");
+    match input {
+        DirectoryInput::Physical => {
+            h.update(&[0u8]);
+        }
+        DirectoryInput::TargetCensus => {
+            h.update(&[1u8]);
+        }
+        DirectoryInput::DeclaredExact(map) => {
+            h.update(&[2u8]);
+            h.update(&(map.len() as u64).to_le_bytes());
+            for (path, entries) in map {
+                hash_bytes(&mut h, path.as_os_str().as_encoded_bytes());
+                h.update(&(entries.len() as u64).to_le_bytes());
+                for entry in entries {
+                    hash_declared_entry(&mut h, entry);
+                }
+            }
+        }
+        DirectoryInput::Manifest(map) => {
+            h.update(&[3u8]);
+            h.update(&(map.len() as u64).to_le_bytes());
+            for (path, dir) in map {
+                hash_bytes(&mut h, path.as_os_str().as_encoded_bytes());
+                match dir {
+                    DeclaredDirectory::Exact(entries) => {
+                        h.update(&[10u8]);
+                        h.update(&(entries.len() as u64).to_le_bytes());
+                        for entry in entries {
+                            hash_declared_entry(&mut h, entry);
+                        }
+                    }
+                    DeclaredDirectory::TargetCensus => {
+                        h.update(&[11u8]);
+                    }
+                    DeclaredDirectory::Focused(entries) => {
+                        h.update(&[12u8]);
+                        h.update(&(entries.len() as u64).to_le_bytes());
+                        for entry in entries {
+                            hash_focused_entry(&mut h, entry);
+                        }
+                    }
+                    DeclaredDirectory::PhysicalShallow => {
+                        h.update(&[13u8]);
+                    }
+                    DeclaredDirectory::PhysicalSubtree => {
+                        h.update(&[14u8]);
+                    }
+                }
+            }
+        }
+    }
+    format!("blake3:{}", h.finalize().to_hex())
 }
 
 fn is_single_normal_component(path: &Path) -> bool {

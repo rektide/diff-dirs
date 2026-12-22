@@ -68,19 +68,26 @@ struct CompiledLaneRules {
 /// Unified neutral [`ObservationPolicy`] driving `SyncStream` / `QuiescentSync`.
 pub struct ReconcilePolicy {
     lanes: Vec<CompiledLaneRules>,
+    descriptor: String,
     root_hooks: Arc<AtomicU64>,
 }
 
 impl ReconcilePolicy {
     pub fn from_configs(configs: &[PolicyConfig], root_hooks: Arc<AtomicU64>) -> Result<Self> {
         let mut lanes = Vec::with_capacity(configs.len());
+        let mut descriptors = Vec::with_capacity(configs.len());
         for c in configs {
             c.rules.validate()?;
             let preserve = c.rules.preserve.iter().map(NativeString::path).collect::<Result<Vec<_>>>()?;
             let refuse = c.rules.refuse.as_ref().map(NativeString::path).transpose()?;
             lanes.push(CompiledLaneRules { preserve, refuse });
+            descriptors.push(format!("{}={}", c.target, c.rules.descriptor()?));
         }
-        Ok(Self { lanes, root_hooks })
+        Ok(Self {
+            lanes,
+            descriptor: descriptors.join(";"),
+            root_hooks,
+        })
     }
 }
 
@@ -154,6 +161,10 @@ impl ObservationPolicy for ReconcilePolicy {
             decision = decision.with_descent(Sides::TARGET_ONLY, next);
         }
         Ok(decision)
+    }
+
+    fn policy_descriptor(&self) -> Option<String> {
+        Some(self.descriptor.clone())
     }
 }
 
