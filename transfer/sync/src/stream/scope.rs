@@ -999,6 +999,11 @@ impl StreamScope {
     }
 
     #[inline]
+    pub(crate) fn set_obs_track(&mut self, obs: ObsTrack) {
+        self.obs_track = obs;
+    }
+
+    #[inline]
     pub(crate) fn obs_both_sides(&self) -> bool {
         self.obs_track.both_sides()
     }

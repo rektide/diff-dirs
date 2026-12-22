@@ -757,7 +757,7 @@ fn ordinary_refresh_uses_the_same_mask_and_postcheck_is_a_saved_binding() {
     )
     .unwrap();
     let parts = sync.drain_and_pause().unwrap();
-    assert_eq!(parts.version, PARTS_V6_VERSION);
+    assert_eq!(parts.version, PARTS_V7_VERSION);
     assert_eq!(parts.lanes[0].postcheck, diff_dirs_transfer_sync::stream::checkpoint::SavedPostcheck::Mtime);
     let resumed = QuiescentSync::resume(
         parts,

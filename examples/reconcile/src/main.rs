@@ -16,7 +16,7 @@ use diff_dirs_transfer_sync::{
 use diff_dirs_tree_compare::{LaneOutcome, WalkerConfig};
 
 #[derive(Parser)]
-#[command(about = "Bounded source-to-many streaming reconciliation with PartsV6 fresh-process continuation")]
+#[command(about = "Bounded source-to-many streaming reconciliation with PartsV7 fresh-process continuation")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -221,6 +221,9 @@ fn main() -> Result<()> {
             serde_json::json!({
                 "target": cfg.target,
                 "status": status,
+                "satisfied": lane.accounting.policy.satisfied,
+                "excluded": lane.accounting.policy.excluded,
+                "caller_pruned_children": lane.accounting.caller_pruned_children,
                 "error": error,
                 "finished_dirs": lane.finished_dirs,
                 "visible_completed": lane.accounting.visible_completed,

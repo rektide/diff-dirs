@@ -1,15 +1,15 @@
-//! Strict forward-only `PartsV6` JSON transport envelope for fresh-process continuation.
+//! Strict forward-only `PartsV7` JSON transport envelope for fresh-process continuation.
 
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use diff_dirs_transfer_sync::{PARTS_V6_VERSION, PartsV6, Progress};
+use diff_dirs_transfer_sync::{PARTS_V7_VERSION, PartsV7, Progress};
 use serde::{Deserialize, Serialize};
 
 use crate::{LaneContext, PolicyConfig, Result, validate_config};
 
-pub const SCHEMA: &str = "diff-dirs.reconcile-example.v6";
+pub const SCHEMA: &str = "diff-dirs.reconcile-example.v7";
 pub const MAX_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -18,7 +18,7 @@ pub struct Snapshot<C = LaneContext> {
     pub schema: String,
     pub version: u32,
     pub policies: Vec<PolicyConfig>,
-    pub parts: PartsV6<C>,
+    pub parts: PartsV7<C>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -76,11 +76,11 @@ pub fn publication_path(cursor: &Path, source_root: &Path, target_roots: &[PathB
     Ok(resolved)
 }
 
-pub fn write<C: Serialize + Clone + Eq>(cursor: &Path, parts: &PartsV6<C>, policies: Vec<PolicyConfig>) -> Result<()> {
+pub fn write<C: Serialize + Clone + Eq>(cursor: &Path, parts: &PartsV7<C>, policies: Vec<PolicyConfig>) -> Result<()> {
     validate_config(parts, &policies)?;
     let envelope = Snapshot {
         schema: SCHEMA.to_owned(),
-        version: PARTS_V6_VERSION,
+        version: PARTS_V7_VERSION,
         policies,
         parts: parts.clone(),
     };
@@ -92,7 +92,7 @@ pub fn write<C: Serialize + Clone + Eq>(cursor: &Path, parts: &PartsV6<C>, polic
     Ok(())
 }
 
-pub fn read(cursor: &Path) -> Result<(PartsV6<LaneContext>, Vec<PolicyConfig>)> {
+pub fn read(cursor: &Path) -> Result<(PartsV7<LaneContext>, Vec<PolicyConfig>)> {
     let file = File::open(cursor)?;
     let mut limited = file.take(MAX_BYTES + 1);
     let mut bytes = Vec::new();
@@ -104,8 +104,8 @@ pub fn read(cursor: &Path) -> Result<(PartsV6<LaneContext>, Vec<PolicyConfig>)> 
     if snapshot.schema != SCHEMA {
         return Err(format!("unsupported cursor schema {:?}", snapshot.schema).into());
     }
-    if snapshot.version != PARTS_V6_VERSION {
-        return Err(format!("unsupported cursor version {} (expected {})", snapshot.version, PARTS_V6_VERSION).into());
+    if snapshot.version != PARTS_V7_VERSION {
+        return Err(format!("unsupported cursor version {} (expected {})", snapshot.version, PARTS_V7_VERSION).into());
     }
     validate_config(&snapshot.parts, &snapshot.policies)?;
     Ok((snapshot.parts, snapshot.policies))

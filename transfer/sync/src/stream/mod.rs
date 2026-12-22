@@ -6,7 +6,7 @@
 //! - Decoupled low-overhead happy path (`VisibleDirect` + `DirectReplace` default, opt-in
 //!   `AtomicStagedReplace`, and clean `PrivateStaged` extension hook for Slice 4).
 //! - Soft, low-obligation fail-fast (`FailPolicy::{ContinueOtherLanes, SoftFailFast}`).
-//! - Opt-in quiescent-only checkpoints (`QuiescentSync` / `PartsV6`) with zero overhead
+//! - Opt-in quiescent-only checkpoints (`QuiescentSync` / `PartsV7`) with zero overhead
 //!   for in-process `SyncStream` callers.
 
 pub mod checkpoint;
@@ -27,7 +27,7 @@ use diff_dirs_tree_inspect::observation::{
 use diff_dirs_tree_inspect::{Comparison, ComparisonRecipe, Error as InspectError, Kind, RouteValidation};
 use serde::{Deserialize, Serialize};
 
-pub use checkpoint::{CheckpointError, PartsV6, PauseStatus, QuiescentSync};
+pub use checkpoint::{CheckpointError, PartsV7, PauseStatus, QuiescentSync};
 pub use policy::{
     CreateMode, DesiredXattrs, EffectError, EffectErrorKind, EffectPolicy, FailPolicy, LanePreview, MirrorEffectPolicy, PlannedAction,
     PlannedDescent, PublicationPolicy, ReplaceMode, SelectionBuilder, SharingPolicy, UnknownSharingAction, XattrSyncPolicy,

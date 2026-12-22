@@ -1,4 +1,4 @@
-//! Application-owned fresh-process transport consumer of `SyncStream` / `QuiescentSync` (`PartsV6`).
+//! Application-owned fresh-process transport consumer of `SyncStream` / `QuiescentSync` (`PartsV7`).
 
 pub mod native;
 pub mod transport;
@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use diff_dirs_transfer_sync::{MirrorEffectPolicy, PartsV6};
+use diff_dirs_transfer_sync::{MirrorEffectPolicy, PartsV7};
 use diff_dirs_tree_compare::observation::{
     EarlyHints, NameAdmission, ObservationPolicy, PolicyError, RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides,
 };
@@ -28,7 +28,7 @@ pub struct Rules {
 
 impl Rules {
     pub fn descriptor(&self) -> Result<String> {
-        Ok(format!("reconcile-example/v6:{}", serde_json::to_string(self)?))
+        Ok(format!("reconcile-example/v7:{}", serde_json::to_string(self)?))
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -162,7 +162,7 @@ pub fn default_effect_policy() -> MirrorEffectPolicy {
 }
 
 /// Validate every frozen rule descriptor against the checkpoint before resuming.
-pub fn validate_config<C: Clone + Eq>(parts: &PartsV6<C>, config: &[PolicyConfig]) -> Result<()> {
+pub fn validate_config<C: Clone + Eq>(parts: &PartsV7<C>, config: &[PolicyConfig]) -> Result<()> {
     parts.validate()?;
     if config.len() != parts.lanes.len() {
         return Err("policy config count mismatch".into());

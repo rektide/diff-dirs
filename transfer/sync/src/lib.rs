@@ -30,10 +30,10 @@ pub use diff_dirs_tree_inspect::{
 };
 pub use stream::{
     CheckpointError, ChildOpenIntent, CleanupEvent, CreateMode, DesiredXattrs, EffectError, EffectErrorKind, EffectPolicy, ExpandStageState,
-    FailPolicy, LaneFrame, LaneMode, LanePreview, LazyAncestor, MirrorEffectPolicy, PartsV6, PauseStatus, PlannedAction, PlannedDescent,
+    FailPolicy, LaneFrame, LaneMode, LanePreview, LazyAncestor, MirrorEffectPolicy, PartsV7, PauseStatus, PlannedAction, PlannedDescent,
     PrivateStageLayout, PrivateStageState, PublicationPolicy, QuiescentSync, ReadOnlyCounts, ReplaceMode, ScopeAccounting, ScopeKind, ScopeOptions,
     SelectionBuilder, SharingPolicy, StreamFaults, StreamLaneReport, StreamLaneSpec, StreamScope, StreamSyncReport, SyncStream, SyncStreamConfig,
-    UnknownSharingAction, WriteOperation, XattrSyncPolicy, checkpoint::PARTS_V6_VERSION,
+    UnknownSharingAction, WriteOperation, XattrSyncPolicy, checkpoint::PARTS_V7_VERSION,
 };
 
 #[cfg(feature = "phase-diagnostics")]

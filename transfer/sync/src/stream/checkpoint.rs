@@ -1,36 +1,43 @@
-//! Opt-in quiescent-only continuation (`QuiescentSync` / `PartsV6`).
+//! Opt-in quiescent-only continuation (`QuiescentSync` / `PartsV7`).
 //!
-//! - Forward-only (`version == 6`): rejects any other version cleanly with ZERO legacy v3/v5
-//!   migration code.
+//! - Forward-only (`version == 7`): rejects any other version (including legacy v6/v5) cleanly
+//!   with ZERO migration shims so older checkpoints lacking accumulated focus, caller-abandonment,
+//!   or observed-summary fields can never silently invent completeness or satisfaction.
 //! - Live metadata, `AcquisitionCell`s, `StreamScope`s, `AdmittedRoute`s, FDs, `ExpandStage`s,
 //!   `LazyConditional` chains, `RemoveDir`s, and unfinalized `CreateDir`s NEVER cross a
 //!   checkpoint boundary.
 //! - `pause()` inside a pinned region returns `PauseStatus::BusyPinnedRegion` with 0 extra writes.
 //! - `drain_and_pause()` settles the pinned region through its closing `Step::Finish` before
-//!   emitting a serializable `PartsV6`.
-//! - `resume(PartsV6)` validates `version == 6` and re-admits all active-ancestry routes afresh
+//!   emitting a serializable `PartsV7`.
+//! - `resume(PartsV7)` validates `version == 7` and re-admits all active-ancestry routes afresh
 //!   in a brand-new `Walker`.
 //! - In-process [`SyncStream`] callers pay ZERO checkpoint cost.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use diff_dirs_tree_compare::{LaneError, LaneOutcome, SnapshotFrame, SnapshotLane, SnapshotPendingChild, Walker, WalkerConfig, WalkerError};
-use diff_dirs_tree_inspect::Kind;
+use diff_dirs_tree_compare::{
+    Coverage, LaneError, LaneOutcome, ScanState, SnapshotFrame, SnapshotLane, SnapshotPendingChild, Summary, Walker, WalkerConfig, WalkerError,
+};
 use diff_dirs_tree_inspect::observation::{ObservationPolicy, ObservedRecipe, Sides};
+use diff_dirs_tree_inspect::{AddedRemoved, ChangedAddedRemoved, ComparisonRecipe, EntryCounts, Kind, SemanticId};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{CopyPolicy, Policy, Progress};
 use crate::Postcheck;
 
 use super::policy::{CreateMode, DesiredXattrs, EffectPolicy, FailPolicy, PublicationPolicy, XattrSyncPolicy};
-use super::scope::{ChildOpenIntent, LaneFrame, ScopeAccounting, ScopeOptions, StreamFaults, StreamScope};
+use super::scope::{ChildOpenIntent, LaneFrame, ObsTrack, ScopeAccounting, ScopeOptions, StreamFaults, StreamScope};
 use super::{LaneMode, ReadOnlyCounts, StreamLaneSpec, StreamLaneState, StreamSyncReport, SyncStream, SyncStreamConfig};
 
-/// Canonical forward-only checkpoint format version (RFC1 Section 5.4).
-pub const PARTS_V6_VERSION: u32 = 6;
+/// Canonical forward-only checkpoint format version.
+///
+/// Bumped strictly from 6 to 7 to persist accumulated focused-scope partiality, separate
+/// caller-abandoned pruning counts, per-frame observation tracking bits, `last_coverage`,
+/// and optional pre-application observed summaries across every quiescent pause cut.
+pub const PARTS_V7_VERSION: u32 = 7;
 
-/// Error raised when validating or resuming a [`PartsV6`] checkpoint.
+/// Error raised when validating or resuming a [`PartsV7`] checkpoint.
 #[derive(Debug)]
 pub enum CheckpointError {
     UnsupportedVersion { found: u32, expected: u32 },
@@ -240,7 +247,189 @@ impl From<SavedLaneOutcome> for LaneOutcome {
     }
 }
 
-/// Per-lane quiescent state persisted inside [`PartsV6`].
+/// Serializable mirror of [`Coverage`] inside [`PartsV7`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SavedCoverage {
+    Complete,
+    Partial { pruned_children: usize },
+}
+
+impl From<Coverage> for SavedCoverage {
+    fn from(c: Coverage) -> Self {
+        match c {
+            Coverage::Complete => Self::Complete,
+            Coverage::Partial { pruned_children } => Self::Partial { pruned_children },
+        }
+    }
+}
+
+impl From<SavedCoverage> for Coverage {
+    fn from(c: SavedCoverage) -> Self {
+        match c {
+            SavedCoverage::Complete => Self::Complete,
+            SavedCoverage::Partial { pruned_children } => Self::Partial { pruned_children },
+        }
+    }
+}
+
+/// Serializable mirror of [`SemanticId`] for [`SavedObservedRecipe`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedSemanticId {
+    pub family: String,
+    pub version: u32,
+    pub parameters: Vec<u8>,
+}
+
+impl From<SemanticId> for SavedSemanticId {
+    fn from(id: SemanticId) -> Self {
+        Self {
+            family: id.family,
+            version: id.version,
+            parameters: id.parameters,
+        }
+    }
+}
+
+impl From<&SavedSemanticId> for SemanticId {
+    fn from(id: &SavedSemanticId) -> Self {
+        Self {
+            family: id.family.clone(),
+            version: id.version,
+            parameters: id.parameters.clone(),
+        }
+    }
+}
+
+/// Serializable mirror of [`ObservedRecipe`] inside [`SavedObservedSummary`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SavedObservedRecipe {
+    #[default]
+    None,
+    Single(SavedSemanticId),
+    Mixed,
+}
+
+impl From<ObservedRecipe> for SavedObservedRecipe {
+    fn from(r: ObservedRecipe) -> Self {
+        match r {
+            ObservedRecipe::None => Self::None,
+            ObservedRecipe::Single(recipe) => Self::Single(recipe.identity().into()),
+            ObservedRecipe::Mixed => Self::Mixed,
+        }
+    }
+}
+
+impl SavedObservedRecipe {
+    fn to_observed_recipe(&self) -> Result<ObservedRecipe, CheckpointError> {
+        match self {
+            Self::None => Ok(ObservedRecipe::None),
+            Self::Mixed => Ok(ObservedRecipe::Mixed),
+            Self::Single(id) => {
+                let sem = SemanticId::from(id);
+                let recipe = ComparisonRecipe::from_identity(&sem)
+                    .map_err(|_| CheckpointError::InvalidState("invalid saved observed recipe identity"))?;
+                Ok(ObservedRecipe::Single(recipe))
+            }
+        }
+    }
+}
+
+/// Compact serializable mirror of an opt-in pre-application observed [`Summary`].
+///
+/// Only populated when `SyncStreamConfig::collect_observed_summary == true` (`None` on the
+/// default streaming path, adding zero bytes to ordinary checkpoints).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedObservedSummary {
+    pub scoped: bool,
+    pub excluded: u64,
+    pub planned: u64,
+    pub deviated: u64,
+    pub retained: u64,
+    pub recipe: SavedObservedRecipe,
+    pub equal: u64,
+    pub different: u64,
+    pub not_assessed: u64,
+    pub unsupported: u64,
+    pub unresolved: u64,
+    pub stopped_paired: u64,
+    pub files_changed: u64,
+    pub files_added: u64,
+    pub files_removed: u64,
+    pub dirs_added: u64,
+    pub dirs_removed: u64,
+    pub examined_directories: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub topmost_divergent: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_dirs: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pruned: Vec<PathBuf>,
+}
+
+impl SavedObservedSummary {
+    fn from_summary(summary: &Summary, recipe: ObservedRecipe) -> Self {
+        Self {
+            scoped: summary.scoped,
+            excluded: summary.excluded,
+            planned: summary.planned,
+            deviated: summary.deviated,
+            retained: summary.retained,
+            recipe: recipe.into(),
+            equal: summary.equal,
+            different: summary.different,
+            not_assessed: summary.not_assessed,
+            unsupported: summary.unsupported,
+            unresolved: summary.unresolved,
+            stopped_paired: summary.stopped_paired,
+            files_changed: summary.counts.files.changed,
+            files_added: summary.counts.files.added,
+            files_removed: summary.counts.files.removed,
+            dirs_added: summary.counts.dirs.added,
+            dirs_removed: summary.counts.dirs.removed,
+            examined_directories: summary.examined_directories,
+            topmost_divergent: summary.topmost_divergent.clone(),
+            changed_dirs: summary.changed_dirs.clone(),
+            pruned: summary.pruned.clone(),
+        }
+    }
+
+    fn into_summary_and_recipe(self) -> Result<(Summary, ObservedRecipe), CheckpointError> {
+        let recipe = self.recipe.to_observed_recipe()?;
+        let summary = Summary {
+            scoped: self.scoped,
+            excluded: self.excluded,
+            planned: self.planned,
+            deviated: self.deviated,
+            retained: self.retained,
+            comparator: recipe.single().map(ComparisonRecipe::identity),
+            equal: self.equal,
+            different: self.different,
+            not_assessed: self.not_assessed,
+            unsupported: self.unsupported,
+            unresolved: self.unresolved,
+            stopped_paired: self.stopped_paired,
+            counts: EntryCounts {
+                files: ChangedAddedRemoved {
+                    changed: self.files_changed,
+                    added: self.files_added,
+                    removed: self.files_removed,
+                },
+                dirs: AddedRemoved {
+                    added: self.dirs_added,
+                    removed: self.dirs_removed,
+                },
+            },
+            topmost_divergent: self.topmost_divergent,
+            changed_dirs: self.changed_dirs,
+            examined_directories: self.examined_directories,
+            state: ScanState::Incomplete,
+            pruned: self.pruned,
+        };
+        Ok((summary, recipe))
+    }
+}
+
+/// Per-lane quiescent state persisted inside [`PartsV7`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuiescentLaneState {
     pub target_root: PathBuf,
@@ -272,6 +461,7 @@ pub struct QuiescentLaneState {
     pub policy_retained: u64,
     #[serde(default)]
     pub policy_excluded: u64,
+    pub caller_pruned_children: usize,
     pub renewed_owned: usize,
     pub staging_slots_created: usize,
     pub retained_permissions_set: u64,
@@ -284,6 +474,10 @@ pub struct QuiescentLaneState {
     pub finishes: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub materialized_lazy_ancestors: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_coverage: Option<SavedCoverage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed: Option<SavedObservedSummary>,
 }
 
 /// Serializable kind tag for `SavedOpenIntent::Expand`.
@@ -461,6 +655,9 @@ pub struct QuiescentFrameLane<C> {
     pub target_side: bool,
     pub context: C,
     pub pruned_children: usize,
+    pub caller_pruned_children: usize,
+    pub focused_scope: bool,
+    pub obs_flags: u8,
     pub visited: bool,
     /// Inert opening obligation for unentered pending writer child edges (`None` on active frames and readers).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -484,12 +681,12 @@ pub struct QuiescentFrame<C> {
     pub pending_children: Vec<QuiescentPendingChild<C>>,
 }
 
-/// Forward-only quiescent-only continuation checkpoint (`version == 6`).
+/// Forward-only quiescent-only continuation checkpoint (`version == 7`).
 ///
 /// Never carries live FDs, `AdmittedRoute`s, `AcquisitionCell`s, `StreamScope`s,
 /// `ExpandStage`s, `LazyConditional` chains, `RemoveDir`s, or unfinalized `CreateDir`s.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PartsV6<C> {
+pub struct PartsV7<C> {
     pub version: u32,
     pub source_root: PathBuf,
     pub fail_policy: FailPolicy,
@@ -499,31 +696,35 @@ pub struct PartsV6<C> {
     pub frames: Vec<QuiescentFrame<C>>,
 }
 
-impl<C> PartsV6<C> {
-    /// Validate forward-only checkpoint invariants (strictly `version == 6`).
-    ///
-    /// TODO(bucket-c): Keep checkpoints light and migration-free; future cold cross-process
-    /// hardening options to add here when needed:
-    /// 1. Frozen policy/effect/comparator/input descriptor binding (reject resuming a paused
-    ///    stream under a conflicting effect policy such as `remove_target_only` flip).
-    /// 2. Structural pending-edge checks (parent/child relative path consistency, ordered
-    ///    unique memberships, legal terminal vs. active lane states before I/O).
-    /// 3. Lossless raw-byte encoding for non-UTF-8 Unix `OsString` / `PathBuf` names (`0xff`)
-    ///    so JSON serialization never fails on native byte filenames.
+impl<C> PartsV7<C> {
+    /// Validate forward-only checkpoint invariants (strictly `version == 7`).
     pub fn validate(&self) -> Result<(), CheckpointError> {
-        if self.version != PARTS_V6_VERSION {
+        if self.version != PARTS_V7_VERSION {
             return Err(CheckpointError::UnsupportedVersion {
                 found: self.version,
-                expected: PARTS_V6_VERSION,
+                expected: PARTS_V7_VERSION,
             });
         }
         if self.lanes.is_empty() {
             return Err(CheckpointError::InvalidState("checkpoint contains zero lanes"));
         }
+        for lane in &self.lanes {
+            if let Some(obs) = &lane.observed {
+                let _ = obs.recipe.to_observed_recipe()?;
+            }
+        }
         for frame in &self.frames {
             for fl in &frame.lanes {
                 if fl.lane >= self.lanes.len() {
                     return Err(CheckpointError::InvalidState("frame references out-of-range lane"));
+                }
+                if fl.caller_pruned_children > fl.pruned_children {
+                    return Err(CheckpointError::InvalidState(
+                        "frame caller_pruned_children cannot exceed pruned_children",
+                    ));
+                }
+                if (fl.obs_flags & !0x0f) != 0 {
+                    return Err(CheckpointError::InvalidState("frame contains invalid obs_flags bits"));
                 }
             }
             for child in &frame.pending_children {
@@ -542,6 +743,9 @@ impl<C> PartsV6<C> {
                     if pl.lane >= self.lanes.len() {
                         return Err(CheckpointError::InvalidState("pending child references out-of-range lane"));
                     }
+                    if (pl.obs_flags & !0x0f) != 0 {
+                        return Err(CheckpointError::InvalidState("pending child contains invalid obs_flags bits"));
+                    }
                     if self.lanes[pl.lane].is_writer && pl.open_intent.is_none() && !(pl.source_side && pl.target_side) {
                         return Err(CheckpointError::InvalidState(
                             "writer pending child missing open_intent for one-sided edge",
@@ -558,7 +762,7 @@ impl<C> PartsV6<C> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PauseStatus<C> {
     /// Emitted at a genuine quiescent paired boundary (or completed traversal).
-    Paused(PartsV6<C>),
+    Paused(PartsV7<C>),
     /// Refused without performing any extra writes because at least one lane is inside
     /// a pinned region (`ExpandStage`, `LazyConditional`, `RemoveDir`, `PrivateStage`,
     /// or unfinalized `CreateDir`) or unwinding via `Step::Cleanup`.
@@ -653,8 +857,8 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
 
     /// Draining pause: if currently inside a pinned region, continues stepping until the
     /// pinned region settles through its closing `Step::Finish` (or `Step::Cleanup`), and
-    /// then emits a valid resumable [`PartsV6`].
-    pub fn drain_and_pause(&mut self) -> Result<PartsV6<P::Context>, WalkerError> {
+    /// then emits a valid resumable [`PartsV7`].
+    pub fn drain_and_pause(&mut self) -> Result<PartsV7<P::Context>, WalkerError> {
         while self.is_pinned() {
             if !self.stream.step_once()? {
                 break;
@@ -663,10 +867,10 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
         Ok(self.snapshot_quiescent())
     }
 
-    /// Validate a [`PartsV6`] checkpoint (`version == 6`, zero migration code) and resume
+    /// Validate a [`PartsV7`] checkpoint (`version == 7`, zero migration code) and resume
     /// cleanly in a brand-new `Walker` with freshly re-admitted routes.
     pub fn resume(
-        parts: PartsV6<P::Context>,
+        parts: PartsV7<P::Context>,
         obs_policy: P,
         effect_policy: E,
         walker_config: WalkerConfig,
@@ -693,11 +897,16 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 }
             })
             .collect();
-        let lane_states: Vec<StreamLaneState> = parts
-            .lanes
-            .iter()
-            .zip(lane_modes.iter())
-            .map(|(l, mode)| StreamLaneState {
+        let mut lane_states: Vec<StreamLaneState> = Vec::with_capacity(parts.lanes.len());
+        for (l, mode) in parts.lanes.iter().zip(lane_modes.iter()) {
+            let (observed, observed_recipe) = match l.observed.clone() {
+                Some(saved) => {
+                    let (summary, recipe) = saved.into_summary_and_recipe()?;
+                    (Some(summary), recipe)
+                }
+                None => (None, ObservedRecipe::None),
+            };
+            lane_states.push(StreamLaneState {
                 mode: mode.clone(),
                 target_root: l.target_root.clone(),
                 accounting: ScopeAccounting {
@@ -726,22 +935,33 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 finishes: l.finishes.clone(),
                 cleanups: Vec::new(),
                 materialized_lazy_ancestors: l.materialized_lazy_ancestors.clone(),
-                last_coverage: None,
+                last_coverage: l.last_coverage.map(Coverage::from),
                 primary_effect_error: None,
-                observed: None,
-                observed_recipe: ObservedRecipe::None,
-                caller_pruned_children: 0,
+                observed,
+                observed_recipe,
+                caller_pruned_children: l.caller_pruned_children,
+            });
+        }
+
+        let open_obs_flags: Vec<(PathBuf, Vec<(usize, u8)>)> = parts
+            .frames
+            .iter()
+            .map(|f| {
+                (
+                    f.relative.clone(),
+                    f.lanes.iter().map(|l| (l.lane, l.obs_flags)).collect(),
+                )
             })
             .collect();
 
-        type PendingChildIntents = Vec<(usize, Option<SavedOpenIntent>)>;
-        let pending_intents: Vec<Vec<PendingChildIntents>> = parts
+        type PendingChildMeta = Vec<(usize, Option<SavedOpenIntent>, u8)>;
+        let pending_meta: Vec<Vec<PendingChildMeta>> = parts
             .frames
             .iter()
             .map(|f| {
                 f.pending_children
                     .iter()
-                    .map(|c| c.lanes.iter().map(|l| (l.lane, l.open_intent.clone())).collect())
+                    .map(|c| c.lanes.iter().map(|l| (l.lane, l.open_intent.clone(), l.obs_flags)).collect())
                     .collect()
             })
             .collect();
@@ -763,6 +983,8 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                         },
                         context: l.context,
                         pruned_children: l.pruned_children,
+                        caller_pruned_children: l.caller_pruned_children,
+                        focused_scope: l.focused_scope,
                         visited: l.visited,
                     })
                     .collect(),
@@ -783,6 +1005,8 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                                 },
                                 context: l.context,
                                 pruned_children: l.pruned_children,
+                                caller_pruned_children: l.caller_pruned_children,
+                                focused_scope: l.focused_scope,
                                 visited: l.visited,
                             })
                             .collect(),
@@ -805,33 +1029,49 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
         let cached_umask = super::scope::read_process_umask();
         let modes_ref = &lane_modes;
         let roots_ref = &target_roots;
+        let open_obs_ref = &open_obs_flags;
         let walker = Walker::resume_from_snapshot_with_pending(
             obs_policy,
             parts.source_root,
             target_roots.clone(),
             outcomes,
             snap_frames,
-            |lane, rel, _sides, _ctx| match &modes_ref[lane] {
-                LaneMode::ReadOnly => LaneFrame::read_only(),
-                LaneMode::Writer(opts) => {
-                    let abs = join_rel(&roots_ref[lane], rel);
-                    LaneFrame::writer(StreamScope::visible_at_with_umask(rel.to_path_buf(), abs, opts.clone(), cached_umask))
+            |lane, rel, _sides, _ctx| {
+                let obs = open_obs_ref
+                    .iter()
+                    .find(|(f_rel, _)| f_rel == rel)
+                    .and_then(|(_, lanes)| lanes.iter().find(|(id, _)| *id == lane))
+                    .map_or(ObsTrack::new(), |(_, bits)| ObsTrack::from_bits(*bits));
+                match &modes_ref[lane] {
+                    LaneMode::ReadOnly => LaneFrame::read_only_with_obs(obs),
+                    LaneMode::Writer(opts) => {
+                        let abs = join_rel(&roots_ref[lane], rel);
+                        let mut scope = StreamScope::visible_at_with_umask(rel.to_path_buf(), abs, opts.clone(), cached_umask);
+                        scope.set_obs_track(obs);
+                        LaneFrame::writer(scope)
+                    }
                 }
             },
-            |frame_idx, child_idx, lane, _rel, _sides, _ctx| match &modes_ref[lane] {
-                LaneMode::ReadOnly => LaneFrame::read_only(),
-                LaneMode::Writer(_) => {
-                    let intent = pending_intents
-                        .get(frame_idx)
-                        .and_then(|fc| fc.get(child_idx))
-                        .and_then(|lanes| lanes.iter().find(|(id, _)| *id == lane))
-                        .and_then(|(_, intent)| intent.clone())
-                        .map(ChildOpenIntent::from)
-                        .unwrap_or(ChildOpenIntent::Visible {
-                            desired_mode: None,
-                            desired_xattrs: None,
-                        });
-                    LaneFrame::pending_writer(intent)
+            |frame_idx, child_idx, lane, _rel, _sides, _ctx| {
+                let entry = pending_meta
+                    .get(frame_idx)
+                    .and_then(|fc| fc.get(child_idx))
+                    .and_then(|lanes| lanes.iter().find(|(id, _, _)| *id == lane));
+                match &modes_ref[lane] {
+                    LaneMode::ReadOnly => {
+                        let obs = entry.map_or(ObsTrack::new(), |(_, _, bits)| ObsTrack::from_bits(*bits));
+                        LaneFrame::read_only_with_obs(obs)
+                    }
+                    LaneMode::Writer(_) => {
+                        let intent = entry
+                            .and_then(|(_, intent, _)| intent.clone())
+                            .map(ChildOpenIntent::from)
+                            .unwrap_or(ChildOpenIntent::Visible {
+                                desired_mode: None,
+                                desired_xattrs: None,
+                            });
+                        LaneFrame::pending_writer(intent)
+                    }
                 }
             },
             |_lane, _rel| ReadOnlyCounts::default(),
@@ -854,7 +1094,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
         self.stream.run_to_completion()
     }
 
-    fn snapshot_quiescent(&self) -> PartsV6<P::Context> {
+    fn snapshot_quiescent(&self) -> PartsV7<P::Context> {
         let outcomes = self.stream.walker().outcomes();
         let stream_lanes = self.stream.lanes();
 
@@ -909,6 +1149,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 policy_deviated: acc.policy.deviated,
                 policy_retained: acc.policy.retained,
                 policy_excluded: acc.policy.excluded,
+                caller_pruned_children: lane_state.caller_pruned_children,
                 renewed_owned: acc.renewed_owned,
                 staging_slots_created: acc.staging_slots_created,
                 retained_permissions_set: acc.retained_permissions_set,
@@ -917,6 +1158,11 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 finished_dirs: lane_state.finished_dirs,
                 finishes: lane_state.finishes.clone(),
                 materialized_lazy_ancestors: lane_state.materialized_lazy_ancestors.clone(),
+                last_coverage: lane_state.last_coverage.map(SavedCoverage::from),
+                observed: lane_state
+                    .observed
+                    .as_ref()
+                    .map(|s| SavedObservedSummary::from_summary(s, lane_state.observed_recipe)),
             });
         }
 
@@ -932,14 +1178,24 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 lanes: f
                     .lanes
                     .into_iter()
-                    .map(|l| QuiescentFrameLane {
-                        lane: l.lane,
-                        source_side: l.sides.source,
-                        target_side: l.sides.target,
-                        context: l.context,
-                        pruned_children: l.pruned_children,
-                        visited: l.visited,
-                        open_intent: None,
+                    .map(|l| {
+                        let obs_flags = self
+                            .stream
+                            .walker()
+                            .open_frame_state(frame_idx, l.lane)
+                            .map_or(0, |s| s.obs_track().to_bits());
+                        QuiescentFrameLane {
+                            lane: l.lane,
+                            source_side: l.sides.source,
+                            target_side: l.sides.target,
+                            context: l.context,
+                            pruned_children: l.pruned_children,
+                            caller_pruned_children: l.caller_pruned_children,
+                            focused_scope: l.focused_scope,
+                            obs_flags,
+                            visited: l.visited,
+                            open_intent: None,
+                        }
                     })
                     .collect(),
                 pending_children: f
@@ -953,18 +1209,23 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                             .lanes
                             .into_iter()
                             .map(|l| {
-                                let open_intent = self
+                                let pending_state = self
                                     .stream
                                     .walker()
-                                    .pending_child_state(frame_idx, child_idx, l.lane)
+                                    .pending_child_state(frame_idx, child_idx, l.lane);
+                                let open_intent = pending_state
                                     .and_then(LaneFrame::as_pending_intent)
                                     .map(SavedOpenIntent::from);
+                                let obs_flags = pending_state.map_or(0, |s| s.obs_track().to_bits());
                                 QuiescentFrameLane {
                                     lane: l.lane,
                                     source_side: l.sides.source,
                                     target_side: l.sides.target,
                                     context: l.context,
                                     pruned_children: l.pruned_children,
+                                    caller_pruned_children: l.caller_pruned_children,
+                                    focused_scope: l.focused_scope,
+                                    obs_flags,
                                     visited: l.visited,
                                     open_intent,
                                 }
@@ -975,8 +1236,8 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
             })
             .collect();
 
-        PartsV6 {
-            version: PARTS_V6_VERSION,
+        PartsV7 {
+            version: PARTS_V7_VERSION,
             source_root: self.stream.source_root().to_path_buf(),
             fail_policy: self.stream.fail_policy,
             retain_finished_paths: self.stream.retain_finished_paths(),

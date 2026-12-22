@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use diff_dirs_transfer_sync::{
     CheckpointError, CopyPolicy, CreateMode, EffectError, EffectErrorKind, EffectPolicy, FailPolicy, LanePreview, MirrorEffectPolicy,
-    PARTS_V6_VERSION, PartsV6, PauseStatus, PlannedAction, PlannedDescent, PublicationPolicy, QuiescentSync, ReplaceMode, ScopeOptions,
+    PARTS_V7_VERSION, PartsV7, PauseStatus, PlannedAction, PlannedDescent, PublicationPolicy, QuiescentSync, ReplaceMode, ScopeOptions,
     SelectionBuilder, StreamFaults, StreamLaneSpec, SyncStream, SyncStreamConfig,
 };
 use diff_dirs_tree_compare::{ChildChoice, CommitPlan, Coverage, LaneCommit, LaneOutcome, LaneSpec, Step, Walker, WalkerConfig};
@@ -801,25 +801,25 @@ fn quiescent_checkpoints_v6_pause_drain_resume_and_version_rejection() {
         PauseStatus::Paused(p) => p,
         PauseStatus::BusyPinnedRegion => panic!("expected quiescent pause after root"),
     };
-    assert_eq!(parts_after_root.version, PARTS_V6_VERSION);
-    assert_eq!(PARTS_V6_VERSION, 6);
+    assert_eq!(parts_after_root.version, PARTS_V7_VERSION);
+    assert_eq!(PARTS_V7_VERSION, 7);
 
-    // Reject unsupported legacy versions (v3 and v5) cleanly — ZERO migration code!
-    for bad_ver in [3u32, 5u32, 7u32] {
+    // Reject unsupported legacy versions (v3, v5, v6) and future v8 cleanly — ZERO migration code!
+    for bad_ver in [3u32, 5u32, 6u32, 8u32] {
         let mut bad = parts_after_root.clone();
         bad.version = bad_ver;
         let err = QuiescentSync::resume(bad, ObserveAll::including_one_sided(), MirrorEffectPolicy::default(), WalkerConfig::default())
             .err()
-            .expect("must reject non-v6 version");
+            .expect("must reject non-v7 version");
         assert!(
-            matches!(err, CheckpointError::UnsupportedVersion { found, expected: 6 } if found == bad_ver),
+            matches!(err, CheckpointError::UnsupportedVersion { found, expected: 7 } if found == bad_ver),
             "expected UnsupportedVersion({bad_ver}), got {err:?}"
         );
     }
 
-    // Round-trip `PartsV6` through JSON and resume in a brand-new `Walker`!
+    // Round-trip `PartsV7` through JSON and resume in a brand-new `Walker`!
     let json = serde_json::to_string(&parts_after_root).unwrap();
-    let decoded: PartsV6<()> = serde_json::from_str(&json).unwrap();
+    let decoded: PartsV7<()> = serde_json::from_str(&json).unwrap();
     let mut qsync = QuiescentSync::resume(decoded, ObserveAll::including_one_sided(), MirrorEffectPolicy::default(), WalkerConfig::default()).unwrap();
 
     // Advance until we enter `b_paired/` and open the `ExpandStage` for `b_paired/exp` (a pinned region!).
@@ -836,14 +836,14 @@ fn quiescent_checkpoints_v6_pause_drain_resume_and_version_rejection() {
     // `drain_and_pause()` settles the pinned `ExpandStage` through its closing `Step::Finish`,
     // publishing `b_paired/exp`, and pauses BEFORE `c_paired`!
     let drained_parts = qsync.drain_and_pause().unwrap();
-    assert_eq!(drained_parts.version, 6);
+    assert_eq!(drained_parts.version, PARTS_V7_VERSION);
     assert!(target_resumed.join("b_paired/exp").is_dir(), "drain_and_pause must settle ExpandStage");
     assert_eq!(fs::read(target_resumed.join("b_paired/exp/x.txt")).unwrap(), b"expanded-x");
     assert!(!target_resumed.join("c_paired/two.txt").exists(), "must stop at quiescent boundary before c_paired");
 
     // Serialize & resume again in a fresh `Walker` to finish `c_paired`!
     let json2 = serde_json::to_string(&drained_parts).unwrap();
-    let decoded2: PartsV6<()> = serde_json::from_str(&json2).unwrap();
+    let decoded2: PartsV7<()> = serde_json::from_str(&json2).unwrap();
     let final_report = QuiescentSync::resume(decoded2, ObserveAll::including_one_sided(), MirrorEffectPolicy::default(), WalkerConfig::default())
         .unwrap()
         .run_to_completion()
@@ -900,7 +900,7 @@ fn quiescent_pause_busy_inside_create_dir_and_create_if_needed() {
 
     // `drain_and_pause()` settles `a_create` through its `Step::Finish`, leaving only paired `b_paired`!
     let drained = qsync.drain_and_pause().unwrap();
-    assert_eq!(drained.version, 6);
+    assert_eq!(drained.version, PARTS_V7_VERSION);
     assert_eq!(fs::read(target.join("a_create/file.txt")).unwrap(), b"created-subtree");
     assert!(!target.join("b_paired/keep.txt").exists(), "must stop before paired b_paired");
 
@@ -1109,7 +1109,7 @@ fn quiescent_pause_pins_relaxed_and_desired_mode_paired_dirs_and_restores_on_dra
     // `drain_and_pause()` finishes `a_ro/sub` and `a_ro`, restoring `a_ro` to `0555` before pausing!
     let drained = qsync.drain_and_pause().unwrap();
     let mode_after_drain = get_mode(target.join("a_ro"));
-    assert_eq!(drained.version, PARTS_V6_VERSION);
+    assert_eq!(drained.version, PARTS_V7_VERSION);
     assert_eq!(mode_after_drain, 0o555, "drain_and_pause MUST restore 0555 before emitting PartsV6");
     assert!(!target.join("b_paired/two.txt").exists(), "must stop before b_paired");
 
@@ -1949,7 +1949,7 @@ fn lazy_child_opening_creates_zero_stages_over_64_absent_private_siblings_and_dr
 
     // Round-trip through JSON and resume: all 64 directories are created and published via PrivateStaged!
     let json = serde_json::to_string(&parts).unwrap();
-    let decoded: PartsV6<()> = serde_json::from_str(&json).unwrap();
+    let decoded: PartsV7<()> = serde_json::from_str(&json).unwrap();
     let report = QuiescentSync::resume(
         decoded,
         ObserveAll::including_one_sided(),
@@ -10674,4 +10674,240 @@ fn w1c_snapshots_reflect_live_lazy_parent_credit_without_consuming_or_doubling()
     }
     assert_eq!(terminal.lanes[0].outcome, LaneOutcome::Completed);
     assert!(terminal.lanes[0].accounting.policy.satisfied);
+}
+
+/// Wave 1 C.4a (Resume — exhaustive legal cut replay under narrowed focus, PartsV7):
+/// Fixture: both trees have `docs/a` and `zzz/z`; target also has `docs/local`.
+/// Root is `PhysicalSubtree`; `docs` is narrowed to `Focused([endpoint("a", true, true)])`.
+/// Replays EVERY legal quiescent cut (0..=total_steps, explicitly covering both right after
+/// `docs` finishes AND while `zzz` is active!) through JSON `PartsV7` serialization and resume
+/// with identical inputs for BOTH writer and read-only lanes.
+/// Every cut MUST match the uninterrupted run: `last_coverage == Partial { pruned_children: 0 }`,
+/// `observed.scoped == true`, `observed.is_clean() == false`, exact recipe comparator identity,
+/// and `docs/local` intact. Also verifies a full physical control across every cut and
+/// caller-abandoned pruning surviving pause.
+#[test]
+fn w1c_resume_every_legal_cut_preserves_partiality_summary_and_obligations_in_parts_v7() {
+    use diff_dirs_tree_inspect::{DeclaredDirectory, FocusedEntry, StatChecks};
+    use std::collections::BTreeMap;
+    use std::time::{Duration, SystemTime};
+
+    let s = Scratch::new("w1c-resume-every-cut");
+    let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_760_000_000);
+    let recipe = ComparisonRecipe::stat(StatChecks::SIZE);
+
+    let make_trees = |tag: &str| -> (PathBuf, PathBuf, PathBuf) {
+        let donor = s.path(&format!("{tag}_donor"));
+        let target_w = s.path(&format!("{tag}_writer"));
+        let target_ro = s.path(&format!("{tag}_ro"));
+        for root in [&donor, &target_w, &target_ro] {
+            write_file(root.join("docs/a"), b"same-a");
+            write_file(root.join("zzz/z"), b"same-z");
+            for rel in ["docs/a", "zzz/z"] {
+                fs::File::options().write(true).open(root.join(rel)).unwrap().set_modified(mtime).unwrap();
+            }
+        }
+        write_file(target_w.join("docs/local"), b"local-extra");
+        write_file(target_ro.join("docs/local"), b"local-extra");
+        (donor, target_w, target_ro)
+    };
+
+    let make_manifest = || {
+        let mut manifest = BTreeMap::new();
+        manifest.insert(PathBuf::new(), DeclaredDirectory::PhysicalSubtree);
+        manifest.insert(
+            PathBuf::from("docs"),
+            DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("a", true, true)]),
+        );
+        DirectoryInput::Manifest(manifest)
+    };
+
+    // 1. Measure uninterrupted reference run and total step count.
+    let (ref_donor, ref_w, ref_ro) = make_trees("ref");
+    let mut ref_cfg = SyncStreamConfig::default().with_collect_observed_summary(true);
+    ref_cfg.walker.input = make_manifest();
+    let mut ref_q = QuiescentSync::bind(
+        ObserveAll::including_one_sided().with_recipe(recipe),
+        MirrorEffectPolicy::default(),
+        &ref_donor,
+        vec![
+            StreamLaneSpec::writer(&ref_w, ScopeOptions::default()),
+            StreamLaneSpec::read_only(&ref_ro),
+        ],
+        ref_cfg,
+    )
+    .unwrap();
+    let mut total_steps = 0usize;
+    while ref_q.step_once().unwrap() {
+        total_steps += 1;
+    }
+    assert!(total_steps >= 5, "expected root, docs, docs-finish, zzz, zzz-finish, root-finish; got {total_steps}");
+    let ref_report = ref_q.into_report();
+
+    // 2. Replay EVERY legal quiescent cut `cut in 0..=total_steps` (specifically covering
+    //    right after `docs` finishes AND while `zzz` is active!).
+    let mut saw_after_docs_finish = false;
+    let mut saw_zzz_active = false;
+    for cut in 0..=total_steps {
+        let (donor, target_w, target_ro) = make_trees(&format!("cut_{cut}"));
+        let mut cfg = SyncStreamConfig::default().with_collect_observed_summary(true);
+        cfg.walker.input = make_manifest();
+        let mut q = QuiescentSync::bind(
+            ObserveAll::including_one_sided().with_recipe(recipe),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![
+                StreamLaneSpec::writer(&target_w, ScopeOptions::default()),
+                StreamLaneSpec::read_only(&target_ro),
+            ],
+            cfg,
+        )
+        .unwrap();
+
+        for _ in 0..cut {
+            assert!(q.step_once().unwrap(), "cut {cut} should still have steps");
+        }
+        let PauseStatus::Paused(parts) = q.pause() else {
+            panic!("all paired cuts in narrowed fixture must be quiescent (cut={cut})");
+        };
+        assert_eq!(parts.version, PARTS_V7_VERSION);
+
+        // Observe the exact two critical boundary cuts:
+        if !parts.frames.is_empty()
+            && parts.frames[0].relative.as_os_str().is_empty()
+            && parts.frames[0].pending_children.len() == 1
+            && parts.frames[0].pending_children[0].name == "zzz"
+            && (parts.frames.len() == 1
+                || (parts.frames.len() == 2 && parts.frames[1].relative == Path::new("docs") && parts.frames[1].lanes.is_empty()))
+        {
+            saw_after_docs_finish = true;
+            assert!(
+                parts.frames[0].lanes.iter().all(|l| l.focused_scope),
+                "cut {cut}: root frame MUST persist focused_scope=true after docs finishes"
+            );
+        }
+        if parts.frames.len() == 2 && parts.frames[1].relative == Path::new("zzz") && !parts.frames[1].lanes.is_empty() {
+            saw_zzz_active = true;
+            assert!(
+                parts.frames[0].lanes.iter().all(|l| l.focused_scope),
+                "cut {cut}: root frame MUST persist focused_scope=true while zzz is active"
+            );
+        }
+
+        // JSON round-trip PartsV7 and resume with identical inputs.
+        let json = serde_json::to_string(&parts).unwrap();
+        let decoded: PartsV7<()> = serde_json::from_str(&json).unwrap();
+        let resumed_report = QuiescentSync::resume(
+            decoded,
+            ObserveAll::including_one_sided().with_recipe(recipe),
+            MirrorEffectPolicy::default(),
+            WalkerConfig {
+                input: make_manifest(),
+                ..WalkerConfig::default()
+            },
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        for (lane_idx, label) in [(0, "writer"), (1, "read_only")] {
+            let got = &resumed_report.lanes[lane_idx];
+            let exp = &ref_report.lanes[lane_idx];
+            assert_eq!(got.outcome, exp.outcome, "cut={cut} {label}");
+            assert_eq!(
+                got.last_coverage,
+                Some(Coverage::Partial { pruned_children: 0 }),
+                "cut={cut} {label}: pause MUST NEVER improve Partial coverage to Complete"
+            );
+            assert_eq!(got.accounting.policy.satisfied, exp.accounting.policy.satisfied, "cut={cut} {label}");
+            let got_obs = got.observed.as_ref().expect("observed summary must survive pause");
+            let exp_obs = exp.observed.as_ref().expect("ref observed");
+            assert_eq!(got_obs, exp_obs, "cut={cut} {label}: observed summary must match uninterrupted run exactly");
+            assert!(got_obs.scoped, "cut={cut} {label}");
+            assert!(!got_obs.is_clean(), "cut={cut} {label}: pause must never invent cleanliness");
+            assert_eq!(got_obs.comparator.as_ref(), Some(&recipe.identity()), "cut={cut} {label}");
+        }
+        assert!(target_w.join("docs/local").exists(), "cut={cut}: docs/local must survive");
+        assert!(target_ro.join("docs/local").exists(), "cut={cut}: ro docs/local must survive");
+    }
+    assert!(saw_after_docs_finish, "must exercise cut immediately after docs finishes");
+    assert!(saw_zzz_active, "must exercise cut while later sibling zzz is active");
+
+    // 3. Full physical control across pause/resume: finds `docs/local`, `Complete`, `changed_dirs` parity!
+    let (ctrl_donor, ctrl_w, ctrl_ro) = make_trees("ctrl_phys");
+    let mut ctrl_q = QuiescentSync::bind(
+        ObserveAll::including_one_sided().with_recipe(recipe),
+        MirrorEffectPolicy::default(),
+        &ctrl_donor,
+        vec![
+            StreamLaneSpec::writer(&ctrl_w, ScopeOptions::default()),
+            StreamLaneSpec::read_only(&ctrl_ro),
+        ],
+        SyncStreamConfig::default().with_collect_observed_summary(true),
+    )
+    .unwrap();
+    // Pause after 4 steps (after docs finishes and zzz is entered).
+    for _ in 0..4 {
+        assert!(ctrl_q.step_once().unwrap());
+    }
+    let PauseStatus::Paused(ctrl_parts) = ctrl_q.pause() else {
+        panic!("expected quiescent pause on physical control");
+    };
+    let ctrl_decoded: PartsV7<()> = serde_json::from_str(&serde_json::to_string(&ctrl_parts).unwrap()).unwrap();
+    let ctrl_report = QuiescentSync::resume(
+        ctrl_decoded,
+        ObserveAll::including_one_sided().with_recipe(recipe),
+        MirrorEffectPolicy::default(),
+        WalkerConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    for (lane_idx, label) in [(0, "ctrl_writer"), (1, "ctrl_ro")] {
+        let lane = &ctrl_report.lanes[lane_idx];
+        assert_eq!(lane.last_coverage, Some(Coverage::Complete), "{label}");
+        let obs = lane.observed.as_ref().expect("ctrl observed");
+        assert!(!obs.scoped, "{label}");
+        assert!(obs.is_complete(), "{label}");
+        assert!(!obs.is_clean(), "{label}");
+        assert_eq!(obs.different, 1, "{label}");
+        assert_eq!(obs.topmost_divergent, vec![PathBuf::from("docs")], "{label}");
+        assert_eq!(obs.changed_dirs, vec![PathBuf::from("docs"), PathBuf::new()], "{label}");
+    }
+    assert!(!ctrl_w.join("docs/local").exists());
+    assert!(ctrl_ro.join("docs/local").exists());
+
+    // 4. Caller-abandoned prune MUST survive pause/resume and still withhold `policy.satisfied`!
+    let (ab_donor, ab_w, _) = make_trees("abandoned");
+    let mut ab_q = QuiescentSync::bind(
+        ObserveAll::including_one_sided().with_recipe(recipe),
+        MirrorEffectPolicy::default(),
+        &ab_donor,
+        vec![StreamLaneSpec::writer(&ab_w, ScopeOptions::default())],
+        SyncStreamConfig::default().with_collect_observed_summary(true),
+    )
+    .unwrap();
+    assert!(ab_q.step_once().unwrap()); // visit root, queues `docs` and `zzz`
+    assert_eq!(ab_q.prune_pending_children(0), 2);
+    let PauseStatus::Paused(ab_parts) = ab_q.pause() else {
+        panic!("expected quiescent pause after pruning");
+    };
+    let ab_decoded: PartsV7<()> = serde_json::from_str(&serde_json::to_string(&ab_parts).unwrap()).unwrap();
+    let ab_report = QuiescentSync::resume(
+        ab_decoded,
+        ObserveAll::including_one_sided().with_recipe(recipe),
+        MirrorEffectPolicy::default(),
+        WalkerConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(ab_report.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(ab_report.lanes[0].accounting.caller_pruned_children, 2);
+    assert_eq!(ab_report.lanes[0].accounting.policy.excluded, 0);
+    assert!(
+        !ab_report.lanes[0].accounting.policy.satisfied,
+        "caller-abandoned prune must still withhold satisfaction after pause/resume"
+    );
 }

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use diff_dirs_examples_reconcile::transport;
-use diff_dirs_transfer_sync::PARTS_V6_VERSION;
+use diff_dirs_transfer_sync::PARTS_V7_VERSION;
 use serde_json::Value;
 
 struct Fixture {
@@ -122,7 +122,7 @@ fn fresh_process_quiescent_pause_and_resume_completes_multi_receiver_cohort() {
     assert_eq!(first["checkpoint_written"], true);
 
     let (parts, policies) = transport::read(&f.cursor).unwrap();
-    assert_eq!(parts.version, PARTS_V6_VERSION);
+    assert_eq!(parts.version, PARTS_V7_VERSION);
     assert_eq!(policies.len(), 2);
     assert!(!parts.frames.is_empty());
 
@@ -304,7 +304,7 @@ fn preserve_and_refusal_isolation_survive_fresh_process_continuation() {
 }
 
 #[test]
-fn forward_only_v6_rejects_legacy_v5_and_cursor_inside_roots() {
+fn forward_only_v7_rejects_legacy_v6_and_v5_and_cursor_inside_roots() {
     let f = Fixture::new();
     file(f.source.join("a.txt"), b"a");
 
@@ -326,11 +326,51 @@ fn forward_only_v6_rejects_legacy_v5_and_cursor_inside_roots() {
     assert!(!out.status.success());
     assert!(!f.a.join("a.txt").exists());
 
-    // Tampered version 5 cursor is rejected cleanly on resume.
+    // Tampered legacy v6 and v5 cursors are both rejected cleanly on resume.
     let _ = f.invoke(f.start_args(0, false), 0);
-    let mut json: Value = serde_json::from_slice(&fs::read(&f.cursor).unwrap()).unwrap();
-    json["version"] = serde_json::json!(5);
-    fs::write(&f.cursor, serde_json::to_vec(&json).unwrap()).unwrap();
-    let bad_resume = invoke(f.resume_args(0, false));
-    assert!(!bad_resume.status.success());
+    for old_ver in [6u32, 5u32] {
+        let mut json: Value = serde_json::from_slice(&fs::read(&f.cursor).unwrap()).unwrap();
+        json["version"] = serde_json::json!(old_ver);
+        json["parts"]["version"] = serde_json::json!(old_ver);
+        fs::write(&f.cursor, serde_json::to_vec(&json).unwrap()).unwrap();
+        let bad_resume = invoke(f.resume_args(0, false));
+        assert!(!bad_resume.status.success(), "legacy v{old_ver} cursor must be rejected");
+    }
+}
+
+#[test]
+fn fresh_process_caller_prune_survives_pause_and_withholds_satisfaction() {
+    let f = Fixture::new();
+    f.paired("d1");
+    f.paired("d2");
+    file(f.source.join("d1/a.txt"), b"from-d1");
+    file(f.source.join("d2/b.txt"), b"from-d2");
+
+    // Process 1: visit root (queues d1 and d2), pause at quiescent boundary.
+    let first = f.invoke(f.start_args(1, false), 0);
+    assert_eq!(first["stop"], "Paused");
+
+    // Process 2: prune pending children for lane A, take 0 steps (re-pause right after pruning!),
+    // so caller_pruned_children MUST survive into Process 3 via PartsV7!
+    let mut prune_args = f.resume_args(1, false);
+    prune_args.push("--prune".into());
+    prune_args.push("A".into());
+    let second = f.invoke(prune_args, 0);
+    assert_eq!(second["stop"], "Paused");
+
+    // Process 3: finish to completion in a brand-new OS process.
+    let third = f.invoke(f.resume_args(0, false), 0);
+    assert_eq!(third["stop"], "Done");
+    assert_eq!(third["reports"][0]["status"], "Completed");
+    assert_eq!(
+        third["reports"][0]["caller_pruned_children"], 2,
+        "lane A caller_pruned_children must survive pause/resume"
+    );
+    assert_eq!(
+        third["reports"][0]["satisfied"], false,
+        "lane A abandoned required work and must NOT earn satisfaction after resume"
+    );
+    assert_eq!(third["reports"][1]["status"], "Completed");
+    assert_eq!(third["reports"][1]["caller_pruned_children"], 0);
+    assert_eq!(third["reports"][1]["satisfied"], true);
 }

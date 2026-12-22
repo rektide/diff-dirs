@@ -313,6 +313,8 @@ pub struct SnapshotLane<C> {
     pub sides: Sides,
     pub context: C,
     pub pruned_children: usize,
+    pub caller_pruned_children: usize,
+    pub focused_scope: bool,
     pub visited: bool,
 }
 
@@ -1130,6 +1132,16 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         self.outcomes.iter().any(|o| matches!(o, LaneOutcome::Active))
     }
 
+    /// Inspect an open active frame's state at `(frame_idx, lane)` without I/O.
+    pub fn open_frame_state(&self, frame_idx: usize, lane: usize) -> Option<&S> {
+        self.stack
+            .get(frame_idx)?
+            .lanes
+            .iter()
+            .find(|l| l.lane == lane)
+            .map(|l| &l.state)
+    }
+
     /// Inspect a pending unentered child's state at `(frame_idx, child_idx, lane)` without I/O.
     pub fn pending_child_state(&self, frame_idx: usize, child_idx: usize, lane: usize) -> Option<&S> {
         self.stack
@@ -1174,6 +1186,8 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                         sides: l.sides,
                         context: l.context.clone(),
                         pruned_children: l.pruned_children,
+                        caller_pruned_children: l.caller_pruned_children,
+                        focused_scope: l.focused_scope,
                         visited: l.visited,
                     })
                     .collect(),
@@ -1191,6 +1205,8 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                                 sides: l.sides,
                                 context: l.context.clone(),
                                 pruned_children: 0,
+                                caller_pruned_children: 0,
+                                focused_scope: false,
                                 visited: false,
                             })
                             .collect(),
@@ -1325,8 +1341,8 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                     acc,
                     target_route,
                     pruned_children: sl.pruned_children,
-                    caller_pruned_children: 0,
-                    focused_scope: sl.visited && config.input.is_focused_directory(&snap.relative),
+                    caller_pruned_children: sl.caller_pruned_children,
+                    focused_scope: sl.focused_scope || (sl.visited && config.input.is_focused_directory(&snap.relative)),
                     visited: sl.visited,
                 });
             }
