@@ -92,6 +92,7 @@ pub struct LayoutCursor {
     index: usize,
     pages: usize,
     last_end: u64,
+    rejected_flags: u32,
 }
 impl LayoutCursor {
     /// Current raw-page allocation, independent of logical query coverage.
@@ -101,7 +102,13 @@ impl LayoutCursor {
     pub fn offset(&self) -> u64 {
         self.offset
     }
+    /// Raw `FIEMAP_EXTENT_*` flags from the most recent extent rejected by [`Self::next`]
+    /// (`0` if the most recent step succeeded or failed for a non-flag reason).
+    pub fn rejected_flags(&self) -> u32 {
+        self.rejected_flags
+    }
     pub fn next<E>(&mut self, end: u64, mut read: impl FnMut(u64, u64) -> Result<Observed<LayoutPage>, E>) -> Result<Observed<Option<LayoutRun>>, E> {
+        self.rejected_flags = 0;
         if self.offset >= end {
             return Ok(Observed::Ready(None));
         }
@@ -158,9 +165,11 @@ impl LayoutCursor {
             return Ok(Observed::Ready(Some(run)));
         }
         if e.flags & (2 | 4) != 0 {
+            self.rejected_flags = e.flags;
             return Ok(Observed::Unresolved(UNRESOLVED_MAPPING));
         }
         if e.flags & !(1 | 0x2000) != 0 {
+            self.rejected_flags = e.flags;
             return Ok(Observed::Unsupported(UNSUPPORTED_MAPPING));
         }
         let Some(raw_end) = e.logical.checked_add(e.length) else {

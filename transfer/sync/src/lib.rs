@@ -32,9 +32,10 @@ pub use stream::{
     CheckpointError, ChildOpenIntent, CleanupEvent, CreateMode, DesiredXattrs, EffectError, EffectErrorKind, EffectPolicy, EqualFileSharingDecision,
     ExpandStageState, FailPolicy, FailureDisposition, FailureSide, LaneFrame, LaneMode, LanePreview, LazyAncestor, MirrorEffectPolicy, PartsV7,
     PauseStatus, PlannedAction, PlannedDescent, PrivateStageLayout, PrivateStageState, PublicationPolicy, QuiescentSync, ReadOnlyCounts, ReplaceMode,
-    ScopeAccounting, ScopeKind, ScopeOptions, SelectionBuilder, SharingPolicy, SharingRenewalTrigger, SharingSlotAction, SharingValidation,
-    StreamFaults, StreamLaneReport, StreamLaneSpec, StreamScope, StreamSyncReport, SyncStream, SyncStreamConfig, UnknownSharingAction,
-    WriteOperation, XattrSyncPolicy, checkpoint::PARTS_V7_VERSION, decide_equal_file_sharing, evaluate_pair_sharing, validate_sharing_policy,
+    ScopeAccounting, ScopeKind, ScopeOptions, SelectionBuilder, SharingAccounting, SharingPolicy, SharingRenewalTrigger, SharingSlotAction,
+    SharingUnknownBreakdown, SharingUnknownCount, SharingValidation, StreamFaults, StreamLaneReport, StreamLaneSpec, StreamScope, StreamSyncReport,
+    SyncStream, SyncStreamConfig, UnknownSharingAction, WriteOperation, XattrSyncPolicy, checkpoint::PARTS_V7_VERSION, decide_equal_file_sharing,
+    evaluate_pair_sharing, validate_sharing_policy,
 };
 
 #[cfg(feature = "phase-diagnostics")]

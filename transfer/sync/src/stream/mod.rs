@@ -30,9 +30,9 @@ use serde::{Deserialize, Serialize};
 pub use checkpoint::{CheckpointError, PartsV7, PauseStatus, QuiescentSync};
 pub use policy::{
     CreateMode, DesiredXattrs, EffectError, EffectErrorKind, EffectPolicy, EqualFileSharingDecision, FailPolicy, FailureDisposition, FailureSide,
-    LanePreview, MirrorEffectPolicy, PlannedAction, PlannedDescent, PublicationPolicy, ReplaceMode, SelectionBuilder, SharingPolicy,
-    SharingRenewalTrigger, SharingSlotAction, SharingValidation, UnknownSharingAction, XattrSyncPolicy, decide_equal_file_sharing,
-    evaluate_pair_sharing, validate_sharing_policy,
+    LanePreview, MirrorEffectPolicy, PlannedAction, PlannedDescent, PublicationPolicy, ReplaceMode, SelectionBuilder, SharingAccounting,
+    SharingPolicy, SharingRenewalTrigger, SharingSlotAction, SharingUnknownBreakdown, SharingUnknownCount, SharingValidation, UnknownSharingAction,
+    XattrSyncPolicy, decide_equal_file_sharing, evaluate_pair_sharing, validate_sharing_policy,
 };
 pub use scope::{
     ChildOpenIntent, ExpandStageState, LaneFrame, LazyAncestor, ObsTrack, PrivateStageLayout, PrivateStageState, ScopeAccounting, ScopeKind, ScopeOptions,
@@ -891,7 +891,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         self.effect_policy.select(&mut builder).and_then(|()| builder.seal())
                     };
 
-                    let sealed = match sealed {
+                    let mut sealed = match sealed {
                         Ok(batch) => batch,
                         Err(err) => {
                             let msg = err.to_string();
@@ -930,6 +930,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         let obs = visit.lane(lane_id).expect("participating lane");
                         let receipt = SelectionReceipt::from_sealed(&obs, &sealed);
                         scope.record_selection_receipt(receipt);
+                        scope.record_sharing_accounting(sealed.sharing_accounting.take());
                         let lane_state = &mut self.lanes[lane_id];
                         if let Some(summary) = &mut lane_state.observed
                             && obs.sides() == Sides::BOTH

@@ -8792,10 +8792,10 @@ mod btrfs_sharing_tests {
         assert_eq!(
             pre_a_tiny,
             PairSharing {
-                verdict: SharingVerdict::Unknown(SharingUnknownReason::UnsupportedMapping),
+                verdict: SharingVerdict::Unknown(SharingUnknownReason::Inline),
                 inode: InodeRelation::DistinctPrivateInode,
             },
-            "64 B inline file on Btrfs must report Unknown(UnsupportedMapping)"
+            "64 B inline file on Btrfs must report Unknown(Inline)"
         );
 
         // Record inodes for files that must stay untouched.
@@ -8827,6 +8827,7 @@ mod btrfs_sharing_tests {
             assert_eq!(lane.accounting.policy.deviated, 0);
             assert_eq!(lane.accounting.progress.files_reflinked, 0);
             assert_eq!(lane.accounting.progress.files_copied, 0);
+            assert_eq!(lane.accounting.sharing(), None, "disabled sharing must leave SharingAccounting None");
         }
         assert_eq!(fs::symlink_metadata(target_b.join("data.bin")).unwrap().ino(), donor_data_ino);
 
@@ -8911,6 +8912,35 @@ mod btrfs_sharing_tests {
             let obs = lane.observed.as_ref().expect("observed summary collected");
             assert_eq!(obs.counts.files.changed, 0, "{tag}: Comparison::Equal MUST NOT be falsified");
         }
+
+        let s_a = pass1.lanes[0].accounting.sharing().expect("target_a sharing accounting");
+        assert_eq!(s_a.observation_probes, 4);
+        assert_eq!(s_a.observed_not_fully_shared_files, 1);
+        assert_eq!(s_a.observed_not_fully_shared_shared_bytes, 0);
+        assert_eq!(s_a.observed_not_fully_shared_unshared_bytes, 32 * 1024);
+        assert_eq!(s_a.observed_vacuous_files, 2);
+        assert_eq!(s_a.observed_vacuous_empty_files, 1);
+        assert_eq!(s_a.observed_vacuous_sparse_files, 1);
+        assert_eq!(s_a.observed_vacuous_sparse_bytes, 16 * 1024);
+        assert_eq!(s_a.observed_unknown_files, 1);
+        assert_eq!(s_a.observed_unknown_bytes, 64);
+        assert_eq!(s_a.observed_unknown_by_reason.inline.files, 1);
+        assert_eq!(s_a.observed_unknown_by_reason.inline.bytes, 64);
+        assert_eq!(s_a.unknown_kept_files, 1);
+        assert_eq!(s_a.observed_same_inode_files, 0);
+        assert_eq!(s_a.privacy_renewals_attempted, 0);
+        assert_eq!(s_a.sharing_renewals_attempted, 1);
+        assert_eq!(s_a.sharing_renewals_installed, 1);
+
+        let s_b = pass1.lanes[1].accounting.sharing().expect("target_b sharing accounting");
+        assert_eq!(s_b.observation_probes, 4);
+        assert_eq!(s_b.observed_fully_shared_files, 1);
+        assert_eq!(s_b.observed_fully_shared_bytes, 32 * 1024);
+        assert_eq!(s_b.observed_same_inode_files, 1);
+        assert_eq!(s_b.privacy_renewals_attempted, 1);
+        assert_eq!(s_b.privacy_renewals_installed, 1);
+        assert_eq!(s_b.sharing_renewals_attempted, 0);
+        assert_eq!(s_b.sharing_renewals_installed, 0);
 
         // Verify empty.bin, sparse.bin, tiny.bin were kept untouched on both A and B.
         assert_eq!(fs::symlink_metadata(target_a.join("empty.bin")).unwrap().ino(), a_empty_ino);
@@ -9195,7 +9225,7 @@ mod btrfs_sharing_tests {
         assert_eq!(
             probe_root_file(&donor, &target, "tiny.bin").unwrap(),
             PairSharing {
-                verdict: SharingVerdict::Unknown(SharingUnknownReason::UnsupportedMapping),
+                verdict: SharingVerdict::Unknown(SharingUnknownReason::Inline),
                 inode: InodeRelation::DistinctPrivateInode,
             }
         );

@@ -27,7 +27,7 @@ use crate::{Postcheck, kernel, platform};
 
 use super::policy::{
     BoundAction, CreateMode, DesiredXattrs, EffectError, EffectPolicy, FailureDisposition, LeafPayload, PublicationPolicy, ReplaceMode,
-    SelectionReceipt, XattrSyncPolicy,
+    SelectionReceipt, SharingAccounting, XattrSyncPolicy,
 };
 
 /// Optional deterministic fault-injection hooks for streaming tests.
@@ -247,9 +247,23 @@ pub struct ScopeAccounting {
     pub staging_slots_created: usize,
     pub retained_permissions_set: u64,
     pub xattrs_conformed: u64,
+    /// Structured pairwise Btrfs extent-sharing observation, privacy, and repair accounting
+    /// (`None` when sharing is disabled or no equal regular files were probed — zero heap
+    /// allocations on the default path).
+    pub sharing: Option<Box<SharingAccounting>>,
 }
 
 impl ScopeAccounting {
+    #[inline]
+    pub fn sharing(&self) -> Option<&SharingAccounting> {
+        self.sharing.as_deref()
+    }
+
+    #[inline]
+    pub(crate) fn sharing_mut(&mut self) -> &mut SharingAccounting {
+        self.sharing.get_or_insert_with(Default::default)
+    }
+
     pub fn merge_from(&mut self, other: &Self) {
         self.progress += other.progress.clone();
         self.local_completed += other.local_completed;
@@ -265,11 +279,14 @@ impl ScopeAccounting {
         self.staging_slots_created += other.staging_slots_created;
         self.retained_permissions_set += other.retained_permissions_set;
         self.xattrs_conformed += other.xattrs_conformed;
+        if let Some(other_sharing) = &other.sharing {
+            self.sharing_mut().merge_from(other_sharing);
+        }
     }
 
     /// Merge only non-visible disposition receipts (`local_completed`, `unpublished_aborted`,
-    /// `planned`, `policy`, `staging_slots_created`, `lazy_ancestors_materialized`) without
-    /// transferring visible progress or `visible_completed`.
+    /// `planned`, `policy`, `staging_slots_created`, `lazy_ancestors_materialized`, and any
+    /// sharing observations/attempts) without transferring visible progress or `visible_completed`.
     pub(crate) fn merge_aborted_disposition(&mut self, other: &Self) {
         self.local_completed += other.local_completed;
         self.unpublished_aborted += other.unpublished_aborted + other.provisional_completed;
@@ -278,6 +295,9 @@ impl ScopeAccounting {
         self.caller_pruned_children += other.caller_pruned_children;
         self.staging_slots_created += other.staging_slots_created;
         self.lazy_ancestors_materialized += other.lazy_ancestors_materialized;
+        if let Some(other_sharing) = &other.sharing {
+            self.sharing_mut().merge_from(other_sharing);
+        }
     }
 }
 
@@ -1045,6 +1065,14 @@ impl StreamScope {
         self.accounting.policy.deviated += receipt.deviated;
         self.accounting.policy.retained += receipt.retained;
         self.accounting.policy.excluded += receipt.excluded;
+    }
+
+    /// Fold sealed pairwise sharing observations onto this scope BEFORE leaf actions execute.
+    #[inline]
+    pub(crate) fn record_sharing_accounting(&mut self, sharing: Option<Box<SharingAccounting>>) {
+        if let Some(other) = sharing {
+            self.accounting.sharing_mut().merge_from(&other);
+        }
     }
 
     #[inline]
@@ -2052,8 +2080,18 @@ impl StreamScope {
                 mode,
                 payload,
                 old_kind,
+                sharing_plan,
                 ..
             } => {
+                if let Some(plan) = sharing_plan {
+                    let s = self.accounting.sharing_mut();
+                    if plan.privacy_repair {
+                        s.privacy_renewals_attempted += 1;
+                    }
+                    if plan.sharing_repair {
+                        s.sharing_renewals_attempted += 1;
+                    }
+                }
                 self.options.faults.check_write(rel)?;
                 self.ensure_writable()?;
                 LeafPathScratch::write_child(&mut scratch.dst, &self.physical_path, name);
@@ -2067,6 +2105,15 @@ impl StreamScope {
                 )?;
                 self.note_child_mutation();
                 self.record_mutation(progress, 1, 1);
+                if let Some(plan) = sharing_plan {
+                    let s = self.accounting.sharing_mut();
+                    if plan.privacy_repair {
+                        s.privacy_renewals_installed += 1;
+                    }
+                    if plan.sharing_repair {
+                        s.sharing_renewals_installed += 1;
+                    }
+                }
                 Ok(())
             }
 

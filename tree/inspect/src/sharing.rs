@@ -41,9 +41,15 @@ pub enum SharingUnknownReason {
     BackendUnavailable,
     /// Donor and target reside in different Btrfs address domains (different mount or filesystem).
     DifferentLayoutDomain,
-    /// Inline, compressed, encoded, unwritten, or otherwise unsupported FIEMAP extent mapping.
+    /// Small inline or tail-packed extent stored inside filesystem metadata (`FIEMAP_EXTENT_DATA_INLINE` / `DATA_TAIL`).
+    Inline,
+    /// Compressed, encrypted, or otherwise encoded extent (`FIEMAP_EXTENT_ENCODED` / `DATA_ENCRYPTED`).
+    EncodedOrCompressed,
+    /// Delayed-allocation or preallocated unwritten extent (`FIEMAP_EXTENT_DELALLOC` / `UNWRITTEN`).
+    DelallocOrUnwritten,
+    /// Other unsupported FIEMAP extent mapping flag (e.g. `NOT_ALIGNED` without inline, `MERGED`).
     UnsupportedMapping,
-    /// Concurrent file/extent shift, invalid/incomplete mapping, or `MAX_PAGES` observation limit.
+    /// Concurrent file/extent shift, `FIEMAP_EXTENT_UNKNOWN`, invalid/incomplete mapping, or `MAX_PAGES` limit.
     UnresolvedMapping,
 }
 
@@ -113,11 +119,61 @@ pub(crate) fn classify_inode_relation_metadata(source: &Metadata, target: &Metad
     }
 }
 
+const FIEMAP_EXTENT_DELALLOC: u32 = 0x0000_0004;
+const FIEMAP_EXTENT_ENCODED: u32 = 0x0000_0008;
+const FIEMAP_EXTENT_DATA_ENCRYPTED: u32 = 0x0000_0080;
+const FIEMAP_EXTENT_DATA_INLINE: u32 = 0x0000_0200;
+const FIEMAP_EXTENT_DATA_TAIL: u32 = 0x0000_0400;
+const FIEMAP_EXTENT_UNWRITTEN: u32 = 0x0000_0800;
+
 #[inline]
 fn unknown_reason_from_unsupported(code: u32) -> SharingUnknownReason {
     match code {
         BACKEND_UNAVAILABLE | ADDRESS_DOMAIN => SharingUnknownReason::BackendUnavailable,
         _ => SharingUnknownReason::UnsupportedMapping,
+    }
+}
+
+#[inline]
+fn unknown_reason_from_flags(flags: u32, fallback: SharingUnknownReason) -> SharingUnknownReason {
+    if flags & (FIEMAP_EXTENT_DATA_INLINE | FIEMAP_EXTENT_DATA_TAIL) != 0 {
+        SharingUnknownReason::Inline
+    } else if flags & (FIEMAP_EXTENT_ENCODED | FIEMAP_EXTENT_DATA_ENCRYPTED) != 0 {
+        SharingUnknownReason::EncodedOrCompressed
+    } else if flags & (FIEMAP_EXTENT_DELALLOC | FIEMAP_EXTENT_UNWRITTEN) != 0 {
+        SharingUnknownReason::DelallocOrUnwritten
+    } else {
+        fallback
+    }
+}
+
+/// One step from a layout stream, carrying fine-grained [`SharingUnknownReason`] on rejection.
+pub(crate) enum SharingStreamItem {
+    Run(Option<LayoutRun>),
+    Unknown(SharingUnknownReason),
+}
+
+#[cfg(any(test, all(target_os = "linux", feature = "file-comparison")))]
+fn cursor_next_for_sharing<E>(
+    cursor: &mut diff_dirs_tree_observe::layout::LayoutCursor,
+    len: u64,
+    read: impl FnMut(u64, u64) -> Result<Observed<diff_dirs_tree_observe::layout::LayoutPage>, E>,
+) -> Result<SharingStreamItem, E> {
+    match cursor.next(len, read)? {
+        Observed::Ready(run) => Ok(SharingStreamItem::Run(run)),
+        Observed::Unsupported(code) => {
+            let fallback = unknown_reason_from_unsupported(code);
+            let reason = if fallback == SharingUnknownReason::BackendUnavailable {
+                fallback
+            } else {
+                unknown_reason_from_flags(cursor.rejected_flags(), fallback)
+            };
+            Ok(SharingStreamItem::Unknown(reason))
+        }
+        Observed::Unresolved(_) => Ok(SharingStreamItem::Unknown(unknown_reason_from_flags(
+            cursor.rejected_flags(),
+            SharingUnknownReason::UnresolvedMapping,
+        ))),
     }
 }
 
@@ -152,8 +208,8 @@ pub fn compare_extent_runs(len: u64, source_runs: &[LayoutRun], target_runs: &[L
     let mut tgt = target_runs.iter().copied();
     match compare_extent_streams::<std::convert::Infallible>(
         len,
-        || Ok(Observed::Ready(src.next())),
-        || Ok(Observed::Ready(tgt.next())),
+        || Ok(SharingStreamItem::Run(src.next())),
+        || Ok(SharingStreamItem::Run(tgt.next())),
     ) {
         Ok(verdict) => verdict,
         Err(infallible) => match infallible {},
@@ -188,8 +244,8 @@ pub fn compare_bound_extent_runs(
 /// Streaming two-cursor extent comparator shared by both pure slice tests and live `LayoutCursor` probes.
 pub(crate) fn compare_extent_streams<E>(
     len: u64,
-    mut next_source: impl FnMut() -> Result<Observed<Option<LayoutRun>>, E>,
-    mut next_target: impl FnMut() -> Result<Observed<Option<LayoutRun>>, E>,
+    mut next_source: impl FnMut() -> Result<SharingStreamItem, E>,
+    mut next_target: impl FnMut() -> Result<SharingStreamItem, E>,
 ) -> Result<SharingVerdict, E> {
     if len == 0 {
         return Ok(SharingVerdict::VacuousEmpty);
@@ -205,33 +261,33 @@ pub(crate) fn compare_extent_streams<E>(
     while pos < len {
         if src_cur.is_none() {
             match next_source()? {
-                Observed::Ready(Some(run)) => {
+                SharingStreamItem::Run(Some(run)) => {
                     if !valid_run_at(run, pos, len) {
                         return Ok(SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping));
                     }
                     src_cur = Some(run);
                 }
-                Observed::Ready(None) | Observed::Unresolved(_) => {
+                SharingStreamItem::Run(None) => {
                     return Ok(SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping));
                 }
-                Observed::Unsupported(code) => {
-                    return Ok(SharingVerdict::Unknown(unknown_reason_from_unsupported(code)));
+                SharingStreamItem::Unknown(reason) => {
+                    return Ok(SharingVerdict::Unknown(reason));
                 }
             }
         }
         if tgt_cur.is_none() {
             match next_target()? {
-                Observed::Ready(Some(run)) => {
+                SharingStreamItem::Run(Some(run)) => {
                     if !valid_run_at(run, pos, len) {
                         return Ok(SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping));
                     }
                     tgt_cur = Some(run);
                 }
-                Observed::Ready(None) | Observed::Unresolved(_) => {
+                SharingStreamItem::Run(None) => {
                     return Ok(SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping));
                 }
-                Observed::Unsupported(code) => {
-                    return Ok(SharingVerdict::Unknown(unknown_reason_from_unsupported(code)));
+                SharingStreamItem::Unknown(reason) => {
+                    return Ok(SharingVerdict::Unknown(reason));
                 }
             }
         }
@@ -266,21 +322,21 @@ pub(crate) fn compare_extent_streams<E>(
     }
 
     match next_source()? {
-        Observed::Ready(None) => {}
-        Observed::Ready(Some(_)) | Observed::Unresolved(_) => {
+        SharingStreamItem::Run(None) => {}
+        SharingStreamItem::Run(Some(_)) => {
             return Ok(SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping));
         }
-        Observed::Unsupported(code) => {
-            return Ok(SharingVerdict::Unknown(unknown_reason_from_unsupported(code)));
+        SharingStreamItem::Unknown(reason) => {
+            return Ok(SharingVerdict::Unknown(reason));
         }
     }
     match next_target()? {
-        Observed::Ready(None) => {}
-        Observed::Ready(Some(_)) | Observed::Unresolved(_) => {
+        SharingStreamItem::Run(None) => {}
+        SharingStreamItem::Run(Some(_)) => {
             return Ok(SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping));
         }
-        Observed::Unsupported(code) => {
-            return Ok(SharingVerdict::Unknown(unknown_reason_from_unsupported(code)));
+        SharingStreamItem::Unknown(reason) => {
+            return Ok(SharingVerdict::Unknown(reason));
         }
     }
 
@@ -324,8 +380,10 @@ fn collect_donor_runs(file: &RegularFile, len: u64) -> Result<CollectRunsOutcome
     let mut runs: Vec<LayoutRun> = Vec::new();
     let mut cursor = LayoutCursor::default();
     loop {
-        match cursor.next(len, |start, end| file.fiemap_page(start, end).map_err(Error::from).map_err(Arc::new))? {
-            Observed::Ready(Some(run)) => {
+        match cursor_next_for_sharing(&mut cursor, len, |start, end| {
+            file.fiemap_page(start, end).map_err(Error::from).map_err(Arc::new)
+        })? {
+            SharingStreamItem::Run(Some(run)) => {
                 if let Some(last) = runs.last_mut() {
                     let adjacent = match (last.physical, run.physical) {
                         (None, None) => true,
@@ -342,18 +400,18 @@ fn collect_donor_runs(file: &RegularFile, len: u64) -> Result<CollectRunsOutcome
                 }
                 runs.push(run);
             }
-            Observed::Ready(None) => {
+            SharingStreamItem::Run(None) => {
                 return match file.verify().map_err(Error::from).map_err(Arc::new)? {
                     Observed::Ready(()) => Ok(CollectRunsOutcome::Ready(runs)),
                     Observed::Unsupported(c) => Ok(CollectRunsOutcome::Unknown(unknown_reason_from_unsupported(c))),
                     Observed::Unresolved(_) => Ok(CollectRunsOutcome::TransientUnresolved),
                 };
             }
-            Observed::Unsupported(c) => {
-                return Ok(CollectRunsOutcome::Unknown(unknown_reason_from_unsupported(c)));
-            }
-            Observed::Unresolved(_) => {
+            SharingStreamItem::Unknown(SharingUnknownReason::UnresolvedMapping) => {
                 return Ok(CollectRunsOutcome::TransientUnresolved);
+            }
+            SharingStreamItem::Unknown(reason) => {
+                return Ok(CollectRunsOutcome::Unknown(reason));
             }
         }
     }
@@ -538,10 +596,11 @@ pub(crate) fn probe_pair_sharing_live(
                 let mut tgt_cursor = LayoutCursor::default();
                 compare_extent_streams(
                     len,
-                    || Ok(Observed::Ready(src_iter.next())),
+                    || Ok(SharingStreamItem::Run(src_iter.next())),
                     || {
-                        tgt_cursor
-                            .next(len, |start, end| target_file.fiemap_page(start, end).map_err(Error::from).map_err(Arc::new))
+                        cursor_next_for_sharing(&mut tgt_cursor, len, |start, end| {
+                            target_file.fiemap_page(start, end).map_err(Error::from).map_err(Arc::new)
+                        })
                     },
                 )?
             };
@@ -574,10 +633,15 @@ pub(crate) fn probe_pair_sharing_live(
             let mut tgt_cursor = LayoutCursor::default();
             let v = compare_extent_streams(
                 len,
-                || src_cursor.next(len, |start, end| sf.fiemap_page(start, end).map_err(Error::from).map_err(Arc::new)),
                 || {
-                    tgt_cursor
-                        .next(len, |start, end| target_file.fiemap_page(start, end).map_err(Error::from).map_err(Arc::new))
+                    cursor_next_for_sharing(&mut src_cursor, len, |start, end| {
+                        sf.fiemap_page(start, end).map_err(Error::from).map_err(Arc::new)
+                    })
+                },
+                || {
+                    cursor_next_for_sharing(&mut tgt_cursor, len, |start, end| {
+                        target_file.fiemap_page(start, end).map_err(Error::from).map_err(Arc::new)
+                    })
                 },
             )?;
             let src_ok = matches!(sf.verify().map_err(Error::from).map_err(Arc::new)?, Observed::Ready(()));
@@ -616,14 +680,14 @@ mod tests {
         compare_extent_streams::<Infallible>(
             len,
             || {
-                src_cursor.next(len, |_, _| {
+                cursor_next_for_sharing(&mut src_cursor, len, |_, _| {
                     Ok(Observed::Ready(LayoutPage {
                         extents: src_iter.next().unwrap_or_default(),
                     }))
                 })
             },
             || {
-                tgt_cursor.next(len, |_, _| {
+                cursor_next_for_sharing(&mut tgt_cursor, len, |_, _| {
                     Ok(Observed::Ready(LayoutPage {
                         extents: tgt_iter.next().unwrap_or_default(),
                     }))
@@ -786,21 +850,57 @@ mod tests {
     }
 
     #[test]
-    fn unknown_verdicts_cover_unsupported_different_domain_and_unresolved_mappings() {
-        // Inline extent (FIEMAP_EXTENT_DATA_INLINE = 0x100) and encoded/compressed (0x8) -> UnsupportedMapping.
+    fn unknown_verdicts_cover_inline_encoded_delalloc_unsupported_different_domain_and_unresolved_mappings() {
+        // Inline extent (FIEMAP_EXTENT_DATA_INLINE = 0x200 | NOT_ALIGNED = 0x100) -> Inline.
         assert_eq!(
             compare_pages(
                 64,
-                vec![vec![RawExtent::new(0, 0, 64, 1 | 0x100)]],
-                vec![vec![RawExtent::new(0, 0, 64, 1 | 0x100)]],
+                vec![vec![RawExtent::new(0, 0, 64, 1 | 0x200 | 0x100)]],
+                vec![vec![RawExtent::new(0, 0, 64, 1 | 0x200 | 0x100)]],
             ),
-            SharingVerdict::Unknown(SharingUnknownReason::UnsupportedMapping)
+            SharingVerdict::Unknown(SharingUnknownReason::Inline)
         );
+        // Inline + encoded (compressed inline leaf) still classifies as Inline first.
+        assert_eq!(
+            compare_pages(
+                64,
+                vec![vec![RawExtent::new(0, 0, 64, 1 | 0x200 | 0x8)]],
+                vec![vec![RawExtent::new(0, 0, 64, 1 | 0x200 | 0x8)]],
+            ),
+            SharingVerdict::Unknown(SharingUnknownReason::Inline)
+        );
+        // Encoded / compressed extent (FIEMAP_EXTENT_ENCODED = 0x8) -> EncodedOrCompressed.
         assert_eq!(
             compare_pages(
                 16384,
                 vec![vec![RawExtent::new(0, 0x1000, 16384, 1 | 0x2000)]],
                 vec![vec![RawExtent::new(0, 0x1000, 16384, 1 | 0x8)]],
+            ),
+            SharingVerdict::Unknown(SharingUnknownReason::EncodedOrCompressed)
+        );
+        // Delalloc (0x4 | 0x2) and unwritten (0x800) -> DelallocOrUnwritten.
+        assert_eq!(
+            compare_pages(
+                4096,
+                vec![vec![RawExtent::new(0, 0, 4096, 1 | 0x4 | 0x2)]],
+                vec![vec![RawExtent::new(0, 0, 4096, 1 | 0x4 | 0x2)]],
+            ),
+            SharingVerdict::Unknown(SharingUnknownReason::DelallocOrUnwritten)
+        );
+        assert_eq!(
+            compare_pages(
+                4096,
+                vec![vec![RawExtent::new(0, 0x1000, 4096, 1 | 0x800)]],
+                vec![vec![RawExtent::new(0, 0x1000, 4096, 1 | 0x800)]],
+            ),
+            SharingVerdict::Unknown(SharingUnknownReason::DelallocOrUnwritten)
+        );
+        // Bare NOT_ALIGNED (0x100) without inline -> UnsupportedMapping.
+        assert_eq!(
+            compare_pages(
+                64,
+                vec![vec![RawExtent::new(0, 0, 64, 1 | 0x100)]],
+                vec![vec![RawExtent::new(0, 0, 64, 1 | 0x100)]],
             ),
             SharingVerdict::Unknown(SharingUnknownReason::UnsupportedMapping)
         );
@@ -852,14 +952,14 @@ mod tests {
         let verdict = compare_extent_streams::<Infallible>(
             huge_len,
             || {
-                src_cursor.next(huge_len, |start, _| {
+                cursor_next_for_sharing(&mut src_cursor, huge_len, |start, _| {
                     Ok(Observed::Ready(LayoutPage {
                         extents: vec![RawExtent::new(start, 0x10000 + start, 1, 0)],
                     }))
                 })
             },
             || {
-                tgt_cursor.next(huge_len, |start, _| {
+                cursor_next_for_sharing(&mut tgt_cursor, huge_len, |start, _| {
                     Ok(Observed::Ready(LayoutPage {
                         extents: vec![RawExtent::new(start, 0x10000 + start, 1, 0)],
                     }))

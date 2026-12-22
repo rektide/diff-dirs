@@ -28,7 +28,9 @@ use serde::{Deserialize, Serialize};
 use crate::model::{CopyPolicy, Policy, Progress};
 use crate::Postcheck;
 
-use super::policy::{CreateMode, DesiredXattrs, EffectPolicy, FailPolicy, PublicationPolicy, XattrSyncPolicy};
+use super::policy::{
+    CreateMode, DesiredXattrs, EffectPolicy, FailPolicy, PublicationPolicy, SharingAccounting, XattrSyncPolicy,
+};
 use super::scope::{ChildOpenIntent, LaneFrame, ObsTrack, ScopeAccounting, ScopeOptions, StreamFaults, StreamScope};
 use super::{LaneMode, ReadOnlyCounts, StreamLaneSpec, StreamLaneState, StreamSyncReport, SyncStream, SyncStreamConfig};
 
@@ -477,6 +479,8 @@ pub struct QuiescentLaneState {
     pub retained_permissions_set: u64,
     #[serde(default)]
     pub xattrs_conformed: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharing: Option<Box<SharingAccounting>>,
     pub read_only_counts: ReadOnlyCounts,
     #[serde(default)]
     pub finished_dirs: usize,
@@ -1001,6 +1005,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                     staging_slots_created: l.staging_slots_created,
                     retained_permissions_set: l.retained_permissions_set,
                     xattrs_conformed: l.xattrs_conformed,
+                    sharing: l.sharing.clone(),
                 },
                 ro_counts: l.read_only_counts.clone(),
                 finished_dirs: l.finished_dirs.max(l.finishes.len()),
@@ -1227,6 +1232,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 staging_slots_created: acc.staging_slots_created,
                 retained_permissions_set: acc.retained_permissions_set,
                 xattrs_conformed: acc.xattrs_conformed,
+                sharing: acc.sharing.clone(),
                 read_only_counts: ro,
                 finished_dirs: lane_state.finished_dirs,
                 finishes: lane_state.finishes.clone(),

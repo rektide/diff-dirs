@@ -341,12 +341,259 @@ pub fn evaluate_pair_sharing(
     })
 }
 
+/// File count and logical byte total for one [`SharingUnknownReason`] category.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharingUnknownCount {
+    pub files: u64,
+    pub bytes: u64,
+}
+
+impl SharingUnknownCount {
+    #[inline]
+    pub fn record(&mut self, bytes: u64) {
+        self.files += 1;
+        self.bytes += bytes;
+    }
+
+    #[inline]
+    pub fn merge_from(&mut self, other: &Self) {
+        self.files += other.files;
+        self.bytes += other.bytes;
+    }
+
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.files == 0 && self.bytes == 0
+    }
+}
+
+/// Per-reason breakdown of [`SharingVerdict::Unknown`] observations (zero heap allocations).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharingUnknownBreakdown {
+    pub inline: SharingUnknownCount,
+    pub encoded_or_compressed: SharingUnknownCount,
+    pub delalloc_or_unwritten: SharingUnknownCount,
+    pub different_layout_domain: SharingUnknownCount,
+    pub unsupported_mapping: SharingUnknownCount,
+    pub unresolved_mapping: SharingUnknownCount,
+    pub backend_unavailable: SharingUnknownCount,
+}
+
+impl SharingUnknownBreakdown {
+    #[inline]
+    pub fn record(&mut self, reason: SharingUnknownReason, bytes: u64) {
+        match reason {
+            SharingUnknownReason::Inline => self.inline.record(bytes),
+            SharingUnknownReason::EncodedOrCompressed => self.encoded_or_compressed.record(bytes),
+            SharingUnknownReason::DelallocOrUnwritten => self.delalloc_or_unwritten.record(bytes),
+            SharingUnknownReason::DifferentLayoutDomain => self.different_layout_domain.record(bytes),
+            SharingUnknownReason::UnsupportedMapping => self.unsupported_mapping.record(bytes),
+            SharingUnknownReason::UnresolvedMapping => self.unresolved_mapping.record(bytes),
+            SharingUnknownReason::BackendUnavailable => self.backend_unavailable.record(bytes),
+        }
+    }
+
+    #[inline]
+    pub fn merge_from(&mut self, other: &Self) {
+        self.inline.merge_from(&other.inline);
+        self.encoded_or_compressed.merge_from(&other.encoded_or_compressed);
+        self.delalloc_or_unwritten.merge_from(&other.delalloc_or_unwritten);
+        self.different_layout_domain.merge_from(&other.different_layout_domain);
+        self.unsupported_mapping.merge_from(&other.unsupported_mapping);
+        self.unresolved_mapping.merge_from(&other.unresolved_mapping);
+        self.backend_unavailable.merge_from(&other.backend_unavailable);
+    }
+}
+
+/// Structured pairwise extent-sharing observation, privacy, and repair accounting.
+///
+/// Stored behind `Option<Box<SharingAccounting>>` on [`ScopeAccounting`](super::ScopeAccounting)
+/// so disabled sharing runs incur zero heap allocations and zero `FIEMAP` syscalls.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharingAccounting {
+    /// Initial pairwise observation probes executed during selection.
+    pub observation_probes: u64,
+    /// Observed [`SharingVerdict::FullyShared`] files and their logical shared bytes.
+    pub observed_fully_shared_files: u64,
+    pub observed_fully_shared_bytes: u64,
+    /// Observed [`SharingVerdict::NotFullyShared`] files and their logical shared/unshared bytes.
+    pub observed_not_fully_shared_files: u64,
+    pub observed_not_fully_shared_shared_bytes: u64,
+    pub observed_not_fully_shared_unshared_bytes: u64,
+    /// Observed vacuous files (0-byte empty or all-hole sparse), kept strictly separate from shared data.
+    pub observed_vacuous_files: u64,
+    pub observed_vacuous_empty_files: u64,
+    pub observed_vacuous_sparse_files: u64,
+    pub observed_vacuous_sparse_bytes: u64,
+    /// Observed [`SharingVerdict::Unknown`] files and logical bytes, plus per-reason breakdown.
+    pub observed_unknown_files: u64,
+    pub observed_unknown_bytes: u64,
+    pub observed_unknown_by_reason: SharingUnknownBreakdown,
+    /// Subset of observed unknowns kept untouched under [`UnknownSharingAction::Keep`].
+    pub unknown_kept_files: u64,
+    pub unknown_kept_bytes: u64,
+    /// Inode-privacy observations counted separately from physical extent sharing.
+    pub observed_same_inode_files: u64,
+    pub observed_linked_target_files: u64,
+    /// Privacy-triggered renewals attempted and physically installed.
+    pub privacy_renewals_attempted: u64,
+    pub privacy_renewals_installed: u64,
+    /// Extent-sharing renewals attempted and physically installed.
+    pub sharing_renewals_attempted: u64,
+    pub sharing_renewals_installed: u64,
+    /// Repairs confirmed `FullyShared` (or vacuous for privacy-only) with required inode privacy
+    /// by a fresh post-repair probe. Always `0` when verification is off or best-effort.
+    pub sharing_repairs_verified: u64,
+    /// Repairs whose fresh post-repair probe (pre-rename when staged, post-install when direct)
+    /// did not establish the required sharing/privacy guarantee.
+    pub sharing_verification_unmet: u64,
+    /// Exact count of post-repair verification probes executed (0 when disabled, best-effort,
+    /// or when already-settled pairs require no repair).
+    pub repair_verification_probes: u64,
+}
+
+impl SharingAccounting {
+    /// Record one evaluated pairwise sharing observation and its logical file length.
+    pub fn record_observation(&mut self, decision: EqualFileSharingDecision, logical_len: u64) {
+        let EqualFileSharingDecision::Evaluated {
+            observed,
+            action,
+            ..
+        } = decision
+        else {
+            return;
+        };
+        self.observation_probes += 1;
+        match observed.inode {
+            InodeRelation::SameInode => self.observed_same_inode_files += 1,
+            InodeRelation::DistinctMultiplyLinkedInode => self.observed_linked_target_files += 1,
+            InodeRelation::DistinctPrivateInode => {}
+        }
+        match observed.verdict {
+            SharingVerdict::FullyShared { shared_bytes } => {
+                self.observed_fully_shared_files += 1;
+                self.observed_fully_shared_bytes += shared_bytes;
+            }
+            SharingVerdict::NotFullyShared {
+                shared_bytes,
+                unshared_bytes,
+            } => {
+                self.observed_not_fully_shared_files += 1;
+                self.observed_not_fully_shared_shared_bytes += shared_bytes;
+                self.observed_not_fully_shared_unshared_bytes += unshared_bytes;
+            }
+            SharingVerdict::VacuousEmpty => {
+                self.observed_vacuous_files += 1;
+                self.observed_vacuous_empty_files += 1;
+            }
+            SharingVerdict::VacuousSparseHoles => {
+                self.observed_vacuous_files += 1;
+                self.observed_vacuous_sparse_files += 1;
+                self.observed_vacuous_sparse_bytes += logical_len;
+            }
+            SharingVerdict::Unknown(reason) => {
+                self.observed_unknown_files += 1;
+                self.observed_unknown_bytes += logical_len;
+                self.observed_unknown_by_reason.record(reason, logical_len);
+                if action == SharingSlotAction::Keep {
+                    self.unknown_kept_files += 1;
+                    self.unknown_kept_bytes += logical_len;
+                }
+            }
+        }
+    }
+
+    /// Fold another [`SharingAccounting`] into `self`.
+    pub fn merge_from(&mut self, other: &Self) {
+        self.observation_probes += other.observation_probes;
+        self.observed_fully_shared_files += other.observed_fully_shared_files;
+        self.observed_fully_shared_bytes += other.observed_fully_shared_bytes;
+        self.observed_not_fully_shared_files += other.observed_not_fully_shared_files;
+        self.observed_not_fully_shared_shared_bytes += other.observed_not_fully_shared_shared_bytes;
+        self.observed_not_fully_shared_unshared_bytes += other.observed_not_fully_shared_unshared_bytes;
+        self.observed_vacuous_files += other.observed_vacuous_files;
+        self.observed_vacuous_empty_files += other.observed_vacuous_empty_files;
+        self.observed_vacuous_sparse_files += other.observed_vacuous_sparse_files;
+        self.observed_vacuous_sparse_bytes += other.observed_vacuous_sparse_bytes;
+        self.observed_unknown_files += other.observed_unknown_files;
+        self.observed_unknown_bytes += other.observed_unknown_bytes;
+        self.observed_unknown_by_reason.merge_from(&other.observed_unknown_by_reason);
+        self.unknown_kept_files += other.unknown_kept_files;
+        self.unknown_kept_bytes += other.unknown_kept_bytes;
+        self.observed_same_inode_files += other.observed_same_inode_files;
+        self.observed_linked_target_files += other.observed_linked_target_files;
+        self.privacy_renewals_attempted += other.privacy_renewals_attempted;
+        self.privacy_renewals_installed += other.privacy_renewals_installed;
+        self.sharing_renewals_attempted += other.sharing_renewals_attempted;
+        self.sharing_renewals_installed += other.sharing_renewals_installed;
+        self.sharing_repairs_verified += other.sharing_repairs_verified;
+        self.sharing_verification_unmet += other.sharing_verification_unmet;
+        self.repair_verification_probes += other.repair_verification_probes;
+    }
+
+    /// Returns `true` when zero probes, observations, or repairs have been recorded.
+    pub const fn is_empty(&self) -> bool {
+        self.observation_probes == 0
+            && self.privacy_renewals_attempted == 0
+            && self.sharing_renewals_attempted == 0
+            && self.repair_verification_probes == 0
+    }
+}
+
+/// Compact internal execution metadata attached to `BoundAction::RenewOwned` when a renewal
+/// originates from a sharing policy decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SharingRenewalPlan {
+    pub(crate) privacy_repair: bool,
+    pub(crate) sharing_repair: bool,
+    #[allow(dead_code)]
+    pub(crate) require_private_inode: bool,
+    #[allow(dead_code)]
+    pub(crate) require_shared_extents: bool,
+    #[allow(dead_code)]
+    pub(crate) verify_after_install: bool,
+}
+
+impl SharingRenewalPlan {
+    pub(crate) fn from_decision(decision: EqualFileSharingDecision, sharing_policy: SharingPolicy) -> Option<Self> {
+        let EqualFileSharingDecision::Evaluated {
+            observed,
+            privacy_unsatisfied,
+            action: SharingSlotAction::Renew(_),
+        } = decision
+        else {
+            return None;
+        };
+        let SharingPolicy::EnsureShared {
+            require_private_inode,
+            on_unknown,
+        } = sharing_policy
+        else {
+            return None;
+        };
+        let sharing_repair = matches!(observed.verdict, SharingVerdict::NotFullyShared { .. })
+            || (matches!(observed.verdict, SharingVerdict::Unknown(_)) && on_unknown == UnknownSharingAction::Renew);
+        let require_shared_extents =
+            !matches!(observed.verdict, SharingVerdict::Unknown(_)) || on_unknown == UnknownSharingAction::Renew;
+        Some(Self {
+            privacy_repair: privacy_unsatisfied,
+            sharing_repair,
+            require_private_inode,
+            require_shared_extents,
+            verify_after_install: false,
+        })
+    }
+}
+
 /// Shared per-slot equal-file sharing probe and decision helper for [`EffectPolicy`] authors.
 ///
 /// - Performs ZERO block-map probes when `sharing_policy == SharingPolicy::Disabled` or when
 ///   `slot_idx` is not a paired regular file.
 /// - Delegates probed observations to [`evaluate_pair_sharing`], failing closed with
 ///   [`EffectErrorKind::Unsupported`] if the backend is unavailable.
+/// - Automatically records structured [`SharingAccounting`] observations on `builder` and
+///   attaches renewal-classification metadata for a subsequent [`SelectionBuilder::renew_owned`]
+///   on `slot_idx`.
 pub fn decide_equal_file_sharing<C>(
     builder: &mut SelectionBuilder<'_, C>,
     slot_idx: usize,
@@ -375,8 +622,22 @@ pub fn decide_equal_file_sharing<C>(
     }
     match builder.probe_pair_sharing(slot_idx)? {
         Some(pair) => {
-            let rel = builder.entry(slot_idx).rel;
-            evaluate_pair_sharing(pair, sharing_policy, rel)
+            let (rel, logical_len) = {
+                let entry = builder.entry(slot_idx);
+                let len = match entry.source {
+                    SourceObservation::Observed(Some(s)) => s.attributes.present().map(|m| m.len()),
+                    _ => None,
+                }
+                .or_else(|| entry.target.and_then(|t| t.attributes.present()).map(|m| m.len()))
+                .unwrap_or(0);
+                (entry.rel, len)
+            };
+            let decision = evaluate_pair_sharing(pair, sharing_policy, rel)?;
+            builder.record_sharing_observation(decision, logical_len);
+            if let Some(plan) = SharingRenewalPlan::from_decision(decision, sharing_policy) {
+                builder.pending_sharing_renew = Some((slot_idx, plan));
+            }
+            Ok(decision)
         }
         None => Ok(EqualFileSharingDecision::NotApplicable),
     }
@@ -723,6 +984,7 @@ pub(crate) enum BoundAction<C> {
         old_kind: Kind,
         #[allow(dead_code)]
         reason: &'static str,
+        sharing_plan: Option<SharingRenewalPlan>,
     },
     ConformMetadata {
         executable: bool,
@@ -833,6 +1095,7 @@ pub(crate) struct SealedLaneSelection<C> {
     pub(crate) ops: Vec<BoundSlotOp<C>>,
     pub(crate) kept_leaves: usize,
     pub(crate) kept_retained: u64,
+    pub(crate) sharing_accounting: Option<Box<SharingAccounting>>,
 }
 
 impl<C> SealedLaneSelection<C> {
@@ -949,6 +1212,9 @@ pub struct LanePreview<C> {
     /// ([`SharingValidation::ConditionalCopyPolicy`] when [`SharingPolicy::EnsureShared`] was
     /// previewed without an execution [`CopyPolicy`]).
     pub sharing_validation: SharingValidation,
+    /// Structured pairwise sharing observations collected during preview (`None` when disabled
+    /// or when no equal regular files were probed).
+    pub sharing: Option<Box<SharingAccounting>>,
 }
 
 enum SlotSeen {
@@ -1013,6 +1279,8 @@ pub struct SelectionBuilder<'a, C> {
     xattr_policy: XattrSyncPolicy,
     copy_policy: Option<CopyPolicy>,
     sharing_validation: SharingValidation,
+    sharing_accounting: Option<Box<SharingAccounting>>,
+    pending_sharing_renew: Option<(usize, SharingRenewalPlan)>,
     ops: Vec<BoundSlotOp<C>>,
     preview_ops: Vec<(usize, PlannedAction)>,
     preview_descents: Vec<PlannedDescent<C>>,
@@ -1031,6 +1299,8 @@ impl<'a, C> SelectionBuilder<'a, C> {
             xattr_policy,
             copy_policy: Some(copy_policy),
             sharing_validation: SharingValidation::Disabled,
+            sharing_accounting: None,
+            pending_sharing_renew: None,
             ops: Vec::new(),
             preview_ops: Vec::new(),
             preview_descents: Vec::new(),
@@ -1073,6 +1343,8 @@ impl<'a, C> SelectionBuilder<'a, C> {
             xattr_policy,
             copy_policy,
             sharing_validation: SharingValidation::Disabled,
+            sharing_accounting: None,
+            pending_sharing_renew: None,
             ops: Vec::new(),
             preview_ops: Vec::new(),
             preview_descents: Vec::new(),
@@ -1084,7 +1356,19 @@ impl<'a, C> SelectionBuilder<'a, C> {
             kept_leaves: builder.kept_leaves,
             descents: builder.preview_descents,
             sharing_validation: builder.sharing_validation,
+            sharing: builder.sharing_accounting,
         })
+    }
+
+    /// Record one evaluated [`EqualFileSharingDecision`] and its logical file length into
+    /// this lane's structured [`SharingAccounting`] (no-op with zero allocations for
+    /// [`EqualFileSharingDecision::Disabled`] / [`EqualFileSharingDecision::NotApplicable`]).
+    pub fn record_sharing_observation(&mut self, decision: EqualFileSharingDecision, logical_len: u64) {
+        if matches!(decision, EqualFileSharingDecision::Evaluated { .. }) {
+            self.sharing_accounting
+                .get_or_insert_with(Default::default)
+                .record_observation(decision, logical_len);
+        }
     }
 
     /// Validate `sharing_policy` against `renew_equal_files`, this lane's configured
@@ -1565,6 +1849,11 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 "renew_owned requires Comparison::Equal",
             ));
         }
+        let sharing_plan = self
+            .pending_sharing_renew
+            .take()
+            .filter(|(idx, _)| *idx == slot_idx)
+            .map(|(_, plan)| plan);
         if self.preview_mode {
             self.check_donor_leaf_present(slot_idx)?;
             self.preview_ops
@@ -1579,6 +1868,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 payload,
                 old_kind,
                 reason,
+                sharing_plan,
             },
         });
         Ok(())
@@ -2101,6 +2391,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
             ops: self.ops,
             kept_leaves: self.kept_leaves,
             kept_retained: self.kept_retained,
+            sharing_accounting: self.sharing_accounting,
         })
     }
 }
@@ -2856,6 +3147,9 @@ mod tests {
             on_unknown: UnknownSharingAction::Renew,
         };
         for reason in [
+            SharingUnknownReason::Inline,
+            SharingUnknownReason::EncodedOrCompressed,
+            SharingUnknownReason::DelallocOrUnwritten,
             SharingUnknownReason::DifferentLayoutDomain,
             SharingUnknownReason::UnsupportedMapping,
             SharingUnknownReason::UnresolvedMapping,
@@ -2886,5 +3180,152 @@ mod tests {
             );
             assert_eq!(d_renew.renew_reason(), Some("repair_unknown_sharing"));
         }
+    }
+
+    #[test]
+    fn sharing_accounting_records_verdicts_logical_bytes_unknown_reasons_and_privacy_separately() {
+        let mut acc = SharingAccounting::default();
+        assert!(acc.is_empty());
+
+        // Disabled & NotApplicable are no-ops.
+        acc.record_observation(EqualFileSharingDecision::Disabled, 4096);
+        acc.record_observation(EqualFileSharingDecision::NotApplicable, 4096);
+        assert!(acc.is_empty());
+
+        let policy = SharingPolicy::EnsureShared {
+            require_private_inode: true,
+            on_unknown: UnknownSharingAction::Keep,
+        };
+        let rel = Path::new("f");
+
+        // 1. FullyShared + DistinctPrivateInode (16 KiB)
+        let d1 = evaluate_pair_sharing(
+            PairSharing {
+                verdict: SharingVerdict::FullyShared { shared_bytes: 16384 },
+                inode: InodeRelation::DistinctPrivateInode,
+            },
+            policy,
+            rel,
+        )
+        .unwrap();
+        acc.record_observation(d1, 16384);
+
+        // 2. Partial NotFullyShared (12 KiB shared, 4 KiB unshared) + DistinctPrivateInode
+        let d2 = evaluate_pair_sharing(
+            PairSharing {
+                verdict: SharingVerdict::NotFullyShared {
+                    shared_bytes: 12288,
+                    unshared_bytes: 4096,
+                },
+                inode: InodeRelation::DistinctPrivateInode,
+            },
+            policy,
+            rel,
+        )
+        .unwrap();
+        acc.record_observation(d2, 16384);
+
+        // 3. FullyShared + SameInode (8 KiB) -> privacy issue, NOT a sharing-extent negative!
+        let d3 = evaluate_pair_sharing(
+            PairSharing {
+                verdict: SharingVerdict::FullyShared { shared_bytes: 8192 },
+                inode: InodeRelation::SameInode,
+            },
+            policy,
+            rel,
+        )
+        .unwrap();
+        acc.record_observation(d3, 8192);
+        let plan3 = SharingRenewalPlan::from_decision(d3, policy).unwrap();
+        assert!(plan3.privacy_repair);
+        assert!(!plan3.sharing_repair);
+
+        // 4. NotFullyShared + DistinctMultiplyLinkedInode (0 shared, 4096 unshared) -> BOTH privacy and sharing!
+        let d4 = evaluate_pair_sharing(
+            PairSharing {
+                verdict: SharingVerdict::NotFullyShared {
+                    shared_bytes: 0,
+                    unshared_bytes: 4096,
+                },
+                inode: InodeRelation::DistinctMultiplyLinkedInode,
+            },
+            policy,
+            rel,
+        )
+        .unwrap();
+        acc.record_observation(d4, 4096);
+        let plan4 = SharingRenewalPlan::from_decision(d4, policy).unwrap();
+        assert!(plan4.privacy_repair);
+        assert!(plan4.sharing_repair);
+
+        // 5. Vacuous empty (0 B) and vacuous sparse (64 KiB) kept strictly separate from shared data.
+        let d5 = evaluate_pair_sharing(
+            PairSharing {
+                verdict: SharingVerdict::VacuousEmpty,
+                inode: InodeRelation::DistinctPrivateInode,
+            },
+            policy,
+            rel,
+        )
+        .unwrap();
+        acc.record_observation(d5, 0);
+        let d6 = evaluate_pair_sharing(
+            PairSharing {
+                verdict: SharingVerdict::VacuousSparseHoles,
+                inode: InodeRelation::DistinctPrivateInode,
+            },
+            policy,
+            rel,
+        )
+        .unwrap();
+        acc.record_observation(d6, 65536);
+
+        // 6. Unknown(Inline, 64 B) kept + Unknown(EncodedOrCompressed, 8192 B) kept.
+        let d7 = evaluate_pair_sharing(
+            PairSharing {
+                verdict: SharingVerdict::Unknown(SharingUnknownReason::Inline),
+                inode: InodeRelation::DistinctPrivateInode,
+            },
+            policy,
+            rel,
+        )
+        .unwrap();
+        acc.record_observation(d7, 64);
+        let d8 = evaluate_pair_sharing(
+            PairSharing {
+                verdict: SharingVerdict::Unknown(SharingUnknownReason::EncodedOrCompressed),
+                inode: InodeRelation::DistinctPrivateInode,
+            },
+            policy,
+            rel,
+        )
+        .unwrap();
+        acc.record_observation(d8, 8192);
+
+        assert_eq!(acc.observation_probes, 8);
+        assert_eq!(acc.observed_fully_shared_files, 2);
+        assert_eq!(acc.observed_fully_shared_bytes, 16384 + 8192);
+        assert_eq!(acc.observed_not_fully_shared_files, 2);
+        assert_eq!(acc.observed_not_fully_shared_shared_bytes, 12288);
+        assert_eq!(acc.observed_not_fully_shared_unshared_bytes, 4096 + 4096);
+        assert_eq!(acc.observed_vacuous_files, 2);
+        assert_eq!(acc.observed_vacuous_empty_files, 1);
+        assert_eq!(acc.observed_vacuous_sparse_files, 1);
+        assert_eq!(acc.observed_vacuous_sparse_bytes, 65536);
+        assert_eq!(acc.observed_unknown_files, 2);
+        assert_eq!(acc.observed_unknown_bytes, 64 + 8192);
+        assert_eq!(acc.observed_unknown_by_reason.inline, SharingUnknownCount { files: 1, bytes: 64 });
+        assert_eq!(
+            acc.observed_unknown_by_reason.encoded_or_compressed,
+            SharingUnknownCount { files: 1, bytes: 8192 }
+        );
+        assert_eq!(acc.unknown_kept_files, 2);
+        assert_eq!(acc.unknown_kept_bytes, 64 + 8192);
+        assert_eq!(acc.observed_same_inode_files, 1);
+        assert_eq!(acc.observed_linked_target_files, 1);
+
+        let mut merged = SharingAccounting::default();
+        merged.merge_from(&acc);
+        assert_eq!(merged, acc);
     }
 }
