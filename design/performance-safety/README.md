@@ -54,7 +54,7 @@ interpretation of evidence.
 | Wave | Parallel work | Decision before proceeding |
 |---|---|---|
 | [1 · Correctness](wave1-correctness0.gpt63a.md) | A: retained permissions. B: directory authority. C: reports and resume. | Do actual writes stay in scope, and can callers trust the answer? |
-| 2 · Replacement | D: cheaper failure protection. E: independent staged-replacement experiments. | Which protections earn default status, and which remain opt-in? |
+| [2 · Replacement](wave2-replacement0.gpt63a.md) | D: cheaper failure protection. E: independent staged-replacement experiments. | Which protections earn default status, and which remain opt-in? |
 | 3 · Sharing | F: one cross-repository owner for the library and `jw reseed`. | What can the application actually establish, at what cost? |
 | 4 · Validation | G: independent correctness review. H: independent performance comparison. | Which exact revision pair, guarantees and limits form the next baseline? |
 
