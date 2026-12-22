@@ -2919,10 +2919,46 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                         failed_lanes,
                     };
                 }
-                union_map.insert(
-                    NativeName(decl.name.clone()),
-                    (decl.source_requested, decl.target_requested, DeclaredRole::Endpoint),
-                );
+                let entry_val = (decl.source_requested, decl.target_requested, DeclaredRole::Endpoint);
+                match union_map.entry(NativeName(decl.name.clone())) {
+                    std::collections::btree_map::Entry::Vacant(v) => {
+                        v.insert(entry_val);
+                    }
+                    std::collections::btree_map::Entry::Occupied(o) => {
+                        if *o.get() != entry_val {
+                            let err = Arc::new(Error::Io {
+                                path: join_rel(relative, Path::new(&decl.name)),
+                                operation: "validate declared entry",
+                                source: std::io::Error::new(
+                                    std::io::ErrorKind::InvalidInput,
+                                    "conflicting duplicate declared entry for basename",
+                                ),
+                            });
+                            for lane in lanes {
+                                failed_lanes.push(GroupLaneFailure {
+                                    lane: lane.lane,
+                                    stage: "declared",
+                                    relative: relative.to_owned(),
+                                    error: err.clone(),
+                                });
+                            }
+                            return GroupObservation {
+                                group: ObservedGroup {
+                                    relative: relative.to_owned(),
+                                    source_route,
+                                    slots: Vec::new(),
+                                    lanes: Vec::new(),
+                                    is_focused: true,
+                                    resources,
+                                    counters,
+                                    #[cfg(all(target_os = "linux", feature = "file-comparison"))]
+                                    donor_sharing: BTreeMap::new(),
+                                },
+                                failed_lanes,
+                            };
+                        }
+                    }
+                }
             }
             healthy_lanes.extend(lanes.into_iter().map(|req| HealthyLaneState {
                 req,
@@ -2971,16 +3007,46 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                         failed_lanes,
                     };
                 }
-                union_map
-                    .entry(NativeName(decl.name.clone()))
-                    .and_modify(|(src, tgt, role)| {
-                        *src |= decl.source_requested;
-                        *tgt |= decl.target_requested;
-                        if focused.role == DeclaredRole::Endpoint {
-                            *role = DeclaredRole::Endpoint;
+                let entry_val = (decl.source_requested, decl.target_requested, focused.role);
+                match union_map.entry(NativeName(decl.name.clone())) {
+                    std::collections::btree_map::Entry::Vacant(v) => {
+                        v.insert(entry_val);
+                    }
+                    std::collections::btree_map::Entry::Occupied(o) => {
+                        if *o.get() != entry_val {
+                            let err = Arc::new(Error::Io {
+                                path: join_rel(relative, Path::new(&decl.name)),
+                                operation: "validate declared entry",
+                                source: std::io::Error::new(
+                                    std::io::ErrorKind::InvalidInput,
+                                    "conflicting duplicate declared entry for basename",
+                                ),
+                            });
+                            for lane in lanes {
+                                failed_lanes.push(GroupLaneFailure {
+                                    lane: lane.lane,
+                                    stage: "declared",
+                                    relative: relative.to_owned(),
+                                    error: err.clone(),
+                                });
+                            }
+                            return GroupObservation {
+                                group: ObservedGroup {
+                                    relative: relative.to_owned(),
+                                    source_route,
+                                    slots: Vec::new(),
+                                    lanes: Vec::new(),
+                                    is_focused: true,
+                                    resources,
+                                    counters,
+                                    #[cfg(all(target_os = "linux", feature = "file-comparison"))]
+                                    donor_sharing: BTreeMap::new(),
+                                },
+                                failed_lanes,
+                            };
                         }
-                    })
-                    .or_insert((decl.source_requested, decl.target_requested, focused.role));
+                    }
+                }
             }
             healthy_lanes.extend(lanes.into_iter().map(|req| HealthyLaneState {
                 req,

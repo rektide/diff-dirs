@@ -1723,3 +1723,157 @@ fn acquisition_cell_xattr_cross_lane_isolation_upgrade_filter_and_zero_undemande
     assert_eq!(s1.xattrs, Available::NotRequested);
     assert_eq!(e1.comparison, Comparison::Equal);
 }
+
+#[test]
+fn declared_exact_and_focused_reject_conflicting_duplicates_and_accept_identical_duplicates() {
+    use std::collections::BTreeMap;
+    use crate::observation::{DeclaredDirectory, DeclaredEntry, DeclaredRole, FocusedEntry};
+
+    let f = Fixture::new();
+    file(&f.target.join("a"), b"target-only-a");
+    let resources = Arc::new(ObservationResources::default());
+
+    let run = |input: &DirectoryInput| {
+        let counters = Arc::new(ObservationCounters::new(2));
+        observe_group(
+            &ObserveAll::including_one_sided(),
+            &f.original,
+            Path::new(""),
+            None,
+            vec![
+                GroupLaneRequest {
+                    lane: 0,
+                    sides: Sides::BOTH,
+                    context: (),
+                    target_root: &f.target,
+                    target_route: None,
+                },
+                GroupLaneRequest {
+                    lane: 1,
+                    sides: Sides::BOTH,
+                    context: (),
+                    target_root: &f.target,
+                    target_route: None,
+                },
+            ],
+            input,
+            Execution::Sequential,
+            Arc::clone(&resources),
+            counters,
+        )
+    };
+
+    // 1. Focused conflicting duplicates in BOTH orders MUST fail all participating lanes with InvalidInput and admit 0 slots.
+    for entries in [
+        vec![FocusedEntry::route_only("a", true, true), FocusedEntry::endpoint("a", false, true)],
+        vec![FocusedEntry::endpoint("a", false, true), FocusedEntry::route_only("a", true, true)],
+        vec![FocusedEntry::route_only("a", true, true), FocusedEntry::endpoint("a", true, false)],
+        vec![FocusedEntry::endpoint("a", true, true), FocusedEntry::endpoint("a", false, true)],
+    ] {
+        let mut manifest = BTreeMap::new();
+        manifest.insert(PathBuf::new(), DeclaredDirectory::Focused(entries));
+        let obs = run(&DirectoryInput::Manifest(manifest));
+        assert_eq!(obs.group.slot_count(), 0, "conflicting Focused duplicate must admit 0 slots");
+        assert!(obs.group.is_empty(), "conflicting Focused duplicate must admit 0 healthy lanes");
+        assert_eq!(obs.failed_lanes.len(), 2, "all participating lanes must fail cleanly");
+        for fl in &obs.failed_lanes {
+            assert_eq!(fl.stage, "declared");
+            match fl.error.as_ref() {
+                Error::Io { source, .. } => {
+                    assert_eq!(source.kind(), std::io::ErrorKind::InvalidInput);
+                    assert!(
+                        source.to_string().contains("conflicting duplicate declared entry for basename"),
+                        "unexpected message: {source}"
+                    );
+                }
+                other => panic!("expected Error::Io(InvalidInput), got {other:?}"),
+            }
+        }
+    }
+
+    // 2. Focused identical duplicates succeed idempotently with 1 slot.
+    {
+        let mut manifest = BTreeMap::new();
+        manifest.insert(
+            PathBuf::new(),
+            DeclaredDirectory::Focused(vec![
+                FocusedEntry::endpoint("a", true, true),
+                FocusedEntry::endpoint("a", true, true),
+            ]),
+        );
+        let obs = run(&DirectoryInput::Manifest(manifest));
+        assert!(obs.failed_lanes.is_empty());
+        assert_eq!(obs.group.slot_count(), 1);
+        let lane0 = obs.group.lane(0).unwrap();
+        assert_eq!(lane0.len(), 1);
+        assert_eq!(lane0.entry(0).name, OsStr::new("a"));
+        assert_eq!(lane0.entry(0).declared_role, Some(DeclaredRole::Endpoint));
+    }
+
+    // 3. Exact conflicting duplicates in BOTH orders fail all participating lanes with InvalidInput and admit 0 slots.
+    for entries in [
+        vec![
+            DeclaredEntry {
+                name: "a".into(),
+                source_requested: true,
+                target_requested: true,
+            },
+            DeclaredEntry {
+                name: "a".into(),
+                source_requested: false,
+                target_requested: true,
+            },
+        ],
+        vec![
+            DeclaredEntry {
+                name: "a".into(),
+                source_requested: false,
+                target_requested: true,
+            },
+            DeclaredEntry {
+                name: "a".into(),
+                source_requested: true,
+                target_requested: true,
+            },
+        ],
+    ] {
+        let mut manifest = BTreeMap::new();
+        manifest.insert(PathBuf::new(), DeclaredDirectory::Exact(entries));
+        let obs = run(&DirectoryInput::Manifest(manifest));
+        assert_eq!(obs.group.slot_count(), 0, "conflicting Exact duplicate must admit 0 slots");
+        assert!(obs.group.is_empty());
+        assert_eq!(obs.failed_lanes.len(), 2);
+        for fl in &obs.failed_lanes {
+            match fl.error.as_ref() {
+                Error::Io { source, .. } => {
+                    assert_eq!(source.kind(), std::io::ErrorKind::InvalidInput);
+                    assert!(source.to_string().contains("conflicting duplicate declared entry for basename"));
+                }
+                other => panic!("expected Error::Io(InvalidInput), got {other:?}"),
+            }
+        }
+    }
+
+    // 4. Exact identical duplicates succeed idempotently with 1 slot.
+    {
+        let mut exact = BTreeMap::new();
+        exact.insert(
+            PathBuf::new(),
+            vec![
+                DeclaredEntry {
+                    name: "a".into(),
+                    source_requested: true,
+                    target_requested: true,
+                },
+                DeclaredEntry {
+                    name: "a".into(),
+                    source_requested: true,
+                    target_requested: true,
+                },
+            ],
+        );
+        let obs = run(&DirectoryInput::DeclaredExact(exact));
+        assert!(obs.failed_lanes.is_empty());
+        assert_eq!(obs.group.slot_count(), 1);
+    }
+}

@@ -7997,3 +7997,219 @@ mod btrfs_sharing_tests {
         assert_eq!(fs::symlink_metadata(donor.join("b")).unwrap().nlink(), 1);
     }
 }
+
+// ============================================================================
+// Tier 1 #3 & #4 Regressions: Focused-Manifest Authorization & EnsureShared
+// ============================================================================
+
+/// Regression (Tier 1 #3a): Duplicate basename declarations with conflicting roles or
+/// request masks in `DeclaredDirectory::Focused` (in BOTH orders) or `DeclaredDirectory::Exact`
+/// MUST fail cleanly with `InvalidInput` BEFORE any slot admission or filesystem mutation,
+/// while exact identical duplicates succeed idempotently.
+#[test]
+fn focused_and_exact_conflicting_duplicate_basenames_fail_closed_without_mutation() {
+    use std::collections::BTreeMap;
+    use diff_dirs_tree_inspect::observation::{DeclaredDirectory, FocusedEntry};
+
+    let s = Scratch::new("tier1-focused-dup-bypass");
+
+    // 1. Focused-union deletion bypass in BOTH orders: donor empty, T/a file.
+    for (tag, entries) in [
+        (
+            "route_then_endpoint",
+            vec![
+                FocusedEntry::route_only("a", true, true),
+                FocusedEntry::endpoint("a", false, true),
+            ],
+        ),
+        (
+            "endpoint_then_route",
+            vec![
+                FocusedEntry::endpoint("a", false, true),
+                FocusedEntry::route_only("a", true, true),
+            ],
+        ),
+    ] {
+        let donor = s.path(&format!("donor-{tag}"));
+        let target = s.path(&format!("target-{tag}"));
+        fs::create_dir(&donor).unwrap();
+        fs::create_dir(&target).unwrap();
+        write_file(target.join("a"), b"must-survive");
+
+        let mut manifest = BTreeMap::new();
+        manifest.insert(PathBuf::new(), DeclaredDirectory::Focused(entries));
+
+        let report = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+            SyncStreamConfig {
+                walker: WalkerConfig {
+                    input: DirectoryInput::Manifest(manifest),
+                    ..WalkerConfig::default()
+                },
+                ..SyncStreamConfig::default()
+            },
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        match &report.lanes[0].outcome {
+            LaneOutcome::Failed { primary, .. } => {
+                assert_eq!(primary.stage, "declared", "{tag}");
+                let is_invalid_input = primary.source.as_deref().is_some_and(|e| {
+                    matches!(
+                        e,
+                        diff_dirs_tree_inspect::Error::Io { source, .. }
+                            if source.kind() == std::io::ErrorKind::InvalidInput
+                    )
+                });
+                assert!(is_invalid_input, "{tag}: expected InvalidInput, got {primary:?}");
+            }
+            other => panic!("{tag}: expected Failed(InvalidInput), got {other:?}"),
+        }
+        assert_eq!(report.lanes[0].accounting.progress.files_removed, 0, "{tag}");
+        assert_eq!(fs::read(target.join("a")).unwrap(), b"must-survive", "{tag}: T/a must survive untouched");
+    }
+
+    // 2. Collapse-variant focused-union bypass: S/a file, T/a/hidden file,
+    //    Focused([route_only("a", true, true), endpoint("a", true, false)]) + "a" -> Exact([]).
+    {
+        let donor = s.path("donor-collapse-dup");
+        let target = s.path("target-collapse-dup");
+        fs::create_dir(&donor).unwrap();
+        write_file(donor.join("a"), b"donor-leaf");
+        write_file(target.join("a/hidden"), b"hidden-must-survive");
+
+        let mut manifest = BTreeMap::new();
+        manifest.insert(
+            PathBuf::new(),
+            DeclaredDirectory::Focused(vec![
+                FocusedEntry::route_only("a", true, true),
+                FocusedEntry::endpoint("a", true, false),
+            ]),
+        );
+        manifest.insert(PathBuf::from("a"), DeclaredDirectory::Exact(Vec::new()));
+
+        let report = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+            SyncStreamConfig {
+                walker: WalkerConfig {
+                    input: DirectoryInput::Manifest(manifest),
+                    ..WalkerConfig::default()
+                },
+                ..SyncStreamConfig::default()
+            },
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        assert!(matches!(report.lanes[0].outcome, LaneOutcome::Failed { .. }));
+        assert_eq!(report.lanes[0].accounting.progress.files_removed, 0);
+        assert_eq!(fs::read(target.join("a/hidden")).unwrap(), b"hidden-must-survive");
+    }
+
+    // 3. Exact conflicting duplicate [(a, true, true), (a, false, true)] fails with InvalidInput and preserves T/a.
+    {
+        let donor = s.path("donor-exact-dup");
+        let target = s.path("target-exact-dup");
+        fs::create_dir(&donor).unwrap();
+        fs::create_dir(&target).unwrap();
+        write_file(target.join("a"), b"exact-must-survive");
+
+        let mut manifest = BTreeMap::new();
+        manifest.insert(
+            PathBuf::new(),
+            DeclaredDirectory::Exact(vec![
+                DeclaredEntry {
+                    name: "a".into(),
+                    source_requested: true,
+                    target_requested: true,
+                },
+                DeclaredEntry {
+                    name: "a".into(),
+                    source_requested: false,
+                    target_requested: true,
+                },
+            ]),
+        );
+
+        let report = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+            SyncStreamConfig {
+                walker: WalkerConfig {
+                    input: DirectoryInput::Manifest(manifest),
+                    ..WalkerConfig::default()
+                },
+                ..SyncStreamConfig::default()
+            },
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        match &report.lanes[0].outcome {
+            LaneOutcome::Failed { primary, .. } => {
+                let is_invalid_input = primary.source.as_deref().is_some_and(|e| {
+                    matches!(
+                        e,
+                        diff_dirs_tree_inspect::Error::Io { source, .. }
+                            if source.kind() == std::io::ErrorKind::InvalidInput
+                    )
+                });
+                assert!(is_invalid_input, "expected InvalidInput, got {primary:?}");
+            }
+            other => panic!("expected Failed(InvalidInput), got {other:?}"),
+        }
+        assert_eq!(report.lanes[0].accounting.progress.files_removed, 0);
+        assert_eq!(fs::read(target.join("a")).unwrap(), b"exact-must-survive");
+    }
+
+    // 4. Identical duplicate [endpoint("a", true, true), endpoint("a", true, true)] succeeds idempotently.
+    {
+        let donor = s.path("donor-identical-dup");
+        let target = s.path("target-identical-dup");
+        fs::create_dir(&donor).unwrap();
+        fs::create_dir(&target).unwrap();
+        write_file(target.join("a"), b"removable");
+
+        let mut manifest = BTreeMap::new();
+        manifest.insert(
+            PathBuf::new(),
+            DeclaredDirectory::Focused(vec![
+                FocusedEntry::endpoint("a", true, true),
+                FocusedEntry::endpoint("a", true, true),
+            ]),
+        );
+
+        let report = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+            SyncStreamConfig {
+                walker: WalkerConfig {
+                    input: DirectoryInput::Manifest(manifest),
+                    ..WalkerConfig::default()
+                },
+                ..SyncStreamConfig::default()
+            },
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(report.lanes[0].accounting.progress.files_removed, 1);
+        assert!(!target.join("a").exists());
+    }
+}
