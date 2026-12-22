@@ -1,11 +1,11 @@
 ---
 type: WorkPlan
 title: "Correctness and failure safety on a fast path"
-description: "Four proposed waves for diff-dirs and jj-waltz: shared constraints, Sol high assignments, measurement rules and decisions between waves."
+description: "Four-wave build, final-pair review, open design decisions, original assignments and performance budgets for diff-dirs and jj-waltz."
 resource: /design/performance-safety/README.md
 status: proposed
 generated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-22" }
-updated: { by: "model:google/gemini-4-neon#high", at: "2026-12-22" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-22" }
 sources:
   - resource: "agy://66eb7505-c2bd-4d06-ba5f-1c7a4cc04845"
     title: "Linked completed Wave 4 correctness/performance reviews and joint baseline decision."
@@ -14,7 +14,9 @@ sources:
   - resource: /design/performance-safety/wave4-decision0.gem4nh.md
     title: "Wave 4 joint decision and verified pair receipts (diff-dirs 9344c7a3 + jj-waltz b328ba13)."
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Operator's performance-first direction, post-fix checks, commit composition and request for four wave briefs."
+    title: "Operator's performance-first direction, wave briefs, final-pair recheck and review with three independent Astra high studies."
+  - resource: /design/performance-safety/assessment0.gpt63a.md
+    title: "Owner's assessment and reading paths through four open decisions."
   - resource: /design/overnight-review/review0-syn0.gpt63a.md
     revision: 89584261
     title: "Original review priorities, including the earlier recommendation to stage by default."
@@ -32,6 +34,24 @@ sources:
 ---
 
 # Correctness and failure safety on a fast path
+
+## After the build · 22 December
+
+**[Start with the owner's review](assessment0.gpt63a.md).** The four waves
+landed. The [build handoff](wave4-decision0.gem4nh.md) proposes accepting
+`9344c7a3` + JW `b328ba13`. The follow-up recommends keeping the fast
+writer but holding that baseline. A resumed job reached the wrong tree,
+and a separate JW path lookup selected an extra directory. See the
+[new CLI and performance experiments](recheck0.gpt63a.md).
+
+| Open ADR | Decision to make |
+|---|---|
+| [Continuation](adr-continuation0.gpt63a.md) | Which roots, policy and pending work must the next process prove before it can write? |
+| [Manifest authority](adr-manifest0.gpt63a.md) | Should a read-only query pay to decide whether each file could replace a directory? |
+| [Failure and metadata receipts](adr-receipts0.gpt63a.md) | Who carries physical facts through to the user when a copy fails or only a tag changes? |
+| [Sharing](adr-sharing0.gpt63a.md) | Are we verifying particular repairs or promising a property of every selected output? |
+
+## Original brief
 
 **Fix wrong changes and wrong answers first. Buy more protection against
 failed operations where we can show what it costs.** Keep `DirectReplace`
@@ -63,7 +83,7 @@ interpretation of evidence.
 | [1 · Correctness](wave1-correctness0.gpt63a.md) | A: retained permissions. B: directory authority. C: reports and resume. | Do actual writes stay in scope, and can callers trust the answer? |
 | [2 · Replacement](wave2-replacement0.gpt63a.md) | D: cheaper failure protection. E: independent staged-replacement experiments. | Which protections earn default status, and which remain opt-in? |
 | [3 · Sharing](wave3-sharing0.gpt63a.md) | F: one cross-repository owner for the library and `jw reseed`. | What can the application actually establish, at what cost? |
-| [4 · Validation](wave4-validation0.gpt63a.md) | G: [independent correctness review](wave4-correctness-review0.gem4nh.md). H: [independent performance comparison](wave4-perf-review0.gem4nh.md). | [Joint decision](wave4-decision0.gem4nh.md): verified pair `diff-dirs` `9344c7a3` + `jj-waltz` `b328ba13` after post-review fixes (`H-R1`, `G-B1`, `G-N1`, `G-N2`, `G-N3`) and 12k-file ABBA recheck. |
+| [4 · Validation](wave4-validation0.gpt63a.md) | G: [independent correctness review](wave4-correctness-review0.gem4nh.md). H: [independent performance comparison](wave4-perf-review0.gem4nh.md). | [Joint decision](wave4-decision0.gem4nh.md): proposed pair `diff-dirs` `9344c7a3` + `jj-waltz` `b328ba13` after post-review fixes (`H-R1`, `G-B1`, `G-N1`, `G-N2`, `G-N3`) and 12k-file ABBA recheck. |
 
 **Start A, B and C together.** E may start measuring the unchanged baseline
 alongside them. Join A–C before D changes the writer. Compare D and E on
