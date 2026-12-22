@@ -11065,3 +11065,266 @@ fn w1c_resume_rejects_changed_effect_policy_observation_policy_input_and_caller_
     assert_eq!(fs::read(target.join("docs/a")).unwrap(), b"donor-a");
     assert_eq!(fs::read(target.join("docs/local")).unwrap(), b"target-local");
 }
+
+/// Wave 2 · D1: Opening the donor regular file ONCE *before* retiring the receiver on
+/// handle-based `DirectReplace` (`ReplaceLeaf` and `RenewOwned`) preserves the existing
+/// target inode and exact bytes when the donor is unreadable (`chmod 000`), across `Copy`,
+/// `ReflinkOrCopy`, and `ReflinkRequired`, while keeping normal replacement, real Btrfs
+/// reflink, fresh creation, and symlink replacement controls passing.
+#[cfg(unix)]
+#[test]
+fn d1_direct_replace_opens_donor_before_retiring_receiver_and_preserves_controls() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+
+    // Guard: root bypasses `chmod 000` DAC permission checks.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+
+    struct AlwaysRenewDirect;
+    impl EffectPolicy<()> for AlwaysRenewDirect {
+        fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+            for slot in 0..builder.len() {
+                let summary = builder.entry_summary(slot);
+                match (
+                    summary.source_kind.observed().and_then(|a| a.present()),
+                    summary.target_kind.present(),
+                ) {
+                    (Some(Kind::File), Some(Kind::File)) => {
+                        builder.renew_owned(slot, ReplaceMode::DirectReplace, "d1_test_renew")?;
+                    }
+                    _ => builder.keep(slot)?,
+                }
+            }
+            Ok(())
+        }
+    }
+
+    // 1. Unreadable donor regular file (`chmod 000 S/a`) across Copy, ReflinkOrCopy, ReflinkRequired
+    //    for both ReplaceLeaf(DirectReplace) (file->file and file->symlink) and RenewOwned(DirectReplace).
+    for policy in [CopyPolicy::Copy, CopyPolicy::ReflinkOrCopy, CopyPolicy::ReflinkRequired] {
+        // 1a. ReplaceLeaf(DirectReplace): changed file over existing regular file.
+        let s = Scratch::new("d1-unreadable-replace-file");
+        let donor = s.path("donor");
+        let target = s.path("target");
+        write_file(donor.join("a"), b"new-longer-unreadable-donor-bytes");
+        write_file(target.join("a"), b"original-target-bytes");
+        let orig_ino = fs::symlink_metadata(target.join("a")).unwrap().ino();
+        set_mode(donor.join("a"), 0o000);
+
+        let report = SyncStream::bind(
+            ObserveAll::paired_only(),
+            MirrorEffectPolicy::default().with_replace_mode(ReplaceMode::DirectReplace),
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &target,
+                ScopeOptions {
+                    copy_policy: policy,
+                    ..ScopeOptions::default()
+                },
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        set_mode(donor.join("a"), 0o644);
+        assert!(matches!(report.lanes[0].outcome, LaneOutcome::Failed { .. }), "{policy:?}: expected Failed");
+        let err = report.lanes[0].primary_effect_error.as_ref().expect("primary_effect_error");
+        assert_eq!(err.stage, "open_donor", "{policy:?}: expected open_donor stage");
+        assert_eq!(
+            err.kind,
+            EffectErrorKind::Io {
+                kind: std::io::ErrorKind::PermissionDenied,
+                raw_os_error: Some(libc::EACCES),
+            },
+            "{policy:?}: expected PermissionDenied"
+        );
+        assert_eq!(report.lanes[0].accounting.visible_completed, 0, "{policy:?}: 0 visible completions");
+        assert_eq!(report.lanes[0].accounting.progress.files_copied, 0);
+        assert_eq!(report.lanes[0].accounting.progress.files_reflinked, 0);
+        assert_eq!(report.lanes[0].accounting.staging_slots_created, 0, "{policy:?}: 0 staging slots");
+        assert_eq!(
+            fs::symlink_metadata(target.join("a")).unwrap().ino(),
+            orig_ino,
+            "{policy:?}: original target inode MUST be preserved when donor open fails"
+        );
+        assert_eq!(
+            fs::read(target.join("a")).unwrap(),
+            b"original-target-bytes",
+            "{policy:?}: original target bytes MUST be preserved when donor open fails"
+        );
+
+        // 1b. ReplaceLeaf(DirectReplace): unreadable donor regular file replacing an existing symlink.
+        let s_sym = Scratch::new("d1-unreadable-replace-sym");
+        let donor_sym = s_sym.path("donor");
+        let target_sym = s_sym.path("target");
+        fs::create_dir_all(&donor_sym).unwrap();
+        fs::create_dir_all(&target_sym).unwrap();
+        write_file(donor_sym.join("a"), b"unreadable-donor");
+        symlink("old-link-referent", target_sym.join("a")).unwrap();
+        let orig_sym_ino = fs::symlink_metadata(target_sym.join("a")).unwrap().ino();
+        set_mode(donor_sym.join("a"), 0o000);
+
+        let report_sym = SyncStream::bind(
+            ObserveAll::paired_only(),
+            MirrorEffectPolicy::default().with_replace_mode(ReplaceMode::DirectReplace),
+            &donor_sym,
+            vec![StreamLaneSpec::writer(
+                &target_sym,
+                ScopeOptions {
+                    copy_policy: policy,
+                    ..ScopeOptions::default()
+                },
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        set_mode(donor_sym.join("a"), 0o644);
+        assert!(matches!(report_sym.lanes[0].outcome, LaneOutcome::Failed { .. }));
+        assert_eq!(
+            report_sym.lanes[0].primary_effect_error.as_ref().map(|e| e.stage),
+            Some("open_donor"),
+            "{policy:?}: file->symlink replacement must fail at open_donor before unlink"
+        );
+        assert_eq!(report_sym.lanes[0].accounting.visible_completed, 0);
+        assert_eq!(fs::symlink_metadata(target_sym.join("a")).unwrap().ino(), orig_sym_ino);
+        assert_eq!(fs::read_link(target_sym.join("a")).unwrap(), Path::new("old-link-referent"));
+
+        // 1c. RenewOwned(DirectReplace): equal-file renewal with unreadable donor preserves old target.
+        let s_ren = Scratch::new("d1-unreadable-renew");
+        let donor_ren = s_ren.path("donor");
+        let target_ren = s_ren.path("target");
+        write_file(donor_ren.join("a"), b"same-bytes");
+        write_file(target_ren.join("a"), b"same-bytes");
+        let eq_mtime = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_760_000_000);
+        fs::File::options().write(true).open(donor_ren.join("a")).unwrap().set_modified(eq_mtime).unwrap();
+        fs::File::options().write(true).open(target_ren.join("a")).unwrap().set_modified(eq_mtime).unwrap();
+        let orig_ren_ino = fs::symlink_metadata(target_ren.join("a")).unwrap().ino();
+        set_mode(donor_ren.join("a"), 0o000);
+
+        let report_ren = SyncStream::bind(
+            ObserveAll::paired_only(),
+            AlwaysRenewDirect,
+            &donor_ren,
+            vec![StreamLaneSpec::writer(
+                &target_ren,
+                ScopeOptions {
+                    copy_policy: policy,
+                    ..ScopeOptions::default()
+                },
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        set_mode(donor_ren.join("a"), 0o644);
+        assert!(matches!(report_ren.lanes[0].outcome, LaneOutcome::Failed { .. }));
+        assert_eq!(
+            report_ren.lanes[0].primary_effect_error.as_ref().map(|e| e.stage),
+            Some("open_donor"),
+            "{policy:?}: RenewOwned must fail at open_donor before unlink"
+        );
+        assert_eq!(report_ren.lanes[0].accounting.visible_completed, 0);
+        assert_eq!(report_ren.lanes[0].accounting.renewed_owned, 0);
+        assert_eq!(fs::symlink_metadata(target_ren.join("a")).unwrap().ino(), orig_ren_ino);
+        assert_eq!(fs::read(target_ren.join("a")).unwrap(), b"same-bytes");
+    }
+
+    // 2. Positive controls: readable DirectReplace, RenewOwned, fresh CreateLeaf, and symlink replacement
+    //    all succeed across Copy, ReflinkOrCopy, and ReflinkRequired (verifying real Btrfs reflink on Linux).
+    for policy in [CopyPolicy::Copy, CopyPolicy::ReflinkOrCopy, CopyPolicy::ReflinkRequired] {
+        let s = Scratch::new("d1-positive-controls");
+        let donor = s.path("donor");
+        let target = s.path("target");
+        let payload = vec![b'D'; 32 * 1024];
+        write_file(donor.join("replace.bin"), &payload);
+        write_file(donor.join("fresh.bin"), &payload);
+        symlink("new-target", donor.join("sym_over_file")).unwrap();
+        symlink("new-link", donor.join("sym_over_sym")).unwrap();
+
+        write_file(target.join("replace.bin"), b"old");
+        write_file(target.join("sym_over_file"), b"was-file");
+        symlink("old-link", target.join("sym_over_sym")).unwrap();
+        let old_ino = fs::symlink_metadata(target.join("replace.bin")).unwrap().ino();
+
+        let report = SyncStream::bind(
+            ObserveAll::paired_only(),
+            MirrorEffectPolicy::default().with_replace_mode(ReplaceMode::DirectReplace),
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &target,
+                ScopeOptions {
+                    copy_policy: policy,
+                    ..ScopeOptions::default()
+                },
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed, "{policy:?}: mirror should succeed");
+        assert_eq!(report.lanes[0].accounting.staging_slots_created, 0, "{policy:?}: 0 staging slots");
+        assert_eq!(report.lanes[0].accounting.visible_completed, 4);
+        assert_eq!(fs::read(target.join("replace.bin")).unwrap(), payload);
+        assert_ne!(fs::symlink_metadata(target.join("replace.bin")).unwrap().ino(), old_ino);
+        assert_eq!(fs::read(target.join("fresh.bin")).unwrap(), payload);
+        assert_eq!(fs::read_link(target.join("sym_over_file")).unwrap(), Path::new("new-target"));
+        assert_eq!(fs::read_link(target.join("sym_over_sym")).unwrap(), Path::new("new-link"));
+        if policy == CopyPolicy::Copy {
+            assert_eq!(report.lanes[0].accounting.progress.files_copied, 2);
+            assert_eq!(report.lanes[0].accounting.progress.files_reflinked, 0);
+        } else if policy == CopyPolicy::ReflinkRequired {
+            assert_eq!(report.lanes[0].accounting.progress.files_reflinked, 2);
+            assert_eq!(report.lanes[0].accounting.progress.files_copied, 0);
+        }
+        assert_eq!(report.lanes[0].accounting.progress.symlinks_created, 2);
+        assert_no_stage_artifacts(&target);
+
+        // Positive control for RenewOwned(DirectReplace).
+        let s_ren = Scratch::new("d1-positive-renew");
+        let donor_ren = s_ren.path("donor");
+        let target_ren = s_ren.path("target");
+        write_file(donor_ren.join("a"), &payload);
+        write_file(target_ren.join("a"), &payload);
+        let eq_mtime = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_760_000_000);
+        fs::File::options().write(true).open(donor_ren.join("a")).unwrap().set_modified(eq_mtime).unwrap();
+        fs::File::options().write(true).open(target_ren.join("a")).unwrap().set_modified(eq_mtime).unwrap();
+        let before_ino = fs::symlink_metadata(target_ren.join("a")).unwrap().ino();
+
+        let ren_report = SyncStream::bind(
+            ObserveAll::paired_only(),
+            AlwaysRenewDirect,
+            &donor_ren,
+            vec![StreamLaneSpec::writer(
+                &target_ren,
+                ScopeOptions {
+                    copy_policy: policy,
+                    ..ScopeOptions::default()
+                },
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        assert_eq!(ren_report.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(ren_report.lanes[0].accounting.renewed_owned, 1);
+        assert_eq!(ren_report.lanes[0].accounting.visible_completed, 1);
+        assert_eq!(ren_report.lanes[0].accounting.staging_slots_created, 0);
+        assert_ne!(fs::symlink_metadata(target_ren.join("a")).unwrap().ino(), before_ino);
+        assert_eq!(fs::read(target_ren.join("a")).unwrap(), payload);
+        if policy == CopyPolicy::ReflinkRequired {
+            assert_eq!(ren_report.lanes[0].accounting.progress.files_reflinked, 1);
+        }
+    }
+}

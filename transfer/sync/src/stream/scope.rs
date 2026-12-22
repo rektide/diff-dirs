@@ -2079,14 +2079,48 @@ impl StreamScope {
         old_kind: Kind,
     ) -> Result<Progress, EffectError> {
         match mode {
-            ReplaceMode::DirectReplace => {
-                // Lean happy path: unlink old leaf and recreate directly (0 staging slots/renames).
-                // TODO(bucket-c): On `DirectReplace` failure after unlink, consider opening the
-                // donor source file BEFORE unlinking the old leaf and distinguishing
-                // "old name retired, new install failed" in structured failure reporting.
-                remove_target_leaf(dst, old_kind, None).map_err(|e| EffectError::from_io("replace_unlink", rel, &e))?;
-                install_leaf_direct(dst, rel, payload, &self.options)
-            }
+            ReplaceMode::DirectReplace => match payload {
+                // Handle-based regular-file replacement (`Copy` everywhere, plus `ReflinkRequired`
+                // and `ReflinkOrCopy` on Linux where `ioctl(FICLONE)` operates directly on open
+                // file descriptors): open the donor regular file ONCE *before* retiring `dst`,
+                // then pass that single open handle into clone/copy/fallback and drop it
+                // immediately when this operation returns.
+                //
+                // This avoids a second donor open, any permission precheck or extra stat, any
+                // speculative batch of open descriptors, and any extra path allocation.
+                LeafPayload::File {
+                    source_abs,
+                    metadata,
+                    xattrs,
+                } if uses_handle_based_file_install(self.options.copy_policy) => {
+                    let mut source = File::open(source_abs)
+                        .map_err(|e| EffectError::from_io("open_donor", rel, &e))?;
+                    remove_target_leaf(dst, old_kind, None)
+                        .map_err(|e| EffectError::from_io("replace_unlink", rel, &e))?;
+                    install_opened_file_direct(
+                        &mut source,
+                        dst,
+                        rel,
+                        metadata,
+                        xattrs.as_deref(),
+                        self.options.copy_policy,
+                        self.options.postcheck,
+                        &self.options.faults,
+                    )
+                }
+                // Separate non-handle paths:
+                // - Symlinks (`LeafPayload::Symlink`): never opened; literal `link_target` was
+                //   already read during selection enrichment before any write began.
+                // - Non-Linux path-only clone (`ReflinkRequired` / `ReflinkOrCopy` via
+                //   `reflink_copy`, which accepts paths rather than open descriptors): cannot
+                //   reuse an already-open donor handle without adding a second open; callers
+                //   needing pre-retirement protection there should select `AtomicStagedReplace`.
+                _ => {
+                    remove_target_leaf(dst, old_kind, None)
+                        .map_err(|e| EffectError::from_io("replace_unlink", rel, &e))?;
+                    install_leaf_direct(dst, rel, payload, &self.options)
+                }
+            },
             ReplaceMode::AtomicStagedReplace => {
                 // Opt-in atomic replace: exclusively create a private sibling slot via
                 // `O_CREAT | O_EXCL` / `symlink` with `EEXIST` retry (zero TOCTOU stat race!),
@@ -2735,6 +2769,17 @@ fn create_exclusive_stage_dir(
     ))
 }
 
+/// Returns `true` when regular-file installation under `policy` operates directly on an
+/// already-open donor `File` descriptor (`Copy` on all platforms, plus `ReflinkRequired` and
+/// `ReflinkOrCopy` on Linux via `ioctl(FICLONE)`).
+///
+/// Returns `false` on non-Linux platforms for `ReflinkRequired` / `ReflinkOrCopy`, where
+/// `reflink_copy` uses path-only OS clone primitives.
+#[inline]
+const fn uses_handle_based_file_install(policy: CopyPolicy) -> bool {
+    matches!(policy, CopyPolicy::Copy) || cfg!(target_os = "linux")
+}
+
 /// Exclusively install a staged replacement leaf in `parent` using kernel `O_CREAT | O_EXCL` /
 /// `symlink(2)` with `EEXIST` retry (zero TOCTOU `symlink_metadata` pre-check race).
 fn install_staged_sibling_leaf(
@@ -2748,13 +2793,44 @@ fn install_staged_sibling_leaf(
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let pid = std::process::id();
 
-    for _ in 0..10_000 {
-        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let candidate = parent.join(format!("{prefix}{pid}-{seq}"));
-        match install_leaf_direct(&candidate, rel, payload, options) {
-            Ok(progress) => return Ok((candidate, progress)),
-            Err(err) if err.kind == super::policy::EffectErrorKind::Collision => continue,
-            Err(err) => return Err(err),
+    match payload {
+        LeafPayload::File {
+            source_abs,
+            metadata,
+            xattrs,
+        } if uses_handle_based_file_install(options.copy_policy) => {
+            // Open the donor regular file once before exclusive slot creation so even a stage
+            // name collision retry reuses the same open handle with zero extra donor opens.
+            let mut source = File::open(source_abs).map_err(|e| EffectError::from_io("open_donor", rel, &e))?;
+            for _ in 0..10_000 {
+                let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+                let candidate = parent.join(format!("{prefix}{pid}-{seq}"));
+                match install_opened_file_direct(
+                    &mut source,
+                    &candidate,
+                    rel,
+                    metadata,
+                    xattrs.as_deref(),
+                    options.copy_policy,
+                    options.postcheck,
+                    &options.faults,
+                ) {
+                    Ok(progress) => return Ok((candidate, progress)),
+                    Err(err) if err.kind == super::policy::EffectErrorKind::Collision => continue,
+                    Err(err) => return Err(err),
+                }
+            }
+        }
+        _ => {
+            for _ in 0..10_000 {
+                let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+                let candidate = parent.join(format!("{prefix}{pid}-{seq}"));
+                match install_leaf_direct(&candidate, rel, payload, options) {
+                    Ok(progress) => return Ok((candidate, progress)),
+                    Err(err) if err.kind == super::policy::EffectErrorKind::Collision => continue,
+                    Err(err) => return Err(err),
+                }
+            }
         }
     }
 
@@ -2791,21 +2867,113 @@ fn install_leaf_direct(dst: &Path, rel: &Path, payload: &LeafPayload, options: &
             metadata,
             xattrs,
         } => {
-            options.faults.check_clone(rel)?;
-            install_file_direct(
-                source_abs,
-                dst,
-                rel,
-                metadata,
-                xattrs.as_deref(),
-                options.copy_policy,
-                options.postcheck,
-            )
+            if uses_handle_based_file_install(options.copy_policy) {
+                let mut source = File::open(source_abs).map_err(|e| EffectError::from_io("open_donor", rel, &e))?;
+                install_opened_file_direct(
+                    &mut source,
+                    dst,
+                    rel,
+                    metadata,
+                    xattrs.as_deref(),
+                    options.copy_policy,
+                    options.postcheck,
+                    &options.faults,
+                )
+            } else {
+                options.faults.check_clone(rel)?;
+                install_path_clone_file_direct(
+                    source_abs,
+                    dst,
+                    rel,
+                    metadata,
+                    xattrs.as_deref(),
+                    options.copy_policy,
+                    options.postcheck,
+                )
+            }
         }
     }
 }
 
-fn install_file_direct(
+/// Install a regular file from an already-open donor `File` descriptor using `O_CREAT | O_EXCL`
+/// on `dst`, performing copy, Linux `ioctl(FICLONE)`, or `ReflinkOrCopy` fallback on the same
+/// open donor handle with zero second donor open.
+#[allow(clippy::too_many_arguments)]
+fn install_opened_file_direct(
+    source: &mut File,
+    dst: &Path,
+    rel: &Path,
+    metadata: &Metadata,
+    xattrs: Option<&DesiredXattrs>,
+    policy: CopyPolicy,
+    postcheck: Postcheck,
+    faults: &StreamFaults,
+) -> Result<Progress, EffectError> {
+    // Check injected clone/install fault after donor open (and after target retirement on
+    // `DirectReplace`) so it models a post-open installation failure rather than a pre-open error.
+    faults.check_clone(rel)?;
+    let operation = if policy == CopyPolicy::Copy { "copy_file" } else { "reflink_file" };
+    let mut open = OpenOptions::new();
+    open.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Owner-only initial creation mode (`0600`) before `preserve_direct_file` applies
+        // exact donor permissions via `fchmod` (0 extra syscalls!).
+        open.mode(0o600);
+    }
+    let mut output = open
+        .open(dst)
+        .map_err(|e| EffectError::from_io("create_file_excl", rel, &e))?;
+    // Strictly AFTER `create_new(true)` succeeded, we exclusively created `dst`.
+    // Clean up `dst` on any subsequent failure so partial files never leak,
+    // while NEVER deleting a pre-existing collider when `create_new(true)` fails!
+    let res: Result<Option<u64>, EffectError> = (|| {
+        let copied = if policy == CopyPolicy::Copy {
+            Some(io::copy(source, &mut output).map_err(|e| EffectError::from_io(operation, rel, &e))?)
+        } else {
+            #[cfg(target_os = "linux")]
+            {
+                match rustix::fs::ioctl_ficlone(&output, &*source).map_err(io::Error::from) {
+                    Ok(()) => None,
+                    Err(e)
+                        if policy == CopyPolicy::ReflinkOrCopy
+                            && !matches!(
+                                e.kind(),
+                                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::AlreadyExists
+                            ) =>
+                    {
+                        output
+                            .set_len(0)
+                            .map_err(|e| EffectError::from_io("truncate_fallback", rel, &e))?;
+                        Some(io::copy(source, &mut output).map_err(|e| EffectError::from_io(operation, rel, &e))?)
+                    }
+                    Err(e) => return Err(EffectError::from_io(operation, rel, &e)),
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            unreachable!("handle-based reflink is only used on Linux")
+        };
+        if let Some(desired) = xattrs {
+            apply_xattrs_with_policy(dst, rel, &desired.xattrs, desired.policy, false)?;
+        }
+        preserve_direct_file(&output, metadata, rel, postcheck)?;
+        Ok(copied)
+    })();
+    let copied = match res {
+        Ok(copied) => copied,
+        Err(e) => {
+            drop(output);
+            let _ = fs::remove_file(dst);
+            return Err(e);
+        }
+    };
+    Ok(file_install_progress(copied, metadata.len()))
+}
+
+/// Path-only clone fallback for non-Linux platforms where `reflink_copy` takes paths instead
+/// of open file descriptors.
+fn install_path_clone_file_direct(
     from: &Path,
     dst: &Path,
     rel: &Path,
@@ -2814,96 +2982,36 @@ fn install_file_direct(
     policy: CopyPolicy,
     postcheck: Postcheck,
 ) -> Result<Progress, EffectError> {
-    let copied: Option<u64> = match policy {
-        policy if policy == CopyPolicy::Copy || cfg!(target_os = "linux") => {
-            let operation = if policy == CopyPolicy::Copy { "copy_file" } else { "reflink_file" };
-            let mut source = File::open(from).map_err(|e| EffectError::from_io(operation, rel, &e))?;
-            let mut open = OpenOptions::new();
-            open.read(true).write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                // Owner-only initial creation mode (`0600`) before `preserve_direct_file` applies
-                // exact donor permissions via `fchmod` (0 extra syscalls!).
-                open.mode(0o600);
-            }
-            let mut output = open
-                .open(dst)
-                .map_err(|e| EffectError::from_io("create_file_excl", rel, &e))?;
-            // Strictly AFTER `create_new(true)` succeeded, we exclusively created `dst`.
-            // Clean up `dst` on any subsequent failure so partial files never leak,
-            // while NEVER deleting a pre-existing collider when `create_new(true)` fails!
-            let res: Result<Option<u64>, EffectError> = (|| {
-                let copied = if policy == CopyPolicy::Copy {
-                    Some(io::copy(&mut source, &mut output).map_err(|e| EffectError::from_io(operation, rel, &e))?)
-                } else {
-                    #[cfg(target_os = "linux")]
-                    {
-                        match rustix::fs::ioctl_ficlone(&output, &source).map_err(io::Error::from) {
-                            Ok(()) => None,
-                            Err(e)
-                                if policy == CopyPolicy::ReflinkOrCopy
-                                    && !matches!(
-                                        e.kind(),
-                                        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::AlreadyExists
-                                    ) =>
-                            {
-                                output
-                                    .set_len(0)
-                                    .map_err(|e| EffectError::from_io("truncate_fallback", rel, &e))?;
-                                Some(io::copy(&mut source, &mut output).map_err(|e| EffectError::from_io(operation, rel, &e))?)
-                            }
-                            Err(e) => return Err(EffectError::from_io(operation, rel, &e)),
-                        }
-                    }
-                    #[cfg(not(target_os = "linux"))]
-                    unreachable!()
-                };
-                if let Some(desired) = xattrs {
-                    apply_xattrs_with_policy(dst, rel, &desired.xattrs, desired.policy, false)?;
-                }
-                preserve_direct_file(&output, metadata, rel, postcheck)?;
-                Ok(copied)
-            })();
-            match res {
-                Ok(copied) => copied,
-                Err(e) => {
-                    drop(output);
-                    let _ = fs::remove_file(dst);
-                    return Err(e);
-                }
-            }
+    let copied = match policy {
+        CopyPolicy::ReflinkRequired => reflink_copy::reflink(from, dst).map(|()| None),
+        CopyPolicy::ReflinkOrCopy => reflink_copy::reflink_or_copy(from, dst),
+        CopyPolicy::Copy => unreachable!("Copy always uses handle-based install"),
+    }
+    .map_err(|e| EffectError::from_io("reflink_file", rel, &e))?;
+    // Strictly AFTER `reflink`/`reflink_or_copy` actually created `dst`:
+    let res: Result<(), EffectError> = (|| {
+        fs::set_permissions(dst, platform::writable(metadata.permissions(), false))
+            .map_err(|e| EffectError::from_io("chmod_file", rel, &e))?;
+        if let Some(desired) = xattrs {
+            apply_xattrs_with_policy(dst, rel, &desired.xattrs, desired.policy, true)?;
         }
-        policy => {
-            let copied = match policy {
-                CopyPolicy::ReflinkRequired => reflink_copy::reflink(from, dst).map(|()| None),
-                CopyPolicy::ReflinkOrCopy => reflink_copy::reflink_or_copy(from, dst),
-                CopyPolicy::Copy => unreachable!(),
-            }
-            .map_err(|e| EffectError::from_io("reflink_file", rel, &e))?;
-            // Strictly AFTER `reflink`/`reflink_or_copy` actually created `dst`:
-            let res: Result<(), EffectError> = (|| {
-                fs::set_permissions(dst, platform::writable(metadata.permissions(), false))
-                    .map_err(|e| EffectError::from_io("chmod_file", rel, &e))?;
-                if let Some(desired) = xattrs {
-                    apply_xattrs_with_policy(dst, rel, &desired.xattrs, desired.policy, true)?;
-                }
-                let output = OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(dst)
-                    .map_err(|e| EffectError::from_io("open_file", rel, &e))?;
-                preserve_direct_file(&output, metadata, rel, postcheck)
-            })();
-            if let Err(e) = res {
-                let _ = fs::remove_file(dst);
-                return Err(e);
-            }
-            copied
-        }
-    };
+        let output = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dst)
+            .map_err(|e| EffectError::from_io("open_file", rel, &e))?;
+        preserve_direct_file(&output, metadata, rel, postcheck)
+    })();
+    if let Err(e) = res {
+        let _ = fs::remove_file(dst);
+        return Err(e);
+    }
+    Ok(file_install_progress(copied, metadata.len()))
+}
 
-    Ok(match copied {
+#[inline]
+fn file_install_progress(copied: Option<u64>, file_len: u64) -> Progress {
+    match copied {
         Some(bytes) => Progress {
             files_copied: 1,
             bytes_copied: bytes,
@@ -2911,10 +3019,10 @@ fn install_file_direct(
         },
         None => Progress {
             files_reflinked: 1,
-            bytes_reflinked: metadata.len(),
+            bytes_reflinked: file_len,
             ..Progress::default()
         },
-    })
+    }
 }
 
 /// Apply `desired` xattrs on `dst` according to `policy` (`Disabled` / `BestEffort` / `Require`).
