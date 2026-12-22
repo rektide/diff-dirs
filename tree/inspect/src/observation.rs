@@ -316,6 +316,12 @@ pub trait ObservationPolicy: Sync {
     fn validate_lane(&self, _lane: &ObservedLane<'_, Self::Context>) -> Result<(), Error> {
         Ok(())
     }
+
+    /// Optional fixed [`ComparisonRecipe`] used uniformly by this policy for all assessed
+    /// compatible leaves, or `None` if the policy may vary recipes per entry.
+    fn fixed_recipe(&self) -> Option<ComparisonRecipe> {
+        None
+    }
 }
 
 impl<P: ObservationPolicy + ?Sized> ObservationPolicy for &P {
@@ -335,6 +341,10 @@ impl<P: ObservationPolicy + ?Sized> ObservationPolicy for &P {
 
     fn validate_lane(&self, lane: &ObservedLane<'_, Self::Context>) -> Result<(), Error> {
         (**self).validate_lane(lane)
+    }
+
+    fn fixed_recipe(&self) -> Option<ComparisonRecipe> {
+        (**self).fixed_recipe()
     }
 }
 
@@ -427,6 +437,10 @@ impl ObservationPolicy for ObserveAll {
             );
         }
         Ok(decision)
+    }
+
+    fn fixed_recipe(&self) -> Option<ComparisonRecipe> {
+        Some(self.recipe)
     }
 }
 
@@ -1071,6 +1085,47 @@ struct EntryXattrSlot {
     target: Option<XattrOutcome>,
 }
 
+/// Compact summary of [`ComparisonRecipe`]s actually evaluated across a lane or walk.
+///
+/// Tracks zero recipes (`None`), one uniform recipe (`Single`), or heterogeneous recipes
+/// (`Mixed`, signaling that no single comparator identity should be claimed).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ObservedRecipe {
+    #[default]
+    None,
+    Single(ComparisonRecipe),
+    Mixed,
+}
+
+impl ObservedRecipe {
+    #[inline]
+    pub fn record(&mut self, recipe: ComparisonRecipe) {
+        match *self {
+            Self::None => *self = Self::Single(recipe),
+            Self::Single(existing) if existing == recipe => {}
+            Self::Single(_) | Self::Mixed => *self = Self::Mixed,
+        }
+    }
+
+    #[inline]
+    pub fn merge(&mut self, other: Self) {
+        match (*self, other) {
+            (_, Self::None) => {}
+            (Self::None, rhs) => *self = rhs,
+            (Self::Single(a), Self::Single(b)) if a == b => {}
+            _ => *self = Self::Mixed,
+        }
+    }
+
+    #[inline]
+    pub fn single(self) -> Option<ComparisonRecipe> {
+        match self {
+            Self::Single(r) => Some(r),
+            Self::None | Self::Mixed => None,
+        }
+    }
+}
+
 struct LiveLaneData<C> {
     lane: usize,
     sides: Sides,
@@ -1080,6 +1135,7 @@ struct LiveLaneData<C> {
     /// Empty (zero-allocation) unless at least one entry in this lane demanded or enriched xattrs.
     xattrs: BTreeMap<usize, EntryXattrSlot>,
     pruned_names: usize,
+    observed_recipe: ObservedRecipe,
 }
 
 /// Live neutral observation group holding shared [`AcquisitionCell`]s for the
@@ -1826,6 +1882,11 @@ impl<'a, C> ObservedLane<'a, C> {
 
     pub fn pruned_names(&self) -> usize {
         self.group.lanes[self.lane_pos].pruned_names
+    }
+
+    /// Comparison recipe summary actually evaluated for compatible leaves in this lane visit.
+    pub fn observed_recipe(&self) -> ObservedRecipe {
+        self.group.lanes[self.lane_pos].observed_recipe
     }
 
     pub fn is_focused(&self) -> bool {
@@ -3277,7 +3338,7 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
         // Because `ObservationPolicy` is `Sync` and `AcquisitionCell` is thread-safe,
         // within-group evaluation can run in parallel when `execution == Execution::Parallel`.
         let lane_xattrs: Mutex<BTreeMap<usize, EntryXattrSlot>> = Mutex::new(BTreeMap::new());
-        let results: Vec<Result<LiveLaneEntry<P::Context>, GroupLaneFailure>> =
+        let results: Vec<Result<(LiveLaneEntry<P::Context>, Option<ComparisonRecipe>), GroupLaneFailure>> =
             indexed_map(&admitted_slots, execution, |entry_idx, &slot_idx| {
                 let slot = &slots[slot_idx];
                 evaluate_lane_slot(
@@ -3299,10 +3360,16 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
             });
 
         let mut lane_entries = Vec::with_capacity(results.len());
+        let mut observed_recipe = ObservedRecipe::None;
         let mut lane_err = None;
         for res in results {
             match res {
-                Ok(entry) => lane_entries.push(entry),
+                Ok((entry, recipe)) => {
+                    if let Some(r) = recipe {
+                        observed_recipe.record(r);
+                    }
+                    lane_entries.push(entry);
+                }
                 Err(fail) => {
                     lane_err = Some(fail);
                     break;
@@ -3321,6 +3388,7 @@ pub(crate) fn observe_group_using<P: ObservationPolicy, A: Acquire>(
                 entries: lane_entries,
                 xattrs: lane_xattrs.into_inner().expect("lane xattrs mutex poisoned"),
                 pruned_names,
+                observed_recipe,
             });
         }
     }
@@ -3377,7 +3445,7 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
     counters: &ObservationCounters,
     scratch: &crate::recipe_acquire::Scratch,
     lane_xattrs: &Mutex<BTreeMap<usize, EntryXattrSlot>>,
-) -> Result<LiveLaneEntry<P::Context>, GroupLaneFailure> {
+) -> Result<(LiveLaneEntry<P::Context>, Option<ComparisonRecipe>), GroupLaneFailure> {
     let donor_cell: Option<&Arc<AcquisitionCell>> = if sides.source {
         match &slot.donor {
             DonorSlot::Cell(c) => Some(c),
@@ -3667,23 +3735,27 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
         }
     };
 
-    Ok(LiveLaneEntry {
-        slot_idx,
-        demand,
-        source_kind,
-        target_kind,
-        source_meta,
-        source_link,
-        target_meta,
-        target_link,
-        source_comparison,
-        target_comparison,
-        paired_comparison,
-        terminal_comparison,
-        comparison,
-        omitted,
-        default_descent: shape_decision.default_descent,
-    })
+    let evaluated_recipe = if compatible_leaves { recipe_opt } else { None };
+    Ok((
+        LiveLaneEntry {
+            slot_idx,
+            demand,
+            source_kind,
+            target_kind,
+            source_meta,
+            source_link,
+            target_meta,
+            target_link,
+            source_comparison,
+            target_comparison,
+            paired_comparison,
+            terminal_comparison,
+            comparison,
+            omitted,
+            default_descent: shape_decision.default_descent,
+        },
+        evaluated_recipe,
+    ))
 }
 
 struct HealthyLaneState<'a, C> {

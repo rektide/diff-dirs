@@ -190,6 +190,10 @@ impl<C: Check, S: Scope> ObservationPolicy for FacadeObservePolicy<C, S> {
         }
         Ok(decision)
     }
+
+    fn fixed_recipe(&self) -> Option<ComparisonRecipe> {
+        Some(self.recipe)
+    }
 }
 
 /// [`EffectPolicy`] wrapper applying [`Check`] and [`Scope`] (`Visit::Descend`

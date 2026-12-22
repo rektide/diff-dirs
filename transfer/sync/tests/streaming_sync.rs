@@ -9763,3 +9763,269 @@ fn ensure_shared_without_file_comparison_fails_loud_with_unsupported_even_on_kee
     assert_eq!(report.lanes[0].accounting.progress.files_reflinked, 0);
     assert_eq!(report.lanes[0].accounting.progress.files_copied, 0);
 }
+
+// ============================================================================
+// Wave 1 Assignment C: One answer across read, write, snapshot and resume
+// ============================================================================
+
+/// Wave 1 C.1 (Assessment): Read-only and writer lanes MUST agree on narrowed-focus
+/// partiality (`last_coverage == Partial`, `observed.scoped == true`, `observed.is_clean() == false`),
+/// fold `topmost_divergent` / `changed_dirs` identically, report the actual comparison recipe
+/// identity (or withhold it when mixed), and a full physical control must find `docs/local`.
+#[test]
+fn w1c_assessment_read_only_writer_parity_recipe_identity_and_physical_control() {
+    use diff_dirs_tree_inspect::{DeclaredDirectory, FocusedEntry, StatChecks};
+    use std::collections::BTreeMap;
+    use std::time::{Duration, SystemTime};
+
+    let s = Scratch::new("w1c-assessment-parity");
+    let donor = s.path("donor");
+    let target_w = s.path("target_writer");
+    let target_ro = s.path("target_ro");
+    let target_ctrl = s.path("target_ctrl");
+    let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_760_000_000);
+
+    for root in [&donor, &target_w, &target_ro, &target_ctrl] {
+        write_file(root.join("docs/a"), b"same-a");
+        write_file(root.join("zzz/z"), b"same-z");
+        for rel in ["docs/a", "zzz/z"] {
+            fs::File::options().write(true).open(root.join(rel)).unwrap().set_modified(mtime).unwrap();
+        }
+    }
+    for root in [&target_w, &target_ro, &target_ctrl] {
+        write_file(root.join("docs/local"), b"extra-local-only");
+    }
+
+    let mut manifest = BTreeMap::new();
+    manifest.insert(PathBuf::new(), DeclaredDirectory::PhysicalSubtree);
+    manifest.insert(
+        PathBuf::from("docs"),
+        DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("a", true, true)]),
+    );
+
+    let size_only_recipe = ComparisonRecipe::stat(StatChecks::SIZE);
+    let mut cfg = SyncStreamConfig::default().with_collect_observed_summary(true);
+    cfg.walker.input = DirectoryInput::Manifest(manifest);
+
+    // 1. Writer lane and ReadOnly lane share ONE narrowed walk: BOTH must report partial coverage,
+    //    `scoped == true`, `is_clean() == false`, and actual `size_only_recipe.identity()`.
+    let report = SyncStream::bind(
+        ObserveAll::including_one_sided().with_recipe(size_only_recipe),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![
+            StreamLaneSpec::writer(&target_w, ScopeOptions::default()),
+            StreamLaneSpec::read_only(&target_ro),
+        ],
+        cfg,
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    for (idx, label) in [(0, "writer"), (1, "read_only")] {
+        let lane = &report.lanes[idx];
+        assert_eq!(lane.outcome, LaneOutcome::Completed, "{label}");
+        assert_eq!(
+            lane.last_coverage,
+            Some(Coverage::Partial { pruned_children: 0 }),
+            "{label} must preserve partial coverage under narrowed docs/"
+        );
+        let obs = lane.observed.as_ref().expect("observed summary must be present");
+        assert!(obs.scoped, "{label} must mark observed.scoped = true under narrowed focus");
+        assert!(!obs.is_complete(), "{label} partial scan cannot be complete");
+        assert!(!obs.is_clean(), "{label} partial scan cannot be certified clean");
+        assert_eq!(
+            obs.comparator.as_ref(),
+            Some(&size_only_recipe.identity()),
+            "{label} must report the actual selected recipe identity (not hardcoded stat-key)"
+        );
+    }
+    assert!(target_w.join("docs/local").exists(), "narrowed writer must leave docs/local intact");
+    assert!(target_ro.join("docs/local").exists(), "read-only lane must leave docs/local intact");
+
+    // 2. Full physical positive control: BOTH writer and read-only lanes find `docs/local`,
+    //    report `Coverage::Complete`, `scoped == false`, `different == 1`, and identical
+    //    `topmost_divergent` + `changed_dirs`!
+    let target_ctrl_ro = s.path("target_ctrl_ro");
+    write_file(target_ctrl_ro.join("docs/a"), b"same-a");
+    write_file(target_ctrl_ro.join("zzz/z"), b"same-z");
+    write_file(target_ctrl_ro.join("docs/local"), b"extra-local-only");
+    for rel in ["docs/a", "zzz/z"] {
+        fs::File::options()
+            .write(true)
+            .open(target_ctrl_ro.join(rel))
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+    }
+
+    let ctrl_report = SyncStream::bind(
+        ObserveAll::including_one_sided().with_recipe(size_only_recipe),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![
+            StreamLaneSpec::writer(&target_ctrl, ScopeOptions::default()),
+            StreamLaneSpec::read_only(&target_ctrl_ro),
+        ],
+        SyncStreamConfig::default().with_collect_observed_summary(true),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    for (idx, label) in [(0, "ctrl_writer"), (1, "ctrl_read_only")] {
+        let lane = &ctrl_report.lanes[idx];
+        assert_eq!(lane.outcome, LaneOutcome::Completed, "{label}");
+        assert_eq!(lane.last_coverage, Some(Coverage::Complete), "{label}");
+        let obs = lane.observed.as_ref().expect("observed summary");
+        assert!(!obs.scoped, "{label} full physical walk is unscoped");
+        assert!(obs.is_complete(), "{label} full physical walk is complete");
+        assert!(!obs.is_clean(), "{label} must detect docs/local difference");
+        assert_eq!(obs.different, 1, "{label} must count docs/local");
+        assert_eq!(obs.counts.files.removed, 1, "{label} must count docs/local removal");
+        assert_eq!(obs.topmost_divergent, vec![PathBuf::from("docs")], "{label} topmost_divergent");
+        assert_eq!(
+            obs.changed_dirs,
+            vec![PathBuf::from("docs"), PathBuf::new()],
+            "{label} changed_dirs parity"
+        );
+        assert_eq!(obs.comparator.as_ref(), Some(&size_only_recipe.identity()), "{label}");
+    }
+    assert!(!target_ctrl.join("docs/local").exists(), "full physical mirror removes docs/local");
+    assert!(target_ctrl_ro.join("docs/local").exists(), "read-only control does not mutate disk");
+
+    // 3. Mixed recipes across entries MUST withhold a single `observed.comparator` (`None`).
+    struct MixedRecipeObs;
+    impl ObservationPolicy for MixedRecipeObs {
+        type Context = ();
+        fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            ObserveAll::paired_only().bind_root(root)
+        }
+        fn shape(&self, _ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            let recipe = if input.name == "a" {
+                ComparisonRecipe::stat(StatChecks::SIZE)
+            } else {
+                ComparisonRecipe::stat_key()
+            };
+            let mut d = ShapeDecision::compare(recipe, SideDemands::default());
+            if matches!(input.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory)))
+                && input.target_kind == Available::Present(Kind::Directory)
+            {
+                d = d.with_descent(Sides::BOTH, ());
+            }
+            Ok(d)
+        }
+    }
+
+    let mixed_target = s.path("mixed_target");
+    write_file(mixed_target.join("docs/a"), b"same-a");
+    write_file(mixed_target.join("zzz/z"), b"same-z");
+    for rel in ["docs/a", "zzz/z"] {
+        fs::File::options()
+            .write(true)
+            .open(mixed_target.join(rel))
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+    }
+
+    let mixed_report = SyncStream::bind(
+        MixedRecipeObs,
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::read_only(&mixed_target)],
+        SyncStreamConfig::default().with_collect_observed_summary(true),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    let mixed_obs = mixed_report.lanes[0].observed.as_ref().expect("mixed observed");
+    assert_eq!(
+        mixed_obs.comparator, None,
+        "mixed comparison recipes across entries must withhold a single comparator identity"
+    );
+}
+
+#[cfg(feature = "file-comparison")]
+#[test]
+fn w1c_assessment_exact_bytes_reports_exact_recipe_identity_and_detects_same_stat_diff() {
+    use diff_dirs_tree_inspect::{DeclaredDirectory, FocusedEntry};
+    use std::collections::BTreeMap;
+    use std::time::{Duration, SystemTime};
+
+    let s = Scratch::new("w1c-assessment-exact-bytes");
+    let donor = s.path("donor");
+    let target_w = s.path("target_w");
+    let target_ro = s.path("target_ro");
+    let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_760_000_000);
+
+    // Equal size + equal mtime, identical `docs/a` and `zzz/z`; target has `docs/local`.
+    for root in [&donor, &target_w, &target_ro] {
+        write_file(root.join("docs/a"), b"same-a");
+        write_file(root.join("zzz/z"), b"same-z");
+        for rel in ["docs/a", "zzz/z"] {
+            fs::File::options().write(true).open(root.join(rel)).unwrap().set_modified(mtime).unwrap();
+        }
+    }
+    write_file(target_w.join("docs/local"), b"local");
+    write_file(target_ro.join("docs/local"), b"local");
+
+    let mut manifest = BTreeMap::new();
+    manifest.insert(PathBuf::new(), DeclaredDirectory::PhysicalSubtree);
+    manifest.insert(
+        PathBuf::from("docs"),
+        DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("a", true, true)]),
+    );
+    let mut cfg = SyncStreamConfig::default().with_collect_observed_summary(true);
+    cfg.walker.input = DirectoryInput::Manifest(manifest);
+
+    let report = SyncStream::bind(
+        ObserveAll::including_one_sided().with_recipe(ComparisonRecipe::exact_bytes()),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![
+            StreamLaneSpec::writer(&target_w, ScopeOptions::default()),
+            StreamLaneSpec::read_only(&target_ro),
+        ],
+        cfg,
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    for (idx, label) in [(0, "writer"), (1, "read_only")] {
+        let lane = &report.lanes[idx];
+        assert_eq!(lane.last_coverage, Some(Coverage::Partial { pruned_children: 0 }), "{label}");
+        let obs = lane.observed.as_ref().expect("observed");
+        assert!(!obs.is_clean(), "{label} narrowed exact_bytes walk cannot claim clean");
+        assert_eq!(
+            obs.comparator.as_ref(),
+            Some(&ComparisonRecipe::exact_bytes().identity()),
+            "{label} must report exact_bytes recipe identity, never diff-dirs.stat-key"
+        );
+    }
+
+    // Equal-size, equal-mtime different bytes ("one" vs "two"): exact_bytes detects & replaces.
+    let donor_diff = s.path("donor_diff");
+    let target_diff = s.path("target_diff");
+    write_file(donor_diff.join("f"), b"one");
+    write_file(target_diff.join("f"), b"two");
+    for p in [donor_diff.join("f"), target_diff.join("f")] {
+        fs::File::options().write(true).open(p).unwrap().set_modified(mtime).unwrap();
+    }
+    let diff_report = SyncStream::bind(
+        ObserveAll::including_one_sided().with_recipe(ComparisonRecipe::exact_bytes()),
+        MirrorEffectPolicy::default(),
+        &donor_diff,
+        vec![StreamLaneSpec::writer(&target_diff, ScopeOptions::default())],
+        SyncStreamConfig::default().with_collect_observed_summary(true),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    let diff_obs = diff_report.lanes[0].observed.as_ref().expect("observed");
+    assert_eq!(diff_obs.comparator.as_ref(), Some(&ComparisonRecipe::exact_bytes().identity()));
+    assert_eq!(diff_obs.different, 1);
+    assert_eq!(fs::read(target_diff.join("f")).unwrap(), b"one");
+}

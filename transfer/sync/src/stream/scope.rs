@@ -593,6 +593,68 @@ pub(crate) struct ObservedLeafMeta<'a> {
     pub(crate) target_meta: Option<&'a Metadata>,
 }
 
+/// Compact 1-byte per-frame observation-summary tracking shared by both read-only and
+/// writer lanes so `topmost_divergent` and `changed_dirs` fold identically across lane modes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ObsTrack(u8);
+
+impl ObsTrack {
+    const BOTH_SIDES: u8 = 1 << 0;
+    const DIRECT_ANCESTOR: u8 = 1 << 1;
+    const DIRECT_CHANGED: u8 = 1 << 2;
+    const SUBTREE_CHANGED: u8 = 1 << 3;
+
+    #[inline]
+    pub const fn new() -> Self {
+        Self(0)
+    }
+
+    #[inline]
+    pub const fn from_bits(bits: u8) -> Self {
+        Self(bits & 0x0f)
+    }
+
+    #[inline]
+    pub const fn to_bits(self) -> u8 {
+        self.0
+    }
+
+    #[inline]
+    pub const fn child_of(parent: Self) -> Self {
+        if (parent.0 & (Self::DIRECT_ANCESTOR | Self::DIRECT_CHANGED)) != 0 {
+            Self(Self::DIRECT_ANCESTOR)
+        } else {
+            Self(0)
+        }
+    }
+
+    #[inline]
+    pub fn mark_group(&mut self, changed: bool) -> bool {
+        self.0 |= Self::BOTH_SIDES;
+        if changed {
+            self.0 |= Self::DIRECT_CHANGED | Self::SUBTREE_CHANGED;
+            (self.0 & Self::DIRECT_ANCESTOR) == 0
+        } else {
+            false
+        }
+    }
+
+    #[inline]
+    pub const fn both_sides(self) -> bool {
+        (self.0 & Self::BOTH_SIDES) != 0
+    }
+
+    #[inline]
+    pub const fn subtree_changed(self) -> bool {
+        (self.0 & Self::SUBTREE_CHANGED) != 0
+    }
+
+    #[inline]
+    pub fn mark_subtree_changed(&mut self) {
+        self.0 |= Self::SUBTREE_CHANGED;
+    }
+}
+
 /// Streaming writer scope owned directly inside `Walker`'s `S` frame state.
 #[derive(Debug)]
 pub struct StreamScope {
@@ -615,10 +677,7 @@ pub struct StreamScope {
     pub cleaned_up: bool,
     retained_descendant: bool,
     materialized_lazy_self: bool,
-    obs_both_sides: bool,
-    obs_direct_ancestor: bool,
-    obs_direct_changed: bool,
-    obs_subtree_changed: bool,
+    obs_track: ObsTrack,
 }
 
 impl Drop for StreamScope {
@@ -687,7 +746,7 @@ impl Drop for StreamScope {
 /// Polymorphic per-lane frame state allowing mixed read-only and writer lanes in ONE `Walker`.
 #[derive(Debug)]
 pub enum LaneFrame {
-    ReadOnly,
+    ReadOnly(ObsTrack),
     /// Inert opening intent on an unentered pending child edge (0 disk I/O until entry).
     PendingWriter(ChildOpenIntent),
     /// Materialized active writer scope on an entered frame.
@@ -695,6 +754,14 @@ pub enum LaneFrame {
 }
 
 impl LaneFrame {
+    pub const fn read_only() -> Self {
+        Self::ReadOnly(ObsTrack::new())
+    }
+
+    pub const fn read_only_with_obs(obs: ObsTrack) -> Self {
+        Self::ReadOnly(obs)
+    }
+
     pub fn writer(scope: StreamScope) -> Self {
         Self::Writer(Box::new(scope))
     }
@@ -706,26 +773,44 @@ impl LaneFrame {
     pub fn as_writer(&self) -> Option<&StreamScope> {
         match self {
             Self::Writer(s) => Some(s),
-            Self::ReadOnly | Self::PendingWriter(_) => None,
+            Self::ReadOnly(_) | Self::PendingWriter(_) => None,
         }
     }
 
     pub fn as_writer_mut(&mut self) -> Option<&mut StreamScope> {
         match self {
             Self::Writer(s) => Some(s),
-            Self::ReadOnly | Self::PendingWriter(_) => None,
+            Self::ReadOnly(_) | Self::PendingWriter(_) => None,
         }
     }
 
     pub fn as_pending_intent(&self) -> Option<&ChildOpenIntent> {
         match self {
             Self::PendingWriter(intent) => Some(intent),
-            Self::ReadOnly | Self::Writer(_) => None,
+            Self::ReadOnly(_) | Self::Writer(_) => None,
         }
     }
 
     pub fn is_writer(&self) -> bool {
         matches!(self, Self::Writer(_) | Self::PendingWriter(_))
+    }
+
+    #[inline]
+    pub(crate) fn obs_track(&self) -> ObsTrack {
+        match self {
+            Self::ReadOnly(obs) => *obs,
+            Self::Writer(scope) => scope.obs_track,
+            Self::PendingWriter(_) => ObsTrack::new(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn obs_track_mut(&mut self) -> Option<&mut ObsTrack> {
+        match self {
+            Self::ReadOnly(obs) => Some(obs),
+            Self::Writer(scope) => Some(&mut scope.obs_track),
+            Self::PendingWriter(_) => None,
+        }
     }
 
     /// Returns `true` if this frame represents a pinned (non-quiescent) active scope that
@@ -735,7 +820,7 @@ impl LaneFrame {
     /// their [`ChildOpenIntent`] is serialized directly into `PartsV6`.
     pub fn is_pinned(&self) -> bool {
         match self {
-            Self::ReadOnly | Self::PendingWriter(_) => false,
+            Self::ReadOnly(_) | Self::PendingWriter(_) => false,
             Self::Writer(scope) => scope.is_pinned(),
         }
     }
@@ -744,7 +829,7 @@ impl LaneFrame {
     /// or nested `inside_private` descendant where caller pruning must be refused.
     pub fn is_unpublished_private(&self) -> bool {
         match self {
-            Self::ReadOnly | Self::PendingWriter(_) => false,
+            Self::ReadOnly(_) | Self::PendingWriter(_) => false,
             Self::Writer(scope) => scope.is_unpublished_private(),
         }
     }
@@ -785,10 +870,7 @@ impl StreamScope {
             cleaned_up: false,
             retained_descendant: false,
             materialized_lazy_self: false,
-            obs_both_sides: false,
-            obs_direct_ancestor: false,
-            obs_direct_changed: false,
-            obs_subtree_changed: false,
+            obs_track: ObsTrack::new(),
         }
     }
 
@@ -835,10 +917,7 @@ impl StreamScope {
             cleaned_up: false,
             retained_descendant: false,
             materialized_lazy_self: false,
-            obs_both_sides: false,
-            obs_direct_ancestor: false,
-            obs_direct_changed: false,
-            obs_subtree_changed: false,
+            obs_track: ObsTrack::new(),
         }
     }
 
@@ -867,10 +946,7 @@ impl StreamScope {
             cleaned_up: false,
             retained_descendant: false,
             materialized_lazy_self: false,
-            obs_both_sides: false,
-            obs_direct_ancestor: false,
-            obs_direct_changed: false,
-            obs_subtree_changed: false,
+            obs_track: ObsTrack::new(),
         }
     }
 
@@ -890,30 +966,23 @@ impl StreamScope {
     }
 
     #[inline]
-    pub(crate) fn mark_obs_group(&mut self, changed: bool) -> bool {
-        self.obs_both_sides = true;
-        if changed {
-            self.obs_direct_changed = true;
-            self.obs_subtree_changed = true;
-            !self.obs_direct_ancestor
-        } else {
-            false
-        }
+    pub(crate) fn obs_track_mut(&mut self) -> &mut ObsTrack {
+        &mut self.obs_track
     }
 
     #[inline]
     pub(crate) fn obs_both_sides(&self) -> bool {
-        self.obs_both_sides
+        self.obs_track.both_sides()
     }
 
     #[inline]
     pub(crate) fn obs_subtree_changed(&self) -> bool {
-        self.obs_subtree_changed
+        self.obs_track.subtree_changed()
     }
 
     #[inline]
     pub(crate) fn mark_obs_subtree_changed(&mut self) {
-        self.obs_subtree_changed = true;
+        self.obs_track.mark_subtree_changed();
     }
 
     /// Attach the live active-ancestry `AdmittedRoute` for this frame on `Step::Group`.
@@ -1385,10 +1454,7 @@ impl StreamScope {
             cleaned_up: false,
             retained_descendant: false,
             materialized_lazy_self: false,
-            obs_both_sides: false,
-            obs_direct_ancestor: self.obs_direct_ancestor || self.obs_direct_changed,
-            obs_direct_changed: false,
-            obs_subtree_changed: false,
+            obs_track: ObsTrack::child_of(self.obs_track),
         }
     }
 
@@ -1460,10 +1526,7 @@ impl StreamScope {
                         cleaned_up: false,
                         retained_descendant: false,
                         materialized_lazy_self: false,
-                        obs_both_sides: false,
-                        obs_direct_ancestor: false,
-                        obs_direct_changed: false,
-                        obs_subtree_changed: false,
+                        obs_track: ObsTrack::new(),
                     });
                 }
                 PrivatePlacementDecision::Tier2Wrapper => {
@@ -1521,10 +1584,7 @@ impl StreamScope {
                         cleaned_up: false,
                         retained_descendant: false,
                         materialized_lazy_self: false,
-                        obs_both_sides: false,
-                        obs_direct_ancestor: false,
-                        obs_direct_changed: false,
-                        obs_subtree_changed: false,
+                        obs_track: ObsTrack::new(),
                     });
                 }
                 PrivatePlacementDecision::Ineligible { reason, unsupported } => match effective_policy {
@@ -1580,10 +1640,7 @@ impl StreamScope {
             cleaned_up: false,
             retained_descendant: false,
             materialized_lazy_self: false,
-            obs_both_sides: false,
-            obs_direct_ancestor: false,
-            obs_direct_changed: false,
-            obs_subtree_changed: false,
+            obs_track: ObsTrack::new(),
         })
     }
 
@@ -1645,10 +1702,7 @@ impl StreamScope {
             cleaned_up: false,
             retained_descendant: false,
             materialized_lazy_self: false,
-            obs_both_sides: false,
-            obs_direct_ancestor: false,
-            obs_direct_changed: false,
-            obs_subtree_changed: false,
+            obs_track: ObsTrack::new(),
         }
     }
 
@@ -1701,10 +1755,7 @@ impl StreamScope {
             cleaned_up: false,
             retained_descendant: false,
             materialized_lazy_self: false,
-            obs_both_sides: false,
-            obs_direct_ancestor: false,
-            obs_direct_changed: false,
-            obs_subtree_changed: false,
+            obs_track: ObsTrack::new(),
         })
     }
 
@@ -1726,10 +1777,7 @@ impl StreamScope {
             cleaned_up: false,
             retained_descendant: false,
             materialized_lazy_self: false,
-            obs_both_sides: false,
-            obs_direct_ancestor: false,
-            obs_direct_changed: false,
-            obs_subtree_changed: false,
+            obs_track: ObsTrack::new(),
         }
     }
 

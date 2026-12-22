@@ -21,8 +21,10 @@ use diff_dirs_tree_compare::{
     ChildChoice, CommitPlan, Coverage, LaneCommit, LaneError, LaneOutcome, LaneSpec, ScanState, Step, Summary, Walker, WalkerConfig, WalkerError,
     WalkerMetrics,
 };
-use diff_dirs_tree_inspect::observation::{Available, ObservationPolicy, ObservedLane, PolicyError, Sides, SourceObservation};
-use diff_dirs_tree_inspect::{Comparator, Comparison, Error as InspectError, Kind, RouteValidation, StatKey};
+use diff_dirs_tree_inspect::observation::{
+    Available, ObservationPolicy, ObservedLane, ObservedRecipe, PolicyError, Sides, SourceObservation,
+};
+use diff_dirs_tree_inspect::{Comparison, ComparisonRecipe, Error as InspectError, Kind, RouteValidation};
 use serde::{Deserialize, Serialize};
 
 pub use checkpoint::{CheckpointError, PartsV6, PauseStatus, QuiescentSync};
@@ -31,7 +33,7 @@ pub use policy::{
     PlannedDescent, PublicationPolicy, ReplaceMode, SelectionBuilder, SharingPolicy, UnknownSharingAction, XattrSyncPolicy,
 };
 pub use scope::{
-    ChildOpenIntent, ExpandStageState, LaneFrame, LazyAncestor, PrivateStageLayout, PrivateStageState, ScopeAccounting, ScopeKind, ScopeOptions,
+    ChildOpenIntent, ExpandStageState, LaneFrame, LazyAncestor, ObsTrack, PrivateStageLayout, PrivateStageState, ScopeAccounting, ScopeKind, ScopeOptions,
     StreamFaults, StreamScope,
 };
 
@@ -285,6 +287,7 @@ pub(crate) struct StreamLaneState {
     pub(crate) last_coverage: Option<Coverage>,
     pub(crate) primary_effect_error: Option<EffectError>,
     pub(crate) observed: Option<Summary>,
+    pub(crate) observed_recipe: ObservedRecipe,
 }
 
 /// Unified streaming synchronization driver over `Walker::next_step()`.
@@ -362,7 +365,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         }
                         spec.target_root
                     };
-                    (resolved, LaneFrame::ReadOnly)
+                    (resolved, LaneFrame::read_only())
                 }
                 LaneMode::Writer(opts) => {
                     let (canon, root_exists) = match spec.operation {
@@ -469,6 +472,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                 last_coverage: None,
                 primary_effect_error: None,
                 observed: None,
+                observed_recipe: ObservedRecipe::None,
             });
         }
 
@@ -573,12 +577,14 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         }
 
         if config.collect_observed_summary {
+            let initial_recipe = walker
+                .policy()
+                .fixed_recipe()
+                .map_or(ObservedRecipe::None, ObservedRecipe::Single);
             for (idx, lane_state) in lane_states.iter_mut().enumerate() {
                 if walker.root_lane_sides(idx) == Some(Sides::BOTH) {
-                    lane_state.observed = Some(Summary {
-                        comparator: Some(StatKey.identity().clone()),
-                        ..Summary::default()
-                    });
+                    lane_state.observed_recipe = initial_recipe;
+                    lane_state.observed = Some(Summary::default());
                 }
             }
         }
@@ -670,7 +676,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         if pruned > 0
             && let Some(summary) = self.lanes.get_mut(lane).and_then(|l| l.observed.as_mut())
             && let Some((rel, state)) = self.walker.open_frame_states(lane).next_back()
-            && state.as_writer().is_none_or(StreamScope::obs_both_sides)
+            && state.obs_track().both_sides()
         {
             summary.pruned.push(rel.to_path_buf());
         }
@@ -750,12 +756,16 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         // Pure read-only lane: fold local counts & accept default descents.
                         let mut child_descents = Vec::new();
                         let mut local_counts = ReadOnlyCounts::default();
+                        let mut obs_track = visit.lane_state(lane_id).map_or_else(ObsTrack::new, LaneFrame::obs_track);
                         if let Some(obs) = visit.lane(lane_id) {
-                            if let Some(summary) = &mut self.lanes[lane_id].observed
+                            let lane_state = &mut self.lanes[lane_id];
+                            if let Some(summary) = &mut lane_state.observed
                                 && obs.sides() == Sides::BOTH
                             {
-                                fold_observed_group(summary, &obs, None, None);
+                                lane_state.observed_recipe.merge(obs.observed_recipe());
+                                fold_observed_group(summary, &obs, None, &mut obs_track);
                             }
+                            let child_obs = ObsTrack::child_of(obs_track);
                             for idx in 0..obs.len() {
                                 let entry = obs.entry(idx);
                                 if !entry.omitted {
@@ -779,11 +789,14 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                         name: entry.name.to_os_string(),
                                         sides: descent.sides,
                                         context: descent.context.clone(),
-                                        state: LaneFrame::ReadOnly,
+                                        state: LaneFrame::read_only_with_obs(child_obs),
                                         acc: ReadOnlyCounts::default(),
                                     });
                                 }
                             }
+                        }
+                        if let Some(slot_obs) = visit.lane_state_mut(lane_id).and_then(LaneFrame::obs_track_mut) {
+                            *slot_obs = obs_track;
                         }
                         if let Some(acc) = visit.lane_acc_mut(lane_id) {
                             acc.merge_from(&local_counts);
@@ -877,7 +890,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                     // ZERO basename/relative-path clones on leaf effects!
                     let mut scope = match visit.lane_state_mut(lane_id).expect("writer state") {
                         LaneFrame::Writer(s) => std::mem::replace(s.as_mut(), StreamScope::empty_placeholder()),
-                        LaneFrame::ReadOnly | LaneFrame::PendingWriter(_) => unreachable!(),
+                        LaneFrame::ReadOnly(_) | LaneFrame::PendingWriter(_) => unreachable!(),
                     };
 
                     // Fold the sealed selection receipt (lending `sealed.planned_actions()` with
@@ -888,10 +901,12 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         let obs = visit.lane(lane_id).expect("participating lane");
                         let receipt = SelectionReceipt::from_sealed(&obs, &sealed);
                         scope.record_selection_receipt(receipt);
-                        if let Some(summary) = &mut self.lanes[lane_id].observed
+                        let lane_state = &mut self.lanes[lane_id];
+                        if let Some(summary) = &mut lane_state.observed
                             && obs.sides() == Sides::BOTH
                         {
-                            fold_observed_group(summary, &obs, Some(receipt), Some(&mut scope));
+                            lane_state.observed_recipe.merge(obs.observed_recipe());
+                            fold_observed_group(summary, &obs, Some(receipt), scope.obs_track_mut());
                         }
                     }
 
@@ -1157,16 +1172,28 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                 let lane_id = finish.lane;
                 let coverage = finish.coverage;
                 let caller_pruned = finish.caller_pruned_children();
+                let focused_scope = finish.is_focused_scope();
                 let is_root = finish.parent_state.is_none();
 
                 match &mut finish.state {
-                    LaneFrame::ReadOnly => {
+                    LaneFrame::ReadOnly(obs_track) => {
                         let mut acc = finish.acc;
                         acc.dirs_finished += 1;
                         if let Some(parent_acc) = finish.parent_acc {
                             parent_acc.merge_from(&acc);
                         } else {
                             self.lanes[lane_id].ro_counts.merge_from(&acc);
+                        }
+                        if let Some(summary) = &mut self.lanes[lane_id].observed {
+                            if obs_track.both_sides() && obs_track.subtree_changed() {
+                                summary.changed_dirs.push(finish.relative.clone());
+                                if let Some(parent_obs) = finish.parent_state.as_deref_mut().and_then(LaneFrame::obs_track_mut) {
+                                    parent_obs.mark_subtree_changed();
+                                }
+                            }
+                            if focused_scope || (coverage != Coverage::Complete && summary.pruned.is_empty() && summary.excluded == 0) {
+                                summary.scoped = true;
+                            }
                         }
                         self.lanes[lane_id].finished_dirs += 1;
                         if self.retain_finished_paths {
@@ -1186,16 +1213,14 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                         .materialized_lazy_ancestors
                                         .push(finish.relative.clone());
                                 }
-                                if let Some(summary) = &mut self.lanes[lane_id].observed
-                                    && scope.obs_both_sides()
-                                {
-                                    if scope.obs_subtree_changed() {
+                                if let Some(summary) = &mut self.lanes[lane_id].observed {
+                                    if scope.obs_both_sides() && scope.obs_subtree_changed() {
                                         summary.changed_dirs.push(finish.relative.clone());
                                         if let Some(p) = finish.parent_state.as_deref_mut().and_then(LaneFrame::as_writer_mut) {
                                             p.mark_obs_subtree_changed();
                                         }
                                     }
-                                    if coverage != Coverage::Complete && summary.pruned.is_empty() && summary.excluded == 0 {
+                                    if focused_scope || (coverage != Coverage::Complete && summary.pruned.is_empty() && summary.excluded == 0) {
                                         summary.scoped = true;
                                     }
                                 }
@@ -1280,6 +1305,15 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         self.lanes[lane_id].accounting.merge_from(&scope.accounting);
                         visible_override = Some(self.lanes[lane_id].accounting.visible_completed);
                     }
+                } else if let LaneFrame::ReadOnly(obs_track) = &cleanup.state
+                    && let Some(summary) = &mut self.lanes[lane_id].observed
+                    && obs_track.both_sides()
+                    && obs_track.subtree_changed()
+                {
+                    summary.changed_dirs.push(rel);
+                    if let Some(parent_obs) = cleanup.parent_state.as_deref_mut().and_then(LaneFrame::obs_track_mut) {
+                        parent_obs.mark_subtree_changed();
+                    }
                 }
                 cleanup.finish(secondary, visible_override);
 
@@ -1338,14 +1372,16 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                 let observed = state.observed.clone().map(|mut summary| {
                     let mut propagated = false;
                     for (rel, frame_state) in self.walker.open_frame_states(lane).rev() {
-                        if let LaneFrame::Writer(scope) = frame_state
-                            && scope.obs_both_sides()
-                            && (scope.obs_subtree_changed() || propagated)
-                        {
+                        let obs = frame_state.obs_track();
+                        if obs.both_sides() && (obs.subtree_changed() || propagated) {
                             summary.changed_dirs.push(rel.to_path_buf());
                             propagated = true;
                         }
                     }
+                    if self.walker.open_focused_scope(lane) {
+                        summary.scoped = true;
+                    }
+                    summary.comparator = state.observed_recipe.single().map(ComparisonRecipe::identity);
                     summary.state = match outcome {
                         LaneOutcome::Completed | LaneOutcome::PrunedAtRoot => ScanState::Complete,
                         LaneOutcome::Failed { .. } => ScanState::Failed,
@@ -1423,7 +1459,7 @@ fn fold_observed_group<C>(
     summary: &mut Summary,
     obs: &ObservedLane<'_, C>,
     receipt: Option<SelectionReceipt>,
-    scope: Option<&mut StreamScope>,
+    obs_track: &mut ObsTrack,
 ) {
     summary.examined_directories += 1;
     summary.excluded += obs.pruned_names() as u64;
@@ -1476,9 +1512,7 @@ fn fold_observed_group<C>(
         summary.planned += different_entries;
     }
 
-    if let Some(scope) = scope
-        && scope.mark_obs_group(changed)
-    {
+    if obs_track.mark_group(changed) {
         summary.topmost_divergent.push(obs.relative().to_path_buf());
     }
 }

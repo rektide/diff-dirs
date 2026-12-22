@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use diff_dirs_tree_compare::{LaneError, LaneOutcome, SnapshotFrame, SnapshotLane, SnapshotPendingChild, Walker, WalkerConfig, WalkerError};
 use diff_dirs_tree_inspect::Kind;
-use diff_dirs_tree_inspect::observation::{ObservationPolicy, Sides};
+use diff_dirs_tree_inspect::observation::{ObservationPolicy, ObservedRecipe, Sides};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{CopyPolicy, Policy, Progress};
@@ -728,6 +728,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 last_coverage: None,
                 primary_effect_error: None,
                 observed: None,
+                observed_recipe: ObservedRecipe::None,
             })
             .collect();
 
@@ -809,14 +810,14 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
             outcomes,
             snap_frames,
             |lane, rel, _sides, _ctx| match &modes_ref[lane] {
-                LaneMode::ReadOnly => LaneFrame::ReadOnly,
+                LaneMode::ReadOnly => LaneFrame::read_only(),
                 LaneMode::Writer(opts) => {
                     let abs = join_rel(&roots_ref[lane], rel);
                     LaneFrame::writer(StreamScope::visible_at_with_umask(rel.to_path_buf(), abs, opts.clone(), cached_umask))
                 }
             },
             |frame_idx, child_idx, lane, _rel, _sides, _ctx| match &modes_ref[lane] {
-                LaneMode::ReadOnly => LaneFrame::ReadOnly,
+                LaneMode::ReadOnly => LaneFrame::read_only(),
                 LaneMode::Writer(_) => {
                     let intent = pending_intents
                         .get(frame_idx)

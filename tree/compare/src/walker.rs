@@ -701,6 +701,7 @@ pub struct DirFinish<'w, C, S = (), A = ()> {
     pub parent_acc: Option<&'w mut A>,
     pub parent_state: Option<&'w mut S>,
     caller_pruned_children: usize,
+    focused_scope: bool,
     lane_failed_hook: &'w mut Option<PendingFinishFailure>,
 }
 
@@ -710,6 +711,12 @@ impl<C, S, A> DirFinish<'_, C, S, A> {
     /// subtree, distinct from policy-level `names()` exclusions or focused manifests.
     pub fn caller_pruned_children(&self) -> usize {
         self.caller_pruned_children
+    }
+
+    /// Returns `true` when this directory or any finished descendant was observed under a
+    /// narrowed focused/exact manifest scope rather than complete physical enumeration.
+    pub fn is_focused_scope(&self) -> bool {
+        self.focused_scope
     }
     /// If finalization itself (e.g. `chmod` or atomic root publication) fails during
     /// `Finish`, report the failure so all remaining open ancestor frames unwind via
@@ -1415,6 +1422,14 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         })
     }
 
+    /// Returns `true` if any currently open frame for `lane` already carries narrowed
+    /// focused-scope partiality (either directly or folded from a finished descendant).
+    pub fn open_focused_scope(&self, lane: usize) -> bool {
+        self.stack
+            .iter()
+            .any(|frame| frame.lanes.iter().any(|l| l.lane == lane && l.focused_scope))
+    }
+
     /// Inspect the top active frame's state for `lane`, if `lane` participates in the
     /// current top stack frame, without performing any I/O.
     pub fn top_frame_state(&self, lane: usize) -> Option<&S> {
@@ -1789,6 +1804,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                 parent_acc,
                 parent_state,
                 caller_pruned_children: open.caller_pruned_children,
+                focused_scope: open.focused_scope,
                 lane_failed_hook: &mut self.pending_finish_failure,
             })));
         }
