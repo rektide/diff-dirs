@@ -11676,8 +11676,11 @@ fn d2_collapse_incremental_interior_removal_credits_first_deletion_and_restores_
             other => panic!("expected Failed, got {other:?}"),
         }
 
-        // Disk state: first.txt gone, second.txt intact, T/a restored to 0550!
+        // Disk state: first.txt gone, second.txt intact, T/a restored to 0550, 0 stage residue!
         assert_eq!(get_mode(target.join("a")), 0o550, "surviving T/a must be restored to 0550");
+        assert_eq!(lane.accounting.progress.files_reflinked, 0);
+        assert_eq!(lane.accounting.progress.symlinks_created, 0);
+        assert_no_stage_artifacts(&target);
         // Relax temporarily to read/assert children and allow TempDir cleanup.
         set_mode(target.join("a"), 0o750);
         assert!(!target.join("a/first.txt").exists(), "first.txt was actually deleted");
@@ -11732,6 +11735,9 @@ fn d2_collapse_incremental_interior_removal_credits_first_deletion_and_restores_
 
         assert_eq!(lane.accounting.progress.files_removed, 2);
         assert_eq!(lane.accounting.progress.directories_removed, 0);
+        assert_eq!(lane.accounting.progress.files_copied, 0);
+        assert_eq!(lane.accounting.progress.files_reflinked, 0);
+        assert_eq!(lane.accounting.progress.symlinks_created, 0);
         assert_eq!(lane.accounting.visible_completed, 2);
         assert_eq!(lane.accounting.progress.directory_permissions_set, 4);
         match &lane.outcome {
@@ -11750,6 +11756,7 @@ fn d2_collapse_incremental_interior_removal_credits_first_deletion_and_restores_
 
         assert_eq!(get_mode(target.join("a")), 0o550, "outer surviving T/a must be restored to 0550");
         assert_eq!(get_mode(target.join("a/sub")), 0o550, "inner surviving T/a/sub must be restored to 0550");
+        assert_no_stage_artifacts(&target);
         set_mode(target.join("a"), 0o750);
         set_mode(target.join("a/sub"), 0o750);
         assert!(!target.join("a/root_removed.txt").exists());
@@ -11757,22 +11764,509 @@ fn d2_collapse_incremental_interior_removal_credits_first_deletion_and_restores_
         assert_eq!(fs::read(target.join("a/sub/second.txt")).unwrap(), b"sub-second-survives");
     }
 
-    // 3. Collapse complete removal followed by late donor-open failure (before D3 stages collapse):
-    //    All interior removals + directory removal are credited, and the install error reports
-    //    FailureSide::Donor + FailureDisposition::RetiredUnfilled with 0 installations.
-    if unsafe { libc::geteuid() } != 0 {
-        let s = Scratch::new("d2-collapse-post-remove-donor-open-fail");
+    // 3. Collapse complete removal followed by late publish failure (under D3, donor-open
+    //    failures fail PreRetirement before removal; a post-removal rename/publish failure
+    //    is the remaining RetiredUnfilled case): all interior + directory removals are credited,
+    //    the unpublished sibling stage is cleaned up (0 residue), and 0 installs are credited.
+    {
+        let s = Scratch::new("d2-collapse-post-remove-publish-fail");
         let donor = s.path("donor");
         let target = s.path("target");
-        write_file(donor.join("a"), b"unreadable-incoming-leaf");
+        write_file(donor.join("a"), b"staged-incoming-leaf");
         write_file(target.join("a/old.txt"), b"old-child");
-        set_mode(donor.join("a"), 0o000);
+
+        let faults = StreamFaults::new();
+        faults.inject_publish_error("a", "injected post-removal publish failure");
 
         let report = SyncStream::bind(
             ObserveAll::paired_only(),
             MirrorEffectPolicy::default(),
             &donor,
-            vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+            vec![StreamLaneSpec::writer(
+                &target,
+                ScopeOptions {
+                    faults,
+                    ..ScopeOptions::default()
+                },
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        let lane = &report.lanes[0];
+        let err = lane.primary_effect_error.as_ref().expect("primary_effect_error");
+        assert_eq!(err.stage, "publish");
+        assert_eq!(err.side, FailureSide::Target);
+        assert_eq!(err.disposition, FailureDisposition::RetiredUnfilled);
+        assert!(err.secondary.is_empty());
+        assert_eq!(lane.accounting.progress.files_removed, 1);
+        assert_eq!(lane.accounting.progress.directories_removed, 1);
+        assert_eq!(lane.accounting.progress.files_copied, 0);
+        assert_eq!(lane.accounting.progress.files_reflinked, 0);
+        assert_eq!(lane.accounting.progress.symlinks_created, 0);
+        assert_eq!(lane.accounting.visible_completed, 2);
+        assert!(!target.join("a").exists());
+        assert_no_stage_artifacts(&target);
+    }
+}
+
+/// Wave 2 · D3: Protect directory-to-file (`Collapse`) separately by staging the incoming leaf
+/// in an exclusive sibling slot outside the doomed subtree AFTER authority & read-only preflight
+/// and BEFORE deleting any descendant. Covers:
+/// - Unreadable donor (`chmod 000 S/a`) over `T/a/old.txt` via both `SyncStream` and `facade::mirror`,
+///   and under a read-only (`0550`) parent directory (restored on `Step::Cleanup`)
+/// - Real incompatible Btrfs `chattr +C` clone (`ReflinkRequired` preserves `T/a` untouched;
+///   `ReflinkOrCopy` positive control falls back and completes)
+/// - Simulated late stage-prep failure (`inject_clone_error`) preserving `T/a` untouched
+/// - Post-removal publish/rename failure (`inject_publish_error`) for both file and symlink
+/// - Positive controls: read-only `0444` file with mtime + `user.*` xattrs, symlink collapse,
+///   and pre-existing lookalike/colliding `.diff-dirs-leaf-<pid>-*` sibling files.
+#[cfg(unix)]
+#[test]
+fn d3_collapse_stages_leaf_before_removal_preserves_subtree_and_cleans_up() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    use std::time::{Duration, SystemTime};
+
+    // 1. Unreadable donor (`chmod 000 S/a`) over `T/a/old.txt`:
+    //    `PreRetirement`, `FailureSide::Donor`, `T/a` & descendants untouched, 0 removals, 0 installs, 0 residue.
+    if unsafe { libc::geteuid() } != 0 {
+        for policy in [CopyPolicy::Copy, CopyPolicy::ReflinkOrCopy, CopyPolicy::ReflinkRequired] {
+            let s = Scratch::new("d3-collapse-unreadable-donor");
+            let donor = s.path("donor");
+            let target = s.path("target");
+            write_file(donor.join("a"), b"unreadable-donor-collapse-payload");
+            write_file(target.join("a/old.txt"), b"keep-me-intact");
+            write_file(target.join("a/sub/nested.txt"), b"nested-intact");
+            let orig_dir_ino = fs::symlink_metadata(target.join("a")).unwrap().ino();
+            let orig_child_ino = fs::symlink_metadata(target.join("a/old.txt")).unwrap().ino();
+            set_mode(donor.join("a"), 0o000);
+
+            let report = SyncStream::bind(
+                ObserveAll::paired_only(),
+                MirrorEffectPolicy::default(),
+                &donor,
+                vec![StreamLaneSpec::writer(
+                    &target,
+                    ScopeOptions {
+                        copy_policy: policy,
+                        ..ScopeOptions::default()
+                    },
+                )],
+                SyncStreamConfig::default(),
+            )
+            .unwrap()
+            .run_to_completion()
+            .unwrap();
+
+            set_mode(donor.join("a"), 0o644);
+            let lane = &report.lanes[0];
+            assert!(matches!(lane.outcome, LaneOutcome::Failed { .. }), "{policy:?}: expected Failed");
+            let err = lane.primary_effect_error.as_ref().expect("primary_effect_error");
+            assert_eq!(err.stage, "open_donor", "{policy:?}: expected open_donor stage");
+            assert_eq!(err.side, FailureSide::Donor, "{policy:?}: expected Donor side");
+            assert_eq!(
+                err.disposition,
+                FailureDisposition::PreRetirement,
+                "{policy:?}: unreadable donor collapse MUST fail PreRetirement"
+            );
+            assert!(err.secondary.is_empty());
+            assert_eq!(lane.accounting.progress.files_removed, 0);
+            assert_eq!(lane.accounting.progress.directories_removed, 0);
+            assert_eq!(lane.accounting.progress.files_copied, 0);
+            assert_eq!(lane.accounting.progress.files_reflinked, 0);
+            assert_eq!(lane.accounting.progress.symlinks_created, 0);
+            assert_eq!(lane.accounting.visible_completed, 0);
+            assert_eq!(lane.accounting.staging_slots_created, 0);
+            assert!(target.join("a").is_dir(), "{policy:?}: T/a dir must survive");
+            assert_eq!(fs::symlink_metadata(target.join("a")).unwrap().ino(), orig_dir_ino);
+            assert_eq!(fs::symlink_metadata(target.join("a/old.txt")).unwrap().ino(), orig_child_ino);
+            assert_eq!(fs::read(target.join("a/old.txt")).unwrap(), b"keep-me-intact");
+            assert_eq!(fs::read(target.join("a/sub/nested.txt")).unwrap(), b"nested-intact");
+            assert_no_stage_artifacts(&target);
+        }
+
+        // 1b. Same unreadable donor over `T/a/old.txt` via `facade::mirror`.
+        {
+            let s = Scratch::new("d3-collapse-unreadable-facade-mirror");
+            let donor = s.path("donor");
+            let target = s.path("target");
+            write_file(donor.join("a"), b"unreadable-donor");
+            write_file(target.join("a/old.txt"), b"facade-old-child");
+            let orig_child_ino = fs::symlink_metadata(target.join("a/old.txt")).unwrap().ino();
+            set_mode(donor.join("a"), 0o000);
+
+            let failure = diff_dirs_transfer_sync::mirror(&donor, &target, CopyPolicy::Copy)
+                .expect_err("facade::mirror must fail on unreadable collapse donor");
+            set_mode(donor.join("a"), 0o644);
+
+            assert_eq!(failure.primary.operation, "open_donor");
+            assert_eq!(failure.primary.path, donor.join("a"));
+            assert_eq!(failure.completed.files_removed, 0);
+            assert_eq!(failure.completed.directories_removed, 0);
+            assert_eq!(failure.completed.files_copied, 0);
+            assert_eq!(failure.completed.files_reflinked, 0);
+            assert_eq!(failure.completed.symlinks_created, 0);
+            assert!(failure.secondary.is_empty());
+            assert!(target.join("a").is_dir());
+            assert_eq!(fs::symlink_metadata(target.join("a/old.txt")).unwrap().ino(), orig_child_ino);
+            assert_eq!(fs::read(target.join("a/old.txt")).unwrap(), b"facade-old-child");
+            assert_no_stage_artifacts(&target);
+        }
+
+        // 1c. Read-only (`0550`) parent directory around doomed `T/ro/a`:
+        //     `ensure_writable` relaxes `T/ro`, then donor open fails -> `Step::Cleanup` MUST
+        //     restore `T/ro` back to `0550` while leaving `T/ro/a/old.txt` intact!
+        {
+            let s = Scratch::new("d3-collapse-ro-parent-restore-on-stage-fail");
+            let donor = s.path("donor");
+            let target = s.path("target");
+            write_file(donor.join("ro/a"), b"unreadable-under-ro-parent");
+            write_file(target.join("ro/a/old.txt"), b"must-survive-under-ro-parent");
+            set_mode(target.join("ro"), 0o550);
+            set_mode(donor.join("ro/a"), 0o000);
+
+            let report = SyncStream::bind(
+                ObserveAll::paired_only(),
+                MirrorEffectPolicy::default(),
+                &donor,
+                vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+                SyncStreamConfig::default(),
+            )
+            .unwrap()
+            .run_to_completion()
+            .unwrap();
+
+            set_mode(donor.join("ro/a"), 0o644);
+            let lane = &report.lanes[0];
+            let err = lane.primary_effect_error.as_ref().expect("primary_effect_error");
+            assert_eq!(err.stage, "open_donor");
+            assert_eq!(err.side, FailureSide::Donor);
+            assert_eq!(err.disposition, FailureDisposition::PreRetirement);
+            assert_eq!(lane.accounting.progress.files_removed, 0);
+            assert_eq!(lane.accounting.progress.directories_removed, 0);
+            assert_eq!(lane.accounting.visible_completed, 0);
+            assert_eq!(get_mode(target.join("ro")), 0o550, "relaxed 0550 parent MUST be restored on Step::Cleanup");
+            assert_no_stage_artifacts(&target.join("ro"));
+            set_mode(target.join("ro"), 0o750);
+            assert_eq!(fs::read(target.join("ro/a/old.txt")).unwrap(), b"must-survive-under-ro-parent");
+        }
+    }
+
+    // 2. Real incompatible Btrfs `chattr +C` clone (`ReflinkRequired`) over `T/a/old.txt`:
+    //    `PreRetirement`, `T/a` & `T/a/old.txt` untouched, 0 removals, 0 installs, 0 residue.
+    //    Plus positive control: `ReflinkOrCopy` on `+C` falls back to copy and completes collapse.
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::Command;
+
+        let s = Scratch::new("d3-collapse-btrfs-nocow");
+        let probe_donor = s.path("probe_donor");
+        let probe_nocow = s.path("probe_nocow");
+        fs::create_dir(&probe_donor).unwrap();
+        fs::create_dir(&probe_nocow).unwrap();
+
+        let chattr_ok = Command::new("chattr")
+            .arg("+C")
+            .arg(&probe_nocow)
+            .status()
+            .is_ok_and(|st| st.success());
+
+        let donor_bytes = vec![0x3Cu8; 32 * 1024];
+        write_file(probe_donor.join("probe.bin"), &donor_bytes);
+        let probe_incompat = chattr_ok && {
+            let src_f = fs::File::open(probe_donor.join("probe.bin")).unwrap();
+            let dst_f = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(probe_nocow.join("probe.bin"))
+                .unwrap();
+            rustix::fs::ioctl_ficlone(&dst_f, &src_f).is_err()
+        };
+
+        if probe_incompat {
+            let donor = s.path("donor");
+            let target_req = s.path("target_req");
+            let target_fb = s.path("target_fb");
+            write_file(donor.join("a"), &donor_bytes);
+            for t in [&target_req, &target_fb] {
+                fs::create_dir(t).unwrap();
+                assert!(Command::new("chattr").arg("+C").arg(t).status().unwrap().success());
+                write_file(t.join("a/old.txt"), b"btrfs-collapse-old-child");
+            }
+            let req_dir_ino = fs::symlink_metadata(target_req.join("a")).unwrap().ino();
+            let req_child_ino = fs::symlink_metadata(target_req.join("a/old.txt")).unwrap().ino();
+
+            // 2a. ReflinkRequired fails PreRetirement in sibling stage -> T/a completely untouched!
+            let req_rep = SyncStream::bind(
+                ObserveAll::paired_only(),
+                MirrorEffectPolicy::default(),
+                &donor,
+                vec![StreamLaneSpec::writer(
+                    &target_req,
+                    ScopeOptions {
+                        copy_policy: CopyPolicy::ReflinkRequired,
+                        ..ScopeOptions::default()
+                    },
+                )],
+                SyncStreamConfig::default(),
+            )
+            .unwrap()
+            .run_to_completion()
+            .unwrap();
+
+            let lane = &req_rep.lanes[0];
+            assert!(matches!(lane.outcome, LaneOutcome::Failed { .. }));
+            let err = lane.primary_effect_error.as_ref().expect("primary_effect_error");
+            assert_eq!(err.stage, "reflink_file");
+            assert_eq!(err.side, FailureSide::Target);
+            assert_eq!(err.disposition, FailureDisposition::PreRetirement);
+            assert!(err.secondary.is_empty());
+            assert_eq!(lane.accounting.progress.files_removed, 0);
+            assert_eq!(lane.accounting.progress.directories_removed, 0);
+            assert_eq!(lane.accounting.progress.files_reflinked, 0);
+            assert_eq!(lane.accounting.progress.files_copied, 0);
+            assert_eq!(lane.accounting.visible_completed, 0);
+            assert!(target_req.join("a").is_dir());
+            assert_eq!(fs::symlink_metadata(target_req.join("a")).unwrap().ino(), req_dir_ino);
+            assert_eq!(fs::symlink_metadata(target_req.join("a/old.txt")).unwrap().ino(), req_child_ino);
+            assert_eq!(fs::read(target_req.join("a/old.txt")).unwrap(), b"btrfs-collapse-old-child");
+            assert_no_stage_artifacts(&target_req);
+
+            // 2b. Positive control: ReflinkOrCopy falls back to copy in the sibling stage and completes collapse.
+            let fb_rep = SyncStream::bind(
+                ObserveAll::paired_only(),
+                MirrorEffectPolicy::default(),
+                &donor,
+                vec![StreamLaneSpec::writer(
+                    &target_fb,
+                    ScopeOptions {
+                        copy_policy: CopyPolicy::ReflinkOrCopy,
+                        ..ScopeOptions::default()
+                    },
+                )],
+                SyncStreamConfig::default(),
+            )
+            .unwrap()
+            .run_to_completion()
+            .unwrap();
+
+            assert_eq!(fb_rep.lanes[0].outcome, LaneOutcome::Completed);
+            assert_eq!(fb_rep.lanes[0].accounting.progress.files_removed, 1);
+            assert_eq!(fb_rep.lanes[0].accounting.progress.directories_removed, 1);
+            assert_eq!(fb_rep.lanes[0].accounting.progress.files_copied, 1);
+            assert_eq!(fb_rep.lanes[0].accounting.progress.files_reflinked, 0);
+            assert_eq!(fb_rep.lanes[0].accounting.visible_completed, 3);
+            assert_eq!(fs::read(target_fb.join("a")).unwrap(), donor_bytes);
+            assert_no_stage_artifacts(&target_fb);
+        } else {
+            eprintln!("SKIPPED: host filesystem/chattr does not exhibit Btrfs +C no-CoW FICLONE incompatibility");
+        }
+    }
+
+    // 3. Simulated late stage-prep failure (`inject_clone_error`) over `T/a/old.txt`:
+    //    `PreRetirement`, `FailureSide::Target`, `T/a` & `T/a/old.txt` untouched, 0 removals, 0 installs, 0 residue.
+    {
+        let s = Scratch::new("d3-collapse-late-stage-prep-fail");
+        let donor = s.path("donor");
+        let target = s.path("target");
+        write_file(donor.join("a"), b"donor-bytes");
+        write_file(target.join("a/old.txt"), b"surviving-child");
+        let orig_dir_ino = fs::symlink_metadata(target.join("a")).unwrap().ino();
+        let orig_child_ino = fs::symlink_metadata(target.join("a/old.txt")).unwrap().ino();
+
+        let faults = StreamFaults::new();
+        faults.inject_clone_error("a", "simulated late stage preparation error");
+
+        let report = SyncStream::bind(
+            ObserveAll::paired_only(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &target,
+                ScopeOptions {
+                    faults,
+                    ..ScopeOptions::default()
+                },
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        let lane = &report.lanes[0];
+        assert!(matches!(lane.outcome, LaneOutcome::Failed { .. }));
+        let err = lane.primary_effect_error.as_ref().expect("primary_effect_error");
+        assert_eq!(err.kind, EffectErrorKind::InjectedFault);
+        assert_eq!(err.side, FailureSide::Target);
+        assert_eq!(err.disposition, FailureDisposition::PreRetirement);
+        assert_eq!(lane.accounting.progress.files_removed, 0);
+        assert_eq!(lane.accounting.progress.directories_removed, 0);
+        assert_eq!(lane.accounting.progress.files_copied, 0);
+        assert_eq!(lane.accounting.visible_completed, 0);
+        assert!(target.join("a").is_dir());
+        assert_eq!(fs::symlink_metadata(target.join("a")).unwrap().ino(), orig_dir_ino);
+        assert_eq!(fs::symlink_metadata(target.join("a/old.txt")).unwrap().ino(), orig_child_ino);
+        assert_eq!(fs::read(target.join("a/old.txt")).unwrap(), b"surviving-child");
+        assert_no_stage_artifacts(&target);
+    }
+
+    // 4. Late publish/rename failure after removal for BOTH regular file and symlink collapse:
+    //    removals credited, `RetiredUnfilled`, 0 installs, 0 stage residue.
+    for is_symlink in [false, true] {
+        let s = Scratch::new(if is_symlink {
+            "d3-collapse-publish-fail-symlink"
+        } else {
+            "d3-collapse-publish-fail-file"
+        });
+        let donor = s.path("donor");
+        let target = s.path("target");
+        fs::create_dir_all(&donor).unwrap();
+        if is_symlink {
+            symlink("collapse-link-target", donor.join("a")).unwrap();
+        } else {
+            write_file(donor.join("a"), b"collapse-file-payload");
+        }
+        write_file(target.join("a/old.txt"), b"removed-before-publish");
+
+        let faults = StreamFaults::new();
+        faults.inject_publish_error("a", "simulated post-removal publish failure");
+
+        let report = SyncStream::bind(
+            ObserveAll::paired_only(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &target,
+                ScopeOptions {
+                    faults,
+                    ..ScopeOptions::default()
+                },
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        let lane = &report.lanes[0];
+        assert!(matches!(lane.outcome, LaneOutcome::Failed { .. }));
+        let err = lane.primary_effect_error.as_ref().expect("primary_effect_error");
+        assert_eq!(err.stage, "publish");
+        assert_eq!(err.side, FailureSide::Target);
+        assert_eq!(err.disposition, FailureDisposition::RetiredUnfilled);
+        assert!(err.secondary.is_empty());
+        assert_eq!(lane.accounting.progress.files_removed, 1);
+        assert_eq!(lane.accounting.progress.directories_removed, 1);
+        assert_eq!(lane.accounting.progress.files_copied, 0);
+        assert_eq!(lane.accounting.progress.files_reflinked, 0);
+        assert_eq!(lane.accounting.progress.symlinks_created, 0);
+        assert_eq!(lane.accounting.visible_completed, 2);
+        assert!(!target.join("a").exists());
+        assert_no_stage_artifacts(&target);
+    }
+
+    // 5. Positive controls:
+    //    5a. Read-only (`0444`) regular file with explicit mtime & `user.*` xattrs collapsing a
+    //        nested `0550` directory.
+    //    5b. Symlink collapsing a directory.
+    //    5c. Pre-existing lookalike/colliding `.diff-dirs-leaf-<pid>-*` sibling files preserved
+    //        untouched (same inode & bytes) with 0 leaked stage residue.
+    {
+        use diff_dirs_transfer_sync::{XattrNamespace, XattrObservation, XattrSet, XattrSyncPolicy};
+        use diff_dirs_tree_inspect::read_xattrs_nofollow;
+
+        let s = Scratch::new("d3-collapse-positive-controls");
+        let donor = s.path("donor");
+        let target = s.path("target");
+
+        // 5a: read-only 0444 file + explicit mtime + xattrs (when supported by scratch fs).
+        let file_bytes = b"collapsed-readonly-file-with-xattrs";
+        write_file(donor.join("a"), file_bytes);
+        let desired_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_760_123_456);
+        let xattr_supported = {
+            #[cfg(target_os = "linux")]
+            {
+                use std::ffi::CString;
+                use std::os::unix::ffi::OsStrExt;
+                let c_path = CString::new(donor.join("a").as_os_str().as_bytes()).unwrap();
+                let c_name = CString::new("user.d3_collapse").unwrap();
+                let val = b"preserved-xattr";
+                let rc = unsafe {
+                    libc::lsetxattr(
+                        c_path.as_ptr(),
+                        c_name.as_ptr(),
+                        val.as_ptr().cast::<libc::c_void>(),
+                        val.len(),
+                        0,
+                    )
+                };
+                rc == 0
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                false
+            }
+        };
+        fs::File::options()
+            .write(true)
+            .open(donor.join("a"))
+            .unwrap()
+            .set_modified(desired_mtime)
+            .unwrap();
+        set_mode(donor.join("a"), 0o444);
+        write_file(target.join("a/sub/old.txt"), b"old-nested");
+        set_mode(target.join("a/sub"), 0o550);
+
+        // 5b: symlink over directory.
+        symlink("rel/collapse-target", donor.join("sym")).unwrap();
+        write_file(target.join("sym/old.txt"), b"old-under-sym");
+
+        // 5c: pre-existing colliding lookalike `.diff-dirs-leaf-<pid>-*` files present on BOTH
+        //     sides (same bytes + mtime -> Equal) so full mirror keeps them untouched!
+        let pid = std::process::id();
+        let lookalike_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_760_000_111);
+        let mut lookalike_inos = Vec::new();
+        for seq in 0..16 {
+            let name = format!(".diff-dirs-leaf-{pid}-{seq}");
+            write_file(donor.join(&name), b"legitimate-lookalike");
+            write_file(target.join(&name), b"legitimate-lookalike");
+            fs::File::options()
+                .write(true)
+                .open(donor.join(&name))
+                .unwrap()
+                .set_modified(lookalike_mtime)
+                .unwrap();
+            fs::File::options()
+                .write(true)
+                .open(target.join(&name))
+                .unwrap()
+                .set_modified(lookalike_mtime)
+                .unwrap();
+            lookalike_inos.push((name, fs::symlink_metadata(target.join(format!(".diff-dirs-leaf-{pid}-{seq}"))).unwrap().ino()));
+        }
+
+        let xattr_policy = if xattr_supported {
+            XattrSyncPolicy::Require(XattrNamespace::UserOnly)
+        } else {
+            XattrSyncPolicy::Disabled
+        };
+
+        let report = SyncStream::bind(
+            ObserveAll::paired_only(),
+            MirrorEffectPolicy::default().with_xattr_policy(xattr_policy),
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &target,
+                ScopeOptions {
+                    copy_policy: CopyPolicy::ReflinkOrCopy,
+                    xattr_policy,
+                    ..ScopeOptions::default()
+                },
+            )],
             SyncStreamConfig::default(),
         )
         .unwrap()
@@ -11781,14 +12275,52 @@ fn d2_collapse_incremental_interior_removal_credits_first_deletion_and_restores_
 
         set_mode(donor.join("a"), 0o644);
         let lane = &report.lanes[0];
-        let err = lane.primary_effect_error.as_ref().expect("primary_effect_error");
-        assert_eq!(err.stage, "open_donor");
-        assert_eq!(err.side, FailureSide::Donor);
-        assert_eq!(err.disposition, FailureDisposition::RetiredUnfilled);
-        assert_eq!(lane.accounting.progress.files_removed, 1);
-        assert_eq!(lane.accounting.progress.directories_removed, 1);
-        assert_eq!(lane.accounting.progress.files_copied, 0);
-        assert_eq!(lane.accounting.visible_completed, 2);
-        assert!(!target.join("a").exists());
+        assert_eq!(lane.outcome, LaneOutcome::Completed);
+        assert_eq!(lane.accounting.staging_slots_created, 2, "1 stage slot per collapse");
+        assert_eq!(lane.accounting.progress.files_removed, 2);
+        assert_eq!(lane.accounting.progress.directories_removed, 3);
+        assert_eq!(
+            lane.accounting.progress.files_copied + lane.accounting.progress.files_reflinked,
+            1
+        );
+        assert_eq!(lane.accounting.progress.symlinks_created, 1);
+        assert_eq!(lane.accounting.visible_completed, 7);
+
+        // Verify 5a: regular file mode 0444, exact bytes, mtime, and xattrs!
+        assert!(target.join("a").is_file());
+        assert_eq!(get_mode(target.join("a")), 0o444);
+        assert_eq!(fs::read(target.join("a")).unwrap(), file_bytes);
+        assert_eq!(fs::symlink_metadata(target.join("a")).unwrap().modified().unwrap(), desired_mtime);
+        if xattr_supported {
+            assert_eq!(
+                read_xattrs_nofollow(&target.join("a"), XattrNamespace::UserOnly).unwrap(),
+                XattrObservation::Supported(XattrSet::new([(
+                    b"user.d3_collapse".as_slice(),
+                    b"preserved-xattr".as_slice()
+                )]))
+            );
+        }
+        set_mode(target.join("a"), 0o644);
+
+        // Verify 5b: symlink target exact!
+        assert_eq!(fs::read_link(target.join("sym")).unwrap(), Path::new("rel/collapse-target"));
+
+        // Verify 5c: every pre-existing lookalike untouched (same inode & bytes), and zero
+        //            extra `.diff-dirs-*` entries exist in `target`!
+        let mut expected_names: std::collections::BTreeSet<String> = ["a", "sym"].into_iter().map(str::to_owned).collect();
+        for (name, orig_ino) in &lookalike_inos {
+            assert_eq!(
+                fs::symlink_metadata(target.join(name)).unwrap().ino(),
+                *orig_ino,
+                "lookalike {name} inode MUST be preserved untouched"
+            );
+            assert_eq!(fs::read(target.join(name)).unwrap(), b"legitimate-lookalike");
+            expected_names.insert(name.clone());
+        }
+        let actual_names: std::collections::BTreeSet<String> = fs::read_dir(&target)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(actual_names, expected_names, "zero leaked stage residue allowed");
     }
 }

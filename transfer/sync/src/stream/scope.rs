@@ -44,6 +44,7 @@ pub struct StreamFaults {
 struct StreamFaultState {
     fail_write: BTreeMap<PathBuf, String>,
     fail_clone: BTreeMap<PathBuf, String>,
+    fail_publish: BTreeMap<PathBuf, String>,
     fail_finalize: BTreeMap<PathBuf, String>,
     fail_cleanup: BTreeMap<PathBuf, String>,
     fail_wrapper_cleanup: BTreeMap<PathBuf, String>,
@@ -74,6 +75,10 @@ impl StreamFaults {
 
     pub fn inject_clone_error(&self, rel: impl Into<PathBuf>, msg: impl Into<String>) {
         self.active_inner().lock().expect("fault lock").fail_clone.insert(rel.into(), msg.into());
+    }
+
+    pub fn inject_publish_error(&self, rel: impl Into<PathBuf>, msg: impl Into<String>) {
+        self.active_inner().lock().expect("fault lock").fail_publish.insert(rel.into(), msg.into());
     }
 
     pub fn inject_finalize_error(&self, rel: impl Into<PathBuf>, msg: impl Into<String>) {
@@ -110,6 +115,17 @@ impl StreamFaults {
         };
         if let Some(msg) = inner.lock().expect("fault lock").fail_clone.get(rel).cloned() {
             return Err(EffectError::injected("clone", rel, msg));
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn check_publish(&self, rel: &Path) -> Result<(), EffectError> {
+        let Some(inner) = &self.inner else {
+            return Ok(());
+        };
+        if let Some(msg) = inner.lock().expect("fault lock").fail_publish.get(rel).cloned() {
+            return Err(EffectError::injected("publish", rel, msg));
         }
         Ok(())
     }
@@ -2052,7 +2068,7 @@ impl StreamScope {
                 let target_dir = self.physical_path.join(name);
 
                 // Phase 1: Bounded READ-ONLY preflight pass on the exact same `Walker`!
-                // Refuses cleanly BEFORE touching permissions or deleting ANY descendant.
+                // Refuses cleanly BEFORE touching parent permissions, staging, or deleting ANY descendant.
                 collapse_preflight_on_walker(
                     obs_policy,
                     eff_policy,
@@ -2063,10 +2079,22 @@ impl StreamScope {
                     route_validation,
                 )?;
 
-                // Phase 2: Preflight passed — now remove the target subtree bottom-up on `Walker`,
-                // crediting interior removals incrementally as they succeed and restoring relaxed
-                // modes on surviving directories if any removal fails, then install the leaf.
+                // Phase 2: Prepare the incoming leaf in an exclusive sibling staging slot
+                // outside the doomed subtree BEFORE deleting anything inside `target_dir`.
+                // Any donor-open, clone, copy, xattr, or postcheck failure leaves `target_dir`
+                // and all descendants untouched with `PreRetirement` and zero stage residue
+                // (and any parent permission relaxation is restored on `Step::Cleanup`).
                 self.ensure_writable()?;
+                let (stage_slot, installed) =
+                    install_staged_sibling_leaf(&self.physical_path, ".diff-dirs-leaf-", rel, payload, &self.options)?;
+                self.note_child_mutation();
+                self.accounting.staging_slots_created += 1;
+
+                // Phase 3: Remove the doomed target subtree bottom-up on `Walker`, crediting
+                // interior removals incrementally as they succeed and restoring relaxed modes
+                // on surviving directories if any removal fails. The unpublished staged sibling
+                // is NEVER credited as visible until Phase 4 publishes it, and is cleaned up on
+                // any removal failure.
                 let mut acc = CollapseRemoveAcc::default();
                 let remove_res =
                     collapse_remove_on_walker(rel, &target_dir, route_validation, &self.options.faults, &mut acc);
@@ -2077,10 +2105,33 @@ impl StreamScope {
                 if acc.visible_count > 0 || acc.progress != Progress::default() {
                     self.record_mutation(acc.progress, acc.visible_count, 0);
                 }
-                remove_res?;
+                if let Err(mut err) = remove_res {
+                    if let Err(rm_err) = remove_target_leaf(&stage_slot, payload_kind(payload), payload_metadata(payload))
+                        && rm_err.kind() != io::ErrorKind::NotFound
+                    {
+                        err.push_secondary(EffectError::from_io("cleanup_staged_leaf", rel, &rm_err));
+                    }
+                    return Err(err);
+                }
 
-                let installed = install_leaf_direct(&target_dir, rel, payload, &self.options)
-                    .map_err(|e| e.with_disposition(FailureDisposition::RetiredUnfilled))?;
+                // Phase 4: Publish the prepared sibling stage into `target_dir` (preferring
+                // kernel `atomic_noreplace_rename` so a concurrent collider is never clobbered).
+                // Credit the leaf installation ONLY after publication succeeds.
+                let publish_res = self
+                    .options
+                    .faults
+                    .check_publish(rel)
+                    .and_then(|()| publish_staged_collapse_leaf(&stage_slot, &target_dir, rel))
+                    .map_err(|e| e.with_disposition(FailureDisposition::RetiredUnfilled));
+                if let Err(mut err) = publish_res {
+                    if let Err(rm_err) = remove_target_leaf(&stage_slot, payload_kind(payload), payload_metadata(payload))
+                        && rm_err.kind() != io::ErrorKind::NotFound
+                    {
+                        err.push_secondary(EffectError::from_io("cleanup_staged_leaf", rel, &rm_err));
+                    }
+                    return Err(err);
+                }
+
                 self.note_child_mutation();
                 self.record_mutation(installed, 1, 0);
                 Ok(())
@@ -2818,6 +2869,45 @@ fn create_exclusive_stage_dir(
         rel,
         "exhausted exclusive stage directory name attempts",
     ))
+}
+
+#[inline]
+const fn payload_kind(payload: &LeafPayload) -> Kind {
+    match payload {
+        LeafPayload::File { .. } => Kind::File,
+        LeafPayload::Symlink { .. } => Kind::Symlink,
+    }
+}
+
+#[inline]
+fn payload_metadata(payload: &LeafPayload) -> Option<&Metadata> {
+    match payload {
+        LeafPayload::File { metadata, .. } => Some(metadata),
+        LeafPayload::Symlink { metadata, .. } => metadata.as_deref(),
+    }
+}
+
+/// Publish an already-prepared sibling stage leaf into `dst` after the doomed directory at
+/// `dst` has been removed.
+///
+/// Prefers kernel `atomic_noreplace_rename` (`RENAME_NOREPLACE` / `RENAME_EXCL`) so an
+/// unexpected concurrent collider at `dst` is preserved untouched and reported as
+/// `EffectErrorKind::Collision` rather than silently overwritten. Falls back to `fs::rename`
+/// only when the platform or filesystem reports `AtomicRenameError::Unsupported` (e.g.
+/// Windows or filesystems lacking `renameat2(RENAME_NOREPLACE)`).
+fn publish_staged_collapse_leaf(stage_slot: &Path, dst: &Path, rel: &Path) -> Result<(), EffectError> {
+    match platform::atomic_noreplace_rename(stage_slot, dst) {
+        Ok(()) => Ok(()),
+        Err(platform::AtomicRenameError::AlreadyExists(e)) => {
+            Err(EffectError::collision("collapse_publish_rename", rel, e.to_string()))
+        }
+        Err(platform::AtomicRenameError::Unsupported(_)) => {
+            fs::rename(stage_slot, dst).map_err(|e| EffectError::from_io("collapse_publish_rename", rel, &e))
+        }
+        Err(platform::AtomicRenameError::Io(e)) => {
+            Err(EffectError::from_io("collapse_publish_rename", rel, &e))
+        }
+    }
 }
 
 /// Returns `true` when regular-file installation under `policy` operates directly on an
@@ -3793,6 +3883,42 @@ mod tests {
             req_err.kind,
             super::super::policy::EffectErrorKind::Unsupported,
             "Require must fail closed with EffectErrorKind::Unsupported on Linux symlink user.* xattr"
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn publish_staged_collapse_leaf_moves_and_preserves_collider() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let stage_file = dir.path().join(".diff-dirs-leaf-stage-file");
+        let dst_file = dir.path().join("published_file");
+        fs::write(&stage_file, b"staged-collapse-bytes").unwrap();
+
+        publish_staged_collapse_leaf(&stage_file, &dst_file, Path::new("published_file")).unwrap();
+        assert!(!stage_file.exists());
+        assert_eq!(fs::read(&dst_file).unwrap(), b"staged-collapse-bytes");
+
+        // Symlink publish works identically.
+        let stage_link = dir.path().join(".diff-dirs-leaf-stage-link");
+        let dst_link = dir.path().join("published_link");
+        symlink("target-referent", &stage_link).unwrap();
+        publish_staged_collapse_leaf(&stage_link, &dst_link, Path::new("published_link")).unwrap();
+        assert!(!stage_link.exists());
+        assert_eq!(fs::read_link(&dst_link).unwrap(), Path::new("target-referent"));
+
+        // Collider at `dst` MUST be preserved untouched and return EffectErrorKind::Collision.
+        let stage_collider = dir.path().join(".diff-dirs-leaf-stage-collide");
+        fs::write(&stage_collider, b"must-not-clobber").unwrap();
+        let err = publish_staged_collapse_leaf(&stage_collider, &dst_file, Path::new("published_file")).unwrap_err();
+        assert_eq!(err.stage, "collapse_publish_rename");
+        assert_eq!(err.kind, super::super::policy::EffectErrorKind::Collision);
+        assert!(stage_collider.exists(), "failed noreplace publish leaves stage slot for caller cleanup");
+        assert_eq!(
+            fs::read(&dst_file).unwrap(),
+            b"staged-collapse-bytes",
+            "pre-existing collider MUST remain untouched"
         );
     }
 }
