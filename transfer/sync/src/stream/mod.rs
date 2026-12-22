@@ -312,6 +312,7 @@ pub struct SyncStream<P: ObservationPolicy, E: EffectPolicy<P::Context>> {
     route_validation: RouteValidation,
     policy_identity: Option<String>,
     lanes: Vec<StreamLaneState>,
+    leaf_scratch: scope::LeafPathScratch,
     #[cfg(feature = "parallel")]
     leaf_pool: Option<std::sync::Arc<rayon::ThreadPool>>,
 }
@@ -626,6 +627,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             route_validation,
             policy_identity: config.policy_identity,
             lanes: lane_states,
+            leaf_scratch: scope::LeafPathScratch::default(),
             #[cfg(feature = "parallel")]
             leaf_pool,
         })
@@ -1148,6 +1150,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                         visit.policy(),
                                         &self.effect_policy,
                                         self.route_validation,
+                                        &mut self.leaf_scratch,
                                     );
                                     if let Err(err) = res {
                                         lane_error = Some(err);
@@ -1502,6 +1505,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             route_validation,
             policy_identity,
             lanes,
+            leaf_scratch: scope::LeafPathScratch::default(),
             #[cfg(feature = "parallel")]
             leaf_pool: None,
         }

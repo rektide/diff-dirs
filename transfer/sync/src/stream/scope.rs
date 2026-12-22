@@ -619,6 +619,56 @@ impl WriteAccess {
     }
 }
 
+/// Reusable scratch path storage for sequential leaf operations inside [`SyncStream`].
+///
+/// Owned by [`SyncStream`] rather than per-directory [`StreamScope`] frames so clean
+/// and sharded walks pay zero per-directory memory and zero heap allocations, while
+/// sequential leaf creates, replacements, removals, and collapses reuse `dst` and
+/// sibling `stage` buffers across the entire run instead of allocating fresh `String`
+/// and `PathBuf` instances per leaf.
+#[derive(Debug, Default)]
+pub(crate) struct LeafPathScratch {
+    dst: PathBuf,
+    stage: PathBuf,
+}
+
+impl LeafPathScratch {
+    /// Populate `buf` with `parent.join(name)` while reusing existing capacity.
+    #[inline]
+    fn write_child(buf: &mut PathBuf, parent: &Path, name: &OsStr) {
+        buf.clear();
+        let needed = parent.as_os_str().len() + 1 + name.len();
+        buf.reserve(needed);
+        buf.push(parent);
+        buf.push(name);
+    }
+
+    #[inline]
+    fn set_dst(&mut self, parent: &Path, name: &OsStr) -> &Path {
+        Self::write_child(&mut self.dst, parent, name);
+        &self.dst
+    }
+}
+
+/// Format `{prefix}{pid}-{seq}` into a stack buffer (avoiding heap `String`
+/// allocation for ordinary short prefixes) and write `parent.join(name)` into
+/// `buf`, reusing `buf`'s capacity across replacements and `EEXIST` retries.
+fn write_stage_leaf_path(buf: &mut PathBuf, parent: &Path, prefix: &str, pid: u32, seq: u64) {
+    use std::io::Write;
+    let mut stack_name = [0u8; 96];
+    let mut cursor = &mut stack_name[..];
+    if write!(cursor, "{prefix}{pid}-{seq}").is_ok() {
+        let remaining = cursor.len();
+        let written = stack_name.len() - remaining;
+        if let Ok(name) = std::str::from_utf8(&stack_name[..written]) {
+            LeafPathScratch::write_child(buf, parent, OsStr::new(name));
+            return;
+        }
+    }
+    let fallback = format!("{prefix}{pid}-{seq}");
+    LeafPathScratch::write_child(buf, parent, OsStr::new(&fallback));
+}
+
 /// Prepared observation metadata borrowed from the live `EntryView` for an
 /// immediate leaf action, avoiding redundant `symlink_metadata` lookups under
 /// the caller-owned stable-tree contract while retaining `donor_abs` fallback
@@ -1943,7 +1993,8 @@ impl StreamScope {
     }
 
     /// Execute one sealed bound leaf action (including bounded `Collapse`) immediately inside
-    /// this scope, borrowing `name` and `rel` directly from the live `ObservedLane` slot.
+    /// this scope, borrowing `name` and `rel` directly from the live `ObservedLane` slot and
+    /// reusing `scratch` path buffers across leaves.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn apply_bound_leaf_action<P, E>(
         &mut self,
@@ -1955,6 +2006,7 @@ impl StreamScope {
         obs_policy: &P,
         eff_policy: &E,
         route_validation: RouteValidation,
+        scratch: &mut LeafPathScratch,
     ) -> Result<(), EffectError>
     where
         P: ObservationPolicy,
@@ -1972,8 +2024,8 @@ impl StreamScope {
             BoundAction::CreateLeaf { payload } => {
                 self.options.faults.check_write(rel)?;
                 self.ensure_writable()?;
-                let dst = self.physical_path.join(name);
-                let progress = install_leaf_direct(&dst, rel, payload, &self.options)?;
+                let dst = scratch.set_dst(&self.physical_path, name);
+                let progress = install_leaf_direct(dst, rel, payload, &self.options)?;
                 self.note_child_mutation();
                 self.record_mutation(progress, 1, 0);
                 Ok(())
@@ -1982,8 +2034,15 @@ impl StreamScope {
             BoundAction::ReplaceLeaf { mode, payload, old_kind } => {
                 self.options.faults.check_write(rel)?;
                 self.ensure_writable()?;
-                let dst = self.physical_path.join(name);
-                let progress = self.install_replacement_leaf(&dst, rel, *mode, payload, *old_kind)?;
+                LeafPathScratch::write_child(&mut scratch.dst, &self.physical_path, name);
+                let progress = self.install_replacement_leaf(
+                    &scratch.dst,
+                    rel,
+                    *mode,
+                    payload,
+                    *old_kind,
+                    &mut scratch.stage,
+                )?;
                 self.note_child_mutation();
                 self.record_mutation(progress, 1, 0);
                 Ok(())
@@ -1997,8 +2056,15 @@ impl StreamScope {
             } => {
                 self.options.faults.check_write(rel)?;
                 self.ensure_writable()?;
-                let dst = self.physical_path.join(name);
-                let progress = self.install_replacement_leaf(&dst, rel, *mode, payload, *old_kind)?;
+                LeafPathScratch::write_child(&mut scratch.dst, &self.physical_path, name);
+                let progress = self.install_replacement_leaf(
+                    &scratch.dst,
+                    rel,
+                    *mode,
+                    payload,
+                    *old_kind,
+                    &mut scratch.stage,
+                )?;
                 self.note_child_mutation();
                 self.record_mutation(progress, 1, 1);
                 Ok(())
@@ -2009,9 +2075,9 @@ impl StreamScope {
                 target_metadata,
             } => {
                 self.options.faults.check_write(rel)?;
-                let dst = self.physical_path.join(name);
+                let dst = scratch.set_dst(&self.physical_path, name);
                 let changed = kernel::conform_retained_executable(
-                    &dst,
+                    dst,
                     target_metadata,
                     observed.donor_meta,
                     observed.donor_abs,
@@ -2031,8 +2097,8 @@ impl StreamScope {
 
             BoundAction::ConformXattrs { policy, desired, .. } => {
                 self.options.faults.check_write(rel)?;
-                let dst = self.physical_path.join(name);
-                let (changed, post_err) = apply_xattrs_in_place(&dst, observed, rel, desired, *policy)?;
+                let dst = scratch.set_dst(&self.physical_path, name);
+                let (changed, post_err) = apply_xattrs_in_place(dst, observed, rel, desired, *policy)?;
                 if changed {
                     self.accounting.xattrs_conformed += 1;
                 }
@@ -2045,8 +2111,8 @@ impl StreamScope {
             BoundAction::RemoveLeaf { old_kind } => {
                 self.options.faults.check_write(rel)?;
                 self.ensure_writable()?;
-                let dst = self.physical_path.join(name);
-                remove_target_leaf(&dst, *old_kind, None).map_err(|e| EffectError::from_io("remove_leaf", rel, &e))?;
+                let dst = scratch.set_dst(&self.physical_path, name);
+                remove_target_leaf(dst, *old_kind, None).map_err(|e| EffectError::from_io("remove_leaf", rel, &e))?;
                 self.note_child_mutation();
                 let progress = if *old_kind == Kind::Symlink {
                     Progress {
@@ -2065,7 +2131,8 @@ impl StreamScope {
 
             BoundAction::Collapse { payload, child_context } => {
                 self.options.faults.check_write(rel)?;
-                let target_dir = self.physical_path.join(name);
+                LeafPathScratch::write_child(&mut scratch.dst, &self.physical_path, name);
+                let target_dir = scratch.dst.as_path();
 
                 // Phase 1: Bounded READ-ONLY preflight pass on the exact same `Walker`!
                 // Refuses cleanly BEFORE touching parent permissions, staging, or deleting ANY descendant.
@@ -2074,7 +2141,7 @@ impl StreamScope {
                     eff_policy,
                     lane_id,
                     rel,
-                    &target_dir,
+                    target_dir,
                     child_context.clone(),
                     route_validation,
                 )?;
@@ -2085,8 +2152,15 @@ impl StreamScope {
                 // and all descendants untouched with `PreRetirement` and zero stage residue
                 // (and any parent permission relaxation is restored on `Step::Cleanup`).
                 self.ensure_writable()?;
-                let (stage_slot, installed) =
-                    install_staged_sibling_leaf(&self.physical_path, ".diff-dirs-leaf-", rel, payload, &self.options)?;
+                let installed = install_staged_sibling_leaf_into(
+                    &self.physical_path,
+                    ".diff-dirs-leaf-",
+                    rel,
+                    payload,
+                    &self.options,
+                    &mut scratch.stage,
+                )?;
+                let stage_slot = scratch.stage.as_path();
                 self.note_child_mutation();
                 self.accounting.staging_slots_created += 1;
 
@@ -2097,7 +2171,7 @@ impl StreamScope {
                 // any removal failure.
                 let mut acc = CollapseRemoveAcc::default();
                 let remove_res =
-                    collapse_remove_on_walker(rel, &target_dir, route_validation, &self.options.faults, &mut acc);
+                    collapse_remove_on_walker(rel, target_dir, route_validation, &self.options.faults, &mut acc);
                 self.accounting.planned += acc.planned;
                 if acc.mutated {
                     self.note_child_mutation();
@@ -2106,7 +2180,7 @@ impl StreamScope {
                     self.record_mutation(acc.progress, acc.visible_count, 0);
                 }
                 if let Err(mut err) = remove_res {
-                    if let Err(rm_err) = remove_target_leaf(&stage_slot, payload_kind(payload), payload_metadata(payload))
+                    if let Err(rm_err) = remove_target_leaf(stage_slot, payload_kind(payload), payload_metadata(payload))
                         && rm_err.kind() != io::ErrorKind::NotFound
                     {
                         err.push_secondary(EffectError::from_io("cleanup_staged_leaf", rel, &rm_err));
@@ -2121,10 +2195,10 @@ impl StreamScope {
                     .options
                     .faults
                     .check_publish(rel)
-                    .and_then(|()| publish_staged_collapse_leaf(&stage_slot, &target_dir, rel))
+                    .and_then(|()| publish_staged_collapse_leaf(stage_slot, target_dir, rel))
                     .map_err(|e| e.with_disposition(FailureDisposition::RetiredUnfilled));
                 if let Err(mut err) = publish_res {
-                    if let Err(rm_err) = remove_target_leaf(&stage_slot, payload_kind(payload), payload_metadata(payload))
+                    if let Err(rm_err) = remove_target_leaf(stage_slot, payload_kind(payload), payload_metadata(payload))
                         && rm_err.kind() != io::ErrorKind::NotFound
                     {
                         err.push_secondary(EffectError::from_io("cleanup_staged_leaf", rel, &rm_err));
@@ -2146,6 +2220,7 @@ impl StreamScope {
         mode: ReplaceMode,
         payload: &LeafPayload,
         old_kind: Kind,
+        stage_buf: &mut PathBuf,
     ) -> Result<Progress, EffectError> {
         match mode {
             ReplaceMode::DirectReplace => match payload {
@@ -2196,12 +2271,19 @@ impl StreamScope {
                 // Opt-in atomic replace: exclusively create a private sibling slot via
                 // `O_CREAT | O_EXCL` / `symlink` with `EEXIST` retry (zero TOCTOU stat race!),
                 // then atomically rename. Old leaf at `dst` stays untouched if clone/copy fails!
-                let (stage_slot, progress) =
-                    install_staged_sibling_leaf(&self.physical_path, ".diff-dirs-leaf-", rel, payload, &self.options)?;
+                let progress = install_staged_sibling_leaf_into(
+                    &self.physical_path,
+                    ".diff-dirs-leaf-",
+                    rel,
+                    payload,
+                    &self.options,
+                    stage_buf,
+                )?;
                 self.accounting.staging_slots_created += 1;
-                if let Err(e) = fs::rename(&stage_slot, dst) {
+                let stage_slot = stage_buf.as_path();
+                if let Err(e) = fs::rename(stage_slot, dst) {
                     let mut err = EffectError::from_io("replace_rename", rel, &e);
-                    if let Err(rm_err) = fs::remove_file(&stage_slot)
+                    if let Err(rm_err) = remove_target_leaf(stage_slot, payload_kind(payload), payload_metadata(payload))
                         && rm_err.kind() != io::ErrorKind::NotFound
                     {
                         err.push_secondary(EffectError::from_io("cleanup_staged_leaf", rel, &rm_err));
@@ -2922,14 +3004,19 @@ const fn uses_handle_based_file_install(policy: CopyPolicy) -> bool {
 }
 
 /// Exclusively install a staged replacement leaf in `parent` using kernel `O_CREAT | O_EXCL` /
-/// `symlink(2)` with `EEXIST` retry (zero TOCTOU `symlink_metadata` pre-check race).
-fn install_staged_sibling_leaf(
+/// `symlink(2)` with `EEXIST` retry (zero TOCTOU `symlink_metadata` pre-check race), reusing
+/// `stage_buf` across replacements and collision retries so steady-state staging allocates zero
+/// path or name heap buffers.
+///
+/// On `Ok(progress)`, `stage_buf` holds the created sibling stage path.
+fn install_staged_sibling_leaf_into(
     parent: &Path,
     prefix: &str,
     rel: &Path,
     payload: &LeafPayload,
     options: &ScopeOptions,
-) -> Result<(PathBuf, Progress), EffectError> {
+    stage_buf: &mut PathBuf,
+) -> Result<Progress, EffectError> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let pid = std::process::id();
@@ -2946,10 +3033,10 @@ fn install_staged_sibling_leaf(
                 .map_err(|e| EffectError::from_io("open_donor", rel, &e).on_donor())?;
             for _ in 0..10_000 {
                 let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-                let candidate = parent.join(format!("{prefix}{pid}-{seq}"));
+                write_stage_leaf_path(stage_buf, parent, prefix, pid, seq);
                 match install_opened_file_direct(
                     &mut source,
-                    &candidate,
+                    stage_buf,
                     rel,
                     metadata,
                     xattrs.as_deref(),
@@ -2957,7 +3044,7 @@ fn install_staged_sibling_leaf(
                     options.postcheck,
                     &options.faults,
                 ) {
-                    Ok(progress) => return Ok((candidate, progress)),
+                    Ok(progress) => return Ok(progress),
                     Err(err) if err.kind == super::policy::EffectErrorKind::Collision => continue,
                     Err(err) => return Err(err),
                 }
@@ -2966,9 +3053,9 @@ fn install_staged_sibling_leaf(
         _ => {
             for _ in 0..10_000 {
                 let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-                let candidate = parent.join(format!("{prefix}{pid}-{seq}"));
-                match install_leaf_direct(&candidate, rel, payload, options) {
-                    Ok(progress) => return Ok((candidate, progress)),
+                write_stage_leaf_path(stage_buf, parent, prefix, pid, seq);
+                match install_leaf_direct(stage_buf, rel, payload, options) {
+                    Ok(progress) => return Ok(progress),
                     Err(err) if err.kind == super::policy::EffectErrorKind::Collision => continue,
                     Err(err) => return Err(err),
                 }
@@ -3920,5 +4007,34 @@ mod tests {
             b"staged-collapse-bytes",
             "pre-existing collider MUST remain untouched"
         );
+    }
+
+    #[test]
+    fn leaf_path_scratch_reuses_capacity_and_formats_stage_names() {
+        let mut scratch = LeafPathScratch::default();
+        assert_eq!(scratch.dst.capacity(), 0);
+        assert_eq!(scratch.stage.capacity(), 0);
+
+        let parent = Path::new("/tmp/some/parent/payload");
+        assert_eq!(scratch.set_dst(parent, OsStr::new("f-000")), parent.join("f-000"));
+        let dst_cap = scratch.dst.capacity();
+        assert_eq!(scratch.set_dst(parent, OsStr::new("f-001")), parent.join("f-001"));
+        assert_eq!(scratch.dst.capacity(), dst_cap, "equal-length sibling must reuse dst capacity");
+
+        write_stage_leaf_path(&mut scratch.stage, parent, ".diff-dirs-leaf-", 12345, 0);
+        assert_eq!(scratch.stage, parent.join(".diff-dirs-leaf-12345-0"));
+        let stage_cap = scratch.stage.capacity();
+        write_stage_leaf_path(&mut scratch.stage, parent, ".diff-dirs-leaf-", 12345, 9);
+        assert_eq!(scratch.stage, parent.join(".diff-dirs-leaf-12345-9"));
+        assert_eq!(
+            scratch.stage.capacity(),
+            stage_cap,
+            "equal-length stage name must reuse stage capacity without reallocation"
+        );
+
+        // Long prefix exceeding the 96-byte stack buffer falls back cleanly.
+        let long_prefix = ".diff-dirs-leaf-".repeat(8);
+        write_stage_leaf_path(&mut scratch.stage, parent, &long_prefix, 42, 7);
+        assert_eq!(scratch.stage, parent.join(format!("{long_prefix}42-7")));
     }
 }
