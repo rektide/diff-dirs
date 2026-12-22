@@ -16,6 +16,8 @@ use diff_dirs_tree_inspect::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::CopyPolicy;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "XattrNamespace")]
 enum XattrNamespaceDef {
@@ -587,13 +589,14 @@ pub struct SelectionBuilder<'a, C> {
     kept_retained: u64,
     preview_mode: bool,
     xattr_policy: XattrSyncPolicy,
+    copy_policy: Option<CopyPolicy>,
     ops: Vec<BoundSlotOp<C>>,
     preview_ops: Vec<(usize, PlannedAction)>,
     preview_descents: Vec<PlannedDescent<C>>,
 }
 
 impl<'a, C> SelectionBuilder<'a, C> {
-    pub(crate) fn new_with_xattrs(lane: EnrichableLane<'a, C>, xattr_policy: XattrSyncPolicy) -> Self {
+    pub(crate) fn new_with_options(lane: EnrichableLane<'a, C>, xattr_policy: XattrSyncPolicy, copy_policy: CopyPolicy) -> Self {
         let len = lane.len();
         Self {
             lane,
@@ -603,6 +606,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
             kept_retained: 0,
             preview_mode: false,
             xattr_policy,
+            copy_policy: Some(copy_policy),
             ops: Vec::new(),
             preview_ops: Vec::new(),
             preview_descents: Vec::new(),
@@ -622,6 +626,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
             kept_retained: 0,
             preview_mode: true,
             xattr_policy: XattrSyncPolicy::Disabled,
+            copy_policy: None,
             ops: Vec::new(),
             preview_ops: Vec::new(),
             preview_descents: Vec::new(),
@@ -643,6 +648,12 @@ impl<'a, C> SelectionBuilder<'a, C> {
     #[inline]
     pub fn set_xattr_policy(&mut self, policy: XattrSyncPolicy) {
         self.xattr_policy = policy;
+    }
+
+    /// Configured lane [`CopyPolicy`] for live streaming sync (`None` in read-only [`Self::preview`]).
+    #[inline]
+    pub fn copy_policy(&self) -> Option<CopyPolicy> {
+        self.copy_policy
     }
 
     pub fn lane(&self) -> usize {
@@ -1671,6 +1682,23 @@ pub fn mode_bits(meta: &Metadata, default_mode: u32) -> u32 {
 
 impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
     fn select(&self, builder: &mut SelectionBuilder<'_, C>) -> Result<(), EffectError> {
+        if self.renew_equal_files && self.sharing_policy != SharingPolicy::Disabled {
+            return Err(EffectError::invalid_choice(
+                "select",
+                builder.relative(),
+                "renew_equal_files cannot be combined with SharingPolicy::EnsureShared",
+            ));
+        }
+        if self.sharing_policy != SharingPolicy::Disabled
+            && let Some(cp) = builder.copy_policy()
+            && cp != CopyPolicy::ReflinkRequired
+        {
+            return Err(EffectError::invalid_choice(
+                "select",
+                builder.relative(),
+                "SharingPolicy::EnsureShared requires CopyPolicy::ReflinkRequired",
+            ));
+        }
         let effective_xattr = if self.xattr_policy.is_enabled() {
             self.xattr_policy
         } else {

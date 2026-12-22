@@ -837,11 +837,11 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
 
                     // Writer lane: attach live active-ancestry `AdmittedRoute` to scope.
                     let target_route = visit.target_route(lane_id).cloned();
-                    let lane_xattr_policy = if let Some(LaneFrame::Writer(scope)) = visit.lane_state_mut(lane_id) {
+                    let (lane_xattr_policy, lane_copy_policy) = if let Some(LaneFrame::Writer(scope)) = visit.lane_state_mut(lane_id) {
                         scope.attach_target_route(target_route);
-                        scope.options.xattr_policy
+                        (scope.options.xattr_policy, scope.options.copy_policy)
                     } else {
-                        XattrSyncPolicy::Disabled
+                        (XattrSyncPolicy::Disabled, crate::CopyPolicy::Copy)
                     };
 
                     // Slot-bound lowering: policy selects legal choices by `slot_idx` through
@@ -849,7 +849,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                     // and validate the entire immediate batch BEFORE the first filesystem write!
                     let sealed = {
                         let enrichable = visit.lane_mut(lane_id).expect("participating lane");
-                        let mut builder = SelectionBuilder::new_with_xattrs(enrichable, lane_xattr_policy);
+                        let mut builder = SelectionBuilder::new_with_options(enrichable, lane_xattr_policy, lane_copy_policy);
                         self.effect_policy.select(&mut builder).and_then(|()| builder.seal())
                     };
 

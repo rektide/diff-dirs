@@ -7878,7 +7878,7 @@ mod btrfs_sharing_tests {
             vec![StreamLaneSpec::writer(
                 &target_a,
                 ScopeOptions {
-                    copy_policy: CopyPolicy::ReflinkOrCopy,
+                    copy_policy: CopyPolicy::ReflinkRequired,
                     ..ScopeOptions::default()
                 },
             )],
@@ -8325,5 +8325,109 @@ fn narrowed_manifest_focus_refuses_collapse_and_unrestricted_subtree_allows_coll
         assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed);
         assert!(target.join("a").is_file());
         assert_eq!(fs::read(target.join("a")).unwrap(), b"donor-replacement-file");
+    }
+}
+
+/// Regression (Tier 1 #4): `SharingPolicy::EnsureShared` MUST fail loud with `EffectErrorKind::InvalidChoice`
+/// and 0 writes when combined with `renew_equal_files: true` or with any `CopyPolicy` other than
+/// `CopyPolicy::ReflinkRequired` (`CopyPolicy::Copy` or `CopyPolicy::ReflinkOrCopy`).
+#[test]
+fn ensure_shared_rejects_renew_equal_files_and_non_reflink_required_copy_policies() {
+    use diff_dirs_transfer_sync::{SharingPolicy, UnknownSharingAction};
+    use std::time::{Duration, SystemTime};
+
+    let s = Scratch::new("tier1-ensure-shared-invalid-configs");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    fs::create_dir(&donor).unwrap();
+    fs::create_dir(&target).unwrap();
+    write_file(donor.join("same.bin"), b"identical-content");
+    write_file(target.join("same.bin"), b"identical-content");
+    let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_760_000_000);
+    fs::File::options().write(true).open(donor.join("same.bin")).unwrap().set_modified(mtime).unwrap();
+    fs::File::options().write(true).open(target.join("same.bin")).unwrap().set_modified(mtime).unwrap();
+
+    #[cfg(unix)]
+    let orig_ino = {
+        use std::os::unix::fs::MetadataExt;
+        fs::symlink_metadata(target.join("same.bin")).unwrap().ino()
+    };
+
+    let sharing = SharingPolicy::EnsureShared {
+        require_private_inode: true,
+        on_unknown: UnknownSharingAction::Keep,
+    };
+
+    // 1. renew_equal_files: true + SharingPolicy::EnsureShared -> InvalidChoice, 0 writes.
+    {
+        let policy = MirrorEffectPolicy::default()
+            .with_renew_equal_files(true)
+            .with_sharing_policy(sharing);
+        let report = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            policy,
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &target,
+                ScopeOptions {
+                    copy_policy: CopyPolicy::ReflinkRequired,
+                    ..ScopeOptions::default()
+                },
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        assert!(matches!(report.lanes[0].outcome, LaneOutcome::Failed { .. }));
+        assert_eq!(
+            report.lanes[0].primary_effect_error.as_ref().map(|e| &e.kind),
+            Some(&EffectErrorKind::InvalidChoice)
+        );
+        assert_eq!(report.lanes[0].accounting.renewed_owned, 0);
+        assert_eq!(report.lanes[0].accounting.progress.files_reflinked, 0);
+        assert_eq!(report.lanes[0].accounting.progress.files_copied, 0);
+    }
+
+    // 2. CopyPolicy::Copy and CopyPolicy::ReflinkOrCopy + SharingPolicy::EnsureShared -> InvalidChoice, 0 writes.
+    for cp in [CopyPolicy::Copy, CopyPolicy::ReflinkOrCopy] {
+        let policy = MirrorEffectPolicy::default().with_sharing_policy(sharing);
+        let report = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            policy,
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &target,
+                ScopeOptions {
+                    copy_policy: cp,
+                    ..ScopeOptions::default()
+                },
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        assert!(matches!(report.lanes[0].outcome, LaneOutcome::Failed { .. }), "{cp:?}");
+        assert_eq!(
+            report.lanes[0].primary_effect_error.as_ref().map(|e| &e.kind),
+            Some(&EffectErrorKind::InvalidChoice),
+            "{cp:?}"
+        );
+        assert_eq!(report.lanes[0].accounting.renewed_owned, 0, "{cp:?}");
+        assert_eq!(report.lanes[0].accounting.progress.files_reflinked, 0, "{cp:?}");
+        assert_eq!(report.lanes[0].accounting.progress.files_copied, 0, "{cp:?}");
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(
+            fs::symlink_metadata(target.join("same.bin")).unwrap().ino(),
+            orig_ino,
+            "target file must remain completely untouched after invalid EnsureShared configs"
+        );
     }
 }
