@@ -12,8 +12,9 @@
 //! - Syscall trace fixture (for `strace -qq -e trace=%file,ioctl -s 400`):
 //!   `cargo run --release --offline -p diff-dirs-perf-operation --bin stream-guard -- trace --root .test-agent/stream-guard`
 
+use std::collections::BTreeMap;
 use std::env;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::hint::black_box;
 use std::path::{Path, PathBuf};
@@ -153,6 +154,8 @@ enum SuiteFilter {
     Pruned,
     PrunedSlope,
     Dirty,
+    DirtyReplaceOnly,
+    DirtyCollapseOnly,
     Peers,
 }
 
@@ -167,10 +170,12 @@ impl SuiteFilter {
             "write" | "fresh-absent" => Ok(Self::Write),
             "pruned" | "pruned-search" => Ok(Self::Pruned),
             "pruned-slope" => Ok(Self::PrunedSlope),
-            "dirty" | "dirty-replace" => Ok(Self::Dirty),
+            "dirty" => Ok(Self::Dirty),
+            "dirty-replace" => Ok(Self::DirtyReplaceOnly),
+            "dirty-collapse" | "collapse" => Ok(Self::DirtyCollapseOnly),
             "peers" | "peer-controls" => Ok(Self::Peers),
             other => Err(format!(
-                "unknown --suite value '{other}' (expected: all|clean|clean-wide|clean-sharded|tiny-dir|write|pruned|pruned-slope|dirty|peers)"
+                "unknown --suite value '{other}' (expected: all|clean|clean-wide|clean-sharded|tiny-dir|write|pruned|pruned-slope|dirty|dirty-replace|dirty-collapse|peers)"
             )),
         }
     }
@@ -186,6 +191,8 @@ impl SuiteFilter {
             Self::Pruned => "pruned",
             Self::PrunedSlope => "pruned-slope",
             Self::Dirty => "dirty",
+            Self::DirtyReplaceOnly => "dirty-replace",
+            Self::DirtyCollapseOnly => "dirty-collapse",
             Self::Peers => "peers",
         }
     }
@@ -215,7 +222,15 @@ impl SuiteFilter {
     }
 
     fn includes_dirty_replace(self) -> bool {
+        matches!(self, Self::All | Self::Dirty | Self::DirtyReplaceOnly)
+    }
+
+    fn includes_dirty_expanded(self) -> bool {
         matches!(self, Self::All | Self::Dirty)
+    }
+
+    fn includes_dirty_collapse(self) -> bool {
+        matches!(self, Self::All | Self::Dirty | Self::DirtyCollapseOnly)
     }
 
     fn includes_peers(self) -> bool {
@@ -250,6 +265,13 @@ enum CopyPolicyChoice {
     CopyOnly,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TraceWorkload {
+    Fresh,
+    DirtyDirect,
+    DirtyStaged,
+}
+
 #[derive(Debug)]
 enum Command {
     Help,
@@ -264,6 +286,8 @@ enum Command {
         root: Option<PathBuf>,
         format: OutputFormat,
         copy_choice: CopyPolicyChoice,
+        workload: TraceWorkload,
+        existing_pair: Option<(PathBuf, PathBuf)>,
     },
 }
 
@@ -1615,8 +1639,251 @@ fn run_peer_controls_suite(base: &Path, rounds: usize) -> Result<Vec<ArmSummary>
 }
 
 // ============================================================================
-// Suite 5: dirty-replace (256 existing changed files: DirectReplace vs AtomicStagedReplace)
+// Suite 5: dirty replacement & collapse workloads (exact tree verification)
 // ============================================================================
+
+/// Recursively compare exact directory entries, entry types, file bytes, and
+/// symlink targets between `expected` (donor) and `actual` (target), outside
+/// timing. Catches ANY unexpected leftover `.diff-dirs-leaf-*` or
+/// `.diff-dirs-stage-*` residue while preserving legitimate lookalike names
+/// that are present in `expected`.
+fn verify_tree_exact(expected: &Path, actual: &Path) -> Result<(), String> {
+    verify_tree_exact_rel(expected, actual, Path::new(""))
+}
+
+fn verify_tree_exact_rel(expected: &Path, actual: &Path, rel: &Path) -> Result<(), String> {
+    let mut exp_entries: BTreeMap<OsString, fs::FileType> = BTreeMap::new();
+    for entry in fs::read_dir(expected)
+        .map_err(|e| format!("verify_tree_exact readdir expected '{}': {e}", expected.display()))?
+    {
+        let entry = entry
+            .map_err(|e| format!("verify_tree_exact entry expected '{}': {e}", expected.display()))?;
+        let ft = entry
+            .file_type()
+            .map_err(|e| format!("verify_tree_exact filetype expected '{}': {e}", entry.path().display()))?;
+        exp_entries.insert(entry.file_name(), ft);
+    }
+
+    let mut act_entries: BTreeMap<OsString, fs::FileType> = BTreeMap::new();
+    for entry in fs::read_dir(actual)
+        .map_err(|e| format!("verify_tree_exact readdir actual '{}': {e}", actual.display()))?
+    {
+        let entry = entry
+            .map_err(|e| format!("verify_tree_exact entry actual '{}': {e}", actual.display()))?;
+        let ft = entry
+            .file_type()
+            .map_err(|e| format!("verify_tree_exact filetype actual '{}': {e}", entry.path().display()))?;
+        act_entries.insert(entry.file_name(), ft);
+    }
+
+    for name in act_entries.keys() {
+        if !exp_entries.contains_key(name) {
+            let child_rel = rel.join(name);
+            return Err(format!(
+                "verify_tree_exact unexpected entry in target: '{}'",
+                child_rel.display()
+            ));
+        }
+    }
+    for name in exp_entries.keys() {
+        if !act_entries.contains_key(name) {
+            let child_rel = rel.join(name);
+            return Err(format!(
+                "verify_tree_exact missing expected entry in target: '{}'",
+                child_rel.display()
+            ));
+        }
+    }
+
+    for (name, exp_ft) in &exp_entries {
+        let act_ft = &act_entries[name];
+        let child_rel = rel.join(name);
+        let exp_child = expected.join(name);
+        let act_child = actual.join(name);
+
+        if exp_ft.is_dir() != act_ft.is_dir()
+            || exp_ft.is_file() != act_ft.is_file()
+            || exp_ft.is_symlink() != act_ft.is_symlink()
+        {
+            return Err(format!(
+                "verify_tree_exact kind mismatch at '{}': expected {:?}, actual {:?}",
+                child_rel.display(),
+                exp_ft,
+                act_ft
+            ));
+        }
+
+        if exp_ft.is_dir() {
+            verify_tree_exact_rel(&exp_child, &act_child, &child_rel)?;
+        } else if exp_ft.is_file() {
+            let exp_bytes = fs::read(&exp_child)
+                .map_err(|e| format!("verify_tree_exact read expected '{}': {e}", child_rel.display()))?;
+            let act_bytes = fs::read(&act_child)
+                .map_err(|e| format!("verify_tree_exact read actual '{}': {e}", child_rel.display()))?;
+            if exp_bytes != act_bytes {
+                return Err(format!(
+                    "verify_tree_exact content mismatch at '{}': expected {} bytes, actual {} bytes",
+                    child_rel.display(),
+                    exp_bytes.len(),
+                    act_bytes.len()
+                ));
+            }
+        } else if exp_ft.is_symlink() {
+            let exp_link = fs::read_link(&exp_child)
+                .map_err(|e| format!("verify_tree_exact readlink expected '{}': {e}", child_rel.display()))?;
+            let act_link = fs::read_link(&act_child)
+                .map_err(|e| format!("verify_tree_exact readlink actual '{}': {e}", child_rel.display()))?;
+            if exp_link != act_link {
+                return Err(format!(
+                    "verify_tree_exact symlink target mismatch at '{}': expected '{}', actual '{}'",
+                    child_rel.display(),
+                    exp_link.display(),
+                    act_link.display()
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Deterministic incompressible byte generator (SplitMix64) for large-file fixtures.
+fn incompressible_bytes(seed: u64, len: usize) -> Vec<u8> {
+    let mut state = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut buf = Vec::with_capacity(len);
+    while buf.len() < len {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        let bytes = z.to_le_bytes();
+        let take = (len - buf.len()).min(bytes.len());
+        buf.extend_from_slice(&bytes[..take]);
+    }
+    buf
+}
+
+fn write_file_with_mtime(path: &Path, bytes: &[u8], mtime: SystemTime, label: &str) -> Result<(), String> {
+    fs::write(path, bytes).map_err(|e| format!("{label} write '{}': {e}", path.display()))?;
+    let f = fs::File::open(path).map_err(|e| format!("{label} open '{}': {e}", path.display()))?;
+    f.set_modified(mtime)
+        .map_err(|e| format!("{label} mtime '{}': {e}", path.display()))?;
+    Ok(())
+}
+
+struct DirtyPairSpec<'a> {
+    suite_name: &'a str,
+    rounds: usize,
+    copy_policy: CopyPolicy,
+    expected_writes: usize,
+    require_all_reflinked: bool,
+    require_all_copied: bool,
+}
+
+fn run_dirty_replace_pair_suite<F>(
+    base: &Path,
+    spec: DirtyPairSpec<'_>,
+    donor: &Path,
+    mut populate_target: F,
+) -> Result<Vec<ArmSummary>, String>
+where
+    F: FnMut(&Path) -> Result<(), String>,
+{
+    let DirtyPairSpec {
+        suite_name,
+        rounds,
+        copy_policy,
+        expected_writes,
+        require_all_reflinked,
+        require_all_copied,
+    } = spec;
+    let work = tempfile::Builder::new()
+        .prefix(&format!("{suite_name}-runs-"))
+        .tempdir_in(base)
+        .map_err(|e| format!("{suite_name} tempdir: {e}"))?;
+
+    let modes = [
+        ("direct_replace", ReplaceMode::DirectReplace),
+        ("atomic_staged_replace", ReplaceMode::AtomicStagedReplace),
+    ];
+    let mut accs = [
+        ArmAccumulator::new(suite_name, modes[0].0, rounds),
+        ArmAccumulator::new(suite_name, modes[1].0, rounds),
+    ];
+
+    let mut run_seq = 0usize;
+    let mut run_one = |arm_idx: usize, record_sample: bool| -> Result<(), String> {
+        let (_, replace_mode) = modes[arm_idx];
+        let target = work.path().join(format!("target-{run_seq}"));
+        run_seq += 1;
+        populate_target(&target)?;
+
+        let ((report, snap), wall_us, alloc) = measure_invocation(|| {
+            run_stream_once(
+                ObserveAll::including_one_sided(),
+                MirrorEffectPolicy::default().with_replace_mode(replace_mode),
+                donor,
+                &[&target],
+                copy_policy,
+            )
+        })?;
+
+        if report.lanes.len() != 1 || report.lanes[0].outcome != LaneOutcome::Completed {
+            return Err(format!(
+                "{suite_name} ({replace_mode:?}) failed: {:?}",
+                report.lanes.first().map(|l| &l.outcome)
+            ));
+        }
+        if snap.files_written != expected_writes as u64 {
+            return Err(format!(
+                "{suite_name} expected {expected_writes} files_written, got {}",
+                snap.files_written
+            ));
+        }
+        if snap.visible_completed != expected_writes {
+            return Err(format!(
+                "{suite_name} expected {expected_writes} visible_completed, got {}",
+                snap.visible_completed
+            ));
+        }
+        if require_all_reflinked && (snap.files_reflinked != expected_writes as u64 || snap.files_copied != 0) {
+            return Err(format!(
+                "{suite_name} expected {expected_writes} reflinked / 0 copied, got {}/{}",
+                snap.files_reflinked, snap.files_copied
+            ));
+        }
+        if require_all_copied && (snap.files_copied != expected_writes as u64 || snap.files_reflinked != 0) {
+            return Err(format!(
+                "{suite_name} expected {expected_writes} copied / 0 reflinked, got {}/{}",
+                snap.files_copied, snap.files_reflinked
+            ));
+        }
+        verify_tree_exact(donor, &target)
+            .map_err(|e| format!("{suite_name} ({replace_mode:?}) verification failed: {e}"))?;
+        drop(report);
+        fs::remove_dir_all(&target).map_err(|e| format!("{suite_name} cleanup target: {e}"))?;
+
+        if record_sample {
+            accs[arm_idx].record(wall_us, Some(snap), alloc);
+        }
+        Ok(())
+    };
+
+    // 1 warmup per arm.
+    run_one(0, false)?;
+    run_one(1, false)?;
+
+    // Rotated rounds.
+    for r in 0..rounds {
+        for pos in 0..2 {
+            let arm_idx = (r + pos) % 2;
+            run_one(arm_idx, true)?;
+        }
+    }
+
+    Ok(accs.into_iter().map(ArmAccumulator::finish).collect())
+}
 
 fn populate_dirty_target(
     target_root: &Path,
@@ -1628,10 +1895,7 @@ fn populate_dirty_target(
     let old_bytes = [b'O'; 32];
     for i in 0..count {
         let path = payload.join(format!("f-{i:03}"));
-        fs::write(&path, old_bytes).map_err(|e| format!("dirty-replace write old: {e}"))?;
-        let f = fs::File::open(&path).map_err(|e| format!("dirty-replace open old: {e}"))?;
-        f.set_modified(mtime)
-            .map_err(|e| format!("dirty-replace mtime old: {e}"))?;
+        write_file_with_mtime(&path, &old_bytes, mtime, "dirty-replace target")?;
     }
     Ok(())
 }
@@ -1655,32 +1919,258 @@ fn run_dirty_replace_suite(
     let new_bytes = [b'N'; 64];
     for i in 0..FILES {
         let path = s_payload.join(format!("f-{i:03}"));
-        fs::write(&path, new_bytes).map_err(|e| format!("dirty-replace write new: {e}"))?;
-        let f = fs::File::open(&path).map_err(|e| format!("dirty-replace open new: {e}"))?;
-        f.set_modified(new_mtime)
-            .map_err(|e| format!("dirty-replace mtime new: {e}"))?;
+        write_file_with_mtime(&path, &new_bytes, new_mtime, "dirty-replace donor")?;
     }
 
-    let modes = [
-        ("direct_replace", ReplaceMode::DirectReplace),
-        ("atomic_staged_replace", ReplaceMode::AtomicStagedReplace),
-    ];
-    let mut accs = [
-        ArmAccumulator::new("dirty-replace", modes[0].0, rounds),
-        ArmAccumulator::new("dirty-replace", modes[1].0, rounds),
-    ];
+    run_dirty_replace_pair_suite(
+        base,
+        DirtyPairSpec {
+            suite_name: "dirty-replace",
+            rounds,
+            copy_policy,
+            expected_writes: FILES,
+            require_all_reflinked: false,
+            require_all_copied: false,
+        },
+        &s,
+        |target| populate_dirty_target(target, FILES, old_mtime),
+    )
+}
+
+fn run_dirty_scattered_suite(
+    base: &Path,
+    rounds: usize,
+    copy_policy: CopyPolicy,
+) -> Result<Vec<ArmSummary>, String> {
+    const DIRS: usize = 64;
+    const FILES_PER_DIR: usize = 4;
+    const TOTAL_FILES: usize = DIRS * FILES_PER_DIR;
+    let old_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(FIXED_MTIME_BASE);
+    let new_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(FIXED_MTIME_UPDATED);
+
+    let fixture = tempfile::Builder::new()
+        .prefix("dirty-scattered-")
+        .tempdir_in(base)
+        .map_err(|e| format!("dirty-scattered tempdir: {e}"))?;
+    let s = fixture.path().join("s");
+    let new_bytes = [b'N'; 64];
+    for d in 0..DIRS {
+        let dir = s.join(format!("dir-{d:02}"));
+        fs::create_dir_all(&dir).map_err(|e| format!("dirty-scattered mkdir donor: {e}"))?;
+        for f in 0..FILES_PER_DIR {
+            write_file_with_mtime(
+                &dir.join(format!("f-{f:02}")),
+                &new_bytes,
+                new_mtime,
+                "dirty-scattered donor",
+            )?;
+        }
+    }
+
+    let old_bytes = [b'O'; 32];
+    run_dirty_replace_pair_suite(
+        base,
+        DirtyPairSpec {
+            suite_name: "dirty-scattered",
+            rounds,
+            copy_policy,
+            expected_writes: TOTAL_FILES,
+            require_all_reflinked: false,
+            require_all_copied: false,
+        },
+        &s,
+        |target| {
+            for d in 0..DIRS {
+                let dir = target.join(format!("dir-{d:02}"));
+                fs::create_dir_all(&dir).map_err(|e| format!("dirty-scattered mkdir target: {e}"))?;
+                for f in 0..FILES_PER_DIR {
+                    write_file_with_mtime(
+                        &dir.join(format!("f-{f:02}")),
+                        &old_bytes,
+                        old_mtime,
+                        "dirty-scattered target",
+                    )?;
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
+fn run_dirty_mostly_clean_suite(
+    base: &Path,
+    rounds: usize,
+    copy_policy: CopyPolicy,
+) -> Result<Vec<ArmSummary>, String> {
+    const DIRS: usize = 64;
+    const FILES_PER_DIR: usize = 32; // 2,048 total files; 1 changed per dir = 64 changed
+    let clean_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(FIXED_MTIME_BASE);
+    let new_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(FIXED_MTIME_UPDATED);
+
+    let fixture = tempfile::Builder::new()
+        .prefix("dirty-mostly-clean-")
+        .tempdir_in(base)
+        .map_err(|e| format!("dirty-mostly-clean tempdir: {e}"))?;
+    let s = fixture.path().join("s");
+    let clean_bytes = [b'C'; 48];
+    let old_bytes = [b'O'; 32];
+    let new_bytes = [b'N'; 64];
+
+    for d in 0..DIRS {
+        let dir = s.join(format!("pkg-{d:02}"));
+        fs::create_dir_all(&dir).map_err(|e| format!("dirty-mostly-clean mkdir donor: {e}"))?;
+        for f in 0..FILES_PER_DIR {
+            let path = dir.join(format!("f-{f:02}"));
+            if f == 0 {
+                write_file_with_mtime(&path, &new_bytes, new_mtime, "dirty-mostly-clean donor dirty")?;
+            } else {
+                write_file_with_mtime(&path, &clean_bytes, clean_mtime, "dirty-mostly-clean donor clean")?;
+            }
+        }
+    }
+
+    run_dirty_replace_pair_suite(
+        base,
+        DirtyPairSpec {
+            suite_name: "dirty-mostly-clean",
+            rounds,
+            copy_policy,
+            expected_writes: DIRS,
+            require_all_reflinked: false,
+            require_all_copied: false,
+        },
+        &s,
+        |target| {
+            for d in 0..DIRS {
+                let dir = target.join(format!("pkg-{d:02}"));
+                fs::create_dir_all(&dir).map_err(|e| format!("dirty-mostly-clean mkdir target: {e}"))?;
+                for f in 0..FILES_PER_DIR {
+                    let path = dir.join(format!("f-{f:02}"));
+                    if f == 0 {
+                        write_file_with_mtime(&path, &old_bytes, clean_mtime, "dirty-mostly-clean target dirty")?;
+                    } else {
+                        write_file_with_mtime(&path, &clean_bytes, clean_mtime, "dirty-mostly-clean target clean")?;
+                    }
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
+fn run_dirty_large_suite(
+    base: &Path,
+    suite_name: &str,
+    rounds: usize,
+    copy_policy: CopyPolicy,
+    require_all_reflinked: bool,
+    require_all_copied: bool,
+) -> Result<Vec<ArmSummary>, String> {
+    const FILES: usize = 64;
+    const FILE_SIZE: usize = 64 * 1024;
+    let old_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(FIXED_MTIME_BASE);
+    let new_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(FIXED_MTIME_UPDATED);
+
+    let fixture = tempfile::Builder::new()
+        .prefix(&format!("{suite_name}-"))
+        .tempdir_in(base)
+        .map_err(|e| format!("{suite_name} tempdir: {e}"))?;
+    let s = fixture.path().join("s");
+    let s_payload = s.join("payload");
+    fs::create_dir_all(&s_payload).map_err(|e| format!("{suite_name} mkdir s/payload: {e}"))?;
+
+    let mut old_blobs = Vec::with_capacity(FILES);
+    for i in 0..FILES {
+        let new_blob = incompressible_bytes(0x1000 + i as u64, FILE_SIZE);
+        write_file_with_mtime(
+            &s_payload.join(format!("blob-{i:02}.bin")),
+            &new_blob,
+            new_mtime,
+            &format!("{suite_name} donor"),
+        )?;
+        old_blobs.push(incompressible_bytes(0x2000 + i as u64, FILE_SIZE));
+    }
+
+    run_dirty_replace_pair_suite(
+        base,
+        DirtyPairSpec {
+            suite_name,
+            rounds,
+            copy_policy,
+            expected_writes: FILES,
+            require_all_reflinked,
+            require_all_copied,
+        },
+        &s,
+        |target| {
+            let payload = target.join("payload");
+            fs::create_dir_all(&payload).map_err(|e| format!("{suite_name} mkdir target payload: {e}"))?;
+            for (i, blob) in old_blobs.iter().enumerate() {
+                write_file_with_mtime(
+                    &payload.join(format!("blob-{i:02}.bin")),
+                    blob,
+                    old_mtime,
+                    &format!("{suite_name} target"),
+                )?;
+            }
+            Ok(())
+        },
+    )
+}
+
+fn run_dirty_collapse_suite(
+    base: &Path,
+    rounds: usize,
+    copy_policy: CopyPolicy,
+) -> Result<Vec<ArmSummary>, String> {
+    const ENTRIES: usize = 64;
+    const CHILDREN_PER_DIR: usize = 4;
+    let old_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(FIXED_MTIME_BASE);
+    let new_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(FIXED_MTIME_UPDATED);
+
+    let fixture = tempfile::Builder::new()
+        .prefix("dirty-collapse-")
+        .tempdir_in(base)
+        .map_err(|e| format!("dirty-collapse tempdir: {e}"))?;
+    let s = fixture.path().join("s");
+    let s_payload = s.join("payload");
+    fs::create_dir_all(&s_payload).map_err(|e| format!("dirty-collapse mkdir s/payload: {e}"))?;
+    let new_bytes = [b'F'; 64];
+    for i in 0..ENTRIES {
+        write_file_with_mtime(
+            &s_payload.join(format!("entry-{i:02}")),
+            &new_bytes,
+            new_mtime,
+            "dirty-collapse donor",
+        )?;
+    }
+
+    let mut acc = ArmAccumulator::new("dirty-collapse", "collapse_dir_to_file", rounds);
+    let old_bytes = [b'D'; 32];
+    let expected_visible = ENTRIES * (CHILDREN_PER_DIR + 2); // 4 inner files + 1 dir + 1 installed file
 
     let mut run_seq = 0usize;
-    let mut run_one = |arm_idx: usize, record_sample: bool| -> Result<(), String> {
-        let (_, replace_mode) = modes[arm_idx];
+    let mut run_one = |record_sample: bool| -> Result<(), String> {
         let target = fixture.path().join(format!("target-{run_seq}"));
         run_seq += 1;
-        populate_dirty_target(&target, FILES, old_mtime)?;
+        let t_payload = target.join("payload");
+        for i in 0..ENTRIES {
+            let dir = t_payload.join(format!("entry-{i:02}"));
+            fs::create_dir_all(&dir).map_err(|e| format!("dirty-collapse mkdir target entry: {e}"))?;
+            for c in 0..CHILDREN_PER_DIR {
+                write_file_with_mtime(
+                    &dir.join(format!("child-{c}.dat")),
+                    &old_bytes,
+                    old_mtime,
+                    "dirty-collapse target child",
+                )?;
+            }
+        }
 
         let ((report, snap), wall_us, alloc) = measure_invocation(|| {
             run_stream_once(
                 ObserveAll::including_one_sided(),
-                MirrorEffectPolicy::default().with_replace_mode(replace_mode),
+                MirrorEffectPolicy::default(),
                 &s,
                 &[&target],
                 copy_policy,
@@ -1689,105 +2179,146 @@ fn run_dirty_replace_suite(
 
         if report.lanes.len() != 1 || report.lanes[0].outcome != LaneOutcome::Completed {
             return Err(format!(
-                "dirty-replace ({:?}) failed: {:?}",
-                replace_mode,
+                "dirty-collapse failed: {:?}",
                 report.lanes.first().map(|l| &l.outcome)
             ));
         }
-        if snap.files_written != FILES as u64 {
+        if snap.files_written != ENTRIES as u64 {
             return Err(format!(
-                "dirty-replace expected {FILES} files_written, got {}",
+                "dirty-collapse expected {ENTRIES} files_written, got {}",
                 snap.files_written
             ));
         }
-        if snap.visible_completed != FILES {
+        if snap.visible_completed != expected_visible {
             return Err(format!(
-                "dirty-replace expected {FILES} visible_completed, got {}",
+                "dirty-collapse expected {expected_visible} visible_completed, got {}",
                 snap.visible_completed
             ));
         }
-        // Verify replacement actually updated content and left zero stage residue.
-        let t_payload = target.join("payload");
-        let first_len = fs::metadata(t_payload.join("f-000"))
-            .map_err(|e| format!("dirty-replace stat f-000: {e}"))?
-            .len();
-        if first_len != 64 {
+        if snap.staging_slots_created != ENTRIES {
             return Err(format!(
-                "dirty-replace f-000 expected 64 bytes, got {first_len}"
+                "dirty-collapse expected {ENTRIES} staging_slots_created, got {}",
+                snap.staging_slots_created
             ));
         }
-        let leftover_stages = fs::read_dir(&t_payload)
-            .map_err(|e| format!("dirty-replace readdir: {e}"))?
-            .filter_map(Result::ok)
-            .filter(|e| {
-                e.file_name()
-                    .as_encoded_bytes()
-                    .starts_with(b".diff-dirs-stage-")
-            })
-            .count();
-        if leftover_stages != 0 {
-            return Err(format!(
-                "dirty-replace left {leftover_stages} stage artifacts behind"
-            ));
-        }
+        verify_tree_exact(&s, &target)
+            .map_err(|e| format!("dirty-collapse verification failed: {e}"))?;
         drop(report);
-        fs::remove_dir_all(&target).map_err(|e| format!("dirty-replace cleanup target: {e}"))?;
+        fs::remove_dir_all(&target).map_err(|e| format!("dirty-collapse cleanup target: {e}"))?;
 
         if record_sample {
-            accs[arm_idx].record(wall_us, Some(snap), alloc);
+            acc.record(wall_us, Some(snap), alloc);
         }
         Ok(())
     };
 
-    // 1 warmup per arm.
-    run_one(0, false)?;
-    run_one(1, false)?;
-
-    // Rotated rounds.
-    for r in 0..rounds {
-        for pos in 0..2 {
-            let arm_idx = (r + pos) % 2;
-            run_one(arm_idx, true)?;
-        }
+    run_one(false)?;
+    for _ in 0..rounds {
+        run_one(true)?;
     }
 
-    Ok(accs.into_iter().map(ArmAccumulator::finish).collect())
+    Ok(vec![acc.finish()])
 }
 
 // ============================================================================
-// Subcommand: trace (64-file fresh-absent payload/f00..f63 for strace audits)
+// Subcommand: trace (fresh-absent or dirty-replace fixture for strace audits)
 // ============================================================================
 
 fn run_trace(
     root: Option<&Path>,
     format: OutputFormat,
     copy_choice: CopyPolicyChoice,
+    workload: TraceWorkload,
+    existing_pair: Option<(&Path, &Path)>,
 ) -> Result<(), String> {
-    let (_base, temp) = create_temp_root(root)?;
     let (copy_policy, copy_policy_name) = match copy_choice {
         CopyPolicyChoice::Auto => (CopyPolicy::ReflinkOrCopy, "ReflinkOrCopy"),
         CopyPolicyChoice::ReflinkRequired => (CopyPolicy::ReflinkRequired, "ReflinkRequired"),
         CopyPolicyChoice::CopyOnly => (CopyPolicy::Copy, "Copy"),
     };
 
-    // Stable suffix `/trace/a/payload` so `strace -qq -e trace=%file,ioctl -s 400`
-    // filters on `/trace/a/payload"` (parent) and `/trace/a/payload/` (children)
-    // work deterministically across every run without any extra probe syscalls.
-    let trace_dir = temp.path().join("trace");
-    let s = trace_dir.join("s");
-    let a = trace_dir.join("a");
-    let s_payload = s.join("payload");
-    fs::create_dir_all(&s_payload).map_err(|e| format!("trace mkdir s/payload: {e}"))?;
-    fs::create_dir_all(&a).map_err(|e| format!("trace mkdir a: {e}"))?;
-    for i in 0..64 {
-        fs::write(s_payload.join(format!("f{i:02}")), b"1")
-            .map_err(|e| format!("trace write f{i:02}: {e}"))?;
-    }
+    let (_temp_guard, s, a, effect_policy, expected_files, expected_dirs, banner) =
+        if let Some((src, dst)) = existing_pair {
+            let policy = match workload {
+                TraceWorkload::Fresh => {
+                    MirrorEffectPolicy::default().with_create_mode(CreateMode::VisibleDirect)
+                }
+                TraceWorkload::DirtyDirect => {
+                    MirrorEffectPolicy::default().with_replace_mode(ReplaceMode::DirectReplace)
+                }
+                TraceWorkload::DirtyStaged => {
+                    MirrorEffectPolicy::default().with_replace_mode(ReplaceMode::AtomicStagedReplace)
+                }
+            };
+            (
+                None,
+                src.to_path_buf(),
+                dst.to_path_buf(),
+                policy,
+                None,
+                None,
+                format!("stream-guard trace ({workload:?}, pre-populated pair)"),
+            )
+        } else {
+            let (_base, temp) = create_temp_root(root)?;
+            let trace_dir = temp.path().join("trace");
+            let s = trace_dir.join("s");
+            let a = trace_dir.join("a");
+            let s_payload = s.join("payload");
+            fs::create_dir_all(&s_payload).map_err(|e| format!("trace mkdir s/payload: {e}"))?;
+            fs::create_dir_all(&a).map_err(|e| format!("trace mkdir a: {e}"))?;
+            match workload {
+                TraceWorkload::Fresh => {
+                    for i in 0..64 {
+                        fs::write(s_payload.join(format!("f{i:02}")), b"1")
+                            .map_err(|e| format!("trace write f{i:02}: {e}"))?;
+                    }
+                    (
+                        Some(temp),
+                        s,
+                        a,
+                        MirrorEffectPolicy::default().with_create_mode(CreateMode::VisibleDirect),
+                        Some(64u64),
+                        Some(1u64),
+                        "stream-guard trace (64 x 1-byte fresh-absent payload/f00..f63)".to_owned(),
+                    )
+                }
+                TraceWorkload::DirtyDirect | TraceWorkload::DirtyStaged => {
+                    const FILES: usize = 256;
+                    let old_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(FIXED_MTIME_BASE);
+                    let new_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(FIXED_MTIME_UPDATED);
+                    let new_bytes = [b'N'; 64];
+                    for i in 0..FILES {
+                        write_file_with_mtime(
+                            &s_payload.join(format!("f-{i:03}")),
+                            &new_bytes,
+                            new_mtime,
+                            "trace dirty donor",
+                        )?;
+                    }
+                    populate_dirty_target(&a, FILES, old_mtime)?;
+                    let mode = if workload == TraceWorkload::DirtyDirect {
+                        ReplaceMode::DirectReplace
+                    } else {
+                        ReplaceMode::AtomicStagedReplace
+                    };
+                    (
+                        Some(temp),
+                        s,
+                        a,
+                        MirrorEffectPolicy::default().with_replace_mode(mode),
+                        Some(FILES as u64),
+                        Some(0u64),
+                        format!("stream-guard trace (256-file dirty-replace {mode:?})"),
+                    )
+                }
+            }
+        };
 
     let ((report, snap), _wall_us, alloc) = measure_invocation(|| {
         run_stream_once(
             ObserveAll::including_one_sided(),
-            MirrorEffectPolicy::default().with_create_mode(CreateMode::VisibleDirect),
+            effect_policy,
             &s,
             &[&a],
             copy_policy,
@@ -1800,9 +2331,11 @@ fn run_trace(
             report.lanes.first().map(|l| &l.outcome)
         ));
     }
-    if snap.files_written != 64 || snap.dirs_created != 1 {
+    if let (Some(exp_files), Some(exp_dirs)) = (expected_files, expected_dirs)
+        && (snap.files_written != exp_files || snap.dirs_created != exp_dirs)
+    {
         return Err(format!(
-            "trace expected 64 files_written & 1 dir_created, got {}/{}",
+            "trace expected {exp_files} files_written & {exp_dirs} dirs_created, got {}/{}",
             snap.files_written, snap.dirs_created
         ));
     }
@@ -1830,7 +2363,7 @@ fn run_trace(
             println!("{json}");
         }
         OutputFormat::Table | OutputFormat::Markdown => {
-            println!("stream-guard trace (64 x 1-byte fresh-absent payload/f00..f63)");
+            println!("{banner}");
             println!("  build_mode:          {}", out.build_mode);
             println!(
                 "  copy_policy:         {} (reflink_supported={})",
@@ -2173,7 +2706,7 @@ SUBCOMMANDS:
 
 OPTIONS (run):
   --rounds N              Measured rounds per suite (default: 8 timing, 2 alloc-measure)
-  --suite NAME            all|clean|clean-wide|clean-sharded|tiny-dir|write|pruned|pruned-slope|dirty|peers (default: all)
+  --suite NAME            all|clean|clean-wide|clean-sharded|tiny-dir|write|pruned|pruned-slope|dirty|dirty-replace|dirty-collapse|peers (default: all)
   --format FMT            table|md|json (default: table)
   --root DIR              Base directory for temporary fixtures (default: TMPDIR / system temp; use .test-agent/stream-guard for local Btrfs)
   --reflink-required      Require CoW reflinks (fails loudly if --root does not support FICLONE)
@@ -2183,7 +2716,11 @@ OPTIONS (trace):
   --root DIR              Base directory for temporary trace fixture
   --format FMT            table|md|json (default: table)
   --reflink-required      Require CoW reflinks
-  --copy-only             Force plain file copy"
+  --copy-only             Force plain file copy
+  --dirty-direct          Run 256-file dirty-replace DirectReplace fixture
+  --dirty-staged          Run 256-file dirty-replace AtomicStagedReplace fixture
+  --existing-src DIR      Use pre-populated donor directory (requires --existing-dst)
+  --existing-dst DIR      Use pre-populated target directory (requires --existing-src)"
     );
 }
 
@@ -2258,6 +2795,9 @@ fn parse_args() -> Result<Command, String> {
             let mut root: Option<PathBuf> = None;
             let mut format = OutputFormat::Table;
             let mut copy_choice = CopyPolicyChoice::Auto;
+            let mut workload = TraceWorkload::Fresh;
+            let mut existing_src: Option<PathBuf> = None;
+            let mut existing_dst: Option<PathBuf> = None;
 
             let mut i = 0;
             while i < rest.len() {
@@ -2279,14 +2819,37 @@ fn parse_args() -> Result<Command, String> {
                     "--copy-only" => {
                         copy_choice = CopyPolicyChoice::CopyOnly;
                     }
+                    "--dirty-direct" => {
+                        workload = TraceWorkload::DirtyDirect;
+                    }
+                    "--dirty-staged" => {
+                        workload = TraceWorkload::DirtyStaged;
+                    }
+                    "--existing-src" => {
+                        i += 1;
+                        let val = rest.get(i).ok_or("--existing-src requires a value")?;
+                        existing_src = Some(PathBuf::from(val));
+                    }
+                    "--existing-dst" => {
+                        i += 1;
+                        let val = rest.get(i).ok_or("--existing-dst requires a value")?;
+                        existing_dst = Some(PathBuf::from(val));
+                    }
                     other => return Err(format!("unknown flag '{other}' for 'trace'")),
                 }
                 i += 1;
             }
+            let existing_pair = match (existing_src, existing_dst) {
+                (Some(s), Some(d)) => Some((s, d)),
+                (None, None) => None,
+                _ => return Err("--existing-src and --existing-dst must be passed together".to_owned()),
+            };
             Ok(Command::Trace {
                 root,
                 format,
                 copy_choice,
+                workload,
+                existing_pair,
             })
         }
         other => Err(format!(
@@ -2342,6 +2905,39 @@ fn run_suites(
     if suite.includes_dirty_replace() {
         results.extend(run_dirty_replace_suite(temp.path(), rounds, copy_policy)?);
     }
+    if suite.includes_dirty_expanded() {
+        results.extend(run_dirty_scattered_suite(temp.path(), rounds, copy_policy)?);
+        results.extend(run_dirty_mostly_clean_suite(temp.path(), rounds, copy_policy)?);
+        results.extend(run_dirty_large_suite(
+            temp.path(),
+            "dirty-large-64k",
+            rounds,
+            copy_policy,
+            false,
+            false,
+        )?);
+        if reflink_supported {
+            results.extend(run_dirty_large_suite(
+                temp.path(),
+                "dirty-reflink-req",
+                rounds,
+                CopyPolicy::ReflinkRequired,
+                true,
+                false,
+            )?);
+        }
+        results.extend(run_dirty_large_suite(
+            temp.path(),
+            "dirty-copy-only",
+            rounds,
+            CopyPolicy::Copy,
+            false,
+            true,
+        )?);
+    }
+    if suite.includes_dirty_collapse() {
+        results.extend(run_dirty_collapse_suite(temp.path(), rounds, copy_policy)?);
+    }
     if suite.includes_peers() {
         results.extend(run_peer_controls_suite(temp.path(), rounds)?);
     }
@@ -2394,7 +2990,15 @@ fn main() -> ExitCode {
             root,
             format,
             copy_choice,
-        } => run_trace(root.as_deref(), format, copy_choice),
+            workload,
+            existing_pair,
+        } => run_trace(
+            root.as_deref(),
+            format,
+            copy_choice,
+            workload,
+            existing_pair.as_ref().map(|(s, d)| (s.as_path(), d.as_path())),
+        ),
     };
 
     match res {
@@ -2403,5 +3007,101 @@ fn main() -> ExitCode {
             eprintln!("stream-guard error: {msg}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_tree_exact_rejects_leftover_staged_leaf_and_stage_dir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let expected = dir.path().join("expected");
+        let target = dir.path().join("target");
+        fs::create_dir_all(expected.join("payload")).unwrap();
+        fs::create_dir_all(target.join("payload")).unwrap();
+        fs::write(expected.join("payload/f-000"), b"new-bytes").unwrap();
+        fs::write(target.join("payload/f-000"), b"new-bytes").unwrap();
+
+        verify_tree_exact(&expected, &target).expect("matching trees should pass");
+
+        let leftover_leaf = target.join("payload/.diff-dirs-leaf-1234-0");
+        fs::write(&leftover_leaf, b"stray-leaf").unwrap();
+        let err = verify_tree_exact(&expected, &target)
+            .expect_err("leftover .diff-dirs-leaf-* must fail verification");
+        assert!(
+            err.contains(".diff-dirs-leaf-1234-0"),
+            "unexpected error message: {err}"
+        );
+        fs::remove_file(&leftover_leaf).unwrap();
+
+        let leftover_stage = target.join("payload/.diff-dirs-stage-1234-0");
+        fs::create_dir(&leftover_stage).unwrap();
+        let err = verify_tree_exact(&expected, &target)
+            .expect_err("leftover .diff-dirs-stage-* must fail verification");
+        assert!(
+            err.contains(".diff-dirs-stage-1234-0"),
+            "unexpected error message: {err}"
+        );
+        fs::remove_dir(&leftover_stage).unwrap();
+
+        // Also catch byte mismatches and missing expected files.
+        fs::write(target.join("payload/f-000"), b"wrong-bytes").unwrap();
+        let err = verify_tree_exact(&expected, &target)
+            .expect_err("content mismatch must fail verification");
+        assert!(err.contains("content mismatch"), "unexpected error: {err}");
+
+        fs::remove_file(target.join("payload/f-000")).unwrap();
+        let err = verify_tree_exact(&expected, &target)
+            .expect_err("missing expected entry must fail verification");
+        assert!(err.contains("missing expected entry"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn verify_tree_exact_preserves_legitimate_lookalike_names() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let donor = dir.path().join("donor");
+        let target = dir.path().join("target");
+        fs::create_dir_all(donor.join("payload/.diff-dirs-stage-7-0")).unwrap();
+        fs::create_dir_all(target.join("payload")).unwrap();
+
+        let old_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(FIXED_MTIME_BASE);
+        let new_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(FIXED_MTIME_UPDATED);
+
+        write_file_with_mtime(
+            &donor.join("payload/.diff-dirs-leaf-7-0"),
+            b"legitimate-lookalike-new",
+            new_mtime,
+            "lookalike donor",
+        )
+        .unwrap();
+        write_file_with_mtime(
+            &donor.join("payload/.diff-dirs-stage-7-0/keep.txt"),
+            b"inside-lookalike-stage-dir",
+            new_mtime,
+            "lookalike stage donor",
+        )
+        .unwrap();
+        write_file_with_mtime(
+            &target.join("payload/.diff-dirs-leaf-7-0"),
+            b"old",
+            old_mtime,
+            "lookalike target",
+        )
+        .unwrap();
+
+        let (report, _snap) = run_stream_once(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default().with_replace_mode(ReplaceMode::AtomicStagedReplace),
+            &donor,
+            &[&target],
+            CopyPolicy::Copy,
+        )
+        .expect("sync with legitimate lookalike names should succeed");
+        assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed);
+
+        verify_tree_exact(&donor, &target)
+            .expect("legitimate lookalike .diff-dirs-leaf-* and .diff-dirs-stage-* must pass exact verification");
     }
 }
