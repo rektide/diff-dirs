@@ -6175,8 +6175,11 @@ fn annealing1_p2b_lazy_ancestor_under_readonly_parent_relaxes_lazily_and_restore
         let target = s.path("target");
         write_file(donor.join("packages/nohit/skip.txt"), b"skip");
         write_file(donor.join("packages/app/cache/data.txt"), b"cached-payload");
-        fs::set_permissions(donor.join("packages/app"), fs::Permissions::from_mode(0o755)).unwrap();
-        fs::set_permissions(donor.join("packages/app/cache"), fs::Permissions::from_mode(0o755)).unwrap();
+        // Use 0o700 donor directory modes so `mkdir` needs zero umask-compensating chmods
+        // under any standard umask (000/022/077), isolating `directory_permissions_set == 2`
+        // to the 0550 `packages/` parent's lazy relax + restore.
+        fs::set_permissions(donor.join("packages/app"), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(donor.join("packages/app/cache"), fs::Permissions::from_mode(0o700)).unwrap();
         fs::create_dir_all(target.join("packages")).unwrap();
         fs::set_permissions(target.join("packages"), fs::Permissions::from_mode(0o550)).unwrap();
 
@@ -6199,6 +6202,16 @@ fn annealing1_p2b_lazy_ancestor_under_readonly_parent_relaxes_lazily_and_restore
             fs::metadata(target.join("packages")).unwrap().permissions().mode() & 0o777,
             0o550,
             "0550 parent must be restored on Finish (tag={tag})"
+        );
+        assert_eq!(
+            fs::metadata(target.join("packages/app")).unwrap().permissions().mode() & 0o777,
+            0o700,
+            "materialized lazy ancestor preserves 0700 mode (tag={tag})"
+        );
+        assert_eq!(
+            fs::metadata(target.join("packages/app/cache")).unwrap().permissions().mode() & 0o777,
+            0o700,
+            "created cache directory preserves 0700 mode (tag={tag})"
         );
         assert_eq!(lane.accounting.lazy_ancestors_materialized, 1);
         assert_eq!(lane.materialized_lazy_ancestors, vec![PathBuf::from("packages/app")]);
