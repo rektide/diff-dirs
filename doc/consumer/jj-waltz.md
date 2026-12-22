@@ -5,7 +5,7 @@ description: Current library adoption, demonstrated help, sharing limits and arc
 resource: /doc/consumer/jj-waltz.md
 status: maintained-assessment
 generated: { by: "model:openai/gpt-6-astra#xhigh", at: 2026-10-28 }
-updated: { by: "model:google/gemini-4-neon#high", at: "2026-12-22" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-22" }
 sources:
   - resource: "agy://66eb7505-c2bd-4d06-ba5f-1c7a4cc04845"
     title: "Wave 4 coordinator join and consumer account sync on diff-dirs 9344c7a3 + jj-waltz b328ba13."
@@ -14,7 +14,13 @@ sources:
   - resource: /design/performance-safety/wave4-decision0.gem4nh.md
     title: "Wave 4 joint correctness/performance decision and verified pair receipts (diff-dirs 9344c7a3 + jj-waltz b328ba13)."
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Checked JW ordinary repair adoption and recorded attribute scope and sharing evidence limits."
+    title: "Checked JW ordinary repair adoption and replayed final-pair path, failure and metadata cases through the CLI."
+  - resource: /design/performance-safety/recheck0.gpt63a.md
+    revision: 47bd1a35
+    title: "Selection and reporting differences at the corrected pair."
+  - resource: /design/performance-safety/adr-sharing0.gpt63a.md
+    revision: c5aea31c
+    title: "Privacy and verification gaps on the release CLI."
   - resource: /design/overnight-review/consumer0.gpt63a.md
     title: "JW d7de022a against provider ecaee572: opt-in transfer fixtures and default feature graph."
   - resource: "opencode://ses_d91e561fcffexje7cNrE7ZXVJa"
@@ -113,8 +119,13 @@ commissioned broader scope and actual implementation receipts.
 ## Current contextual adoption
 
 **December 22: JW `b328ba13` / provider `9344c7a3` (0.13.0 Waves 1–4).**
-Verified end-to-end across both repositories in the
-[Wave 4 joint decision](/design/performance-safety/wave4-decision0.gem4nh.md):
+The [Wave 4 joint decision](/design/performance-safety/wave4-decision0.gem4nh.md)
+proposed this pair. [Subsequent CLI checks](/design/performance-safety/recheck0.gpt63a.md)
+found that embedded lookup can apply `a/b/.gitignore` to the distinct Unix
+path `a\b/.gitignore`. JW also loses failure side and retirement evidence
+and can hide directory-only tag changes in preview and execution reports.
+The [receipt ADR](/design/performance-safety/adr-receipts0.gpt63a.md)
+compares fixes across the library and consumer. These choices remain open.
 
 - **Route-only ordinary traversal:** `JwOrdinaryEffect` now uses
   `traverse_dir` and `create_route_if_needed` for `Search` ancestors, leaving
@@ -129,17 +140,20 @@ Verified end-to-end across both repositories in the
 - **Default Linux `file-comparison` build + pre-mutation `--no-default-features`
   refusal:** `jj-waltz` enables `file-comparison` by default so `--sharing`
   works without rebuilding; lazily boxing `AcquisitionCell::comparison`
-  (`496 B` align 16 → `216 B` align 8, `H-R1` fix) eliminated the `12,000`-file
-  compile-time tax (`add` `+0.20%`, `mixed` `ordinary_ms` `-0.05%` vs
-  `--no-default-features`, `0` `FIEMAP` and `0` xattr syscalls when `--sharing`
-  is disabled). On `--no-default-features` builds, `ResolvedCommand::resolve`
+  (`496 B` align 16 → `216 B` align 8, `H-R1` fix) removed the previously
+  consistent slowdown in the four-pair, `12,000`-file recheck (`add`
+  `+0.20%`, `mixed` `ordinary_ms` `-0.05%` vs `--no-default-features`).
+  On `--no-default-features` builds, `ResolvedCommand::resolve`
   rejects any active `--sharing` before preview, `Phase::Preserve`, or tracked
   writes (`G-B1` fix).
 - **Explicit `best-effort-*` vs `ensure-*` sharing modes (opt-in only):**
   `best-effort-*` probes Btrfs extents and attempts `CopyPolicy::ReflinkRequired`
   renewals without re-probing (`~194 µs`/file on 64 KiB incompressible extents);
   `ensure-*` freshly re-probes repaired pairs (`+90.8 µs`/repaired file above
-  `best-effort`) and fails explicitly on unmet verification. Because Btrfs
+  `best-effort` in the earlier candidate study). This does not certify every
+  output or even every requested private inode: [unequal lengths under
+  mtime-only comparison skipped the privacy check](/design/performance-safety/adr-sharing0.gpt63a.md#what-happened-on-the-fixed-pair).
+  Because Btrfs
   inline small files stay `Unknown(inline)` (`+204 ms` / `6.3×` `ordinary_ms`
   across 4,096 tiny files for 0 repairs), `--sharing` remains strictly opt-in.
 

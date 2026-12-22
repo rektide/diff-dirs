@@ -5,8 +5,13 @@ description: Delivered 0.13.0 forward-only quiescent continuation (QuiescentSync
 resource: /doc/continuation/README.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#medium", at: 2026-11-02 }
-updated: { by: "model:google/gemini-4-neon#high", at: "2026-12-22" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-22" }
 sources:
+  - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
+    title: "Qualified V7 claims after the fresh-process review and located retired files at the pre-cutover revision."
+  - resource: /design/performance-safety/adr-continuation0.gpt63a.md
+    revision: 242ffe32
+    title: "Tests of relative roots, private stage names, typed errors, coverage, custom identity and JSON transport."
   - resource: "agy://66eb7505-c2bd-4d06-ba5f-1c7a4cc04845"
     title: "Wave 4 coordinator integration and PartsV7 doc sync on diff-dirs 9344c7a3."
   - resource: "agy://0206d7f1-fa76-41cf-8d41-a9eab7113b8a"
@@ -23,18 +28,14 @@ sources:
     title: Walker::snapshot_frames and Walker::resume_from_snapshot
   - resource: "opencode://ses_e61a61730ffeutznwHTPSh88xz"
     title: Inspects production continuation owners, verifies an A-accepted/B-unstarted process fixture and distinguishes prospective metadata and dirent examples
-  - resource: /tree/compare/src/coordinated/state.rs
-    title: Comparison bindings, partial frames, memberships and structural validation
-  - resource: /tree/compare/src/coordinated/mod.rs
-    title: Runtime tokens, accepted group delivery and borrowed policies
+  - resource: /tree/compare/src
+    revision: cf5dadf53a09bae40ff8f4e3884c0ae56f279965
+    title: "Retired coordinated/state.rs and coordinated/mod.rs: bindings, partial frames, membership validation, runtime tokens, accepted group delivery and borrowed policies."
   - resource: /tree/compare/src/model.rs
     title: Exact exhaustion, assessment coverage and clean predicates
-  - resource: /transfer/sync/src/coordinated/state.rs
-    title: Application dispositions, termination reasons and version4 sync parts
-  - resource: /transfer/sync/src/coordinated/mod.rs
-    title: No-effect acceptance, refresh barrier, pure settlement and satisfaction reports
-  - resource: /transfer/sync/src/coordinated/decision.rs
-    title: DirectoryDecision aliases shared inspection selection, not a second validator
+  - resource: /transfer/sync/src
+    revision: cf5dadf53a09bae40ff8f4e3884c0ae56f279965
+    title: "Retired coordinated/state.rs, coordinated/mod.rs and coordinated/decision.rs: version4 dispositions, termination, refresh, settlement, satisfaction and shared selection aliases."
   - resource: /tree/inspect/src/selection.rs
     title: Selected authority, interior contexts and independent application need
   - resource: /tree/inspect/src/comparison.rs
@@ -68,6 +69,14 @@ which pathname to visit next.
 
 ## Current quiescent continuation (`QuiescentSync` / `PartsV7`, `0.13.0`)
 
+**Use absolute roots from the first bind.** V7 can save relative paths and
+resolve them against the next process's working directory. [A fresh-process
+test](/design/performance-safety/adr-continuation0.gpt63a.md#2-same-cursor-different-receiver)
+removed a file from a different receiver. Don't reuse a relative cursor
+without its trusted original base. The [open ADR](/design/performance-safety/adr-continuation0.gpt63a.md)
+also records a lost private-stage exclusion, missing typed failure details,
+custom-policy limits and JSON publication failure after writes.
+
 Delivered in **Slices 3–5A** (`0.13.0`) and hardened in **Wave 1 (`PartsV7`)**,
 [`QuiescentSync`](/transfer/sync/src/stream/checkpoint.rs) is the **only**
 production continuation surface — an **opt-in, forward-only** wrapper over
@@ -80,15 +89,17 @@ with zero compatibility or migration shims.
   (such as `jj-waltz` or `mirror()`) run `SyncStream` directly with zero
   checkpoint state, zero `Arc<DirectorySelection>` allocation, and zero context
   hashing.
-- **No live resources cross a checkpoint; accumulated partiality & obligations survive:**
+- **Saved state and limits:**
   `PartsV7<C>` stores `version = 7` (`PARTS_V7_VERSION = 7`), roots, `FailPolicy`,
-  serialized `DirectoryInput`, `policy_identity` / effect-policy descriptor,
+  a fingerprint of the caller-supplied `DirectoryInput`, optional policy identities,
   per-lane quiescent accounting/outcomes (including accumulated `observed`
   partiality such as `observed.scoped`, `caller_pruned_children`,
-  `observed_recipe`, `primary_effect_error`, and `materialized_lazy_ancestors`),
+  recipe evidence when collected, and `materialized_lazy_ancestors`),
   and handle-free `QuiescentFrame<C>` stacks (`relative`, `unvisited`, lane
-  contexts, per-frame `focused_scope`, and unentered `pending_children`). Live
-  metadata, `AcquisitionCell`s, `StreamScope`s, `AdmittedRoute`s, FDs,
+  contexts, per-frame `focused_scope`, and unentered `pending_children`).
+  Failure status and visible credit survive, but [restore clears the typed
+  primary effect error and cleanup events](/transfer/sync/src/stream/checkpoint.rs#L1010-L1019).
+  Live metadata, `AcquisitionCell`s, `StreamScope`s, `AdmittedRoute`s, FDs,
   `ExpandStage`s, `LazyConditional` chains, `RemoveDir`s, `PrivateStage`s, and
   unfinalized `CreateDir`s never cross a checkpoint boundary.
 - **Hard pause vs. draining pause:**
@@ -103,12 +114,13 @@ with zero compatibility or migration shims.
 - **Strict forward-only `resume()` and policy-drift checks (zero migration):**
   `QuiescentSync::resume()` validates `parts.version == 7` (`PARTS_V7_VERSION`),
   rejecting legacy `v3`/`v5`/`v6` checkpoints with
-  `CheckpointError::UnsupportedVersion`, rejects mutated `DirectoryInput`,
-  `ObservationPolicy` recipe/identity, `EffectPolicy` descriptor, or
-  `policy_identity` before touching disk (`CheckpointError::PolicyMismatch`),
+  `CheckpointError::UnsupportedVersion`, rejects mismatched input fingerprints
+  or supplied descriptors/identities before route I/O (`CheckpointError::PolicyMismatch`),
   and re-admits all active routes afresh from disk via chained
   `RouteValidator::admit_child` across nested frames so parent-route invalidation
-  propagates under `RouteValidation::RevalidateOnChildMutation`.
+  propagates under `RouteValidation::RevalidateOnChildMutation`. Two absent
+  descriptors compare equal. Custom callers must freeze policy and identify
+  behavior changes themselves.
 - **Fresh-process consumer (`examples/reconcile`):** Runs on `QuiescentSync`
   and `PartsV7` (`examples/reconcile/src/transport.rs`,
   `examples/reconcile/tests/process.rs`), verifying fresh-process pause/resume
@@ -344,7 +356,9 @@ publication; default `None` avoids that verification lookup and does not promise
 exact representability. It is frozen per sync lane in version4 parts. Directory
 mtimes are neither copied nor subtree fingerprints: a child content edit need not
 change its parent directory's mtime. No mtime-only pruning example should suggest
-otherwise. See the [metadata contract](/transfer/sync/README.md#replacement-permissions-and-metadata).
+otherwise. The historical metadata contract is in `git show cf5dadf5:transfer/sync/README.md`
+under “Replacement, permissions, and metadata”; see the [current postcheck
+contract](/transfer/sync/README.md#streaming-synchronization-syncstream-and-effectpolicy).
 
 ### The same selection over native Linux and other dirents
 
