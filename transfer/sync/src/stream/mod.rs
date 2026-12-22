@@ -386,6 +386,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                     bound_writers.push((idx, canon, spec.operation, root_exists));
                     let root_xattrs = if let Some(ns) = opts.xattr_policy.namespace()
                         && matches!(spec.operation, WriteOperation::Mirror | WriteOperation::CreateOnly)
+                        && (!root_exists || opts.conform_existing_root_xattrs)
                     {
                         match diff_dirs_tree_inspect::read_xattrs_nofollow(&source_root, ns) {
                             Ok(diff_dirs_tree_inspect::XattrObservation::Supported(donor_set)) => {

@@ -251,6 +251,8 @@ pub struct QuiescentLaneState {
     pub postcheck: SavedPostcheck,
     #[serde(default)]
     pub xattr_policy: XattrSyncPolicy,
+    #[serde(default)]
+    pub conform_existing_root_xattrs: bool,
     pub outcome: SavedLaneOutcome,
     pub progress: SavedProgress,
     #[serde(default)]
@@ -682,6 +684,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                         publication: l.publication,
                         postcheck: l.postcheck.into(),
                         xattr_policy: l.xattr_policy,
+                        conform_existing_root_xattrs: l.conform_existing_root_xattrs,
                         faults: StreamFaults::none(),
                     })
                 } else {
@@ -864,15 +867,23 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 ro.merge_from(frame_ro);
             }
 
-            let (is_writer, copy_policy, publication, postcheck, xattr_policy) = match &lane_state.mode {
+            let (is_writer, copy_policy, publication, postcheck, xattr_policy, conform_existing_root_xattrs) = match &lane_state.mode {
                 LaneMode::ReadOnly => (
                     false,
                     SavedCopyPolicy::Copy,
                     PublicationPolicy::VisibleDirect,
                     SavedPostcheck::None,
                     XattrSyncPolicy::Disabled,
+                    false,
                 ),
-                LaneMode::Writer(opts) => (true, opts.copy_policy.into(), opts.publication, opts.postcheck.into(), opts.xattr_policy),
+                LaneMode::Writer(opts) => (
+                    true,
+                    opts.copy_policy.into(),
+                    opts.publication,
+                    opts.postcheck.into(),
+                    opts.xattr_policy,
+                    opts.conform_existing_root_xattrs,
+                ),
             };
 
             lanes.push(QuiescentLaneState {
@@ -882,6 +893,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 publication,
                 postcheck,
                 xattr_policy,
+                conform_existing_root_xattrs,
                 outcome: (&outcomes[lane]).into(),
                 progress: (&acc.progress).into(),
                 local_completed: acc.local_completed,

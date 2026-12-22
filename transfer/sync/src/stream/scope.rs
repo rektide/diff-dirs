@@ -155,6 +155,14 @@ pub struct ScopeOptions {
     pub publication: PublicationPolicy,
     pub postcheck: Postcheck,
     pub xattr_policy: XattrSyncPolicy,
+    /// Opt-in flag to conform extended attributes on an already-existing target root directory
+    /// at [`SyncStream::bind`](super::SyncStream::bind) / `Step::Finish`.
+    ///
+    /// Defaults to `false` so existing workspace/container roots used only for routing (e.g.
+    /// selecting `cache/` inside a workspace) never have their own xattrs silently mutated or
+    /// wiped. Absent target roots created fresh still inherit donor root xattrs automatically
+    /// whenever `xattr_policy` is enabled.
+    pub conform_existing_root_xattrs: bool,
     pub faults: StreamFaults,
 }
 
@@ -165,6 +173,7 @@ impl Default for ScopeOptions {
             publication: PublicationPolicy::VisibleDirect,
             postcheck: Postcheck::None,
             xattr_policy: XattrSyncPolicy::Disabled,
+            conform_existing_root_xattrs: false,
             faults: StreamFaults::none(),
         }
     }
@@ -173,6 +182,11 @@ impl Default for ScopeOptions {
 impl ScopeOptions {
     pub fn with_xattr_policy(mut self, policy: XattrSyncPolicy) -> Self {
         self.xattr_policy = policy;
+        self
+    }
+
+    pub fn with_conform_existing_root_xattrs(mut self, enabled: bool) -> Self {
+        self.conform_existing_root_xattrs = enabled;
         self
     }
 }

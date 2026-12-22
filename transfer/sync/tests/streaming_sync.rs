@@ -6808,7 +6808,9 @@ mod xattr_sync_tests {
         set_mode(&t1_target, 0o700);
         set_mode(priv_donor.join("sub"), 0o550);
 
-        let mut t1_opts = ScopeOptions::default().with_xattr_policy(XattrSyncPolicy::Require(XattrNamespace::UserOnly));
+        let mut t1_opts = ScopeOptions::default()
+            .with_xattr_policy(XattrSyncPolicy::Require(XattrNamespace::UserOnly))
+            .with_conform_existing_root_xattrs(true);
         t1_opts.publication = PublicationPolicy::RequirePrivate;
         let t1_rep = SyncStream::bind(
             ObserveAll::including_one_sided(),
@@ -7182,6 +7184,127 @@ mod xattr_sync_tests {
         assert_eq!(get_user_xattrs(&target.join("b")).get(b"user.tag"), Some(b"orig".as_slice()));
         assert_eq!(get_user_xattrs(&donor.join("a")).get(b"user.tag"), Some(b"red".as_slice()));
         assert_eq!(get_user_xattrs(&donor.join("b")).get(b"user.tag"), Some(b"blue".as_slice()));
+    }
+
+    /// Regression (Tier 1 #2): Selecting only `cache/` under an existing workspace root MUST NOT
+    /// wipe or mutate the target workspace root's own xattrs by default (`conform_existing_root_xattrs: false`),
+    /// while explicitly opting in via `.with_conform_existing_root_xattrs(true)` conforms the existing root.
+    #[test]
+    fn unselected_existing_workspace_root_xattrs_preserved_by_default_and_conformed_on_opt_in() {
+        struct SelectCacheOnlyObs;
+        impl ObservationPolicy for SelectCacheOnlyObs {
+            type Context = ();
+
+            fn bind_root(&self, _root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+                Ok(RootAdmission::Enter {
+                    context: (),
+                    sides: Sides::BOTH,
+                })
+            }
+
+            fn names(&self, _ctx: &(), parent: &Path, name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+                if parent.as_os_str().is_empty() && name != OsStr::new("cache") {
+                    NameAdmission::Prune
+                } else {
+                    NameAdmission::Observe
+                }
+            }
+
+            fn shape(&self, _ctx: &(), _input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+                Ok(ShapeDecision::compare(
+                    ComparisonRecipe::stat_key(),
+                    SideDemands {
+                        source: Demand {
+                            attributes: true,
+                            literal_link: false,
+                            xattrs: None,
+                        },
+                        target: Demand {
+                            attributes: true,
+                            literal_link: false,
+                            xattrs: None,
+                        },
+                    },
+                ))
+            }
+        }
+
+        let s = Scratch::new("xattr-existing-root-opt-in");
+        let donor = s.path("donor");
+        let target_default = s.path("target_default");
+        let target_opt_in = s.path("target_opt_in");
+        fs::create_dir_all(donor.join("cache")).unwrap();
+        fs::create_dir_all(target_default.join("cache")).unwrap();
+        fs::create_dir_all(target_opt_in.join("cache")).unwrap();
+
+        // Donor root untagged; target workspace roots tagged `user.review=keep`.
+        set_xattr(&target_default, b"user.review", b"keep");
+        set_xattr(&target_opt_in, b"user.review", b"keep");
+
+        // `cache/item` present on both with identical bytes/mtime, donor tagged `user.review=from_donor`.
+        write_file(donor.join("cache/item"), b"cached-bytes");
+        write_file(target_default.join("cache/item"), b"cached-bytes");
+        write_file(target_opt_in.join("cache/item"), b"cached-bytes");
+        set_fixed_mtime(&donor.join("cache/item"));
+        set_fixed_mtime(&target_default.join("cache/item"));
+        set_fixed_mtime(&target_opt_in.join("cache/item"));
+        set_xattr(&donor.join("cache/item"), b"user.review", b"from_donor");
+
+        let xattr_policy = XattrSyncPolicy::BestEffort(XattrNamespace::UserOnly);
+
+        // 1. Default (`conform_existing_root_xattrs: false`): `cache/item` receives donor tag,
+        //    target workspace root STILL keeps `user.review=keep`!
+        let default_opts = ScopeOptions::default().with_xattr_policy(xattr_policy);
+        assert!(!default_opts.conform_existing_root_xattrs);
+        let rep_default = SyncStream::bind(
+            SelectCacheOnlyObs,
+            MirrorEffectPolicy::default().with_xattr_policy(xattr_policy),
+            &donor,
+            vec![StreamLaneSpec::writer(&target_default, default_opts)],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        assert_eq!(rep_default.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(rep_default.lanes[0].accounting.xattrs_conformed, 1);
+        assert_eq!(
+            get_user_xattrs(&target_default.join("cache/item")).get(b"user.review"),
+            Some(b"from_donor".as_slice())
+        );
+        assert_eq!(
+            get_user_xattrs(&target_default).get(b"user.review"),
+            Some(b"keep".as_slice()),
+            "existing workspace root xattr MUST remain untouched by default"
+        );
+
+        // 2. Explicit opt-in (`.with_conform_existing_root_xattrs(true)`): existing root IS conformed!
+        let opt_in_opts = ScopeOptions::default()
+            .with_xattr_policy(xattr_policy)
+            .with_conform_existing_root_xattrs(true);
+        let rep_opt_in = SyncStream::bind(
+            SelectCacheOnlyObs,
+            MirrorEffectPolicy::default().with_xattr_policy(xattr_policy),
+            &donor,
+            vec![StreamLaneSpec::writer(&target_opt_in, opt_in_opts)],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        assert_eq!(rep_opt_in.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(rep_opt_in.lanes[0].accounting.xattrs_conformed, 2);
+        assert_eq!(
+            get_user_xattrs(&target_opt_in.join("cache/item")).get(b"user.review"),
+            Some(b"from_donor".as_slice())
+        );
+        assert_eq!(
+            get_user_xattrs(&target_opt_in).get(b"user.review"),
+            None,
+            "explicit conform_existing_root_xattrs(true) must conform existing root to untagged donor"
+        );
     }
 }
 
