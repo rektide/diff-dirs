@@ -756,6 +756,12 @@ impl<'a, C> SelectionBuilder<'a, C> {
         self.lane.default_descent(slot_idx)
     }
 
+    /// Returns `true` when slot `slot_idx` is a `DeclaredRole::RouteOnly` prefix whose active
+    /// `DirectoryInput` manifest requests descendants at or below that directory.
+    pub fn slot_has_requested_descendants(&self, slot_idx: usize) -> bool {
+        self.lane.slot_has_requested_descendants(slot_idx)
+    }
+
     pub fn enrich_donor_attributes(&mut self, slot_idx: usize) -> Result<Option<Arc<Metadata>>, EffectError> {
         let rel = self.slot_rel(slot_idx)?;
         self.lane
@@ -1901,14 +1907,37 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
                     }
                     (
                         SourceObservation::Observed(Available::Absent) | SourceObservation::NotRequested,
+                        Available::Present(Kind::Directory),
+                    ) if builder.slot_has_requested_descendants(idx) => {
+                        // Missing or unrequested donor prefix while the target directory exists
+                        // and descendants were explicitly requested: refuse instead of leaving
+                        // requested children unanswered and falsely earning satisfaction.
+                        return Err(EffectError::refused(
+                            "prepare",
+                            builder.entry(idx).rel,
+                            "routing-only prefix has missing or unrequested donor directory while descendants were requested",
+                        ));
+                    }
+                    (
+                        SourceObservation::Observed(Available::Present(Kind::Directory)),
+                        Available::NotRequested,
+                    ) if builder.slot_has_requested_descendants(idx) => {
+                        return Err(EffectError::refused(
+                            "prepare",
+                            builder.entry(idx).rel,
+                            "routing-only prefix has unrequested target directory while descendants were requested",
+                        ));
+                    }
+                    (
+                        SourceObservation::Observed(Available::Absent) | SourceObservation::NotRequested,
                         Available::Absent | Available::NotRequested | Available::Present(Kind::Directory),
                     )
                     | (
                         SourceObservation::Observed(Available::Present(Kind::Directory)),
                         Available::NotRequested,
                     ) => {
-                        // Missing on both, target not requested, or non-traversed clean dir:
-                        // NEVER delete unlisted siblings or remove a routing-only prefix!
+                        // Missing on both, target not requested, or target-only route with zero
+                        // requested descendants: NEVER delete unlisted siblings or remove the prefix!
                         builder.keep(idx)?;
                     }
                     (_, Available::Present(Kind::File | Kind::Symlink | Kind::Other)) => {

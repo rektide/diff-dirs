@@ -223,6 +223,10 @@ pub struct ScopeAccounting {
     /// Bounded policy outcome counters (`deviated`, `retained`, `excluded`; `satisfied` is
     /// populated from terminal lane disposition in `StreamLaneReport` / `facade::Report`).
     pub policy: Policy,
+    /// Count of required child descents explicitly abandoned by the caller via
+    /// `prune_pending_children` / `extra_pruned_children`, tracked separately from intentional
+    /// policy exclusions (`policy.excluded`). Nonzero abandonment prevents `policy.satisfied`.
+    pub caller_pruned_children: usize,
     pub renewed_owned: usize,
     pub staging_slots_created: usize,
     pub retained_permissions_set: u64,
@@ -240,6 +244,7 @@ impl ScopeAccounting {
         self.lazy_ancestors_materialized += other.lazy_ancestors_materialized;
         self.planned += other.planned;
         self.policy += other.policy.clone();
+        self.caller_pruned_children += other.caller_pruned_children;
         self.renewed_owned += other.renewed_owned;
         self.staging_slots_created += other.staging_slots_created;
         self.retained_permissions_set += other.retained_permissions_set;
@@ -254,6 +259,7 @@ impl ScopeAccounting {
         self.unpublished_aborted += other.unpublished_aborted + other.provisional_completed;
         self.planned += other.planned;
         self.policy += other.policy.clone();
+        self.caller_pruned_children += other.caller_pruned_children;
         self.staging_slots_created += other.staging_slots_created;
         self.lazy_ancestors_materialized += other.lazy_ancestors_materialized;
     }

@@ -10240,3 +10240,239 @@ fn w1c_obligations_peer_only_preview_never_removes_and_target_only_mirror_fails_
     );
     assert!(clear_bind.is_ok(), "explicit Clear with TARGET_ONLY must succeed bind");
 }
+
+/// Wave 1 C.2c (Obligations — missing donor prefix with requested descendants):
+/// When `lost` is a `RouteOnly` directory absent on the donor yet existing on the target,
+/// and `lost/old` was requested in the manifest, mirror MUST refuse instead of silently
+/// earning satisfaction — leaving `lost/`, `lost/local`, and `lost/old` intact.
+/// Positive controls verify paired routes and lazy creation on missing targets still work.
+#[test]
+fn w1c_obligations_missing_donor_route_prefix_refuses_unanswered_child_while_controls_succeed() {
+    use diff_dirs_tree_inspect::{DeclaredDirectory, FocusedEntry};
+    use std::collections::BTreeMap;
+
+    let s = Scratch::new("w1c-missing-donor-route");
+
+    // 1. Regression: `S/lost` absent, `T/lost/old` + `T/lost/local` exist, `"lost" -> Focused([endpoint("old")])`.
+    let donor = s.path("donor");
+    let target = s.path("target");
+    fs::create_dir(&donor).unwrap();
+    write_file(target.join("lost/old"), b"requested-child");
+    write_file(target.join("lost/local"), b"unlisted-sibling");
+
+    let mut manifest = BTreeMap::new();
+    manifest.insert(
+        PathBuf::new(),
+        DeclaredDirectory::Focused(vec![FocusedEntry::route_only("lost", true, true)]),
+    );
+    manifest.insert(
+        PathBuf::from("lost"),
+        DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("old", true, true)]),
+    );
+    let mut cfg = SyncStreamConfig::default();
+    cfg.walker.input = DirectoryInput::Manifest(manifest);
+
+    let report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+        cfg,
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    let lane = &report.lanes[0];
+    assert!(
+        matches!(lane.outcome, LaneOutcome::Failed { .. }),
+        "missing donor prefix with requested `lost/old` must NOT silently succeed: {lane:?}"
+    );
+    assert_eq!(
+        lane.primary_effect_error.as_ref().map(|e| &e.kind),
+        Some(&EffectErrorKind::Refused)
+    );
+    assert!(!lane.accounting.policy.satisfied, "unanswered child cannot earn satisfaction");
+    assert!(target.join("lost").is_dir(), "target container lost/ must stay intact");
+    assert_eq!(fs::read(target.join("lost/local")).unwrap(), b"unlisted-sibling");
+    assert_eq!(fs::read(target.join("lost/old")).unwrap(), b"requested-child");
+
+    // 2. Control A: empty manifest under `lost` (no requested descendants) keeps `lost/` intact and succeeds.
+    let mut empty_manifest = BTreeMap::new();
+    empty_manifest.insert(
+        PathBuf::new(),
+        DeclaredDirectory::Focused(vec![FocusedEntry::route_only("lost", true, true)]),
+    );
+    empty_manifest.insert(PathBuf::from("lost"), DeclaredDirectory::Focused(Vec::new()));
+    let mut empty_cfg = SyncStreamConfig::default();
+    empty_cfg.walker.input = DirectoryInput::Manifest(empty_manifest);
+    let empty_rep = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+        empty_cfg,
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(empty_rep.lanes[0].outcome, LaneOutcome::Completed);
+    assert!(empty_rep.lanes[0].accounting.policy.satisfied);
+    assert!(target.join("lost/local").exists());
+
+    // 3. Control B: paired route (`S/paired/a` and `T/paired/local`) updates `a` and preserves `local`.
+    let donor_p = s.path("donor_paired");
+    let target_p = s.path("target_paired");
+    write_file(donor_p.join("paired/a"), b"updated-a");
+    write_file(target_p.join("paired/local"), b"keep-local");
+    let mut paired_manifest = BTreeMap::new();
+    paired_manifest.insert(
+        PathBuf::new(),
+        DeclaredDirectory::Focused(vec![FocusedEntry::route_only("paired", true, true)]),
+    );
+    paired_manifest.insert(
+        PathBuf::from("paired"),
+        DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("a", true, true)]),
+    );
+    let mut paired_cfg = SyncStreamConfig::default();
+    paired_cfg.walker.input = DirectoryInput::Manifest(paired_manifest);
+    let paired_rep = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor_p,
+        vec![StreamLaneSpec::writer(&target_p, ScopeOptions::default())],
+        paired_cfg,
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(paired_rep.lanes[0].outcome, LaneOutcome::Completed);
+    assert!(paired_rep.lanes[0].accounting.policy.satisfied);
+    assert_eq!(fs::read(target_p.join("paired/a")).unwrap(), b"updated-a");
+    assert_eq!(fs::read(target_p.join("paired/local")).unwrap(), b"keep-local");
+
+    // 4. Control C: lazy creation on missing target (`S/lazy/a`, `T` empty) materializes `lazy/a`.
+    let donor_l = s.path("donor_lazy");
+    let target_l = s.path("target_lazy");
+    write_file(donor_l.join("lazy/a"), b"lazy-payload");
+    fs::create_dir(&target_l).unwrap();
+    let mut lazy_manifest = BTreeMap::new();
+    lazy_manifest.insert(
+        PathBuf::new(),
+        DeclaredDirectory::Focused(vec![FocusedEntry::route_only("lazy", true, true)]),
+    );
+    lazy_manifest.insert(
+        PathBuf::from("lazy"),
+        DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("a", true, true)]),
+    );
+    let mut lazy_cfg = SyncStreamConfig::default();
+    lazy_cfg.walker.input = DirectoryInput::Manifest(lazy_manifest);
+    let lazy_rep = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor_l,
+        vec![StreamLaneSpec::writer(&target_l, ScopeOptions::default())],
+        lazy_cfg,
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    assert_eq!(lazy_rep.lanes[0].outcome, LaneOutcome::Completed);
+    assert!(lazy_rep.lanes[0].accounting.policy.satisfied);
+    assert_eq!(fs::read(target_l.join("lazy/a")).unwrap(), b"lazy-payload");
+    assert_eq!(lazy_rep.lanes[0].accounting.lazy_ancestors_materialized, 1);
+}
+
+/// Wave 1 C.2d (Obligations — caller-abandoned required work vs intentional policy exclusion):
+/// Explicitly pruning pending required children via `prune_pending_children` MUST record
+/// `caller_pruned_children > 0` separately from `policy.excluded` and set `policy.satisfied == false`,
+/// whereas intentional policy exclusion via `ObservationPolicy::names()` records `policy.excluded > 0`,
+/// `caller_pruned_children == 0`, and still earns `policy.satisfied == true`.
+#[test]
+fn w1c_obligations_caller_abandoned_prune_withholds_satisfaction_while_policy_exclusion_satisfies() {
+    let s = Scratch::new("w1c-abandoned-vs-excluded");
+    let donor = s.path("donor");
+    let target_abandoned = s.path("target_abandoned");
+    let target_excluded = s.path("target_excluded");
+    write_file(donor.join("root.txt"), b"root");
+    write_file(donor.join("required/item.txt"), b"must-copy");
+    fs::create_dir(&target_abandoned).unwrap();
+    fs::create_dir(&target_excluded).unwrap();
+
+    // 1. Caller abandons `required/` via `prune_pending_children(0)` -> NOT satisfied!
+    let mut stream = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(&target_abandoned, ScopeOptions::default())],
+        SyncStreamConfig::default().with_collect_observed_summary(true),
+    )
+    .unwrap();
+    assert!(stream.step_once().unwrap()); // Root visited, `required` queued
+    assert_eq!(stream.prune_pending_children(0), 1);
+
+    let mid = stream.report_snapshot();
+    assert_eq!(mid.lanes[0].accounting.caller_pruned_children, 1);
+    assert_eq!(mid.lanes[0].accounting.policy.excluded, 0);
+    assert!(!mid.lanes[0].accounting.policy.satisfied);
+
+    let rep_abandoned = stream.run_to_completion().unwrap();
+    let la = &rep_abandoned.lanes[0];
+    assert_eq!(la.outcome, LaneOutcome::Completed);
+    assert_eq!(la.last_coverage, Some(Coverage::Partial { pruned_children: 1 }));
+    assert_eq!(
+        la.accounting.caller_pruned_children, 1,
+        "abandoned required work must be counted in caller_pruned_children"
+    );
+    assert_eq!(
+        la.accounting.policy.excluded, 0,
+        "caller abandonment must NOT be conflated with policy.excluded"
+    );
+    assert!(
+        !la.accounting.policy.satisfied,
+        "caller-abandoned required work must NOT silently earn policy.satisfied"
+    );
+    assert!(!la.observed.as_ref().unwrap().is_clean());
+    assert!(!target_abandoned.join("required").exists());
+
+    // 2. Positive control: intentional policy exclusion via `ObservationPolicy::names()` earns satisfaction!
+    struct ExcludeRequiredObs;
+    impl ObservationPolicy for ExcludeRequiredObs {
+        type Context = ();
+        fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            ObserveAll::including_one_sided().bind_root(root)
+        }
+        fn names(&self, _ctx: &(), _parent: &Path, name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+            if name == "required" {
+                NameAdmission::Prune
+            } else {
+                NameAdmission::Observe
+            }
+        }
+        fn shape(&self, c: &(), i: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            ObserveAll::including_one_sided().shape(c, i)
+        }
+    }
+
+    let rep_excluded = SyncStream::bind(
+        ExcludeRequiredObs,
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(&target_excluded, ScopeOptions::default())],
+        SyncStreamConfig::default().with_collect_observed_summary(true),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    let le = &rep_excluded.lanes[0];
+    assert_eq!(le.outcome, LaneOutcome::Completed);
+    assert_eq!(le.last_coverage, Some(Coverage::Partial { pruned_children: 1 }));
+    assert_eq!(le.accounting.policy.excluded, 1, "policy exclusion increments policy.excluded");
+    assert_eq!(le.accounting.caller_pruned_children, 0, "policy exclusion has 0 caller-abandoned children");
+    assert!(
+        le.accounting.policy.satisfied,
+        "intentional policy exclusion may still satisfy a scoped job"
+    );
+    assert!(!le.observed.as_ref().unwrap().is_clean());
+    assert!(!target_excluded.join("required").exists());
+}

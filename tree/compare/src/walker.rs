@@ -752,10 +752,15 @@ pub struct CleanupFrame<'w, C, S = (), A = ()> {
     pub source_route: Option<Arc<AdmittedRoute>>,
     pub target_route: Option<Arc<AdmittedRoute>>,
     pub parent_state: Option<&'w mut S>,
+    caller_pruned_children: usize,
     outcome: &'w mut LaneOutcome,
 }
 
 impl<C, S, A> CleanupFrame<'_, C, S, A> {
+    /// Count of child descents explicitly suppressed by the caller on this unwound frame.
+    pub fn caller_pruned_children(&self) -> usize {
+        self.caller_pruned_children
+    }
     /// Preserve a secondary cleanup error alongside the primary failure.
     pub fn record_secondary_error(&mut self, err: LaneError) {
         if let LaneOutcome::Failed { secondary_cleanup, .. } = self.outcome {
@@ -1430,6 +1435,15 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             .any(|frame| frame.lanes.iter().any(|l| l.lane == lane && l.focused_scope))
     }
 
+    /// Total caller-pruned pending children currently recorded across open frames for `lane`.
+    pub fn open_caller_pruned_children(&self, lane: usize) -> usize {
+        self.stack
+            .iter()
+            .filter_map(|frame| frame.lanes.iter().find(|l| l.lane == lane))
+            .map(|l| l.caller_pruned_children)
+            .sum()
+    }
+
     /// Inspect the top active frame's state for `lane`, if `lane` participates in the
     /// current top stack frame, without performing any I/O.
     pub fn top_frame_state(&self, lane: usize) -> Option<&S> {
@@ -1648,6 +1662,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                             source_route: None,
                             target_route: None,
                             parent_state,
+                            caller_pruned_children: 0,
                             outcome: &mut self.outcomes[unwind_lane],
                         })));
                     }
@@ -1684,6 +1699,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                             source_route,
                             target_route: open.target_route,
                             parent_state,
+                            caller_pruned_children: open.caller_pruned_children,
                             outcome: &mut self.outcomes[unwind_lane],
                         })));
                     }

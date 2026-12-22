@@ -288,6 +288,7 @@ pub(crate) struct StreamLaneState {
     pub(crate) primary_effect_error: Option<EffectError>,
     pub(crate) observed: Option<Summary>,
     pub(crate) observed_recipe: ObservedRecipe,
+    pub(crate) caller_pruned_children: usize,
 }
 
 /// Unified streaming synchronization driver over `Walker::next_step()`.
@@ -473,6 +474,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                 primary_effect_error: None,
                 observed: None,
                 observed_recipe: ObservedRecipe::None,
+                caller_pruned_children: 0,
             });
         }
 
@@ -1196,6 +1198,9 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                             }
                         }
                         self.lanes[lane_id].finished_dirs += 1;
+                        if is_root {
+                            self.lanes[lane_id].caller_pruned_children += caller_pruned;
+                        }
                         if self.retain_finished_paths {
                             self.lanes[lane_id].finishes.push(finish.relative);
                         }
@@ -1226,6 +1231,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                 }
                                 if is_root {
                                     self.lanes[lane_id].accounting.merge_from(&scope.accounting);
+                                    self.lanes[lane_id].caller_pruned_children += caller_pruned;
                                 }
                                 self.lanes[lane_id].finished_dirs += 1;
                                 if self.retain_finished_paths {
@@ -1258,6 +1264,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                 }
                                 if is_root {
                                     self.lanes[lane_id].accounting.merge_from(&scope.accounting);
+                                    self.lanes[lane_id].caller_pruned_children += caller_pruned;
                                 }
                                 let visible = self.lanes[lane_id].accounting.visible_completed;
                                 finish.fail_finalization_with_secondary(err.into_lane_error(), sec_errs, visible);
@@ -1276,6 +1283,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                 let was_visited = cleanup.was_visited;
                 let is_root = cleanup.parent_state.is_none();
                 let primary_msg = cleanup.primary_error.to_string();
+                self.lanes[lane_id].caller_pruned_children += cleanup.caller_pruned_children();
                 self.lanes[lane_id].cleanups.push(CleanupEvent {
                     relative: rel.clone(),
                     was_visited,
@@ -1359,7 +1367,10 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         scope.fold_into_snapshot_accounting(&mut accounting);
                     }
                 }
-                accounting.policy.satisfied = matches!(outcome, LaneOutcome::Completed | LaneOutcome::PrunedAtRoot);
+                let total_caller_pruned = state.caller_pruned_children + self.walker.open_caller_pruned_children(lane);
+                accounting.caller_pruned_children = total_caller_pruned;
+                accounting.policy.satisfied =
+                    matches!(outcome, LaneOutcome::Completed | LaneOutcome::PrunedAtRoot) && total_caller_pruned == 0;
                 if *outcome == LaneOutcome::PrunedAtRoot {
                     accounting.policy.excluded += 1;
                 }

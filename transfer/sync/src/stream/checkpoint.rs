@@ -715,6 +715,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                         retained: l.policy_retained,
                         excluded: l.policy_excluded,
                     },
+                    caller_pruned_children: 0,
                     renewed_owned: l.renewed_owned,
                     staging_slots_created: l.staging_slots_created,
                     retained_permissions_set: l.retained_permissions_set,
@@ -729,6 +730,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 primary_effect_error: None,
                 observed: None,
                 observed_recipe: ObservedRecipe::None,
+                caller_pruned_children: 0,
             })
             .collect();
 

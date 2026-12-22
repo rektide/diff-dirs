@@ -594,6 +594,51 @@ impl DirectoryInput {
         }
     }
 
+    /// Returns `true` when this input requests any entries or enumeration at or below `dir_rel`.
+    ///
+    /// Used on `DeclaredRole::RouteOnly` prefixes to detect when a missing or unrequested
+    /// donor/target directory would leave requested descendants unanswered instead of
+    /// silently earning satisfaction.
+    pub fn has_requested_descendants(&self, dir_rel: &Path) -> bool {
+        match self {
+            Self::Physical | Self::TargetCensus => true,
+            Self::DeclaredExact(map) => map
+                .iter()
+                .any(|(k, entries)| (k == dir_rel || k.starts_with(dir_rel)) && !entries.is_empty()),
+            Self::Manifest(map) => {
+                let mut exact_at_self = false;
+                for (k, dir) in map {
+                    if k == dir_rel {
+                        exact_at_self = true;
+                    }
+                    if k == dir_rel || k.starts_with(dir_rel) {
+                        let non_empty = match dir {
+                            DeclaredDirectory::Exact(v) => !v.is_empty(),
+                            DeclaredDirectory::Focused(v) => !v.is_empty(),
+                            DeclaredDirectory::PhysicalShallow
+                            | DeclaredDirectory::PhysicalSubtree
+                            | DeclaredDirectory::TargetCensus => true,
+                        };
+                        if non_empty {
+                            return true;
+                        }
+                    }
+                }
+                if exact_at_self {
+                    return false;
+                }
+                let mut ancestor = dir_rel.parent();
+                while let Some(anc) = ancestor {
+                    if let Some(dir) = map.get(anc) {
+                        return matches!(dir, DeclaredDirectory::PhysicalSubtree);
+                    }
+                    ancestor = anc.parent();
+                }
+                false
+            }
+        }
+    }
+
     pub(crate) fn for_directory<'a>(&'a self, rel: &Path) -> ResolvedDirectoryInput<'a> {
         match self {
             Self::Physical => ResolvedDirectoryInput::Physical,
@@ -1050,6 +1095,7 @@ struct LiveEntrySlot {
     targets: TargetSlots,
     target_not_requested: bool,
     declared_role: Option<DeclaredRole>,
+    route_has_requested_descendants: bool,
 }
 
 impl LiveEntrySlot {
@@ -2054,6 +2100,13 @@ impl<'a, C> ObservedLane<'a, C> {
     pub fn default_descent(&self, idx: usize) -> Option<&'a ChildDescent<C>> {
         self.group.lanes[self.lane_pos].entries[idx].default_descent.as_ref()
     }
+
+    /// Returns `true` when slot `idx` is a `DeclaredRole::RouteOnly` prefix whose active
+    /// `DirectoryInput` manifest requests descendants at or below that directory.
+    pub fn slot_has_requested_descendants(&self, idx: usize) -> bool {
+        let le = &self.group.lanes[self.lane_pos].entries[idx];
+        self.group.slots[le.slot_idx].route_has_requested_descendants
+    }
 }
 
 /// Mutable, demand-enrichable view of one participating lane inside [`ObservedGroup`].
@@ -2122,6 +2175,12 @@ impl<C> EnrichableLane<'_, C> {
 
     pub fn default_descent(&self, idx: usize) -> Option<&ChildDescent<C>> {
         self.group.lanes[self.lane_pos].entries[idx].default_descent.as_ref()
+    }
+
+    /// Returns `true` when slot `idx` is a `DeclaredRole::RouteOnly` prefix whose active
+    /// `DirectoryInput` manifest requests descendants at or below that directory.
+    pub fn slot_has_requested_descendants(&self, idx: usize) -> bool {
+        self.as_observed().slot_has_requested_descendants(idx)
     }
 
     /// Enrich `literal_link` on the shared donor `AcquisitionCell` strictly for this lane.
@@ -2757,6 +2816,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                                 targets: TargetSlots::Empty,
                                 target_not_requested: false,
                                 declared_role: None,
+                                route_has_requested_descendants: false,
                             });
                             h_lane.admitted.push(slot_idx);
                         }
@@ -2802,6 +2862,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                             targets: TargetSlots::Empty,
                             target_not_requested: false,
                             declared_role: None,
+                            route_has_requested_descendants: false,
                         });
                         for &h_idx in &admitting_lanes {
                             healthy_lanes[h_idx].admitted.push(slot_idx);
@@ -2983,6 +3044,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                             targets,
                             target_not_requested: false,
                             declared_role: None,
+                            route_has_requested_descendants: false,
                         });
                         h_lane.admitted.push(slot_idx);
                     }
@@ -3163,6 +3225,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                 relative,
                 &mut healthy_lanes,
                 union_map.into_iter().map(|(NativeName(n), (s, t, r))| (n, s, t, r)),
+                input,
                 peer_only,
                 &mut slots,
             );
@@ -3252,6 +3315,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                 relative,
                 &mut healthy_lanes,
                 union_map.into_iter().map(|(NativeName(n), (s, t, r))| (n, s, t, r)),
+                input,
                 peer_only,
                 &mut slots,
             );
@@ -3304,6 +3368,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                                 targets: TargetSlots::OneCell(lane_id, Arc::new(AcquisitionCell::listed(entry))),
                                 target_not_requested: false,
                                 declared_role: None,
+                                route_has_requested_descendants: false,
                             });
                             h_lane.admitted.push(slot_idx);
                         }
@@ -4099,6 +4164,7 @@ fn merge_k_way_early_admission<P: ObservationPolicy>(
                 targets,
                 target_not_requested: false,
                 declared_role: None,
+                route_has_requested_descendants: false,
             });
             for &h_idx in &admitting_lanes {
                 healthy_lanes[h_idx].admitted.push(slot_idx);
@@ -4116,6 +4182,7 @@ fn admit_declared_entries<P: ObservationPolicy>(
     relative: &Path,
     healthy_lanes: &mut [HealthyLaneState<'_, P::Context>],
     entries: impl IntoIterator<Item = (OsString, bool, bool, DeclaredRole)>,
+    input: &DirectoryInput,
     peer_only: bool,
     slots: &mut Vec<LiveEntrySlot>,
 ) {
@@ -4176,6 +4243,7 @@ fn admit_declared_entries<P: ObservationPolicy>(
             TargetSlots::Empty
         };
         let rel = join_rel_name(relative, &name);
+        let route_has_requested_descendants = role == DeclaredRole::RouteOnly && input.has_requested_descendants(&rel);
         let slot_idx = slots.len();
         slots.push(LiveEntrySlot {
             name,
@@ -4184,6 +4252,7 @@ fn admit_declared_entries<P: ObservationPolicy>(
             targets,
             target_not_requested: !target_requested,
             declared_role: Some(role),
+            route_has_requested_descendants,
         });
         for &h_idx in &admitting_lanes {
             healthy_lanes[h_idx].admitted.push(slot_idx);
