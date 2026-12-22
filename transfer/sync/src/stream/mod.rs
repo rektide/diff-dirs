@@ -1038,10 +1038,15 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                     parallel_leaves.push((view.name, view.rel, payload));
                                 }
                                 _ => {
+                                    let donor_abs = match view.source {
+                                        SourceObservation::Observed(Some(s)) => Some(s.abs),
+                                        _ => None,
+                                    };
                                     let res = scope.apply_bound_leaf_action(
                                         lane_id,
                                         view.name,
                                         view.rel,
+                                        donor_abs,
                                         &op.action,
                                         visit.policy(),
                                         &self.effect_policy,

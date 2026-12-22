@@ -7069,6 +7069,120 @@ mod xattr_sync_tests {
             assert_eq!(decoded, policy);
         }
     }
+
+    /// Regression (Tier 1 #1a): Cross-linked donor hardlinks MUST refuse in-place xattr writes
+    /// before touching the filesystem, for BOTH `Require` and `BestEffort`, leaving donor xattrs
+    /// 100% untouched.
+    #[test]
+    fn cross_linked_donor_xattr_conform_refuses_without_mutating_donor() {
+        for xattr_policy in [
+            XattrSyncPolicy::Require(XattrNamespace::UserOnly),
+            XattrSyncPolicy::BestEffort(XattrNamespace::UserOnly),
+        ] {
+            let s = Scratch::new("xattr-cross-linked-donor");
+            let donor = s.path("donor");
+            let target = s.path("target");
+            fs::create_dir(&donor).unwrap();
+            fs::create_dir(&target).unwrap();
+
+            // S/a (red), S/b (blue): identical bytes & mtime.
+            write_file(donor.join("a"), b"identical-payload");
+            write_file(donor.join("b"), b"identical-payload");
+            set_fixed_mtime(&donor.join("a"));
+            set_fixed_mtime(&donor.join("b"));
+            set_xattr(&donor.join("a"), b"user.tag", b"red");
+            set_xattr(&donor.join("b"), b"user.tag", b"blue");
+
+            // T/a hardlinked to S/b, T/b hardlinked to S/a.
+            fs::hard_link(donor.join("b"), target.join("a")).unwrap();
+            fs::hard_link(donor.join("a"), target.join("b")).unwrap();
+
+            let report = SyncStream::bind(
+                ObserveAll::including_one_sided(),
+                MirrorEffectPolicy::default().with_xattr_policy(xattr_policy),
+                &donor,
+                vec![StreamLaneSpec::writer(
+                    &target,
+                    ScopeOptions::default().with_xattr_policy(xattr_policy),
+                )],
+                SyncStreamConfig::default(),
+            )
+            .unwrap()
+            .run_to_completion()
+            .unwrap();
+
+            assert!(
+                matches!(report.lanes[0].outcome, LaneOutcome::Failed { .. }),
+                "expected Refused failure for {xattr_policy:?}, got {:?}",
+                report.lanes[0].outcome
+            );
+            let err = report.lanes[0]
+                .primary_effect_error
+                .as_ref()
+                .expect("primary effect error");
+            assert_eq!(err.kind, EffectErrorKind::Refused, "expected Refused, got {err:?}");
+            assert_eq!(err.stage, "conform_xattrs");
+            assert_eq!(report.lanes[0].accounting.xattrs_conformed, 0);
+
+            // Both donor files MUST remain 100% untouched!
+            assert_eq!(get_user_xattrs(&donor.join("a")).get(b"user.tag"), Some(b"red".as_slice()));
+            assert_eq!(get_user_xattrs(&donor.join("b")).get(b"user.tag"), Some(b"blue".as_slice()));
+        }
+    }
+
+    /// Regression (Tier 1 #1b): Self-aliased target siblings (T/a & T/b hardlinked to one target
+    /// inode distinct from donor) MUST refuse in-place xattr conformance rather than flipping T/a
+    /// and overwriting it with T/b while falsely reporting `xattrs_conformed == 2`.
+    #[test]
+    fn self_aliased_target_xattr_conform_refuses_without_mutating_siblings() {
+        let s = Scratch::new("xattr-self-aliased-target");
+        let donor = s.path("donor");
+        let target = s.path("target");
+        fs::create_dir(&donor).unwrap();
+        fs::create_dir(&target).unwrap();
+
+        write_file(donor.join("a"), b"same-content");
+        write_file(donor.join("b"), b"same-content");
+        set_fixed_mtime(&donor.join("a"));
+        set_fixed_mtime(&donor.join("b"));
+        set_xattr(&donor.join("a"), b"user.tag", b"red");
+        set_xattr(&donor.join("b"), b"user.tag", b"blue");
+
+        // T/a and T/b share a single target inode distinct from donor.
+        write_file(target.join("a"), b"same-content");
+        set_fixed_mtime(&target.join("a"));
+        set_xattr(&target.join("a"), b"user.tag", b"orig");
+        fs::hard_link(target.join("a"), target.join("b")).unwrap();
+
+        let report = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default().with_xattr_policy(XattrSyncPolicy::Require(XattrNamespace::UserOnly)),
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &target,
+                ScopeOptions::default().with_xattr_policy(XattrSyncPolicy::Require(XattrNamespace::UserOnly)),
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        assert!(matches!(report.lanes[0].outcome, LaneOutcome::Failed { .. }));
+        let err = report.lanes[0]
+            .primary_effect_error
+            .as_ref()
+            .expect("primary effect error");
+        assert_eq!(err.kind, EffectErrorKind::Refused);
+        assert_eq!(err.stage, "conform_xattrs");
+        assert_eq!(report.lanes[0].accounting.xattrs_conformed, 0);
+
+        // Shared target inode and donor files remain completely untouched.
+        assert_eq!(get_user_xattrs(&target.join("a")).get(b"user.tag"), Some(b"orig".as_slice()));
+        assert_eq!(get_user_xattrs(&target.join("b")).get(b"user.tag"), Some(b"orig".as_slice()));
+        assert_eq!(get_user_xattrs(&donor.join("a")).get(b"user.tag"), Some(b"red".as_slice()));
+        assert_eq!(get_user_xattrs(&donor.join("b")).get(b"user.tag"), Some(b"blue".as_slice()));
+    }
 }
 
 // ============================================================================
@@ -7574,5 +7688,107 @@ mod btrfs_sharing_tests {
             "UnknownSharingAction::Renew must renew only tiny.bin (data.bin/empty.bin/sparse.bin are settled)"
         );
         assert_ne!(fs::symlink_metadata(target_a.join("tiny.bin")).unwrap().ino(), a_tiny_ino);
+    }
+
+    /// Regression (Tier 1 #1d): Cross-linked donor files with `EnsureShared { require_private_inode: true }`,
+    /// `CopyPolicy::ReflinkRequired`, and `XattrSyncPolicy::Require(UserOnly)` safely privatize both target
+    /// entries (`renew_owned` -> private inodes with `nlink == 1`) and apply each donor's xattrs without
+    /// mutating either donor file.
+    #[test]
+    fn ensure_shared_require_private_inode_safely_privatizes_cross_linked_donor_and_syncs_xattrs() {
+        use diff_dirs_transfer_sync::{XattrNamespace, XattrObservation, XattrSet, XattrSyncPolicy};
+        use diff_dirs_tree_inspect::read_xattrs_nofollow;
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        fn set_xattr(path: &Path, name: &[u8], val: &[u8]) {
+            let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
+            let c_name = CString::new(name).unwrap();
+            let rc = unsafe {
+                libc::lsetxattr(
+                    c_path.as_ptr(),
+                    c_name.as_ptr(),
+                    val.as_ptr().cast::<libc::c_void>(),
+                    val.len(),
+                    0,
+                )
+            };
+            assert_eq!(rc, 0, "lsetxattr({path:?}) failed: {}", std::io::Error::last_os_error());
+        }
+
+        fn get_user_xattrs(path: &Path) -> XattrSet {
+            match read_xattrs_nofollow(path, XattrNamespace::UserOnly).unwrap() {
+                XattrObservation::Supported(set) => set,
+                XattrObservation::Unsupported => panic!("expected Btrfs xattr support on {path:?}"),
+            }
+        }
+
+        let s = Scratch::new("btrfs-privatize-cross-linked-xattrs");
+        let donor = s.path("donor");
+        let target = s.path("target");
+        fs::create_dir(&donor).unwrap();
+        fs::create_dir(&target).unwrap();
+
+        let payload = incompressible_bytes(32 * 1024, 0xfeed_face_2026_1222);
+        write_file(donor.join("a"), &payload);
+        write_file(donor.join("b"), &payload);
+        set_fixed_mtime(&donor.join("a"));
+        set_fixed_mtime(&donor.join("b"));
+        set_xattr(&donor.join("a"), b"user.tag", b"red");
+        set_xattr(&donor.join("b"), b"user.tag", b"blue");
+
+        let donor_a_ino = fs::symlink_metadata(donor.join("a")).unwrap().ino();
+        let donor_b_ino = fs::symlink_metadata(donor.join("b")).unwrap().ino();
+
+        // Cross-link: T/a -> S/b, T/b -> S/a
+        fs::hard_link(donor.join("b"), target.join("a")).unwrap();
+        fs::hard_link(donor.join("a"), target.join("b")).unwrap();
+
+        let xattr_policy = XattrSyncPolicy::Require(XattrNamespace::UserOnly);
+        let sharing_policy = SharingPolicy::EnsureShared {
+            require_private_inode: true,
+            on_unknown: UnknownSharingAction::Keep,
+        };
+        let opts = ScopeOptions {
+            copy_policy: CopyPolicy::ReflinkRequired,
+            ..ScopeOptions::default()
+        }
+        .with_xattr_policy(xattr_policy);
+
+        let report = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default()
+                .with_sharing_policy(sharing_policy)
+                .with_xattr_policy(xattr_policy),
+            &donor,
+            vec![StreamLaneSpec::writer(&target, opts)],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(report.lanes[0].accounting.renewed_owned, 2);
+        assert_eq!(report.lanes[0].accounting.progress.files_reflinked, 2);
+        assert_eq!(report.lanes[0].accounting.progress.files_copied, 0);
+
+        let target_a_meta = fs::symlink_metadata(target.join("a")).unwrap();
+        let target_b_meta = fs::symlink_metadata(target.join("b")).unwrap();
+        assert_eq!(target_a_meta.nlink(), 1, "T/a must be privatized (nlink == 1)");
+        assert_eq!(target_b_meta.nlink(), 1, "T/b must be privatized (nlink == 1)");
+        assert_ne!(target_a_meta.ino(), donor_a_ino);
+        assert_ne!(target_a_meta.ino(), donor_b_ino);
+        assert_ne!(target_b_meta.ino(), donor_a_ino);
+        assert_ne!(target_b_meta.ino(), donor_b_ino);
+        assert_ne!(target_a_meta.ino(), target_b_meta.ino());
+
+        // Target gets donor's respective xattrs; donors remain 100% untouched with nlink == 1!
+        assert_eq!(get_user_xattrs(&target.join("a")).get(b"user.tag"), Some(b"red".as_slice()));
+        assert_eq!(get_user_xattrs(&target.join("b")).get(b"user.tag"), Some(b"blue".as_slice()));
+        assert_eq!(get_user_xattrs(&donor.join("a")).get(b"user.tag"), Some(b"red".as_slice()));
+        assert_eq!(get_user_xattrs(&donor.join("b")).get(b"user.tag"), Some(b"blue".as_slice()));
+        assert_eq!(fs::symlink_metadata(donor.join("a")).unwrap().nlink(), 1);
+        assert_eq!(fs::symlink_metadata(donor.join("b")).unwrap().nlink(), 1);
     }
 }

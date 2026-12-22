@@ -1790,6 +1790,7 @@ impl StreamScope {
         lane_id: usize,
         name: &OsStr,
         rel: &Path,
+        donor_abs: Option<&Path>,
         action: &BoundAction<P::Context>,
         obs_policy: &P,
         eff_policy: &E,
@@ -1858,7 +1859,7 @@ impl StreamScope {
             BoundAction::ConformXattrs { policy, desired, .. } => {
                 self.options.faults.check_write(rel)?;
                 let dst = self.physical_path.join(name);
-                let changed = apply_xattrs_in_place(&dst, rel, desired, *policy)?;
+                let changed = apply_xattrs_in_place(&dst, donor_abs, rel, desired, *policy)?;
                 if changed {
                     self.accounting.xattrs_conformed += 1;
                 }
@@ -2795,10 +2796,46 @@ fn apply_xattrs_with_policy(
     }
 }
 
-/// Apply xattrs in-place on a retained target entry (`BoundAction::ConformXattrs`), temporarily
-/// relaxing a private (`nlink == 1`) read-only regular file's write bit if Linux `MAY_WRITE`
-/// denies `lsetxattr` / `lremovexattr` on a `0o444` file.
-fn apply_xattrs_in_place(dst: &Path, rel: &Path, desired: &XattrSet, policy: XattrSyncPolicy) -> Result<bool, EffectError> {
+/// Apply xattrs in-place on a retained target entry (`BoundAction::ConformXattrs`), refusing
+/// multiply linked regular files (`nlink > 1`) or donor-aliased inodes before any write, and
+/// temporarily relaxing a private (`nlink == 1`) read-only regular file's write bit if Linux
+/// `MAY_WRITE` denies `lsetxattr` / `lremovexattr` on a `0o444` file.
+fn apply_xattrs_in_place(
+    dst: &Path,
+    donor_abs: Option<&Path>,
+    rel: &Path,
+    desired: &XattrSet,
+    policy: XattrSyncPolicy,
+) -> Result<bool, EffectError> {
+    if policy.namespace().is_none() {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    let dst_meta = {
+        use std::os::unix::fs::MetadataExt;
+        let dst_meta = fs::symlink_metadata(dst).map_err(|e| EffectError::from_io("conform_xattrs", rel, &e))?;
+        if dst_meta.file_type().is_file() && dst_meta.nlink() > 1 {
+            return Err(EffectError::refused(
+                "conform_xattrs",
+                rel,
+                "refusing in-place extended attribute write on multiply linked regular file (nlink > 1); renew/replace to privatize",
+            ));
+        }
+        if let Some(src) = donor_abs
+            && let Ok(src_meta) = fs::symlink_metadata(src)
+            && (dst_meta.dev(), dst_meta.ino()) == (src_meta.dev(), src_meta.ino())
+        {
+            return Err(EffectError::refused(
+                "conform_xattrs",
+                rel,
+                "refusing in-place extended attribute write on donor-aliased inode; renew/replace to privatize",
+            ));
+        }
+        dst_meta
+    };
+    #[cfg(not(unix))]
+    let _ = donor_abs;
+
     match apply_xattrs_with_policy(dst, rel, desired, policy, true) {
         Ok(changed) => Ok(changed),
         #[cfg(unix)]
@@ -2812,13 +2849,9 @@ fn apply_xattrs_in_place(dst: &Path, rel: &Path, desired: &XattrSet, policy: Xat
             ) =>
         {
             use std::os::unix::fs::{MetadataExt, PermissionsExt};
-            if let Ok(meta) = fs::symlink_metadata(dst)
-                && meta.file_type().is_file()
-                && meta.nlink() == 1
-                && (meta.mode() & 0o200) == 0
-            {
-                let orig = meta.permissions();
-                let writable = Permissions::from_mode((meta.mode() & 0o7777) | 0o200);
+            if dst_meta.file_type().is_file() && dst_meta.nlink() == 1 && (dst_meta.mode() & 0o200) == 0 {
+                let orig = dst_meta.permissions();
+                let writable = Permissions::from_mode((dst_meta.mode() & 0o7777) | 0o200);
                 if fs::set_permissions(dst, writable).is_ok() {
                     let res = apply_xattrs_with_policy(dst, rel, desired, policy, true);
                     let restore_res = fs::set_permissions(dst, orig)
