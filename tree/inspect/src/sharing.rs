@@ -5,11 +5,10 @@
 //! regular-file endpoints `(donor, target)`. It performs zero `FIEMAP` syscalls unless
 //! explicitly probed.
 
+use std::fs::{self, Metadata};
+use std::path::Path;
 #[cfg(all(target_os = "linux", feature = "file-comparison"))]
 use std::collections::BTreeMap;
-use std::fs::Metadata;
-#[cfg(all(target_os = "linux", feature = "file-comparison"))]
-use std::path::Path;
 #[cfg(all(target_os = "linux", feature = "file-comparison"))]
 use std::sync::Arc;
 
@@ -20,7 +19,6 @@ use diff_dirs_tree_observe::file::{ObjectStamp, RegularFile};
 #[cfg(all(target_os = "linux", feature = "file-comparison"))]
 use diff_dirs_tree_observe::layout::{LayoutCursor, MAX_DIRECT_RUNS};
 
-#[cfg(all(target_os = "linux", feature = "file-comparison"))]
 use crate::Error;
 
 /// Relationship between the donor and target inodes for a paired regular file.
@@ -656,6 +654,50 @@ pub(crate) fn probe_pair_sharing_live(
     };
 
     Ok(PairSharing { verdict, inode })
+}
+
+/// Freshly probe pairwise Btrfs extent sharing and inode-privacy relation between
+/// `(donor_path, target_path)` using fresh `lstat` metadata and uncached `FIEMAP` queries.
+///
+/// Returns `Ok(None)` when either path is not a regular file or their logical lengths differ.
+/// Never reuses any cached donor layout runs, making it suitable for post-repair verification
+/// and independent test assertions.
+pub fn probe_pair_sharing_fresh(donor_path: &Path, target_path: &Path) -> Result<Option<PairSharing>, Error> {
+    let donor_meta = fs::symlink_metadata(donor_path).map_err(|source| Error::Io {
+        path: donor_path.to_path_buf(),
+        operation: "stat donor for sharing verification",
+        source,
+    })?;
+    let target_meta = fs::symlink_metadata(target_path).map_err(|source| Error::Io {
+        path: target_path.to_path_buf(),
+        operation: "stat target for sharing verification",
+        source,
+    })?;
+    if !donor_meta.file_type().is_file() || !target_meta.file_type().is_file() || donor_meta.len() != target_meta.len() {
+        return Ok(None);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "file-comparison"))]
+    {
+        let mut fresh_cache = BTreeMap::new();
+        match probe_pair_sharing_live(0, donor_path, &donor_meta, target_path, &target_meta, &mut fresh_cache) {
+            Ok(pair) => Ok(Some(pair)),
+            Err(arc_err) => match Arc::try_unwrap(arc_err) {
+                Ok(err) => Err(err),
+                Err(arc_err) => Err(Error::Refused {
+                    path: target_path.to_path_buf(),
+                    source: arc_err.to_string().into(),
+                }),
+            },
+        }
+    }
+    #[cfg(not(all(target_os = "linux", feature = "file-comparison")))]
+    {
+        Ok(Some(PairSharing {
+            verdict: SharingVerdict::Unknown(SharingUnknownReason::BackendUnavailable),
+            inode: classify_inode_relation_metadata(&donor_meta, &target_meta),
+        }))
+    }
 }
 
 #[cfg(test)]

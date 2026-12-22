@@ -20,14 +20,16 @@ use diff_dirs_tree_compare::{CommitPlan, LaneCommit, LaneError, LaneOutcome, Lan
 use diff_dirs_tree_inspect::observation::{
     Available, EarlyHints, NameAdmission, ObservationPolicy, PolicyError, RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides,
 };
-use diff_dirs_tree_inspect::{AdmittedRoute, Kind, RouteValidation, XattrSet};
+use diff_dirs_tree_inspect::{
+    AdmittedRoute, InodeRelation, Kind, RouteValidation, SharingVerdict, XattrSet, probe_pair_sharing_fresh,
+};
 
 use crate::model::{CopyPolicy, Policy, Progress};
 use crate::{Postcheck, kernel, platform};
 
 use super::policy::{
     BoundAction, CreateMode, DesiredXattrs, EffectError, EffectPolicy, FailureDisposition, LeafPayload, PublicationPolicy, ReplaceMode,
-    SelectionReceipt, SharingAccounting, XattrSyncPolicy,
+    SelectionReceipt, SharingAccounting, SharingRenewalPlan, XattrSyncPolicy,
 };
 
 /// Optional deterministic fault-injection hooks for streaming tests.
@@ -2095,6 +2097,63 @@ impl StreamScope {
                 self.options.faults.check_write(rel)?;
                 self.ensure_writable()?;
                 LeafPathScratch::write_child(&mut scratch.dst, &self.physical_path, name);
+
+                // Strict staged verification: probe `(donor, staged_path)` BEFORE `rename`
+                // publication so an unmet verification obligation cleans up the stage and
+                // preserves the old `dst` inode/bytes untouched (`PreRetirement`, 0 installs).
+                if *mode == ReplaceMode::AtomicStagedReplace
+                    && let Some(plan) = sharing_plan.filter(|p| p.verify_after_install)
+                    && let LeafPayload::File { source_abs, .. } = payload
+                {
+                    let progress = install_staged_sibling_leaf_into(
+                        &self.physical_path,
+                        ".diff-dirs-leaf-",
+                        rel,
+                        payload,
+                        &self.options,
+                        &mut scratch.stage,
+                    )?;
+                    self.accounting.staging_slots_created += 1;
+                    let stage_slot = scratch.stage.as_path();
+
+                    let verified_sharing =
+                        match verify_repaired_pair(source_abs, stage_slot, rel, plan, &mut self.accounting) {
+                            Ok(v) => v,
+                            Err(mut err) => {
+                                if let Err(rm_err) = remove_target_leaf(stage_slot, payload_kind(payload), payload_metadata(payload))
+                                    && rm_err.kind() != io::ErrorKind::NotFound
+                                {
+                                    err.push_secondary(EffectError::from_io("cleanup_staged_leaf", rel, &rm_err));
+                                }
+                                return Err(err);
+                            }
+                        };
+
+                    if let Err(e) = fs::rename(stage_slot, &scratch.dst) {
+                        let mut err = EffectError::from_io("replace_rename", rel, &e);
+                        if let Err(rm_err) = remove_target_leaf(stage_slot, payload_kind(payload), payload_metadata(payload))
+                            && rm_err.kind() != io::ErrorKind::NotFound
+                        {
+                            err.push_secondary(EffectError::from_io("cleanup_staged_leaf", rel, &rm_err));
+                        }
+                        return Err(err);
+                    }
+
+                    self.note_child_mutation();
+                    self.record_mutation(progress, 1, 1);
+                    let s = self.accounting.sharing_mut();
+                    if plan.privacy_repair {
+                        s.privacy_renewals_installed += 1;
+                    }
+                    if plan.sharing_repair {
+                        s.sharing_renewals_installed += 1;
+                    }
+                    if verified_sharing {
+                        s.sharing_repairs_verified += 1;
+                    }
+                    return Ok(());
+                }
+
                 let progress = self.install_replacement_leaf(
                     &scratch.dst,
                     rel,
@@ -2106,12 +2165,28 @@ impl StreamScope {
                 self.note_child_mutation();
                 self.record_mutation(progress, 1, 1);
                 if let Some(plan) = sharing_plan {
-                    let s = self.accounting.sharing_mut();
-                    if plan.privacy_repair {
-                        s.privacy_renewals_installed += 1;
+                    {
+                        let s = self.accounting.sharing_mut();
+                        if plan.privacy_repair {
+                            s.privacy_renewals_installed += 1;
+                        }
+                        if plan.sharing_repair {
+                            s.sharing_renewals_installed += 1;
+                        }
                     }
-                    if plan.sharing_repair {
-                        s.sharing_renewals_installed += 1;
+                    if plan.verify_after_install
+                        && let LeafPayload::File { source_abs, .. } = payload
+                    {
+                        match verify_repaired_pair(source_abs, &scratch.dst, rel, *plan, &mut self.accounting) {
+                            Ok(verified_sharing) => {
+                                if verified_sharing {
+                                    self.accounting.sharing_mut().sharing_repairs_verified += 1;
+                                }
+                            }
+                            Err(err) => {
+                                return Err(err.with_disposition(FailureDisposition::InstalledVerificationUnmet));
+                            }
+                        }
                     }
                 }
                 Ok(())
@@ -3014,6 +3089,60 @@ fn payload_metadata(payload: &LeafPayload) -> Option<&Metadata> {
         LeafPayload::File { metadata, .. } => Some(metadata),
         LeafPayload::Symlink { metadata, .. } => metadata.as_deref(),
     }
+}
+
+/// Freshly re-probe `(donor_path, target_path)` after a sharing/privacy repair and validate
+/// it against `plan`. Increments `repair_verification_probes` on every call and
+/// `sharing_verification_unmet` on any unmet or errored verification.
+///
+/// Returns `Ok(true)` when fresh evidence confirms `FullyShared` (or vacuous empty/sparse)
+/// alongside any required inode privacy; returns `Ok(false)` when a privacy-only repair on
+/// an `Unknown` file (under `on_unknown: Keep`) satisfied `DistinctPrivateInode` while
+/// leaving physical extent sharing unknown (so `sharing_repairs_verified` is not credited).
+fn verify_repaired_pair(
+    donor_path: &Path,
+    target_path: &Path,
+    rel: &Path,
+    plan: SharingRenewalPlan,
+    accounting: &mut ScopeAccounting,
+) -> Result<bool, EffectError> {
+    accounting.sharing_mut().repair_verification_probes += 1;
+    let fresh = match probe_pair_sharing_fresh(donor_path, target_path) {
+        Ok(Some(pair)) => pair,
+        Ok(None) => {
+            accounting.sharing_mut().sharing_verification_unmet += 1;
+            return Err(EffectError::refused(
+                "verify_sharing",
+                rel,
+                "post-repair sharing verification found non-regular or unequal-length file",
+            ));
+        }
+        Err(err) => {
+            accounting.sharing_mut().sharing_verification_unmet += 1;
+            return Err(EffectError::from_inspect("verify_sharing", rel, &err));
+        }
+    };
+
+    let privacy_ok = !plan.require_private_inode || fresh.inode == InodeRelation::DistinctPrivateInode;
+    let sharing_established = matches!(
+        fresh.verdict,
+        SharingVerdict::FullyShared { .. } | SharingVerdict::VacuousEmpty | SharingVerdict::VacuousSparseHoles
+    );
+    let sharing_ok = sharing_established || (!plan.require_shared_extents && matches!(fresh.verdict, SharingVerdict::Unknown(_)));
+
+    if !privacy_ok || !sharing_ok {
+        accounting.sharing_mut().sharing_verification_unmet += 1;
+        return Err(EffectError::refused(
+            "verify_sharing",
+            rel,
+            format!(
+                "post-repair sharing verification unmet: verdict={:?}, inode={:?}",
+                fresh.verdict, fresh.inode
+            ),
+        ));
+    }
+
+    Ok(sharing_established)
 }
 
 /// Publish an already-prepared sibling stage leaf into `dst` after the doomed directory at

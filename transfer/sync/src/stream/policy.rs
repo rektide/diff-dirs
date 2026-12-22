@@ -88,14 +88,66 @@ pub enum UnknownSharingAction {
 ///
 /// Defaults to [`Self::Disabled`], incurring zero `FIEMAP` syscalls and zero allocations on
 /// the default sync path.
+///
+/// - [`Self::BestEffortShared`] probes equal files and attempts `CopyPolicy::ReflinkRequired`
+///   renewals without post-repair re-probing (`repair_verification_probes == 0`,
+///   `sharing_repairs_verified == 0`).
+/// - [`Self::EnsureShared`] additionally re-probes ONLY repaired pairs with fresh kernel
+///   evidence (`probe_pair_sharing_fresh`) before crediting `sharing_repairs_verified` —
+///   probing the staged sibling BEFORE `rename` under [`ReplaceMode::AtomicStagedReplace`],
+///   and probing the installed target after install under [`ReplaceMode::DirectReplace`] so
+///   both the real install and any unmet verification obligation are reported together.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SharingPolicy {
     #[default]
     Disabled,
+    BestEffortShared {
+        require_private_inode: bool,
+        on_unknown: UnknownSharingAction,
+    },
     EnsureShared {
         require_private_inode: bool,
         on_unknown: UnknownSharingAction,
     },
+}
+
+impl SharingPolicy {
+    #[inline]
+    pub const fn is_enabled(self) -> bool {
+        !matches!(self, Self::Disabled)
+    }
+
+    #[inline]
+    pub const fn verifies_repairs(self) -> bool {
+        matches!(self, Self::EnsureShared { .. })
+    }
+
+    #[inline]
+    pub const fn require_private_inode(self) -> bool {
+        match self {
+            Self::Disabled => false,
+            Self::BestEffortShared { require_private_inode, .. } | Self::EnsureShared { require_private_inode, .. } => {
+                require_private_inode
+            }
+        }
+    }
+
+    #[inline]
+    pub const fn on_unknown(self) -> UnknownSharingAction {
+        match self {
+            Self::Disabled => UnknownSharingAction::Keep,
+            Self::BestEffortShared { on_unknown, .. } | Self::EnsureShared { on_unknown, .. } => on_unknown,
+        }
+    }
+
+    #[inline]
+    pub const fn mode_label(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::BestEffortShared { .. } => "best-effort",
+            Self::EnsureShared { .. } => "ensure",
+        }
+    }
 }
 
 /// Pre-mutation validation status returned by [`validate_sharing_policy`].
@@ -254,7 +306,7 @@ pub fn validate_sharing_policy(
         return Err(EffectError::invalid_choice(
             "select",
             relative,
-            "renew_equal_files cannot be combined with SharingPolicy::EnsureShared",
+            "renew_equal_files cannot be combined with an active SharingPolicy",
         ));
     }
     match copy_policy {
@@ -263,7 +315,7 @@ pub fn validate_sharing_policy(
             return Err(EffectError::invalid_choice(
                 "select",
                 relative,
-                "SharingPolicy::EnsureShared requires CopyPolicy::ReflinkRequired",
+                "active SharingPolicy requires CopyPolicy::ReflinkRequired",
             ));
         }
         None => {}
@@ -292,12 +344,16 @@ pub fn evaluate_pair_sharing(
     sharing_policy: SharingPolicy,
     relative: &Path,
 ) -> Result<EqualFileSharingDecision, EffectError> {
-    let SharingPolicy::EnsureShared {
-        require_private_inode,
-        on_unknown,
-    } = sharing_policy
-    else {
-        return Ok(EqualFileSharingDecision::Disabled);
+    let (require_private_inode, on_unknown) = match sharing_policy {
+        SharingPolicy::Disabled => return Ok(EqualFileSharingDecision::Disabled),
+        SharingPolicy::BestEffortShared {
+            require_private_inode,
+            on_unknown,
+        }
+        | SharingPolicy::EnsureShared {
+            require_private_inode,
+            on_unknown,
+        } => (require_private_inode, on_unknown),
     };
 
     if pair.verdict == SharingVerdict::Unknown(SharingUnknownReason::BackendUnavailable) {
@@ -546,11 +602,8 @@ impl SharingAccounting {
 pub(crate) struct SharingRenewalPlan {
     pub(crate) privacy_repair: bool,
     pub(crate) sharing_repair: bool,
-    #[allow(dead_code)]
     pub(crate) require_private_inode: bool,
-    #[allow(dead_code)]
     pub(crate) require_shared_extents: bool,
-    #[allow(dead_code)]
     pub(crate) verify_after_install: bool,
 }
 
@@ -564,12 +617,16 @@ impl SharingRenewalPlan {
         else {
             return None;
         };
-        let SharingPolicy::EnsureShared {
-            require_private_inode,
-            on_unknown,
-        } = sharing_policy
-        else {
-            return None;
+        let (require_private_inode, on_unknown, verify_after_install) = match sharing_policy {
+            SharingPolicy::Disabled => return None,
+            SharingPolicy::BestEffortShared {
+                require_private_inode,
+                on_unknown,
+            } => (require_private_inode, on_unknown, false),
+            SharingPolicy::EnsureShared {
+                require_private_inode,
+                on_unknown,
+            } => (require_private_inode, on_unknown, true),
         };
         let sharing_repair = matches!(observed.verdict, SharingVerdict::NotFullyShared { .. })
             || (matches!(observed.verdict, SharingVerdict::Unknown(_)) && on_unknown == UnknownSharingAction::Renew);
@@ -580,7 +637,7 @@ impl SharingRenewalPlan {
             sharing_repair,
             require_private_inode,
             require_shared_extents,
-            verify_after_install: false,
+            verify_after_install,
         })
     }
 }
@@ -802,6 +859,10 @@ pub enum FailureDisposition {
     /// `Expand` rename failure after unlinking the old leaf). The affected name is
     /// absent or incomplete and was not counted as installed.
     RetiredUnfilled,
+    /// Direct replacement physically installed the new target file (credited in `progress`,
+    /// `visible_completed`, and `sharing_renewals_installed`), followed by a strict post-install
+    /// verification check that did not establish the required sharing/privacy guarantee.
+    InstalledVerificationUnmet,
     /// Visible publication succeeded and completed progress was credited, followed by
     /// a secondary cleanup or permission-restoration failure (for example: Tier 2
     /// wrapper `rmdir` failure after `atomic_noreplace_rename`, or post-write mode
@@ -918,6 +979,9 @@ impl EffectError {
             FailureDisposition::RetiredUnfilled => {
                 format!("old target retired, installation incomplete: {}", self.message)
             }
+            FailureDisposition::InstalledVerificationUnmet => {
+                format!("installed, verification unmet: {}", self.message)
+            }
             FailureDisposition::PublishedCleanupFailed => {
                 format!("published, cleanup failed: {}", self.message)
             }
@@ -934,6 +998,13 @@ impl std::fmt::Display for EffectError {
                 write!(
                     f,
                     "{} {:?} [old target retired, installation incomplete]: {}",
+                    self.stage, self.relative, self.message
+                )
+            }
+            FailureDisposition::InstalledVerificationUnmet => {
+                write!(
+                    f,
+                    "{} {:?} [installed, verification unmet]: {}",
                     self.stage, self.relative, self.message
                 )
             }
@@ -2949,10 +3020,23 @@ mod tests {
     #[test]
     fn validate_sharing_policy_enforces_exclusions_backend_and_conditional_preview() {
         let rel = Path::new("dir");
-        let ensure = SharingPolicy::EnsureShared {
-            require_private_inode: true,
-            on_unknown: UnknownSharingAction::Keep,
-        };
+        let active_policies = [
+            SharingPolicy::BestEffortShared {
+                require_private_inode: true,
+                on_unknown: UnknownSharingAction::Keep,
+            },
+            SharingPolicy::EnsureShared {
+                require_private_inode: true,
+                on_unknown: UnknownSharingAction::Keep,
+            },
+        ];
+
+        assert!(!SharingPolicy::Disabled.is_enabled());
+        assert!(!SharingPolicy::Disabled.verifies_repairs());
+        assert!(active_policies[0].is_enabled());
+        assert!(!active_policies[0].verifies_repairs());
+        assert!(active_policies[1].is_enabled());
+        assert!(active_policies[1].verifies_repairs());
 
         // Disabled is always valid regardless of renew_equal_files, copy_policy, or backend availability.
         for renew in [false, true] {
@@ -2969,34 +3053,36 @@ mod tests {
             }
         }
 
-        // renew_equal_files + EnsureShared -> InvalidChoice (checked before backend availability).
-        let err = validate_sharing_policy(ensure, true, Some(CopyPolicy::ReflinkRequired), rel).unwrap_err();
-        assert_eq!(err.kind, EffectErrorKind::InvalidChoice);
-        assert_eq!(err.stage, "select");
+        for policy in active_policies {
+            // renew_equal_files + active SharingPolicy -> InvalidChoice (checked before backend availability).
+            let err = validate_sharing_policy(policy, true, Some(CopyPolicy::ReflinkRequired), rel).unwrap_err();
+            assert_eq!(err.kind, EffectErrorKind::InvalidChoice, "{policy:?}");
+            assert_eq!(err.stage, "select", "{policy:?}");
 
-        // Non-ReflinkRequired copy policies -> InvalidChoice (checked before backend availability).
-        for cp in [CopyPolicy::Copy, CopyPolicy::ReflinkOrCopy] {
-            let err = validate_sharing_policy(ensure, false, Some(cp), rel).unwrap_err();
-            assert_eq!(err.kind, EffectErrorKind::InvalidChoice, "{cp:?}");
-            assert_eq!(err.stage, "select", "{cp:?}");
-        }
+            // Non-ReflinkRequired copy policies -> InvalidChoice (checked before backend availability).
+            for cp in [CopyPolicy::Copy, CopyPolicy::ReflinkOrCopy] {
+                let err = validate_sharing_policy(policy, false, Some(cp), rel).unwrap_err();
+                assert_eq!(err.kind, EffectErrorKind::InvalidChoice, "{policy:?} {cp:?}");
+                assert_eq!(err.stage, "select", "{policy:?} {cp:?}");
+            }
 
-        // Backend availability determines ReflinkRequired / None preview outcomes.
-        if pair_sharing_backend_available() {
-            let ready = validate_sharing_policy(ensure, false, Some(CopyPolicy::ReflinkRequired), rel).unwrap();
-            assert_eq!(ready, SharingValidation::Ready);
-            assert!(!ready.is_conditional());
-            assert!(ready.conditional_note().is_none());
+            // Backend availability determines ReflinkRequired / None preview outcomes.
+            if pair_sharing_backend_available() {
+                let ready = validate_sharing_policy(policy, false, Some(CopyPolicy::ReflinkRequired), rel).unwrap();
+                assert_eq!(ready, SharingValidation::Ready, "{policy:?}");
+                assert!(!ready.is_conditional(), "{policy:?}");
+                assert!(ready.conditional_note().is_none(), "{policy:?}");
 
-            let conditional = validate_sharing_policy(ensure, false, None, rel).unwrap();
-            assert_eq!(conditional, SharingValidation::ConditionalCopyPolicy);
-            assert!(conditional.is_conditional());
-            assert!(conditional.conditional_note().is_some());
-        } else {
-            for cp in [Some(CopyPolicy::ReflinkRequired), None] {
-                let err = validate_sharing_policy(ensure, false, cp, rel).unwrap_err();
-                assert_eq!(err.kind, EffectErrorKind::Unsupported, "{cp:?}");
-                assert_eq!(err.stage, "sharing", "{cp:?}");
+                let conditional = validate_sharing_policy(policy, false, None, rel).unwrap();
+                assert_eq!(conditional, SharingValidation::ConditionalCopyPolicy, "{policy:?}");
+                assert!(conditional.is_conditional(), "{policy:?}");
+                assert!(conditional.conditional_note().is_some(), "{policy:?}");
+            } else {
+                for cp in [Some(CopyPolicy::ReflinkRequired), None] {
+                    let err = validate_sharing_policy(policy, false, cp, rel).unwrap_err();
+                    assert_eq!(err.kind, EffectErrorKind::Unsupported, "{policy:?} {cp:?}");
+                    assert_eq!(err.stage, "sharing", "{policy:?} {cp:?}");
+                }
             }
         }
     }

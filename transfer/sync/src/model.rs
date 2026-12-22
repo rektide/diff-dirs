@@ -128,6 +128,9 @@ impl fmt::Display for EffectFailureCause {
             crate::stream::FailureDisposition::RetiredUnfilled => {
                 write!(f, "old target retired, installation incomplete: {}", self.source)
             }
+            crate::stream::FailureDisposition::InstalledVerificationUnmet => {
+                write!(f, "installed, verification unmet: {}", self.source)
+            }
             crate::stream::FailureDisposition::PublishedCleanupFailed => {
                 write!(f, "published, cleanup failed: {}", self.source)
             }

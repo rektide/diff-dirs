@@ -27,6 +27,7 @@ pub use seed::seed_leaves;
 pub use stream::ParallelLeafWorkers;
 pub use diff_dirs_tree_inspect::{
     InodeRelation, PairSharing, SharingUnknownReason, SharingVerdict, XattrNamespace, XattrObservation, XattrSet, pair_sharing_backend_available,
+    probe_pair_sharing_fresh,
 };
 pub use stream::{
     CheckpointError, ChildOpenIntent, CleanupEvent, CreateMode, DesiredXattrs, EffectError, EffectErrorKind, EffectPolicy, EqualFileSharingDecision,

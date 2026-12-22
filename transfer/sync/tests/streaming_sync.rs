@@ -8563,6 +8563,14 @@ fn sharing_policy_default_disabled_and_serde_roundtrip() {
 
     for policy in [
         SharingPolicy::Disabled,
+        SharingPolicy::BestEffortShared {
+            require_private_inode: false,
+            on_unknown: UnknownSharingAction::Keep,
+        },
+        SharingPolicy::BestEffortShared {
+            require_private_inode: true,
+            on_unknown: UnknownSharingAction::Renew,
+        },
         SharingPolicy::EnsureShared {
             require_private_inode: false,
             on_unknown: UnknownSharingAction::Keep,
@@ -9055,14 +9063,15 @@ mod btrfs_sharing_tests {
             }
         );
 
-        // 7. UnknownSharingAction::Renew renews the inline tiny.bin (Unknown(UnsupportedMapping))!
-        let renew_unknown_policy = MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::EnsureShared {
+        // 7. UnknownSharingAction::Renew under BestEffortShared renews inline tiny.bin without
+        //    claiming verification, while strict EnsureShared fails honestly when tiny.bin stays Unknown(Inline).
+        let best_effort_renew_unknown = MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::BestEffortShared {
             require_private_inode: true,
             on_unknown: UnknownSharingAction::Renew,
         });
         let pass4 = SyncStream::bind(
             ObserveAll::including_one_sided(),
-            renew_unknown_policy,
+            best_effort_renew_unknown,
             &donor,
             vec![StreamLaneSpec::writer(
                 &target_a,
@@ -9079,8 +9088,13 @@ mod btrfs_sharing_tests {
         assert_eq!(pass4.lanes[0].outcome, LaneOutcome::Completed);
         assert_eq!(
             pass4.lanes[0].accounting.renewed_owned, 1,
-            "UnknownSharingAction::Renew must renew only tiny.bin (data.bin/empty.bin/sparse.bin are settled)"
+            "BestEffortShared + Renew must renew only tiny.bin (data.bin/empty.bin/sparse.bin are settled)"
         );
+        let s4 = pass4.lanes[0].accounting.sharing().expect("pass4 sharing accounting");
+        assert_eq!(s4.sharing_renewals_attempted, 1);
+        assert_eq!(s4.sharing_renewals_installed, 1);
+        assert_eq!(s4.sharing_repairs_verified, 0);
+        assert_eq!(s4.repair_verification_probes, 0);
         assert_ne!(fs::symlink_metadata(target_a.join("tiny.bin")).unwrap().ino(), a_tiny_ino);
     }
 
@@ -9283,16 +9297,16 @@ mod btrfs_sharing_tests {
         assert_eq!(pass2.lanes[0].accounting.progress.files_reflinked, 0);
         assert_eq!(pass2.lanes[0].accounting.progress.files_copied, 0);
 
-        // Pass 3: on_unknown = Renew -> renews ONLY inline tiny.bin; data.bin untouched.
-        let renew_policy = MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::EnsureShared {
+        // Pass 3a: BestEffortShared + on_unknown = Renew renews ONLY inline tiny.bin (0 verification probes).
+        let renew_best_effort = MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::BestEffortShared {
             require_private_inode: true,
             on_unknown: UnknownSharingAction::Renew,
         });
         let pass3 = SyncStream::bind(
             ObserveAll::including_one_sided(),
-            renew_policy,
+            renew_best_effort,
             &donor,
-            vec![StreamLaneSpec::writer(&target, writer_opts)],
+            vec![StreamLaneSpec::writer(&target, writer_opts.clone())],
             SyncStreamConfig::default(),
         )
         .unwrap()
@@ -9300,8 +9314,842 @@ mod btrfs_sharing_tests {
         .unwrap();
         assert_eq!(pass3.lanes[0].outcome, LaneOutcome::Completed);
         assert_eq!(pass3.lanes[0].accounting.renewed_owned, 1);
+        let s3 = pass3.lanes[0].accounting.sharing().expect("pass3 sharing accounting");
+        assert_eq!(s3.sharing_renewals_installed, 1);
+        assert_eq!(s3.sharing_repairs_verified, 0);
+        assert_eq!(s3.repair_verification_probes, 0);
         assert_ne!(fs::symlink_metadata(target.join("tiny.bin")).unwrap().ino(), tiny_ino_before);
         assert_eq!(fs::symlink_metadata(target.join("data.bin")).unwrap().ino(), data_ino_after_pass1);
+
+        // Pass 3b: Strict EnsureShared + on_unknown = Renew re-probes tiny.bin and fails honestly
+        // because inline data remains Unknown(Inline), reporting both the install and unmet verification.
+        let renew_strict = MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::EnsureShared {
+            require_private_inode: true,
+            on_unknown: UnknownSharingAction::Renew,
+        });
+        let pass3b = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            renew_strict,
+            &donor,
+            vec![StreamLaneSpec::writer(&target, writer_opts)],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert!(matches!(pass3b.lanes[0].outcome, LaneOutcome::Failed { .. }));
+        assert!(!pass3b.lanes[0].accounting.policy.satisfied);
+        assert_eq!(pass3b.lanes[0].accounting.progress.files_reflinked, 1);
+        let s3b = pass3b.lanes[0].accounting.sharing().expect("pass3b sharing accounting");
+        assert_eq!(s3b.sharing_renewals_attempted, 1);
+        assert_eq!(s3b.sharing_renewals_installed, 1);
+        assert_eq!(s3b.sharing_repairs_verified, 0);
+        assert_eq!(s3b.sharing_verification_unmet, 1);
+        assert_eq!(s3b.repair_verification_probes, 1);
+        assert_eq!(
+            pass3b.lanes[0].primary_effect_error.as_ref().unwrap().disposition,
+            FailureDisposition::InstalledVerificationUnmet
+        );
+    }
+
+    // ========================================================================
+    // Wave 3 · 5-Row Standalone Sharing Fixture Matrix (BestEffort vs Ensure)
+    // ========================================================================
+
+    /// Row 1: Independent, equal, incompressible regular files across all 4
+    /// `(BestEffortShared, EnsureShared) × (DirectReplace, AtomicStagedReplace)` modes.
+    /// Establishes known negative first, runs repair, independently verifies `FullyShared`
+    /// + `DistinctPrivateInode`, and confirms 0 repeat writes and 0 verification probes on Run 2.
+    #[test]
+    fn w3_row1_independent_equal_incompressible_best_effort_vs_strict_direct_and_staged() {
+        use diff_dirs_transfer_sync::probe_pair_sharing_fresh;
+
+        let payload = incompressible_bytes(32 * 1024, 0x2026_1222_1111_0001);
+        for (label, sharing_policy, replace_mode, expect_verified) in [
+            (
+                "best_effort_direct",
+                SharingPolicy::BestEffortShared {
+                    require_private_inode: true,
+                    on_unknown: UnknownSharingAction::Keep,
+                },
+                ReplaceMode::DirectReplace,
+                false,
+            ),
+            (
+                "best_effort_staged",
+                SharingPolicy::BestEffortShared {
+                    require_private_inode: true,
+                    on_unknown: UnknownSharingAction::Keep,
+                },
+                ReplaceMode::AtomicStagedReplace,
+                false,
+            ),
+            (
+                "strict_direct",
+                SharingPolicy::EnsureShared {
+                    require_private_inode: true,
+                    on_unknown: UnknownSharingAction::Keep,
+                },
+                ReplaceMode::DirectReplace,
+                true,
+            ),
+            (
+                "strict_staged",
+                SharingPolicy::EnsureShared {
+                    require_private_inode: true,
+                    on_unknown: UnknownSharingAction::Keep,
+                },
+                ReplaceMode::AtomicStagedReplace,
+                true,
+            ),
+        ] {
+            let s = Scratch::new(&format!("w3-row1-{label}"));
+            let donor = s.path("donor");
+            let target = s.path("target");
+            fs::create_dir(&donor).unwrap();
+            fs::create_dir(&target).unwrap();
+            write_file(donor.join("blob.bin"), &payload);
+            write_file(target.join("blob.bin"), &payload);
+            set_fixed_mtime(&donor.join("blob.bin"));
+            set_fixed_mtime(&target.join("blob.bin"));
+
+            // Known negative before repair.
+            assert_eq!(
+                probe_pair_sharing_fresh(&donor.join("blob.bin"), &target.join("blob.bin")).unwrap(),
+                Some(PairSharing {
+                    verdict: SharingVerdict::NotFullyShared {
+                        shared_bytes: 0,
+                        unshared_bytes: 32 * 1024,
+                    },
+                    inode: InodeRelation::DistinctPrivateInode,
+                }),
+                "{label}: pre-repair known negative"
+            );
+
+            let policy = MirrorEffectPolicy::default()
+                .with_replace_mode(replace_mode)
+                .with_sharing_policy(sharing_policy);
+            let opts = ScopeOptions {
+                copy_policy: CopyPolicy::ReflinkRequired,
+                ..ScopeOptions::default()
+            };
+
+            // Run 1: repair.
+            let run1 = SyncStream::bind(
+                ObserveAll::including_one_sided(),
+                policy,
+                &donor,
+                vec![StreamLaneSpec::writer(&target, opts.clone())],
+                SyncStreamConfig::default(),
+            )
+            .unwrap()
+            .run_to_completion()
+            .unwrap();
+            assert_eq!(run1.lanes[0].outcome, LaneOutcome::Completed, "{label}");
+            assert!(run1.lanes[0].accounting.policy.satisfied, "{label}");
+            assert_eq!(run1.lanes[0].accounting.progress.files_reflinked, 1, "{label}");
+            assert_eq!(run1.lanes[0].accounting.progress.files_copied, 0, "{label}");
+            let sh1 = run1.lanes[0].accounting.sharing().expect("sharing accounting");
+            assert_eq!(sh1.observation_probes, 1, "{label}");
+            assert_eq!(sh1.observed_not_fully_shared_files, 1, "{label}");
+            assert_eq!(sh1.observed_not_fully_shared_shared_bytes, 0, "{label}");
+            assert_eq!(sh1.observed_not_fully_shared_unshared_bytes, 32 * 1024, "{label}");
+            assert_eq!(sh1.privacy_renewals_attempted, 0, "{label}");
+            assert_eq!(sh1.sharing_renewals_attempted, 1, "{label}");
+            assert_eq!(sh1.sharing_renewals_installed, 1, "{label}");
+            assert_eq!(sh1.sharing_repairs_verified, u64::from(expect_verified), "{label}");
+            assert_eq!(sh1.sharing_verification_unmet, 0, "{label}");
+            assert_eq!(sh1.repair_verification_probes, u64::from(expect_verified), "{label}");
+
+            // Independent post-repair observation.
+            assert_eq!(
+                probe_pair_sharing_fresh(&donor.join("blob.bin"), &target.join("blob.bin")).unwrap(),
+                Some(PairSharing {
+                    verdict: SharingVerdict::FullyShared { shared_bytes: 32 * 1024 },
+                    inode: InodeRelation::DistinctPrivateInode,
+                }),
+                "{label}: independent post-repair verification"
+            );
+            assert_eq!(fs::read(target.join("blob.bin")).unwrap(), payload, "{label}");
+            let ino_after_run1 = fs::symlink_metadata(target.join("blob.bin")).unwrap().ino();
+
+            // Run 2: 0 repeat writes AND 0 verification probes (already-settled pair is never re-probed!).
+            let run2 = SyncStream::bind(
+                ObserveAll::including_one_sided(),
+                policy,
+                &donor,
+                vec![StreamLaneSpec::writer(&target, opts)],
+                SyncStreamConfig::default(),
+            )
+            .unwrap()
+            .run_to_completion()
+            .unwrap();
+            assert_eq!(run2.lanes[0].outcome, LaneOutcome::Completed, "{label} run2");
+            assert_eq!(run2.lanes[0].accounting.renewed_owned, 0, "{label} run2");
+            assert_eq!(run2.lanes[0].accounting.progress.files_reflinked, 0, "{label} run2");
+            assert_eq!(fs::symlink_metadata(target.join("blob.bin")).unwrap().ino(), ino_after_run1, "{label} run2");
+            let sh2 = run2.lanes[0].accounting.sharing().expect("run2 sharing accounting");
+            assert_eq!(sh2.observation_probes, 1, "{label} run2");
+            assert_eq!(sh2.observed_fully_shared_files, 1, "{label} run2");
+            assert_eq!(sh2.observed_fully_shared_bytes, 32 * 1024, "{label} run2");
+            assert_eq!(sh2.sharing_renewals_attempted, 0, "{label} run2");
+            assert_eq!(sh2.sharing_repairs_verified, 0, "{label} run2");
+            assert_eq!(sh2.repair_verification_probes, 0, "{label} run2: settled pair must incur 0 verification probes");
+        }
+    }
+
+    /// Row 2: Same inode, cross-linked donor, and receiver with another outside name.
+    /// Verifies donors and outside names stay untouched, private receivers are verified,
+    /// xattrs/tags match each donor, final bytes are exact, and privacy counts stay distinct.
+    #[test]
+    fn w3_row2_same_inode_cross_linked_donor_and_outside_receiver_alias_with_xattrs() {
+        use diff_dirs_transfer_sync::{XattrNamespace, XattrObservation, XattrSet, XattrSyncPolicy, probe_pair_sharing_fresh};
+        use diff_dirs_tree_inspect::read_xattrs_nofollow;
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        fn set_xattr(path: &Path, name: &[u8], val: &[u8]) {
+            let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
+            let c_name = CString::new(name).unwrap();
+            let rc = unsafe {
+                libc::lsetxattr(
+                    c_path.as_ptr(),
+                    c_name.as_ptr(),
+                    val.as_ptr().cast::<libc::c_void>(),
+                    val.len(),
+                    0,
+                )
+            };
+            assert_eq!(rc, 0, "lsetxattr({path:?}) failed: {}", std::io::Error::last_os_error());
+        }
+
+        fn get_user_xattrs(path: &Path) -> XattrSet {
+            match read_xattrs_nofollow(path, XattrNamespace::UserOnly).unwrap() {
+                XattrObservation::Supported(set) => set,
+                XattrObservation::Unsupported => panic!("expected Btrfs xattr support on {path:?}"),
+            }
+        }
+
+        let s = Scratch::new("w3-row2-privacy-aliases");
+        let donor = s.path("donor");
+        let target = s.path("target");
+        fs::create_dir(&donor).unwrap();
+        fs::create_dir(&target).unwrap();
+
+        let p_same = incompressible_bytes(32 * 1024, 0x2026_1222_2222_0001);
+        let p_cross = incompressible_bytes(32 * 1024, 0x2026_1222_2222_0002);
+        let p_ext = incompressible_bytes(32 * 1024, 0x2026_1222_2222_0003);
+
+        write_file(donor.join("same.bin"), &p_same);
+        write_file(donor.join("cross_a.bin"), &p_cross);
+        write_file(donor.join("cross_b.bin"), &p_cross);
+        write_file(donor.join("ext.bin"), &p_ext);
+        for name in ["same.bin", "cross_a.bin", "cross_b.bin", "ext.bin"] {
+            set_fixed_mtime(&donor.join(name));
+        }
+        set_xattr(&donor.join("same.bin"), b"user.role", b"donor-same");
+        set_xattr(&donor.join("cross_a.bin"), b"user.role", b"donor-a");
+        set_xattr(&donor.join("cross_b.bin"), b"user.role", b"donor-b");
+        set_xattr(&donor.join("ext.bin"), b"user.role", b"donor-ext");
+
+        // 1. Same inode with donor
+        fs::hard_link(donor.join("same.bin"), target.join("same.bin")).unwrap();
+        // 2. Cross-linked donor (T/cross_a -> S/cross_b, T/cross_b -> S/cross_a)
+        fs::hard_link(donor.join("cross_b.bin"), target.join("cross_a.bin")).unwrap();
+        fs::hard_link(donor.join("cross_a.bin"), target.join("cross_b.bin")).unwrap();
+        // 3. Receiver with another outside name (independent copy, so BOTH unshared AND multiply-linked!)
+        let outside_alias = s.path("outside_receiver_alias.bin");
+        write_file(&outside_alias, &p_ext);
+        set_fixed_mtime(&outside_alias);
+        set_xattr(&outside_alias, b"user.role", b"outside-keep");
+        fs::hard_link(&outside_alias, target.join("ext.bin")).unwrap();
+        let outside_ino = fs::symlink_metadata(&outside_alias).unwrap().ino();
+
+        // Pre-repair observations confirm each distinct relation.
+        assert_eq!(
+            probe_pair_sharing_fresh(&donor.join("same.bin"), &target.join("same.bin")).unwrap().unwrap().inode,
+            InodeRelation::SameInode
+        );
+        assert_eq!(
+            probe_pair_sharing_fresh(&donor.join("ext.bin"), &target.join("ext.bin")).unwrap(),
+            Some(PairSharing {
+                verdict: SharingVerdict::NotFullyShared {
+                    shared_bytes: 0,
+                    unshared_bytes: 32 * 1024,
+                },
+                inode: InodeRelation::DistinctMultiplyLinkedInode,
+            })
+        );
+
+        let xattr_policy = XattrSyncPolicy::Require(XattrNamespace::UserOnly);
+        let sharing_policy = SharingPolicy::EnsureShared {
+            require_private_inode: true,
+            on_unknown: UnknownSharingAction::Keep,
+        };
+        let rep = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default()
+                .with_replace_mode(ReplaceMode::AtomicStagedReplace)
+                .with_xattr_policy(xattr_policy)
+                .with_sharing_policy(sharing_policy),
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &target,
+                ScopeOptions {
+                    copy_policy: CopyPolicy::ReflinkRequired,
+                    ..ScopeOptions::default()
+                }
+                .with_xattr_policy(xattr_policy),
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        assert_eq!(rep.lanes[0].outcome, LaneOutcome::Completed);
+        let sh = rep.lanes[0].accounting.sharing().expect("row2 sharing accounting");
+        assert_eq!(sh.observation_probes, 4);
+        assert_eq!(sh.observed_same_inode_files, 1); // same.bin
+        // cross_a, cross_b, and ext all have distinct inodes from their paired donor AND nlink == 2!
+        assert_eq!(sh.observed_linked_target_files, 3);
+        assert_eq!(sh.privacy_renewals_attempted, 4);
+        assert_eq!(sh.privacy_renewals_installed, 4);
+        // cross_a, cross_b, and ext were also NotFullyShared (cross_a/b pointed to sibling donor inode with distinct extents).
+        assert_eq!(sh.sharing_renewals_attempted, 3);
+        assert_eq!(sh.sharing_renewals_installed, 3);
+        assert_eq!(sh.sharing_repairs_verified, 4);
+        assert_eq!(sh.sharing_verification_unmet, 0);
+        assert_eq!(sh.repair_verification_probes, 4);
+
+        // Outside name untouched (inode, nlink == 1, tag, bytes).
+        let out_meta = fs::symlink_metadata(&outside_alias).unwrap();
+        assert_eq!(out_meta.ino(), outside_ino);
+        assert_eq!(out_meta.nlink(), 1);
+        assert_eq!(get_user_xattrs(&outside_alias).get(b"user.role"), Some(b"outside-keep".as_slice()));
+        assert_eq!(fs::read(&outside_alias).unwrap(), p_ext);
+
+        // Every receiver is private + FullyShared + exact bytes + matching donor xattr; every donor has nlink == 1.
+        for (name, expected_bytes, expected_tag) in [
+            ("same.bin", &p_same, b"donor-same".as_slice()),
+            ("cross_a.bin", &p_cross, b"donor-a".as_slice()),
+            ("cross_b.bin", &p_cross, b"donor-b".as_slice()),
+            ("ext.bin", &p_ext, b"donor-ext".as_slice()),
+        ] {
+            assert_eq!(fs::symlink_metadata(donor.join(name)).unwrap().nlink(), 1, "{name}");
+            assert_eq!(fs::symlink_metadata(target.join(name)).unwrap().nlink(), 1, "{name}");
+            assert_eq!(get_user_xattrs(&donor.join(name)).get(b"user.role"), Some(expected_tag), "{name}");
+            assert_eq!(get_user_xattrs(&target.join(name)).get(b"user.role"), Some(expected_tag), "{name}");
+            assert_eq!(fs::read(target.join(name)).unwrap(), *expected_bytes, "{name}");
+            assert_eq!(
+                probe_pair_sharing_fresh(&donor.join(name), &target.join(name)).unwrap(),
+                Some(PairSharing {
+                    verdict: SharingVerdict::FullyShared { shared_bytes: 32 * 1024 },
+                    inode: InodeRelation::DistinctPrivateInode,
+                }),
+                "{name}"
+            );
+        }
+    }
+
+    /// Row 3: Tiny inline and compressed data on host Btrfs (`compress=zstd:5`).
+    /// Establishes actual verdicts (`Unknown(Inline)` and `Unknown(EncodedOrCompressed)`),
+    /// tests `on_unknown: Keep` vs `Renew` across consecutive runs, discloses skipped unknowns
+    /// and repeated best-effort writes, and proves strict staged (`PreRetirement`, 0 installs)
+    /// vs strict direct (`InstalledVerificationUnmet`, install + unmet reported together).
+    #[test]
+    fn w3_row3_inline_and_compressed_unknowns_keep_vs_renew_and_best_effort_vs_strict() {
+        use diff_dirs_transfer_sync::probe_pair_sharing_fresh;
+
+        let s = Scratch::new("w3-row3-inline-compressed");
+        let donor = s.path("donor");
+        let target = s.path("target");
+        fs::create_dir(&donor).unwrap();
+        fs::create_dir(&target).unwrap();
+
+        let tiny = b"tiny-inline-file-for-btrfs-row3-fixture-64-bytes-exact-padding!!";
+        assert_eq!(tiny.len(), 64);
+        let compressible = "pub fn example_source_line() -> u64 { 0x1234_5678 }\n".repeat(640);
+        assert!(compressible.len() > 16 * 1024);
+
+        write_file(donor.join("a_inline.txt"), tiny);
+        write_file(donor.join("b_compressed.rs"), compressible.as_bytes());
+        write_file(target.join("a_inline.txt"), tiny);
+        write_file(target.join("b_compressed.rs"), compressible.as_bytes());
+        for root in [&donor, &target] {
+            set_fixed_mtime(&root.join("a_inline.txt"));
+            set_fixed_mtime(&root.join("b_compressed.rs"));
+        }
+
+        // Establish actual live Btrfs verdicts first.
+        let inline_pair = probe_pair_sharing_fresh(&donor.join("a_inline.txt"), &target.join("a_inline.txt"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            inline_pair,
+            PairSharing {
+                verdict: SharingVerdict::Unknown(SharingUnknownReason::Inline),
+                inode: InodeRelation::DistinctPrivateInode,
+            }
+        );
+        let comp_pair = probe_pair_sharing_fresh(&donor.join("b_compressed.rs"), &target.join("b_compressed.rs"))
+            .unwrap()
+            .unwrap();
+        // On `compress=zstd:5` mounts this is Unknown(EncodedOrCompressed); assert exact verdict when encoded.
+        let is_compressed = comp_pair.verdict == SharingVerdict::Unknown(SharingUnknownReason::EncodedOrCompressed);
+        assert!(
+            is_compressed || matches!(comp_pair.verdict, SharingVerdict::NotFullyShared { .. }),
+            "unexpected verdict for compressible text file: {comp_pair:?}"
+        );
+
+        let opts = ScopeOptions {
+            copy_policy: CopyPolicy::ReflinkRequired,
+            ..ScopeOptions::default()
+        };
+
+        // 1. on_unknown = Keep across 2 consecutive runs: discloses skipped unknowns, 0 writes, 0 verification probes!
+        let keep_strict = MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::EnsureShared {
+            require_private_inode: true,
+            on_unknown: UnknownSharingAction::Keep,
+        });
+        for run_idx in 1..=2 {
+            let rep = SyncStream::bind(
+                ObserveAll::including_one_sided(),
+                keep_strict,
+                &donor,
+                vec![StreamLaneSpec::writer(&target, opts.clone())],
+                SyncStreamConfig::default(),
+            )
+            .unwrap()
+            .run_to_completion()
+            .unwrap();
+            assert_eq!(rep.lanes[0].outcome, LaneOutcome::Completed, "keep run {run_idx}");
+            let sh = rep.lanes[0].accounting.sharing().expect("keep sharing accounting");
+            assert_eq!(sh.observed_unknown_by_reason.inline.files, 1, "keep run {run_idx}");
+            assert_eq!(sh.observed_unknown_by_reason.inline.bytes, 64, "keep run {run_idx}");
+            if is_compressed {
+                assert_eq!(sh.observed_unknown_files, 2, "keep run {run_idx}");
+                assert_eq!(sh.observed_unknown_bytes, 64 + compressible.len() as u64, "keep run {run_idx}");
+                assert_eq!(sh.observed_unknown_by_reason.encoded_or_compressed.files, 1, "keep run {run_idx}");
+                assert_eq!(
+                    sh.observed_unknown_by_reason.encoded_or_compressed.bytes,
+                    compressible.len() as u64,
+                    "keep run {run_idx}"
+                );
+                assert_eq!(sh.unknown_kept_files, 2, "keep run {run_idx}");
+                assert_eq!(sh.unknown_kept_bytes, 64 + compressible.len() as u64, "keep run {run_idx}");
+                assert_eq!(rep.lanes[0].accounting.progress.files_reflinked, 0, "keep run {run_idx}");
+                assert_eq!(sh.repair_verification_probes, 0, "keep run {run_idx}");
+            }
+        }
+
+        // 2. BestEffortShared + on_unknown = Renew across 2 consecutive runs:
+        //    succeeds without claiming verification, and REPEATS writes on Run 2 (disclosed!).
+        let expected_unknown_count = if is_compressed { 2 } else { 1 };
+        let renew_best_effort = MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::BestEffortShared {
+            require_private_inode: true,
+            on_unknown: UnknownSharingAction::Renew,
+        });
+        for run_idx in 1..=2 {
+            let rep = SyncStream::bind(
+                ObserveAll::including_one_sided(),
+                renew_best_effort,
+                &donor,
+                vec![StreamLaneSpec::writer(&target, opts.clone())],
+                SyncStreamConfig::default(),
+            )
+            .unwrap()
+            .run_to_completion()
+            .unwrap();
+            assert_eq!(rep.lanes[0].outcome, LaneOutcome::Completed, "best-effort renew run {run_idx}");
+            let sh = rep.lanes[0].accounting.sharing().expect("best-effort renew accounting");
+            assert_eq!(sh.sharing_renewals_attempted, expected_unknown_count, "run {run_idx}");
+            assert_eq!(sh.sharing_renewals_installed, expected_unknown_count, "run {run_idx}");
+            assert_eq!(sh.sharing_repairs_verified, 0, "run {run_idx}");
+            assert_eq!(sh.repair_verification_probes, 0, "run {run_idx}");
+            assert_eq!(rep.lanes[0].accounting.progress.files_reflinked, expected_unknown_count, "run {run_idx}");
+        }
+
+        // 3. Strict EnsureShared + on_unknown = Renew under AtomicStagedReplace:
+        //    probes staged sibling BEFORE rename -> unmet -> cleans up stage, preserves old inode/bytes,
+        //    0 installs, FailureDisposition::PreRetirement!
+        let inline_ino_before_staged = fs::symlink_metadata(target.join("a_inline.txt")).unwrap().ino();
+        let strict_staged = MirrorEffectPolicy::default()
+            .with_replace_mode(ReplaceMode::AtomicStagedReplace)
+            .with_sharing_policy(SharingPolicy::EnsureShared {
+                require_private_inode: true,
+                on_unknown: UnknownSharingAction::Renew,
+            });
+        let staged_rep = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            strict_staged,
+            &donor,
+            vec![StreamLaneSpec::writer(&target, opts.clone())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert!(matches!(staged_rep.lanes[0].outcome, LaneOutcome::Failed { .. }));
+        assert!(!staged_rep.lanes[0].accounting.policy.satisfied);
+        assert_eq!(staged_rep.lanes[0].accounting.progress.files_reflinked, 0);
+        assert_eq!(staged_rep.lanes[0].accounting.visible_completed, 0);
+        let staged_err = staged_rep.lanes[0].primary_effect_error.as_ref().expect("primary error");
+        assert_eq!(staged_err.stage, "verify_sharing");
+        assert_eq!(staged_err.disposition, FailureDisposition::PreRetirement);
+        let sh_staged = staged_rep.lanes[0].accounting.sharing().expect("staged sharing accounting");
+        assert_eq!(sh_staged.sharing_renewals_attempted, 1);
+        assert_eq!(sh_staged.sharing_renewals_installed, 0);
+        assert_eq!(sh_staged.sharing_repairs_verified, 0);
+        assert_eq!(sh_staged.sharing_verification_unmet, 1);
+        assert_eq!(sh_staged.repair_verification_probes, 1);
+        assert_eq!(
+            fs::symlink_metadata(target.join("a_inline.txt")).unwrap().ino(),
+            inline_ino_before_staged,
+            "failed pre-rename verification must preserve old inode untouched"
+        );
+        let leftover_stages: Vec<_> = fs::read_dir(&target)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".diff-dirs-leaf-"))
+            .collect();
+        assert!(leftover_stages.is_empty(), "staged sibling must be cleaned up: {leftover_stages:?}");
+
+        // 4. Strict EnsureShared + on_unknown = Renew under DirectReplace:
+        //    installs file first, then fresh probe fails -> reports BOTH real install AND unmet verification!
+        let strict_direct = MirrorEffectPolicy::default()
+            .with_replace_mode(ReplaceMode::DirectReplace)
+            .with_sharing_policy(SharingPolicy::EnsureShared {
+                require_private_inode: true,
+                on_unknown: UnknownSharingAction::Renew,
+            });
+        let direct_rep = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            strict_direct,
+            &donor,
+            vec![StreamLaneSpec::writer(&target, opts)],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert!(matches!(direct_rep.lanes[0].outcome, LaneOutcome::Failed { .. }));
+        assert!(!direct_rep.lanes[0].accounting.policy.satisfied);
+        assert_eq!(direct_rep.lanes[0].accounting.progress.files_reflinked, 1);
+        assert_eq!(direct_rep.lanes[0].accounting.visible_completed, 1);
+        let direct_err = direct_rep.lanes[0].primary_effect_error.as_ref().expect("primary error");
+        assert_eq!(direct_err.stage, "verify_sharing");
+        assert_eq!(direct_err.disposition, FailureDisposition::InstalledVerificationUnmet);
+        let sh_direct = direct_rep.lanes[0].accounting.sharing().expect("direct sharing accounting");
+        assert_eq!(sh_direct.sharing_renewals_attempted, 1);
+        assert_eq!(sh_direct.sharing_renewals_installed, 1);
+        assert_eq!(sh_direct.sharing_repairs_verified, 0);
+        assert_eq!(sh_direct.sharing_verification_unmet, 1);
+        assert_eq!(sh_direct.repair_verification_probes, 1);
+        assert_ne!(
+            fs::symlink_metadata(target.join("a_inline.txt")).unwrap().ino(),
+            inline_ino_before_staged
+        );
+    }
+
+    /// Row 4: Partial sharing, empty file (vacuous), and sparse holes (vacuous & mixed).
+    /// Verifies exact logical byte accounting and keeps vacuous files strictly separate
+    /// from shared data bytes.
+    #[test]
+    fn w3_row4_partial_sharing_empty_vacuous_and_sparse_holes_logical_bytes() {
+        use diff_dirs_transfer_sync::probe_pair_sharing_fresh;
+
+        let s = Scratch::new("w3-row4-partial-vacuous-sparse");
+        let donor = s.path("donor");
+        let target = s.path("target");
+        fs::create_dir(&donor).unwrap();
+        fs::create_dir(&target).unwrap();
+
+        let payload32 = incompressible_bytes(32 * 1024, 0x2026_1222_4444_0001);
+        let payload16 = incompressible_bytes(16 * 1024, 0x2026_1222_4444_0002);
+
+        // 1. partial.bin: 32 KiB reflinked then last 4 KiB overwritten with identical bytes & mtime.
+        write_file(donor.join("partial.bin"), &payload32);
+        set_fixed_mtime(&donor.join("partial.bin"));
+        reflink_copy::reflink(donor.join("partial.bin"), target.join("partial.bin")).unwrap();
+        {
+            let mut f = fs::File::options().write(true).open(target.join("partial.bin")).unwrap();
+            f.seek(SeekFrom::Start(28 * 1024)).unwrap();
+            f.write_all(&payload32[28 * 1024..]).unwrap();
+            f.sync_data().unwrap();
+        }
+        set_fixed_mtime(&target.join("partial.bin"));
+
+        // 2. empty.bin: 0 B vacuous empty.
+        write_file(donor.join("empty.bin"), b"");
+        write_file(target.join("empty.bin"), b"");
+        set_fixed_mtime(&donor.join("empty.bin"));
+        set_fixed_mtime(&target.join("empty.bin"));
+
+        // 3. sparse_all.bin: 64 KiB all-hole vacuous sparse.
+        for root in [&donor, &target] {
+            let f = fs::File::create(root.join("sparse_all.bin")).unwrap();
+            f.set_len(64 * 1024).unwrap();
+            set_fixed_mtime(&root.join("sparse_all.bin"));
+        }
+
+        // 4. sparse_mixed.bin: 16 KiB leading hole + 16 KiB reflinked incompressible data.
+        {
+            let mut f = fs::File::create(donor.join("sparse_mixed.bin")).unwrap();
+            f.seek(SeekFrom::Start(16 * 1024)).unwrap();
+            f.write_all(&payload16).unwrap();
+            f.sync_data().unwrap();
+            set_fixed_mtime(&donor.join("sparse_mixed.bin"));
+        }
+        reflink_copy::reflink(donor.join("sparse_mixed.bin"), target.join("sparse_mixed.bin")).unwrap();
+        set_fixed_mtime(&target.join("sparse_mixed.bin"));
+
+        // Independent pre-run verdicts.
+        assert_eq!(
+            probe_pair_sharing_fresh(&donor.join("partial.bin"), &target.join("partial.bin")).unwrap(),
+            Some(PairSharing {
+                verdict: SharingVerdict::NotFullyShared {
+                    shared_bytes: 28 * 1024,
+                    unshared_bytes: 4 * 1024,
+                },
+                inode: InodeRelation::DistinctPrivateInode,
+            })
+        );
+        assert_eq!(
+            probe_pair_sharing_fresh(&donor.join("empty.bin"), &target.join("empty.bin")).unwrap(),
+            Some(PairSharing {
+                verdict: SharingVerdict::VacuousEmpty,
+                inode: InodeRelation::DistinctPrivateInode,
+            })
+        );
+        assert_eq!(
+            probe_pair_sharing_fresh(&donor.join("sparse_all.bin"), &target.join("sparse_all.bin")).unwrap(),
+            Some(PairSharing {
+                verdict: SharingVerdict::VacuousSparseHoles,
+                inode: InodeRelation::DistinctPrivateInode,
+            })
+        );
+        assert_eq!(
+            probe_pair_sharing_fresh(&donor.join("sparse_mixed.bin"), &target.join("sparse_mixed.bin")).unwrap(),
+            Some(PairSharing {
+                verdict: SharingVerdict::FullyShared { shared_bytes: 16 * 1024 },
+                inode: InodeRelation::DistinctPrivateInode,
+            })
+        );
+
+        let empty_ino = fs::symlink_metadata(target.join("empty.bin")).unwrap().ino();
+        let sparse_ino = fs::symlink_metadata(target.join("sparse_all.bin")).unwrap().ino();
+        let mixed_ino = fs::symlink_metadata(target.join("sparse_mixed.bin")).unwrap().ino();
+
+        let policy = MirrorEffectPolicy::default()
+            .with_replace_mode(ReplaceMode::AtomicStagedReplace)
+            .with_sharing_policy(SharingPolicy::EnsureShared {
+                require_private_inode: true,
+                on_unknown: UnknownSharingAction::Keep,
+            });
+        let opts = ScopeOptions {
+            copy_policy: CopyPolicy::ReflinkRequired,
+            ..ScopeOptions::default()
+        };
+
+        // Run 1: repairs ONLY partial.bin; vacuous & already-shared stay untouched and separate.
+        let run1 = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            policy,
+            &donor,
+            vec![StreamLaneSpec::writer(&target, opts.clone())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(run1.lanes[0].outcome, LaneOutcome::Completed);
+        let sh1 = run1.lanes[0].accounting.sharing().expect("row4 run1 sharing");
+        assert_eq!(sh1.observation_probes, 4);
+        assert_eq!(sh1.observed_fully_shared_files, 1);
+        assert_eq!(sh1.observed_fully_shared_bytes, 16 * 1024);
+        assert_eq!(sh1.observed_not_fully_shared_files, 1);
+        assert_eq!(sh1.observed_not_fully_shared_shared_bytes, 28 * 1024);
+        assert_eq!(sh1.observed_not_fully_shared_unshared_bytes, 4 * 1024);
+        assert_eq!(sh1.observed_vacuous_files, 2);
+        assert_eq!(sh1.observed_vacuous_empty_files, 1);
+        assert_eq!(sh1.observed_vacuous_sparse_files, 1);
+        assert_eq!(sh1.observed_vacuous_sparse_bytes, 64 * 1024);
+        assert_eq!(sh1.sharing_renewals_attempted, 1);
+        assert_eq!(sh1.sharing_renewals_installed, 1);
+        assert_eq!(sh1.sharing_repairs_verified, 1);
+        assert_eq!(sh1.repair_verification_probes, 1);
+        assert_eq!(fs::symlink_metadata(target.join("empty.bin")).unwrap().ino(), empty_ino);
+        assert_eq!(fs::symlink_metadata(target.join("sparse_all.bin")).unwrap().ino(), sparse_ino);
+        assert_eq!(fs::symlink_metadata(target.join("sparse_mixed.bin")).unwrap().ino(), mixed_ino);
+
+        // Run 2: 0 writes, 0 verification probes; vacuous still strictly separate from shared bytes!
+        let run2 = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            policy,
+            &donor,
+            vec![StreamLaneSpec::writer(&target, opts)],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(run2.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(run2.lanes[0].accounting.progress.files_reflinked, 0);
+        let sh2 = run2.lanes[0].accounting.sharing().expect("row4 run2 sharing");
+        assert_eq!(sh2.observation_probes, 4);
+        assert_eq!(sh2.observed_fully_shared_files, 2);
+        assert_eq!(sh2.observed_fully_shared_bytes, 32 * 1024 + 16 * 1024);
+        assert_eq!(sh2.observed_vacuous_files, 2);
+        assert_eq!(sh2.observed_vacuous_empty_files, 1);
+        assert_eq!(sh2.observed_vacuous_sparse_files, 1);
+        assert_eq!(sh2.observed_vacuous_sparse_bytes, 64 * 1024);
+        assert_eq!(sh2.repair_verification_probes, 0);
+    }
+
+    /// Row 5 (runtime clone failure): Incompatible Btrfs `+C` (No-CoW) target directory.
+    /// Verifies known-negative detection followed by runtime `reflink_file` `EINVAL`,
+    /// confirming Wave 2 `PreRetirement` (old file intact, 0 stages leaked) under
+    /// `AtomicStagedReplace` vs `RetiredUnfilled` under `DirectReplace`, with 0 verification probes.
+    #[test]
+    fn w3_row5_incompatible_nocow_clone_staged_preserves_old_file_and_direct_reports_retired_unfilled() {
+        use std::process::Command;
+
+        let s = Scratch::new("w3-row5-nocow");
+        let probe_dir = s.path("probe_nocow");
+        let probe_donor = s.path("probe_donor.bin");
+        fs::create_dir(&probe_dir).unwrap();
+        let chattr_ok = Command::new("chattr")
+            .arg("+C")
+            .arg(&probe_dir)
+            .status()
+            .is_ok_and(|st| st.success());
+        let payload = incompressible_bytes(32 * 1024, 0x2026_1222_5555_0001);
+        let probe_incompat = chattr_ok && {
+            write_file(&probe_donor, &payload);
+            let dst = probe_dir.join("probe_dst.bin");
+            reflink_copy::reflink(&probe_donor, &dst)
+                .err()
+                .is_some_and(|e| e.raw_os_error() == Some(libc::EINVAL))
+        };
+        if !probe_incompat {
+            eprintln!("SKIPPED: host filesystem/chattr does not exhibit Btrfs +C no-CoW FICLONE incompatibility");
+            return;
+        }
+
+        for (tag, sharing_policy) in [
+            (
+                "ensure",
+                SharingPolicy::EnsureShared {
+                    require_private_inode: true,
+                    on_unknown: UnknownSharingAction::Keep,
+                },
+            ),
+            (
+                "best_effort",
+                SharingPolicy::BestEffortShared {
+                    require_private_inode: true,
+                    on_unknown: UnknownSharingAction::Keep,
+                },
+            ),
+        ] {
+            // 1. AtomicStagedReplace -> PreRetirement, old file survives untouched, 0 stage residue!
+            let donor_s = s.path(&format!("donor_staged_{tag}"));
+            let target_s = s.path(&format!("target_staged_{tag}"));
+            fs::create_dir(&donor_s).unwrap();
+            fs::create_dir(&target_s).unwrap();
+            assert!(Command::new("chattr").arg("+C").arg(&target_s).status().unwrap().success());
+            write_file(donor_s.join("data.bin"), &payload);
+            write_file(target_s.join("data.bin"), &payload);
+            set_fixed_mtime(&donor_s.join("data.bin"));
+            set_fixed_mtime(&target_s.join("data.bin"));
+            let old_ino = fs::symlink_metadata(target_s.join("data.bin")).unwrap().ino();
+
+            let rep_staged = SyncStream::bind(
+                ObserveAll::including_one_sided(),
+                MirrorEffectPolicy::default()
+                    .with_replace_mode(ReplaceMode::AtomicStagedReplace)
+                    .with_sharing_policy(sharing_policy),
+                &donor_s,
+                vec![StreamLaneSpec::writer(
+                    &target_s,
+                    ScopeOptions {
+                        copy_policy: CopyPolicy::ReflinkRequired,
+                        ..ScopeOptions::default()
+                    },
+                )],
+                SyncStreamConfig::default(),
+            )
+            .unwrap()
+            .run_to_completion()
+            .unwrap();
+            assert!(matches!(rep_staged.lanes[0].outcome, LaneOutcome::Failed { .. }), "{tag} staged");
+            let err_s = rep_staged.lanes[0].primary_effect_error.as_ref().expect("staged error");
+            assert_eq!(err_s.stage, "reflink_file", "{tag} staged");
+            assert_eq!(
+                err_s.kind,
+                EffectErrorKind::Io {
+                    kind: std::io::ErrorKind::InvalidInput,
+                    raw_os_error: Some(libc::EINVAL),
+                },
+                "{tag} staged"
+            );
+            assert_eq!(err_s.disposition, FailureDisposition::PreRetirement, "{tag} staged");
+            assert_eq!(rep_staged.lanes[0].accounting.progress.files_reflinked, 0, "{tag} staged");
+            let sh_s = rep_staged.lanes[0].accounting.sharing().expect("staged sharing accounting");
+            assert_eq!(sh_s.observed_not_fully_shared_files, 1, "{tag} staged");
+            assert_eq!(sh_s.sharing_renewals_attempted, 1, "{tag} staged");
+            assert_eq!(sh_s.sharing_renewals_installed, 0, "{tag} staged");
+            assert_eq!(sh_s.sharing_repairs_verified, 0, "{tag} staged");
+            assert_eq!(sh_s.repair_verification_probes, 0, "{tag} staged");
+            assert_eq!(fs::symlink_metadata(target_s.join("data.bin")).unwrap().ino(), old_ino, "{tag} staged");
+            assert_eq!(fs::read(target_s.join("data.bin")).unwrap(), payload, "{tag} staged");
+            let leftovers: Vec<_> = fs::read_dir(&target_s)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().starts_with(".diff-dirs-leaf-"))
+                .collect();
+            assert!(leftovers.is_empty(), "{tag} staged: leftover stage files {leftovers:?}");
+
+            // 2. DirectReplace -> RetiredUnfilled, 0 installs, 0 verification probes!
+            let donor_d = s.path(&format!("donor_direct_{tag}"));
+            let target_d = s.path(&format!("target_direct_{tag}"));
+            fs::create_dir(&donor_d).unwrap();
+            fs::create_dir(&target_d).unwrap();
+            assert!(Command::new("chattr").arg("+C").arg(&target_d).status().unwrap().success());
+            write_file(donor_d.join("data.bin"), &payload);
+            write_file(target_d.join("data.bin"), &payload);
+            set_fixed_mtime(&donor_d.join("data.bin"));
+            set_fixed_mtime(&target_d.join("data.bin"));
+
+            let rep_direct = SyncStream::bind(
+                ObserveAll::including_one_sided(),
+                MirrorEffectPolicy::default()
+                    .with_replace_mode(ReplaceMode::DirectReplace)
+                    .with_sharing_policy(sharing_policy),
+                &donor_d,
+                vec![StreamLaneSpec::writer(
+                    &target_d,
+                    ScopeOptions {
+                        copy_policy: CopyPolicy::ReflinkRequired,
+                        ..ScopeOptions::default()
+                    },
+                )],
+                SyncStreamConfig::default(),
+            )
+            .unwrap()
+            .run_to_completion()
+            .unwrap();
+            assert!(matches!(rep_direct.lanes[0].outcome, LaneOutcome::Failed { .. }), "{tag} direct");
+            let err_d = rep_direct.lanes[0].primary_effect_error.as_ref().expect("direct error");
+            assert_eq!(err_d.stage, "reflink_file", "{tag} direct");
+            assert_eq!(err_d.disposition, FailureDisposition::RetiredUnfilled, "{tag} direct");
+            assert_eq!(rep_direct.lanes[0].accounting.progress.files_reflinked, 0, "{tag} direct");
+            let sh_d = rep_direct.lanes[0].accounting.sharing().expect("direct sharing accounting");
+            assert_eq!(sh_d.sharing_renewals_attempted, 1, "{tag} direct");
+            assert_eq!(sh_d.sharing_renewals_installed, 0, "{tag} direct");
+            assert_eq!(sh_d.repair_verification_probes, 0, "{tag} direct");
+        }
     }
 }
 
@@ -9821,29 +10669,36 @@ fn w3_sharing_validation_rejects_unavailable_backend_before_any_mutation_even_wi
         require_private_inode: true,
         on_unknown: UnknownSharingAction::Keep,
     });
+    let best_effort_policy = MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::BestEffortShared {
+        require_private_inode: true,
+        on_unknown: UnknownSharingAction::Keep,
+    });
 
-    // 1. Live sync rejects before any mutation.
-    let report = SyncStream::bind(
-        ObserveAll::including_one_sided(),
-        ensure_policy,
-        &donor,
-        vec![StreamLaneSpec::writer(
-            &target,
-            ScopeOptions {
-                copy_policy: CopyPolicy::ReflinkRequired,
-                ..ScopeOptions::default()
-            },
-        )],
-        SyncStreamConfig::default(),
-    )
-    .unwrap()
-    .run_to_completion()
-    .unwrap();
-    assert!(matches!(report.lanes[0].outcome, LaneOutcome::Failed { .. }));
-    assert_eq!(
-        report.lanes[0].primary_effect_error.as_ref().map(|e| &e.kind),
-        Some(&EffectErrorKind::Unsupported)
-    );
+    // 1. Live sync rejects both EnsureShared and BestEffortShared before any mutation.
+    for (tag, policy) in [("ensure", ensure_policy), ("best_effort", best_effort_policy)] {
+        let report = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            policy,
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &target,
+                ScopeOptions {
+                    copy_policy: CopyPolicy::ReflinkRequired,
+                    ..ScopeOptions::default()
+                },
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert!(matches!(report.lanes[0].outcome, LaneOutcome::Failed { .. }), "{tag}");
+        let err = report.lanes[0].primary_effect_error.as_ref().expect("primary error");
+        assert_eq!(err.kind, EffectErrorKind::Unsupported, "{tag}");
+        assert_eq!(err.stage, "sharing", "{tag}");
+        assert_eq!(err.disposition, FailureDisposition::PreRetirement, "{tag}");
+        assert_eq!(report.lanes[0].accounting.sharing(), None, "{tag}");
+    }
     assert!(!target.join("fresh.txt").exists(), "fresh file must not be created");
     assert_eq!(fs::read(target.join("changed.txt")).unwrap(), b"target-old");
     assert_eq!(fs::read(target.join("stale.txt")).unwrap(), b"keep-me-intact");
