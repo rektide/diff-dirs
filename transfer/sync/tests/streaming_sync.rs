@@ -7996,6 +7996,124 @@ mod btrfs_sharing_tests {
         assert_eq!(fs::symlink_metadata(donor.join("a")).unwrap().nlink(), 1);
         assert_eq!(fs::symlink_metadata(donor.join("b")).unwrap().nlink(), 1);
     }
+
+    /// Regression (Tier 1 #4): `SharingPolicy::EnsureShared` + `CopyPolicy::ReflinkRequired` on
+    /// an independent equal copy ALONE (zero hardlinks in the fixture!) repairs via `FICLONE` on
+    /// Pass 1, verifies `FullyShared` with 0 writes on Pass 2, and honors `UnknownSharingAction::{Keep, Renew}`
+    /// specifically for inline `tiny.bin` (`Unknown(UnsupportedMapping)`).
+    #[test]
+    fn ensure_shared_repairs_independent_copy_alone_and_honors_on_unknown_for_inline_files() {
+        let s = Scratch::new("btrfs-sharing-independent-only");
+        let donor = s.path("donor");
+        let target = s.path("target");
+        fs::create_dir(&donor).unwrap();
+        fs::create_dir(&target).unwrap();
+
+        let payload = incompressible_bytes(32 * 1024, 0x2026_1222_aaaa_bbbb);
+        let tiny_payload = b"small-inline-btrfs-extent-fixture-64-bytes-exact-padding-0123456";
+        assert_eq!(tiny_payload.len(), 64);
+
+        write_file(donor.join("data.bin"), &payload);
+        write_file(donor.join("tiny.bin"), tiny_payload);
+        write_file(target.join("data.bin"), &payload);
+        write_file(target.join("tiny.bin"), tiny_payload);
+        for root in [&donor, &target] {
+            set_fixed_mtime(&root.join("data.bin"));
+            set_fixed_mtime(&root.join("tiny.bin"));
+        }
+
+        // Known negative BEFORE repair: zero hardlinks, independent unshared copy + inline unknown.
+        assert_eq!(
+            probe_root_file(&donor, &target, "data.bin").unwrap(),
+            PairSharing {
+                verdict: SharingVerdict::NotFullyShared {
+                    shared_bytes: 0,
+                    unshared_bytes: 32 * 1024,
+                },
+                inode: InodeRelation::DistinctPrivateInode,
+            }
+        );
+        assert_eq!(
+            probe_root_file(&donor, &target, "tiny.bin").unwrap(),
+            PairSharing {
+                verdict: SharingVerdict::Unknown(SharingUnknownReason::UnsupportedMapping),
+                inode: InodeRelation::DistinctPrivateInode,
+            }
+        );
+
+        let tiny_ino_before = fs::symlink_metadata(target.join("tiny.bin")).unwrap().ino();
+        let writer_opts = ScopeOptions {
+            copy_policy: CopyPolicy::ReflinkRequired,
+            ..ScopeOptions::default()
+        };
+
+        // Pass 1: on_unknown = Keep -> repairs ONLY data.bin via FICLONE; tiny.bin untouched.
+        let keep_policy = MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::EnsureShared {
+            require_private_inode: true,
+            on_unknown: UnknownSharingAction::Keep,
+        });
+        let pass1 = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            keep_policy,
+            &donor,
+            vec![StreamLaneSpec::writer(&target, writer_opts.clone())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(pass1.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(pass1.lanes[0].accounting.renewed_owned, 1);
+        assert_eq!(pass1.lanes[0].accounting.progress.files_reflinked, 1);
+        assert_eq!(pass1.lanes[0].accounting.progress.files_copied, 0);
+        assert_eq!(fs::symlink_metadata(target.join("tiny.bin")).unwrap().ino(), tiny_ino_before);
+
+        // Verified positive AFTER Pass 1.
+        assert_eq!(
+            probe_root_file(&donor, &target, "data.bin").unwrap(),
+            PairSharing {
+                verdict: SharingVerdict::FullyShared { shared_bytes: 32 * 1024 },
+                inode: InodeRelation::DistinctPrivateInode,
+            }
+        );
+        let data_ino_after_pass1 = fs::symlink_metadata(target.join("data.bin")).unwrap().ino();
+
+        // Pass 2: idempotent -> 0 writes!
+        let pass2 = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            keep_policy,
+            &donor,
+            vec![StreamLaneSpec::writer(&target, writer_opts.clone())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(pass2.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(pass2.lanes[0].accounting.renewed_owned, 0);
+        assert_eq!(pass2.lanes[0].accounting.progress.files_reflinked, 0);
+        assert_eq!(pass2.lanes[0].accounting.progress.files_copied, 0);
+
+        // Pass 3: on_unknown = Renew -> renews ONLY inline tiny.bin; data.bin untouched.
+        let renew_policy = MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::EnsureShared {
+            require_private_inode: true,
+            on_unknown: UnknownSharingAction::Renew,
+        });
+        let pass3 = SyncStream::bind(
+            ObserveAll::including_one_sided(),
+            renew_policy,
+            &donor,
+            vec![StreamLaneSpec::writer(&target, writer_opts)],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert_eq!(pass3.lanes[0].outcome, LaneOutcome::Completed);
+        assert_eq!(pass3.lanes[0].accounting.renewed_owned, 1);
+        assert_ne!(fs::symlink_metadata(target.join("tiny.bin")).unwrap().ino(), tiny_ino_before);
+        assert_eq!(fs::symlink_metadata(target.join("data.bin")).unwrap().ino(), data_ino_after_pass1);
+    }
 }
 
 // ============================================================================
