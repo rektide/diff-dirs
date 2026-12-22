@@ -1362,9 +1362,13 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             .enumerate()
             .map(|(lane, (outcome, state))| {
                 let mut accounting = state.accounting.clone();
-                for (_, frame_state) in self.walker.open_frame_states(lane) {
+                let mut materialized_lazy_ancestors = state.materialized_lazy_ancestors.clone();
+                for (rel, frame_state) in self.walker.open_frame_states(lane) {
                     if let LaneFrame::Writer(scope) = frame_state {
                         scope.fold_into_snapshot_accounting(&mut accounting);
+                        if scope.has_uncredited_lazy_materialization() {
+                            materialized_lazy_ancestors.push(rel.to_path_buf());
+                        }
                     }
                 }
                 let total_caller_pruned = state.caller_pruned_children + self.walker.open_caller_pruned_children(lane);
@@ -1411,7 +1415,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                     finished_dirs: state.finished_dirs,
                     finishes: state.finishes.clone(),
                     cleanups: state.cleanups.clone(),
-                    materialized_lazy_ancestors: state.materialized_lazy_ancestors.clone(),
+                    materialized_lazy_ancestors,
                     last_coverage: state.last_coverage,
                     observed,
                 }

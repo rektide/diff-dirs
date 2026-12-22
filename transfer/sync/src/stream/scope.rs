@@ -427,6 +427,17 @@ impl LazyAncestor {
         guard.credited = true;
         (guard.attempted, guard.materialized, guard.materialized_used_chmod)
     }
+
+    /// Non-consuming peek of this ancestor's uncredited materialization receipt for mid-stream
+    /// snapshots. Returns `(attempted, materialized, used_chmod)` while `!credited`, and
+    /// `(false, false, false)` once [`Self::take_receipt`] has folded credit onto the scope.
+    pub(crate) fn peek_uncredited_receipt(node: &Arc<Mutex<Self>>) -> (bool, bool, bool) {
+        let guard = node.lock().expect("lazy lock");
+        if guard.credited {
+            return (false, false, false);
+        }
+        (guard.attempted, guard.materialized, guard.materialized_used_chmod)
+    }
 }
 
 /// Extension hook for Slice 4's optional Tier 1 (`0700` sibling) / Tier 2 (`0700` wrapper)
@@ -971,6 +982,17 @@ impl StreamScope {
         self.materialized_lazy_self
     }
 
+    /// Returns `true` if this open `LazyConditional` scope has already materialized its
+    /// directory on disk via a descendant write, without consuming its uncredited receipt.
+    pub(crate) fn has_uncredited_lazy_materialization(&self) -> bool {
+        if let ScopeKind::LazyConditional { lazy, .. } = &self.kind {
+            let (_, materialized, _) = LazyAncestor::peek_uncredited_receipt(lazy);
+            materialized
+        } else {
+            false
+        }
+    }
+
     #[inline]
     pub(crate) fn obs_track_mut(&mut self) -> &mut ObsTrack {
         &mut self.obs_track
@@ -1115,6 +1137,24 @@ impl StreamScope {
                 dst.policy += stage.staged.policy.clone();
                 dst.staging_slots_created += stage.staged.staging_slots_created;
                 dst.lazy_ancestors_materialized += stage.staged.lazy_ancestors_materialized;
+            }
+            ScopeKind::LazyConditional { lazy, .. } => {
+                let (attempted, materialized, used_chmod) = LazyAncestor::peek_uncredited_receipt(lazy);
+                if attempted {
+                    dst.planned += 1;
+                }
+                if materialized {
+                    dst.lazy_ancestors_materialized += 1;
+                    if self.inside_private {
+                        dst.local_completed += 1;
+                        dst.provisional_completed += 1;
+                    } else {
+                        dst.progress.directories_created += 1;
+                        dst.progress.directory_permissions_set += u64::from(used_chmod);
+                        dst.local_completed += 1;
+                        dst.visible_completed += 1;
+                    }
+                }
             }
             _ => {}
         }

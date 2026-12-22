@@ -681,13 +681,6 @@ impl<P: ObservationPolicy, S, A> Drop for GroupVisit<'_, P, S, A> {
     }
 }
 
-struct PendingFinishFailure {
-    lane: usize,
-    primary: LaneError,
-    secondary: Vec<LaneError>,
-    visible_completed: usize,
-}
-
 /// Postorder completion for one `(lane, coordinate)`.
 pub struct DirFinish<'w, C, S = (), A = ()> {
     pub lane: usize,
@@ -702,7 +695,9 @@ pub struct DirFinish<'w, C, S = (), A = ()> {
     pub parent_state: Option<&'w mut S>,
     caller_pruned_children: usize,
     focused_scope: bool,
-    lane_failed_hook: &'w mut Option<PendingFinishFailure>,
+    has_open_ancestors: bool,
+    outcome: &'w mut LaneOutcome,
+    unwinding_lanes: &'w mut BTreeSet<usize>,
 }
 
 impl<C, S, A> DirFinish<'_, C, S, A> {
@@ -719,21 +714,28 @@ impl<C, S, A> DirFinish<'_, C, S, A> {
         self.focused_scope
     }
     /// If finalization itself (e.g. `chmod` or atomic root publication) fails during
-    /// `Finish`, report the failure so all remaining open ancestor frames unwind via
+    /// `Finish`, report the failure immediately so `Walker::outcomes()` reflects failure
+    /// before the current step returns and any remaining open ancestor frames unwind via
     /// [`Step::Cleanup`] instead of receiving a false [`Step::Finish`].
     pub fn fail_finalization(&mut self, error: LaneError, visible_completed: usize) {
         self.fail_finalization_with_secondary(error, Vec::new(), visible_completed);
     }
 
-    /// Report finalization failure along with any secondary cleanup errors encountered
-    /// while cleaning up the failed frame (including on root finish).
+    /// Report finalization failure immediately along with any secondary cleanup errors
+    /// encountered while cleaning up the failed frame (including on root finish).
     pub fn fail_finalization_with_secondary(&mut self, error: LaneError, secondary_errors: Vec<LaneError>, visible_completed: usize) {
-        *self.lane_failed_hook = Some(PendingFinishFailure {
-            lane: self.lane,
-            primary: error,
-            secondary: secondary_errors,
-            visible_completed,
-        });
+        if !matches!(*self.outcome, LaneOutcome::Failed { .. }) {
+            *self.outcome = LaneOutcome::Failed {
+                primary: error,
+                secondary_cleanup: secondary_errors,
+                visible_completed,
+            };
+            if self.has_open_ancestors {
+                self.unwinding_lanes.insert(self.lane);
+            }
+        } else if let LaneOutcome::Failed { secondary_cleanup, .. } = self.outcome {
+            secondary_cleanup.extend(secondary_errors);
+        }
     }
 }
 
@@ -801,7 +803,6 @@ pub struct Walker<P: ObservationPolicy, S = (), A = ()> {
     live_group: Option<ObservedGroup<P::Context>>,
     outcomes: Vec<LaneOutcome>,
     unwinding_lanes: BTreeSet<usize>,
-    pending_finish_failure: Option<PendingFinishFailure>,
     pending_commit_error: Option<WalkerError>,
     metrics: WalkerMetrics,
     #[cfg(feature = "parallel")]
@@ -930,7 +931,6 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             live_group: None,
             outcomes,
             unwinding_lanes: BTreeSet::new(),
-            pending_finish_failure: None,
             pending_commit_error: None,
             metrics: WalkerMetrics::default(),
             #[cfg(feature = "parallel")]
@@ -1051,7 +1051,6 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             live_group: None,
             outcomes,
             unwinding_lanes: BTreeSet::new(),
-            pending_finish_failure: None,
             pending_commit_error: None,
             metrics: WalkerMetrics::default(),
             #[cfg(feature = "parallel")]
@@ -1116,15 +1115,14 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             .map(|l| l.sides)
     }
 
-    /// Returns `true` when no open frames, unwinding lanes, or pending finish failures remain.
+    /// Returns `true` when no open frames or unwinding lanes remain.
     pub fn is_finished(&self) -> bool {
-        self.stack.is_empty() && self.unwinding_lanes.is_empty() && self.pending_finish_failure.is_none()
+        self.stack.is_empty() && self.unwinding_lanes.is_empty()
     }
 
-    /// Returns `true` if any lane is currently unwinding through [`Step::Cleanup`] or has a
-    /// pending finalization failure.
+    /// Returns `true` if any lane is currently unwinding through [`Step::Cleanup`].
     pub fn has_unwinding_lanes(&self) -> bool {
-        !self.unwinding_lanes.is_empty() || self.pending_finish_failure.is_some()
+        !self.unwinding_lanes.is_empty()
     }
 
     /// Returns `true` if at least one lane is still [`LaneOutcome::Active`].
@@ -1391,7 +1389,6 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             live_group: None,
             outcomes,
             unwinding_lanes: BTreeSet::new(),
-            pending_finish_failure: None,
             pending_commit_error: None,
             metrics: WalkerMetrics::default(),
             #[cfg(feature = "parallel")]
@@ -1459,10 +1456,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
     /// would enter (when the next step will pop a pending child from the top visited frame
     /// rather than unwinding, visiting an unvisited frame, or emitting `Step::Finish`).
     pub fn any_next_pending_child_state(&self, mut pred: impl FnMut(&S) -> bool) -> bool {
-        if !self.unwinding_lanes.is_empty()
-            || self.pending_finish_failure.is_some()
-            || self.pending_commit_error.is_some()
-        {
+        if !self.unwinding_lanes.is_empty() || self.pending_commit_error.is_some() {
             return false;
         }
         let Some(top) = self
@@ -1521,7 +1515,6 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
     /// Soft, low-obligation abort of all active lanes at pull-loop boundaries.
     /// Subsequent [`Self::next_step`] calls unwind every open frame via [`Step::Cleanup`].
     pub fn abort_all(&mut self, message: impl Into<String>) {
-        self.apply_pending_finish_failure();
         let msg = message.into();
         let active: Vec<usize> = self
             .outcomes
@@ -1545,15 +1538,6 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
     pub fn record_secondary_error(&mut self, lane: usize, error: LaneError) {
         if let Some(LaneOutcome::Failed { secondary_cleanup, .. }) = self.outcomes.get_mut(lane) {
             secondary_cleanup.push(error);
-        }
-    }
-
-    fn apply_pending_finish_failure(&mut self) {
-        if let Some(fail) = self.pending_finish_failure.take() {
-            self.mark_lane_failed(fail.lane, fail.primary, fail.visible_completed);
-            for sec in fail.secondary {
-                self.record_secondary_error(fail.lane, sec);
-            }
         }
     }
 
@@ -1596,7 +1580,6 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         if let Some(err) = self.pending_commit_error.take() {
             return Err(err);
         }
-        self.apply_pending_finish_failure();
 
         loop {
             // Priority 1: unwind failed lanes postorder (innermost open frame or pending sibling first).
@@ -1807,6 +1790,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                 (None, None)
             };
 
+            let has_open_ancestors = parent_state.is_some();
             self.metrics.finishes_emitted += 1;
             return Ok(Some(Step::Finish(DirFinish {
                 lane,
@@ -1821,7 +1805,9 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                 parent_state,
                 caller_pruned_children: open.caller_pruned_children,
                 focused_scope: open.focused_scope,
-                lane_failed_hook: &mut self.pending_finish_failure,
+                has_open_ancestors,
+                outcome: &mut self.outcomes[lane],
+                unwinding_lanes: &mut self.unwinding_lanes,
             })));
         }
     }

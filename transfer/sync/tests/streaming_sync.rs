@@ -10476,3 +10476,202 @@ fn w1c_obligations_caller_abandoned_prune_withholds_satisfaction_while_policy_ex
     assert!(!le.observed.as_ref().unwrap().is_clean());
     assert!(!target_excluded.join("required").exists());
 }
+
+/// Wave 1 C.3a (Snapshots — settled deferred finish failure):
+/// After an injected Tier 2 wrapper cleanup failure on `RequirePrivate` root finish,
+/// TWO immediate `report_snapshot()` calls right after the root-finish `step_once()` AND
+/// the terminal drained `into_report()` MUST all agree on BOTH failure (`LaneOutcome::Failed`,
+/// `policy.satisfied == false`, `primary_effect_error`) AND visible credit (`published_roots == 1`,
+/// `visible_completed`, `progress`). Also verifies non-root finish failure settles immediately
+/// while unwinding open ancestors via `Step::Cleanup`.
+#[cfg(unix)]
+#[test]
+fn w1c_snapshots_settle_finish_failure_immediately_and_agree_with_terminal_drain() {
+    let s = Scratch::new("w1c-snapshot-settled-finish-fail");
+
+    // 1. Absent target root (`CreateOnly`, `RequirePrivate` Tier 2 wrapper under 0755 parent),
+    //    one donor file `a.txt`, injected wrapper cleanup error on `""`.
+    let donor = s.path("donor");
+    write_file(donor.join("a.txt"), b"published-body");
+    let parent = s.path("parent_0755");
+    fs::create_dir(&parent).unwrap();
+    set_mode(&parent, 0o755);
+    let target = parent.join("new_root");
+
+    let faults = StreamFaults::new();
+    faults.inject_wrapper_cleanup_error("", "injected root wrapper rmdir failure");
+
+    let mut stream = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::create_only(
+            &target,
+            ScopeOptions {
+                publication: PublicationPolicy::RequirePrivate,
+                faults,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap();
+
+    // Step 1: root group stages root dir + `a.txt`.
+    assert!(stream.step_once().unwrap());
+    // Step 2: root finish publishes `new_root` atomically, then fails wrapper cleanup!
+    assert!(stream.step_once().unwrap());
+    assert_eq!(fs::read(target.join("a.txt")).unwrap(), b"published-body");
+
+    // Two immediate snapshots right after the failing root finish step:
+    let snap1 = stream.report_snapshot();
+    let snap2 = stream.report_snapshot();
+    // Drain remaining steps and collect terminal report:
+    while stream.step_once().unwrap() {}
+    let terminal = stream.into_report();
+
+    for (label, rep) in [("snap1", &snap1), ("snap2", &snap2), ("terminal", &terminal)] {
+        let l = &rep.lanes[0];
+        match &l.outcome {
+            LaneOutcome::Failed {
+                primary,
+                visible_completed,
+                ..
+            } => {
+                assert_eq!(primary.stage, "remove_private_wrapper", "{label}");
+                assert_eq!(*visible_completed, 2, "{label}: root + a.txt");
+            }
+            other => panic!("{label}: expected settled Failed outcome immediately, got {other:?}"),
+        }
+        assert_eq!(
+            l.primary_effect_error.as_ref().map(|e| e.stage),
+            Some("remove_private_wrapper"),
+            "{label}"
+        );
+        assert!(!l.accounting.policy.satisfied, "{label}: failed finish cannot be satisfied");
+        assert_eq!(l.accounting.published_roots, 1, "{label}");
+        assert_eq!(l.accounting.visible_completed, 2, "{label}");
+        assert_eq!(l.accounting.local_completed, 2, "{label}");
+        assert_eq!(l.accounting.provisional_completed, 0, "{label}");
+        assert_eq!(l.accounting.progress.directories_created, 1, "{label}");
+        assert_eq!(l.accounting.progress.files_copied, 1, "{label}");
+    }
+    assert_no_stage_artifacts(&parent);
+
+    // 2. Non-root finish failure control: `sub/` fails wrapper cleanup under existing 0755 root;
+    //    immediate snapshot sees `Failed` + `published_roots == 1`, stream stays pinned until
+    //    parent root unwinds via `Step::Cleanup`.
+    let donor2 = s.path("donor_nested");
+    let target2 = s.path("target_nested");
+    write_file(donor2.join("sub/x.txt"), b"nested-body");
+    fs::create_dir(&target2).unwrap();
+    set_mode(&target2, 0o755);
+    let faults2 = StreamFaults::new();
+    faults2.inject_wrapper_cleanup_error("sub", "injected nested wrapper rmdir failure");
+
+    let mut stream2 = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor2,
+        vec![StreamLaneSpec::writer(
+            &target2,
+            ScopeOptions {
+                publication: PublicationPolicy::RequirePrivate,
+                faults: faults2,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap();
+
+    assert!(stream2.step_once().unwrap()); // root group
+    assert!(stream2.step_once().unwrap()); // sub group
+    assert!(stream2.step_once().unwrap()); // sub finish (publishes sub, fails wrapper cleanup)
+
+    let mid = stream2.report_snapshot();
+    assert!(matches!(mid.lanes[0].outcome, LaneOutcome::Failed { .. }));
+    assert!(!mid.lanes[0].accounting.policy.satisfied);
+    assert_eq!(mid.lanes[0].accounting.published_roots, 1);
+    assert!(stream2.is_pinned(), "open parent frame must still unwind via Step::Cleanup");
+
+    while stream2.step_once().unwrap() {}
+    let term2 = stream2.into_report();
+    assert!(matches!(term2.lanes[0].outcome, LaneOutcome::Failed { .. }));
+    assert!(!term2.lanes[0].accounting.policy.satisfied);
+    assert_eq!(term2.lanes[0].accounting.published_roots, 1);
+    assert_eq!(term2.lanes[0].cleanups.len(), 1, "parent root must unwind via Step::Cleanup");
+    assert_eq!(fs::read(target2.join("sub/x.txt")).unwrap(), b"nested-body");
+    assert_no_stage_artifacts(&target2);
+}
+
+/// Wave 1 C.3b (Snapshots — live lazy-parent credit before Finish, non-consuming and non-doubling):
+/// For absent `RouteOnly` `p/` and reopened `p/a`, after `p` group materializes `p/` and writes
+/// `p/a` (BEFORE `p` finishes), two consecutive `report_snapshot()` calls AND the terminal
+/// post-finish report MUST all agree on `directories_created == 1`, `files_copied == 1`,
+/// `visible_completed == 2`, `lazy_ancestors_materialized == 1`, and `materialized_lazy_ancestors == ["p"]`,
+/// with sampling neither consuming nor doubling credit on `Finish`.
+#[test]
+fn w1c_snapshots_reflect_live_lazy_parent_credit_without_consuming_or_doubling() {
+    use diff_dirs_tree_inspect::{DeclaredDirectory, FocusedEntry};
+    use std::collections::BTreeMap;
+
+    let s = Scratch::new("w1c-snapshot-lazy-parent");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    write_file(donor.join("p/a"), b"lazy-leaf");
+    fs::create_dir(&target).unwrap();
+
+    let mut manifest = BTreeMap::new();
+    manifest.insert(
+        PathBuf::new(),
+        DeclaredDirectory::Focused(vec![FocusedEntry::route_only("p", true, true)]),
+    );
+    manifest.insert(PathBuf::from("p"), DeclaredDirectory::PhysicalSubtree);
+    let mut cfg = SyncStreamConfig::default();
+    cfg.walker.input = DirectoryInput::Manifest(manifest);
+
+    let mut stream = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+        cfg,
+    )
+    .unwrap();
+
+    // Step 1: root group queues `p` as CreateIfNeeded (nothing created on disk yet).
+    assert!(stream.step_once().unwrap());
+    assert!(!target.join("p").exists());
+    let before_mat = stream.report_snapshot();
+    assert_eq!(before_mat.lanes[0].accounting.progress.directories_created, 0);
+    assert_eq!(before_mat.lanes[0].accounting.visible_completed, 0);
+    assert_eq!(before_mat.lanes[0].accounting.lazy_ancestors_materialized, 0);
+    assert!(before_mat.lanes[0].materialized_lazy_ancestors.is_empty());
+
+    // Step 2: `p` group materializes `p/` and writes `p/a`, while `p` has NOT yet finished!
+    assert!(stream.step_once().unwrap());
+    assert!(target.join("p").is_dir());
+    assert_eq!(fs::read(target.join("p/a")).unwrap(), b"lazy-leaf");
+
+    // Take TWO snapshots BEFORE `p`'s Step::Finish!
+    let snap1 = stream.report_snapshot();
+    let snap2 = stream.report_snapshot();
+
+    // Now finish `p` and root and collect terminal report!
+    while stream.step_once().unwrap() {}
+    let terminal = stream.into_report();
+
+    for (label, rep) in [("snap1", &snap1), ("snap2", &snap2), ("terminal", &terminal)] {
+        let l = &rep.lanes[0];
+        assert_eq!(l.accounting.progress.directories_created, 1, "{label}");
+        assert_eq!(l.accounting.progress.files_copied, 1, "{label}");
+        assert_eq!(l.accounting.visible_completed, 2, "{label}: p dir + p/a file");
+        assert_eq!(l.accounting.local_completed, 2, "{label}");
+        assert_eq!(l.accounting.lazy_ancestors_materialized, 1, "{label}");
+        assert_eq!(l.accounting.planned, 2, "{label}: p/a + materialized p");
+        assert_eq!(l.materialized_lazy_ancestors, vec![PathBuf::from("p")], "{label}");
+    }
+    assert_eq!(terminal.lanes[0].outcome, LaneOutcome::Completed);
+    assert!(terminal.lanes[0].accounting.policy.satisfied);
+}
