@@ -361,6 +361,27 @@ pub(crate) fn compare_extent_streams<E>(
     }
 }
 
+/// Diagnostic counters for per-directory donor extent-sharing reuse.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DonorSharingCacheStats {
+    /// Number of donor `FIEMAP_FLAG_SYNC` run collections executed.
+    pub donor_fiemap_probes: u64,
+    /// Number of pairwise sharing checks (peer-lane observations or post-repair
+    /// verifications) that reused cached `Ready` donor extent runs without
+    /// re-opening or re-probing the donor.
+    pub donor_run_reuses: u64,
+    /// Number of target `FIEMAP_FLAG_SYNC` stream probes executed.
+    pub target_fiemap_probes: u64,
+}
+
+impl DonorSharingCacheStats {
+    pub fn merge_from(&mut self, other: Self) {
+        self.donor_fiemap_probes += other.donor_fiemap_probes;
+        self.donor_run_reuses += other.donor_run_reuses;
+        self.target_fiemap_probes += other.target_fiemap_probes;
+    }
+}
+
 #[cfg(all(target_os = "linux", feature = "file-comparison"))]
 enum CachedDonorRuns {
     Unloaded,
@@ -370,10 +391,43 @@ enum CachedDonorRuns {
 }
 
 #[cfg(all(target_os = "linux", feature = "file-comparison"))]
-pub(crate) struct CachedDonorSharing {
+struct CachedDonorSharing {
     stamp: ObjectStamp,
     binding: Observed<LayoutBinding>,
     runs: CachedDonorRuns,
+}
+
+/// Per-directory donor extent-sharing cache owned by [`ObservedGroup`](crate::ObservedGroup)
+/// and shared across peer lanes and post-repair verification within the same directory step.
+///
+/// Zero-sized when the Linux `file-comparison` backend is not active, and zero heap
+/// allocations when empty (unused when sharing observation is disabled).
+#[derive(Default)]
+pub struct DonorSharingCache {
+    #[cfg(all(target_os = "linux", feature = "file-comparison"))]
+    slots: BTreeMap<usize, CachedDonorSharing>,
+    stats: DonorSharingCacheStats,
+}
+
+impl DonorSharingCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        #[cfg(all(target_os = "linux", feature = "file-comparison"))]
+        {
+            self.slots.is_empty()
+        }
+        #[cfg(not(all(target_os = "linux", feature = "file-comparison")))]
+        {
+            true
+        }
+    }
+
+    pub fn stats(&self) -> DonorSharingCacheStats {
+        self.stats
+    }
 }
 
 #[cfg(all(target_os = "linux", feature = "file-comparison"))]
@@ -444,6 +498,15 @@ impl LayoutCacheRef<'_> {
 
 /// Live Linux Btrfs pairwise extent-sharing probe with per-slot donor caching across peer lanes
 /// and per-walk `st_dev` Btrfs identity caching via `layout_cache`.
+///
+/// When `refresh_non_ready_donor` is `true` (post-repair verification):
+/// - Reuses the cached donor `LayoutBinding` and `Ready` extent runs directly (0 donor opens,
+///   0 donor FIEMAPs) ONLY when `donor_stamp` matches, `binding` is `Observed::Ready(_)`, and
+///   `len == 0` or `runs` is already `CachedDonorRuns::Ready(_)`.
+/// - Otherwise (cold cache, `Unloaded`, `Unknown(_)` such as pre-`FICLONE` delalloc,
+///   `TooManyRuns`, or changed donor stamp), probes the donor fresh ONCE, updates
+///   `donor_cache[slot_idx]`, and shares that fresh donor map with remaining peer receivers.
+/// - Always opens and `FIEMAP_FLAG_SYNC`-probes the target file completely fresh.
 #[cfg(all(target_os = "linux", feature = "file-comparison"))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn probe_pair_sharing_live(
@@ -452,8 +515,9 @@ pub(crate) fn probe_pair_sharing_live(
     donor_meta: &Metadata,
     target_path: &Path,
     target_meta: &Metadata,
-    donor_cache: &mut BTreeMap<usize, CachedDonorSharing>,
+    donor_cache: &mut DonorSharingCache,
     mut layout_cache: LayoutCacheRef<'_>,
+    refresh_non_ready_donor: bool,
 ) -> Result<PairSharing, Arc<Error>> {
     let len = donor_meta.len();
     let fallback_inode = classify_inode_relation_metadata(donor_meta, target_meta);
@@ -481,7 +545,11 @@ pub(crate) fn probe_pair_sharing_live(
     };
 
     let mut open_source: Option<RegularFile> = None;
-    let cache_valid = donor_cache.get(&slot_idx).is_some_and(|c| c.stamp == donor_stamp);
+    let cache_valid = donor_cache.slots.get(&slot_idx).is_some_and(|c| {
+        c.stamp == donor_stamp
+            && (!refresh_non_ready_donor
+                || (matches!(c.binding, Observed::Ready(_)) && (len == 0 || matches!(c.runs, CachedDonorRuns::Ready(_)))))
+    });
     if !cache_valid {
         let sf = match RegularFile::open(donor_path, donor_meta).map_err(Error::from).map_err(Arc::new)? {
             Observed::Ready(f) => f,
@@ -499,7 +567,7 @@ pub(crate) fn probe_pair_sharing_live(
             }
         };
         let sb = layout_cache.layout_binding(&sf)?;
-        donor_cache.insert(
+        donor_cache.slots.insert(
             slot_idx,
             CachedDonorSharing {
                 stamp: donor_stamp,
@@ -510,7 +578,7 @@ pub(crate) fn probe_pair_sharing_live(
         open_source = Some(sf);
     }
 
-    let sb = match donor_cache.get(&slot_idx).expect("donor binding cached").binding {
+    let sb = match donor_cache.slots.get(&slot_idx).expect("donor binding cached").binding {
         Observed::Ready(b) => b,
         Observed::Unsupported(c) => {
             return Ok(PairSharing {
@@ -571,8 +639,13 @@ pub(crate) fn probe_pair_sharing_live(
         });
     }
 
+    let reused_cached_donor_runs = cache_valid
+        && matches!(
+            donor_cache.slots.get(&slot_idx).expect("donor binding cached").runs,
+            CachedDonorRuns::Ready(_)
+        );
     let need_load = matches!(
-        donor_cache.get(&slot_idx).expect("donor binding cached").runs,
+        donor_cache.slots.get(&slot_idx).expect("donor binding cached").runs,
         CachedDonorRuns::Unloaded
     );
     if need_load {
@@ -594,12 +667,13 @@ pub(crate) fn probe_pair_sharing_live(
                 }
             },
         };
+        donor_cache.stats.donor_fiemap_probes += 1;
         match collect_donor_runs(&sf, len)? {
             CollectRunsOutcome::Ready(runs) => {
-                donor_cache.get_mut(&slot_idx).expect("donor binding cached").runs = CachedDonorRuns::Ready(runs);
+                donor_cache.slots.get_mut(&slot_idx).expect("donor binding cached").runs = CachedDonorRuns::Ready(runs);
             }
             CollectRunsOutcome::Unknown(reason) => {
-                donor_cache.get_mut(&slot_idx).expect("donor binding cached").runs = CachedDonorRuns::Unknown(reason);
+                donor_cache.slots.get_mut(&slot_idx).expect("donor binding cached").runs = CachedDonorRuns::Unknown(reason);
             }
             CollectRunsOutcome::TransientUnresolved => {
                 return Ok(PairSharing {
@@ -608,18 +682,23 @@ pub(crate) fn probe_pair_sharing_live(
                 });
             }
             CollectRunsOutcome::TooManyRuns => {
-                donor_cache.get_mut(&slot_idx).expect("donor binding cached").runs = CachedDonorRuns::TooManyRuns;
+                donor_cache.slots.get_mut(&slot_idx).expect("donor binding cached").runs = CachedDonorRuns::TooManyRuns;
                 open_source = Some(sf);
             }
         }
     }
 
-    let verdict = match &donor_cache.get(&slot_idx).expect("donor binding cached").runs {
+    if reused_cached_donor_runs {
+        donor_cache.stats.donor_run_reuses += 1;
+    }
+
+    let verdict = match &donor_cache.slots.get(&slot_idx).expect("donor binding cached").runs {
         CachedDonorRuns::Unknown(reason) => SharingVerdict::Unknown(*reason),
         CachedDonorRuns::Ready(donor_runs) => {
             let v = if inode == InodeRelation::SameInode {
                 compare_extent_runs(len, donor_runs, donor_runs)
             } else {
+                donor_cache.stats.target_fiemap_probes += 1;
                 let mut src_iter = donor_runs.iter().copied();
                 let mut tgt_cursor = LayoutCursor::default();
                 compare_extent_streams(
@@ -657,6 +736,10 @@ pub(crate) fn probe_pair_sharing_live(
                     }
                 },
             };
+            if !need_load {
+                donor_cache.stats.donor_fiemap_probes += 1;
+            }
+            donor_cache.stats.target_fiemap_probes += 1;
             let mut src_cursor = LayoutCursor::default();
             let mut tgt_cursor = LayoutCursor::default();
             let v = compare_extent_streams(
@@ -723,11 +806,63 @@ pub fn probe_pair_sharing_fresh_with_resources(
     }
 }
 
+/// Post-repair pairwise Btrfs extent-sharing verification with hybrid donor extent reuse.
+///
+/// - ALWAYS opens and `FIEMAP_FLAG_SYNC`-probes the repaired `target_path` completely fresh.
+/// - For the donor at `slot_idx`, checks fresh `symlink_metadata(donor_path)` against
+///   `donor_cache`:
+///   - If the cached stamp matches, `binding` is `Ready`, and `runs` is already `Ready`
+///     (flushed via `FIEMAP_FLAG_SYNC` earlier in this exact directory step), reuses the
+///     cached donor binding and extent runs directly (0 donor opens, 0 donor FIEMAPs).
+///   - Otherwise (cold cache, `Unloaded`, `Unknown(_)` such as pre-`FICLONE` delalloc,
+///     `TooManyRuns`, or changed donor stamp), probes the donor fresh ONCE, updates
+///     `donor_cache[slot_idx]`, and shares that fresh donor map with remaining peers.
+/// - Shares `resources`'s per-walk `st_dev` Btrfs identity cache.
+///
+/// Returns `Ok(None)` when either path is not a regular file or their logical lengths differ.
+pub fn probe_pair_sharing_verify_repaired(
+    slot_idx: usize,
+    donor_path: &Path,
+    target_path: &Path,
+    donor_cache: &mut DonorSharingCache,
+    resources: &ObservationResources,
+) -> Result<Option<PairSharing>, Error> {
+    #[cfg(all(target_os = "linux", feature = "file-comparison"))]
+    {
+        probe_pair_sharing_with_cache(
+            slot_idx,
+            donor_path,
+            target_path,
+            donor_cache,
+            LayoutCacheRef::Resources(resources),
+            true,
+        )
+    }
+    #[cfg(not(all(target_os = "linux", feature = "file-comparison")))]
+    {
+        let _ = (slot_idx, donor_cache, resources);
+        probe_pair_sharing_fresh_fallback(donor_path, target_path)
+    }
+}
+
 #[cfg(all(target_os = "linux", feature = "file-comparison"))]
 fn probe_pair_sharing_fresh_inner(
     donor_path: &Path,
     target_path: &Path,
     layout_cache: LayoutCacheRef<'_>,
+) -> Result<Option<PairSharing>, Error> {
+    let mut fresh_cache = DonorSharingCache::new();
+    probe_pair_sharing_with_cache(0, donor_path, target_path, &mut fresh_cache, layout_cache, false)
+}
+
+#[cfg(all(target_os = "linux", feature = "file-comparison"))]
+fn probe_pair_sharing_with_cache(
+    slot_idx: usize,
+    donor_path: &Path,
+    target_path: &Path,
+    donor_cache: &mut DonorSharingCache,
+    layout_cache: LayoutCacheRef<'_>,
+    refresh_non_ready_donor: bool,
 ) -> Result<Option<PairSharing>, Error> {
     let donor_meta = fs::symlink_metadata(donor_path).map_err(|source| Error::Io {
         path: donor_path.to_path_buf(),
@@ -743,8 +878,16 @@ fn probe_pair_sharing_fresh_inner(
         return Ok(None);
     }
 
-    let mut fresh_cache = BTreeMap::new();
-    match probe_pair_sharing_live(0, donor_path, &donor_meta, target_path, &target_meta, &mut fresh_cache, layout_cache) {
+    match probe_pair_sharing_live(
+        slot_idx,
+        donor_path,
+        &donor_meta,
+        target_path,
+        &target_meta,
+        donor_cache,
+        layout_cache,
+        refresh_non_ready_donor,
+    ) {
         Ok(pair) => Ok(Some(pair)),
         Err(arc_err) => match Arc::try_unwrap(arc_err) {
             Ok(err) => Err(err),
@@ -1128,5 +1271,139 @@ mod tests {
         assert_eq!(devs2, 1);
         assert_eq!(misses2, 1, "second pair on the same st_dev must not re-probe device identity");
         assert!(hits2 > hits1, "second pair must hit per-walk st_dev cache");
+    }
+
+    #[cfg(all(target_os = "linux", feature = "file-comparison"))]
+    #[test]
+    fn probe_pair_sharing_verify_repaired_reuses_ready_donor_refreshes_delalloc_and_catches_unshared() {
+        use std::process::Command;
+        use crate::test_support::{Fixture, file};
+
+        let target_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        let fixture = if target_dir.is_dir() {
+            Fixture::new_in(&target_dir)
+        } else {
+            Fixture::new()
+        };
+        let payload: Vec<u8> = (0..(64 * 1024)).map(|i| ((i * 73 + 17) & 0xff) as u8).collect();
+        let donor = fixture.original.join("blob.bin");
+        let shared_a = fixture.target.join("shared_a.bin");
+        let shared_b = fixture.target.join("shared_b.bin");
+        let unshared = fixture.target.join("unshared.bin");
+        file(&donor, &payload);
+        file(&unshared, &payload);
+
+        // Create two reflinked receivers if running on Btrfs/reflink-capable FS.
+        let cp_a = Command::new("cp").arg("--reflink=always").arg(&donor).arg(&shared_a).status();
+        let Ok(status_a) = cp_a else { return };
+        if !status_a.success() {
+            return;
+        }
+        assert!(
+            Command::new("cp")
+                .arg("--reflink=always")
+                .arg(&donor)
+                .arg(&shared_b)
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let resources = ObservationResources::default();
+        let mut cache = DonorSharingCache::new();
+
+        // 1. Cold cache: probes donor ONCE and target ONCE, populates cache[7] with Ready runs.
+        let r1 = probe_pair_sharing_verify_repaired(7, &donor, &shared_a, &mut cache, &resources)
+            .unwrap()
+            .unwrap();
+        if !matches!(r1.verdict, SharingVerdict::FullyShared { .. }) {
+            // Non-Btrfs reflink filesystem (e.g. XFS) returns BackendUnavailable.
+            return;
+        }
+        assert_eq!(r1.inode, InodeRelation::DistinctPrivateInode);
+        assert_eq!(
+            cache.stats(),
+            DonorSharingCacheStats {
+                donor_fiemap_probes: 1,
+                donor_run_reuses: 0,
+                target_fiemap_probes: 1,
+            }
+        );
+
+        // 2. Warm cache on peer receiver B: reuses cached Ready donor runs (0 donor FIEMAPs!).
+        let r2 = probe_pair_sharing_verify_repaired(7, &donor, &shared_b, &mut cache, &resources)
+            .unwrap()
+            .unwrap();
+        assert_eq!(r2, r1);
+        assert_eq!(
+            cache.stats(),
+            DonorSharingCacheStats {
+                donor_fiemap_probes: 1,
+                donor_run_reuses: 1,
+                target_fiemap_probes: 2,
+            }
+        );
+
+        // 3. Warm cache against an UNSHARED target: fresh target FIEMAP still catches NotFullyShared!
+        let r3 = probe_pair_sharing_verify_repaired(7, &donor, &unshared, &mut cache, &resources)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            r3,
+            PairSharing {
+                verdict: SharingVerdict::NotFullyShared {
+                    shared_bytes: 0,
+                    unshared_bytes: 64 * 1024,
+                },
+                inode: InodeRelation::DistinctPrivateInode,
+            }
+        );
+        assert_eq!(
+            cache.stats(),
+            DonorSharingCacheStats {
+                donor_fiemap_probes: 1,
+                donor_run_reuses: 2,
+                target_fiemap_probes: 3,
+            }
+        );
+
+        // 4. Cached Unknown(DelallocOrUnwritten) prior to FICLONE: verify_repaired MUST refresh
+        //    donor fresh ONCE, upgrade the slot to Ready, and reuse it on subsequent peers!
+        cache.slots.get_mut(&7).expect("slot 7 cached").runs =
+            CachedDonorRuns::Unknown(SharingUnknownReason::DelallocOrUnwritten);
+        let r4 = probe_pair_sharing_verify_repaired(7, &donor, &shared_a, &mut cache, &resources)
+            .unwrap()
+            .unwrap();
+        assert_eq!(r4, r1);
+        assert_eq!(
+            cache.stats(),
+            DonorSharingCacheStats {
+                donor_fiemap_probes: 2,
+                donor_run_reuses: 2,
+                target_fiemap_probes: 4,
+            }
+        );
+        let r5 = probe_pair_sharing_verify_repaired(7, &donor, &shared_b, &mut cache, &resources)
+            .unwrap()
+            .unwrap();
+        assert_eq!(r5, r1);
+        assert_eq!(
+            cache.stats(),
+            DonorSharingCacheStats {
+                donor_fiemap_probes: 2,
+                donor_run_reuses: 3,
+                target_fiemap_probes: 5,
+            }
+        );
+
+        // 5. Donor stamp change (different mtime/ctime): cache must invalidate and re-probe donor fresh.
+        let mut alt = payload.clone();
+        alt[0] ^= 0xff;
+        std::fs::write(&donor, &alt).unwrap();
+        let r6 = probe_pair_sharing_verify_repaired(7, &donor, &shared_a, &mut cache, &resources)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(r6.verdict, SharingVerdict::NotFullyShared { .. }));
+        assert_eq!(cache.stats().donor_fiemap_probes, 3);
     }
 }

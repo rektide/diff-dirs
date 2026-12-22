@@ -21,7 +21,8 @@ use diff_dirs_tree_inspect::observation::{
     Available, EarlyHints, NameAdmission, ObservationPolicy, PolicyError, RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides,
 };
 use diff_dirs_tree_inspect::{
-    AdmittedRoute, InodeRelation, Kind, ObservationResources, RouteValidation, SharingVerdict, XattrSet, probe_pair_sharing_fresh_with_resources,
+    AdmittedRoute, DonorSharingCache, InodeRelation, Kind, ObservationResources, RouteValidation, SharingVerdict, XattrSet,
+    probe_pair_sharing_verify_repaired,
 };
 
 use crate::model::{CopyPolicy, Policy, Progress};
@@ -2152,6 +2153,7 @@ impl StreamScope {
     pub(crate) fn apply_bound_leaf_action<P, E>(
         &mut self,
         lane_id: usize,
+        donor_slot_idx: usize,
         name: &OsStr,
         rel: &Path,
         observed: ObservedLeafMeta<'_>,
@@ -2160,6 +2162,7 @@ impl StreamScope {
         eff_policy: &E,
         route_validation: RouteValidation,
         resources: &ObservationResources,
+        donor_sharing: &mut DonorSharingCache,
         scratch: &mut LeafPathScratch,
     ) -> Result<(), EffectError>
     where
@@ -2243,8 +2246,16 @@ impl StreamScope {
                     self.accounting.staging_slots_created += 1;
                     let stage_slot = scratch.stage.as_path();
 
-                    let verified_sharing =
-                        match verify_repaired_pair(source_abs, stage_slot, rel, plan, resources, &mut self.accounting) {
+                    let verified_sharing = match verify_repaired_pair(
+                        donor_slot_idx,
+                        source_abs,
+                        stage_slot,
+                        rel,
+                        plan,
+                        donor_sharing,
+                        resources,
+                        &mut self.accounting,
+                    ) {
                             Ok(v) => v,
                             Err(mut err) => {
                                 if let Err(rm_err) = remove_target_leaf(stage_slot, payload_kind(payload), payload_metadata(payload), self.phases.as_phases())
@@ -2309,7 +2320,16 @@ impl StreamScope {
                     if plan.verify_after_install
                         && let LeafPayload::File { source_abs, .. } = payload
                     {
-                        match verify_repaired_pair(source_abs, &scratch.dst, rel, *plan, resources, &mut self.accounting) {
+                        match verify_repaired_pair(
+                            donor_slot_idx,
+                            source_abs,
+                            &scratch.dst,
+                            rel,
+                            *plan,
+                            donor_sharing,
+                            resources,
+                            &mut self.accounting,
+                        ) {
                             Ok(verified_sharing) => {
                                 if verified_sharing {
                                     self.accounting.sharing_mut().sharing_repairs_verified += 1;
@@ -3300,16 +3320,19 @@ fn payload_metadata(payload: &LeafPayload) -> Option<&Metadata> {
 /// alongside any required inode privacy; returns `Ok(false)` when a privacy-only repair on
 /// an `Unknown` file (under `on_unknown: Keep`) satisfied `DistinctPrivateInode` while
 /// leaving physical extent sharing unknown (so `sharing_repairs_verified` is not credited).
+#[allow(clippy::too_many_arguments)]
 fn verify_repaired_pair(
+    donor_slot_idx: usize,
     donor_path: &Path,
     target_path: &Path,
     rel: &Path,
     plan: SharingRenewalPlan,
+    donor_sharing: &mut DonorSharingCache,
     resources: &ObservationResources,
     accounting: &mut ScopeAccounting,
 ) -> Result<bool, EffectError> {
     accounting.sharing_mut().repair_verification_probes += 1;
-    let fresh = match probe_pair_sharing_fresh_with_resources(donor_path, target_path, resources) {
+    let fresh = match probe_pair_sharing_verify_repaired(donor_slot_idx, donor_path, target_path, donor_sharing, resources) {
         Ok(Some(pair)) => pair,
         Ok(None) => {
             accounting.sharing_mut().sharing_verification_unmet += 1;

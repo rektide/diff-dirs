@@ -24,7 +24,7 @@ use diff_dirs_tree_compare::{
 use diff_dirs_tree_inspect::observation::{
     Available, ObservationPolicy, ObservedLane, ObservedRecipe, PolicyError, Sides, SourceObservation,
 };
-use diff_dirs_tree_inspect::{Comparison, ComparisonRecipe, Error as InspectError, Kind, RouteValidation};
+use diff_dirs_tree_inspect::{Comparison, ComparisonRecipe, DonorSharingCacheStats, Error as InspectError, Kind, RouteValidation};
 use serde::{Deserialize, Serialize};
 
 pub use checkpoint::{CheckpointError, PartsV7, PauseStatus, QuiescentSync};
@@ -292,6 +292,15 @@ pub struct StreamSyncReport {
     pub lanes: Vec<StreamLaneReport>,
     pub metrics: WalkerMetrics,
     pub peak_queued_prepared: usize,
+    sharing_donor_cache_stats: DonorSharingCacheStats,
+}
+
+impl StreamSyncReport {
+    /// Diagnostic counters for per-directory donor extent-sharing reuse accumulated across
+    /// all directories visited by this stream (all zeroes when sharing probing is disabled).
+    pub fn sharing_donor_cache_stats(&self) -> DonorSharingCacheStats {
+        self.sharing_donor_cache_stats
+    }
 }
 
 /// Consolidated per-lane state stored in ONE `Vec` inside [`SyncStream`] so binding avoids
@@ -322,6 +331,7 @@ pub struct SyncStream<P: ObservationPolicy, E: EffectPolicy<P::Context>> {
     policy_identity: Option<String>,
     lanes: Vec<StreamLaneState>,
     leaf_scratch: scope::LeafPathScratch,
+    sharing_donor_cache_stats: DonorSharingCacheStats,
     #[cfg(feature = "parallel")]
     leaf_pool: Option<std::sync::Arc<rayon::ThreadPool>>,
 }
@@ -640,6 +650,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             policy_identity: config.policy_identity,
             lanes: lane_states,
             leaf_scratch: scope::LeafPathScratch::default(),
+            sharing_donor_cache_stats: DonorSharingCacheStats::default(),
             #[cfg(feature = "parallel")]
             leaf_pool,
         })
@@ -978,6 +989,8 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                     }
 
                     if lane_error.is_none() {
+                        let mut donor_sharing = visit.take_donor_sharing();
+                        {
                         let obs = visit.lane(lane_id).expect("participating lane");
                         let avoid_stage_names: Option<std::sync::Arc<[std::ffi::OsString]>> =
                             if !scope.inside_private
@@ -1156,6 +1169,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                     };
                                     let res = scope.apply_bound_leaf_action(
                                         lane_id,
+                                        obs.group_slot_index(op.slot_idx),
                                         view.name,
                                         view.rel,
                                         observed_leaf,
@@ -1164,6 +1178,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                         &self.effect_policy,
                                         self.route_validation,
                                         visit.resources(),
+                                        &mut donor_sharing,
                                         &mut self.leaf_scratch,
                                     );
                                     if let Err(err) = res {
@@ -1182,6 +1197,8 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         {
                             lane_error = Some(err);
                         }
+                        }
+                        visit.restore_donor_sharing(donor_sharing);
                     }
 
                     // All queued `child_descents` are inert `PendingWriter` intents (0 disk resources),
@@ -1210,6 +1227,9 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                     }
                     // `sealed` drops right here — 0 queued future prepared batches!
                 }
+
+                // Fold per-directory donor extent-sharing cache stats before dropping live group.
+                self.sharing_donor_cache_stats.merge_from(visit.donor_sharing_stats());
 
                 // Commit drops the live observation slab immediately (`active_live_batches -> 0`).
                 visit.commit(plan);
@@ -1481,6 +1501,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             lanes,
             metrics,
             peak_queued_prepared: 0,
+            sharing_donor_cache_stats: self.sharing_donor_cache_stats,
         }
     }
 
@@ -1529,6 +1550,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             policy_identity,
             lanes,
             leaf_scratch: scope::LeafPathScratch::default(),
+            sharing_donor_cache_stats: DonorSharingCacheStats::default(),
             #[cfg(feature = "parallel")]
             leaf_pool: None,
         }

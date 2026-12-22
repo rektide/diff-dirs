@@ -1217,8 +1217,7 @@ pub struct ObservedGroup<C> {
     is_focused: bool,
     resources: Arc<ObservationResources>,
     counters: Arc<ObservationCounters>,
-    #[cfg(all(target_os = "linux", feature = "file-comparison"))]
-    donor_sharing: BTreeMap<usize, crate::sharing::CachedDonorSharing>,
+    donor_sharing: crate::sharing::DonorSharingCache,
 }
 
 impl<C> ObservedGroup<C> {
@@ -1238,6 +1237,23 @@ impl<C> ObservedGroup<C> {
 
     pub fn resources(&self) -> &Arc<ObservationResources> {
         &self.resources
+    }
+
+    /// Temporarily move out this directory's per-slot donor sharing cache (zero allocation)
+    /// so execution can borrow [`ObservedLane`] immutably while mutably reusing/updating
+    /// donor extent maps during post-repair verification.
+    pub fn take_donor_sharing(&mut self) -> crate::sharing::DonorSharingCache {
+        std::mem::take(&mut self.donor_sharing)
+    }
+
+    /// Return a previously taken per-slot donor sharing cache back to this directory group.
+    pub fn restore_donor_sharing(&mut self, cache: crate::sharing::DonorSharingCache) {
+        self.donor_sharing = cache;
+    }
+
+    /// Snapshot donor extent-sharing cache diagnostics accumulated during this directory step.
+    pub fn donor_sharing_stats(&self) -> crate::sharing::DonorSharingCacheStats {
+        self.donor_sharing.stats()
     }
 
     pub fn lane_count(&self) -> usize {
@@ -2139,6 +2155,12 @@ impl<'a, C> ObservedLane<'a, C> {
         let le = &self.group.lanes[self.lane_pos].entries[idx];
         self.group.slots[le.slot_idx].allows_unrestricted_subtree_collapse
     }
+
+    /// Shared group-wide donor slot index for lane entry `idx` (stable across peer lanes
+    /// even when lanes pruned different names).
+    pub fn group_slot_index(&self, idx: usize) -> usize {
+        self.group.lanes[self.lane_pos].entries[idx].slot_idx
+    }
 }
 
 /// Mutable, demand-enrichable view of one participating lane inside [`ObservedGroup`].
@@ -2535,6 +2557,7 @@ impl<C> EnrichableLane<'_, C> {
                 &target_meta,
                 &mut self.group.donor_sharing,
                 crate::sharing::LayoutCacheRef::Resources(&self.group.resources),
+                false,
             )
             .map(Some)
         }
@@ -2749,8 +2772,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                 is_focused: false,
                 resources,
                 counters,
-                #[cfg(all(target_os = "linux", feature = "file-comparison"))]
-                donor_sharing: BTreeMap::new(),
+                donor_sharing: crate::sharing::DonorSharingCache::new(),
             },
             failed_lanes,
         };
@@ -3229,8 +3251,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                             is_focused: true,
                             resources,
                             counters,
-                            #[cfg(all(target_os = "linux", feature = "file-comparison"))]
-                            donor_sharing: BTreeMap::new(),
+                            donor_sharing: crate::sharing::DonorSharingCache::new(),
                         },
                         failed_lanes,
                     };
@@ -3267,8 +3288,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                                     is_focused: true,
                                     resources,
                                     counters,
-                                    #[cfg(all(target_os = "linux", feature = "file-comparison"))]
-                                    donor_sharing: BTreeMap::new(),
+                                    donor_sharing: crate::sharing::DonorSharingCache::new(),
                                 },
                                 failed_lanes,
                             };
@@ -3319,8 +3339,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                             is_focused: true,
                             resources,
                             counters,
-                            #[cfg(all(target_os = "linux", feature = "file-comparison"))]
-                            donor_sharing: BTreeMap::new(),
+                            donor_sharing: crate::sharing::DonorSharingCache::new(),
                         },
                         failed_lanes,
                     };
@@ -3357,8 +3376,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                                     is_focused: true,
                                     resources,
                                     counters,
-                                    #[cfg(all(target_os = "linux", feature = "file-comparison"))]
-                                    donor_sharing: BTreeMap::new(),
+                                    donor_sharing: crate::sharing::DonorSharingCache::new(),
                                 },
                                 failed_lanes,
                             };
@@ -3617,8 +3635,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
         is_focused,
         resources,
         counters,
-        #[cfg(all(target_os = "linux", feature = "file-comparison"))]
-        donor_sharing: BTreeMap::new(),
+        donor_sharing: crate::sharing::DonorSharingCache::new(),
     };
 
     let mut invalid_lanes: Vec<(usize, Error)> = Vec::new();

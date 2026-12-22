@@ -10164,6 +10164,267 @@ mod btrfs_sharing_tests {
             assert_eq!(sh_d.repair_verification_probes, 0, "{tag} direct");
         }
     }
+
+    /// Multi-receiver (`N=2`) `EnsureShared` repair of independent 64 KiB files across both
+    /// `DirectReplace` and `AtomicStagedReplace`: verifies BOTH receivers `FullyShared` +
+    /// `DistinctPrivateInode`, proves donor extents are probed ONCE and reused across peer
+    /// observation + both post-repair verifications (`2N -> N`), and proves `st_dev` device
+    /// identity is probed ONCE per walk.
+    #[test]
+    fn multi_receiver_ensure_shared_reuses_donor_extents_and_st_dev_cache() {
+        use std::sync::Arc;
+        use diff_dirs_transfer_sync::{DonorSharingCacheStats, probe_pair_sharing_fresh};
+        use diff_dirs_tree_inspect::ObservationResources;
+
+        let payload = incompressible_bytes(64 * 1024, 0x2026_1222_3333_0001);
+        for (label, replace_mode) in [
+            ("direct", ReplaceMode::DirectReplace),
+            ("staged", ReplaceMode::AtomicStagedReplace),
+        ] {
+            let s = Scratch::new(&format!("multi-rx-reuse-{label}"));
+            let donor = s.path("donor");
+            let target_a = s.path("target_a");
+            let target_b = s.path("target_b");
+            fs::create_dir(&donor).unwrap();
+            fs::create_dir(&target_a).unwrap();
+            fs::create_dir(&target_b).unwrap();
+            for dir in [&donor, &target_a, &target_b] {
+                write_file(dir.join("blob.bin"), &payload);
+                set_fixed_mtime(&dir.join("blob.bin"));
+            }
+
+            let resources = Arc::new(ObservationResources::default());
+            let mut cfg = SyncStreamConfig::default();
+            cfg.walker.resources = Some(Arc::clone(&resources));
+
+            let policy = MirrorEffectPolicy::default()
+                .with_replace_mode(replace_mode)
+                .with_sharing_policy(SharingPolicy::EnsureShared {
+                    require_private_inode: true,
+                    on_unknown: UnknownSharingAction::Keep,
+                });
+            let opts = ScopeOptions {
+                copy_policy: CopyPolicy::ReflinkRequired,
+                ..ScopeOptions::default()
+            };
+
+            let report = SyncStream::bind(
+                ObserveAll::including_one_sided(),
+                policy,
+                &donor,
+                vec![
+                    StreamLaneSpec::writer(&target_a, opts.clone()),
+                    StreamLaneSpec::writer(&target_b, opts),
+                ],
+                cfg,
+            )
+            .unwrap()
+            .run_to_completion()
+            .unwrap();
+
+            for (idx, target) in [(0, &target_a), (1, &target_b)] {
+                assert_eq!(report.lanes[idx].outcome, LaneOutcome::Completed, "{label} lane {idx}");
+                assert_eq!(report.lanes[idx].accounting.progress.files_reflinked, 1, "{label} lane {idx}");
+                let sh = report.lanes[idx].accounting.sharing().expect("sharing accounting");
+                assert_eq!(sh.observation_probes, 1, "{label} lane {idx}");
+                assert_eq!(sh.sharing_renewals_attempted, 1, "{label} lane {idx}");
+                assert_eq!(sh.sharing_renewals_installed, 1, "{label} lane {idx}");
+                assert_eq!(sh.sharing_repairs_verified, 1, "{label} lane {idx}");
+                assert_eq!(sh.repair_verification_probes, 1, "{label} lane {idx}");
+                assert_eq!(sh.sharing_verification_unmet, 0, "{label} lane {idx}");
+                assert_eq!(
+                    probe_pair_sharing_fresh(&donor.join("blob.bin"), &target.join("blob.bin")).unwrap(),
+                    Some(PairSharing {
+                        verdict: SharingVerdict::FullyShared { shared_bytes: 64 * 1024 },
+                        inode: InodeRelation::DistinctPrivateInode,
+                    }),
+                    "{label} lane {idx} independent fresh check"
+                );
+            }
+
+            // 1 donor FIEMAP total across 2 peer observations + 2 post-repair verifications!
+            // Donor runs reused 3 times (lane 0 verify, lane 1 observe, lane 1 verify);
+            // all 4 target FIEMAPs ran completely fresh.
+            assert_eq!(
+                report.sharing_donor_cache_stats(),
+                DonorSharingCacheStats {
+                    donor_fiemap_probes: 1,
+                    donor_run_reuses: 3,
+                    target_fiemap_probes: 4,
+                },
+                "{label}: donor extent map must be probed once and reused across observations and verifications"
+            );
+
+            // Per-walk st_dev cache probed device identity ONCE across donor + all targets.
+            let (devices, hits, misses) = resources.layout_binding_cache_stats();
+            assert_eq!(devices, 1, "{label}: single Btrfs st_dev");
+            assert_eq!(misses, 1, "{label}: fstatfs/FS_INFO/SUBVOL_INFO must run once per st_dev");
+            assert_eq!(hits, 4, "{label}: all 4 target bindings hit cached st_dev");
+        }
+    }
+
+    /// Even with a warm cached donor extent map, post-repair verification ALWAYS probes the
+    /// repaired target fresh and catches an unshared copy (`InstalledVerificationUnmet` on
+    /// `DirectReplace`, `PreRetirement` with preserved old inode on `AtomicStagedReplace`).
+    #[test]
+    fn ensure_shared_warm_donor_cache_still_rejects_unshared_target_verification() {
+        use diff_dirs_transfer_sync::{DonorSharingCacheStats, decide_equal_file_sharing};
+
+        struct ForceCopyWithStrictVerify {
+            replace_mode: ReplaceMode,
+        }
+
+        impl EffectPolicy<()> for ForceCopyWithStrictVerify {
+            fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+                let strict = SharingPolicy::EnsureShared {
+                    require_private_inode: true,
+                    on_unknown: UnknownSharingAction::Keep,
+                };
+                for idx in 0..builder.len() {
+                    let decision = decide_equal_file_sharing(builder, idx, strict)?;
+                    if let Some(reason) = decision.renew_reason() {
+                        builder.renew_owned(idx, self.replace_mode, reason)?;
+                    } else {
+                        builder.keep(idx)?;
+                    }
+                }
+                Ok(())
+            }
+        }
+
+        let payload = incompressible_bytes(64 * 1024, 0x2026_1222_4444_0002);
+        for (label, replace_mode, expected_disposition) in [
+            ("direct", ReplaceMode::DirectReplace, FailureDisposition::InstalledVerificationUnmet),
+            ("staged", ReplaceMode::AtomicStagedReplace, FailureDisposition::PreRetirement),
+        ] {
+            let s = Scratch::new(&format!("warm-donor-unshared-{label}"));
+            let donor = s.path("donor");
+            let target = s.path("target");
+            fs::create_dir(&donor).unwrap();
+            fs::create_dir(&target).unwrap();
+            // Mark `target` NOCOW (`chattr +C`) so `CopyPolicy::Copy` (`io::copy` / `copy_file_range`)
+            // writes genuinely unshared physical extents rather than kernel-opportunistic reflinks!
+            assert!(
+                std::process::Command::new("chattr")
+                    .arg("+C")
+                    .arg(&target)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            write_file(donor.join("blob.bin"), &payload);
+            write_file(target.join("blob.bin"), &payload);
+            set_fixed_mtime(&donor.join("blob.bin"));
+            set_fixed_mtime(&target.join("blob.bin"));
+            let old_ino = fs::symlink_metadata(target.join("blob.bin")).unwrap().ino();
+
+            // CopyPolicy::Copy installs an UNSHARED copy; strict verify MUST catch it!
+            let report = SyncStream::bind(
+                ObserveAll::including_one_sided(),
+                ForceCopyWithStrictVerify { replace_mode },
+                &donor,
+                vec![StreamLaneSpec::writer(
+                    &target,
+                    ScopeOptions {
+                        copy_policy: CopyPolicy::Copy,
+                        ..ScopeOptions::default()
+                    },
+                )],
+                SyncStreamConfig::default(),
+            )
+            .unwrap()
+            .run_to_completion()
+            .unwrap();
+
+            assert!(matches!(report.lanes[0].outcome, LaneOutcome::Failed { .. }), "{label}");
+            let err = report.lanes[0].primary_effect_error.as_ref().expect("verification error");
+            assert_eq!(err.stage, "verify_sharing", "{label}");
+            assert_eq!(err.disposition, expected_disposition, "{label}");
+            let sh = report.lanes[0].accounting.sharing().expect("sharing accounting");
+            assert_eq!(sh.repair_verification_probes, 1, "{label}");
+            assert_eq!(sh.sharing_repairs_verified, 0, "{label}");
+            assert_eq!(sh.sharing_verification_unmet, 1, "{label}");
+            if replace_mode == ReplaceMode::AtomicStagedReplace {
+                assert_eq!(
+                    fs::symlink_metadata(target.join("blob.bin")).unwrap().ino(),
+                    old_ino,
+                    "pre-rename verification failure must preserve original target inode"
+                );
+            }
+            // Donor was probed ONCE during observation and reused during post-repair verification,
+            // while target was freshly FIEMAP-probed twice (observe + verify) to catch unshared copy.
+            assert_eq!(
+                report.sharing_donor_cache_stats(),
+                DonorSharingCacheStats {
+                    donor_fiemap_probes: 1,
+                    donor_run_reuses: 1,
+                    target_fiemap_probes: 2,
+                },
+                "{label}"
+            );
+        }
+    }
+
+    /// Cold-cache fallback on `probe_pair_sharing_verify_repaired`: when `donor_sharing` is
+    /// empty before post-repair verification, donor is probed fresh ONCE (`N=2` -> `N + 1`
+    /// total FIEMAPs instead of `2N`) and reused across remaining peers while still catching
+    /// unshared targets.
+    #[test]
+    fn verify_repaired_cold_donor_cache_probes_once_and_reuses_across_peers() {
+        use std::process::Command;
+        use diff_dirs_transfer_sync::{DonorSharingCache, DonorSharingCacheStats, probe_pair_sharing_verify_repaired};
+        use diff_dirs_tree_inspect::ObservationResources;
+
+        let s = Scratch::new("verify-cold-cache");
+        let donor = s.path("donor.bin");
+        let rx1 = s.path("rx1.bin");
+        let rx2 = s.path("rx2.bin");
+        let unshared = s.path("unshared.bin");
+        let payload = incompressible_bytes(64 * 1024, 0x2026_1222_5555_0003);
+        write_file(&donor, &payload);
+        write_file(&unshared, &payload);
+        assert!(Command::new("cp").arg("--reflink=always").arg(&donor).arg(&rx1).status().unwrap().success());
+        assert!(Command::new("cp").arg("--reflink=always").arg(&donor).arg(&rx2).status().unwrap().success());
+
+        let resources = ObservationResources::default();
+        let mut cache = DonorSharingCache::new();
+        assert!(cache.is_empty());
+
+        let p1 = probe_pair_sharing_verify_repaired(0, &donor, &rx1, &mut cache, &resources)
+            .unwrap()
+            .unwrap();
+        let p2 = probe_pair_sharing_verify_repaired(0, &donor, &rx2, &mut cache, &resources)
+            .unwrap()
+            .unwrap();
+        let p3 = probe_pair_sharing_verify_repaired(0, &donor, &unshared, &mut cache, &resources)
+            .unwrap()
+            .unwrap();
+
+        let expected_shared = PairSharing {
+            verdict: SharingVerdict::FullyShared { shared_bytes: 64 * 1024 },
+            inode: InodeRelation::DistinctPrivateInode,
+        };
+        assert_eq!(p1, expected_shared);
+        assert_eq!(p2, expected_shared);
+        assert_eq!(
+            p3,
+            PairSharing {
+                verdict: SharingVerdict::NotFullyShared {
+                    shared_bytes: 0,
+                    unshared_bytes: 64 * 1024,
+                },
+                inode: InodeRelation::DistinctPrivateInode,
+            }
+        );
+        assert_eq!(
+            cache.stats(),
+            DonorSharingCacheStats {
+                donor_fiemap_probes: 1,
+                donor_run_reuses: 2,
+                target_fiemap_probes: 3,
+            }
+        );
+    }
 }
 
 // ============================================================================

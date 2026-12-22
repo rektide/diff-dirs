@@ -411,6 +411,18 @@ impl<P: ObservationPolicy, S, A> GroupVisit<'_, P, S, A> {
         &self.walker.resources
     }
 
+    pub fn take_donor_sharing(&mut self) -> diff_dirs_tree_inspect::DonorSharingCache {
+        self.walker.live_group.as_mut().expect("live group").take_donor_sharing()
+    }
+
+    pub fn restore_donor_sharing(&mut self, cache: diff_dirs_tree_inspect::DonorSharingCache) {
+        self.walker.live_group.as_mut().expect("live group").restore_donor_sharing(cache);
+    }
+
+    pub fn donor_sharing_stats(&self) -> diff_dirs_tree_inspect::DonorSharingCacheStats {
+        self.walker.live_group.as_ref().expect("live group").donor_sharing_stats()
+    }
+
     pub fn relative(&self) -> &Path {
         self.walker.live_group.as_ref().expect("live group").relative()
     }
