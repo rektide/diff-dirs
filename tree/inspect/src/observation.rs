@@ -3524,8 +3524,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
         // Because `ObservationPolicy` is `Sync` and `AcquisitionCell` is thread-safe,
         // within-group evaluation can run in parallel when `execution == Execution::Parallel`.
         let lane_xattrs: Mutex<BTreeMap<usize, EntryXattrSlot>> = Mutex::new(BTreeMap::new());
-        let results: Vec<Result<(LiveLaneEntry<P::Context>, Option<ComparisonRecipe>), GroupLaneFailure>> =
-            indexed_map(&admitted_slots, execution, |entry_idx, &slot_idx| {
+        let results = indexed_map(&admitted_slots, execution, |entry_idx, &slot_idx| {
                 let slot = &slots[slot_idx];
                 evaluate_lane_slot(
                     policy,
