@@ -5,8 +5,14 @@ description: Current library adoption, demonstrated help, sharing limits and arc
 resource: /doc/consumer/jj-waltz.md
 status: maintained-assessment
 generated: { by: "model:openai/gpt-6-astra#xhigh", at: 2026-10-28 }
-updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-15" }
+updated: { by: "model:google/gemini-4-neon#high", at: "2026-12-22" }
 sources:
+  - resource: "agy://66eb7505-c2bd-4d06-ba5f-1c7a4cc04845"
+    title: "Wave 4 coordinator join and consumer account sync on diff-dirs 9344c7a3 + jj-waltz b328ba13."
+  - resource: "agy://0206d7f1-fa76-41cf-8d41-a9eab7113b8a"
+    title: "Synced jj-waltz consumer account with verified Wave 1–4 adoption, post-review fixes, and 12k-file H-R1 recheck."
+  - resource: /design/performance-safety/wave4-decision0.gem4nh.md
+    title: "Wave 4 joint correctness/performance decision and verified pair receipts (diff-dirs 9344c7a3 + jj-waltz b328ba13)."
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
     title: "Checked JW ordinary repair adoption and recorded attribute scope and sharing evidence limits."
   - resource: /design/overnight-review/consumer0.gpt63a.md
@@ -105,6 +111,37 @@ The [active delivery](/design/architecture/delivery0.gpt6ax.md) now owns the
 commissioned broader scope and actual implementation receipts.
 
 ## Current contextual adoption
+
+**December 22: JW `b328ba13` / provider `9344c7a3` (0.13.0 Waves 1–4).**
+Verified end-to-end across both repositories in the
+[Wave 4 joint decision](/design/performance-safety/wave4-decision0.gem4nh.md):
+
+- **Route-only ordinary traversal:** `JwOrdinaryEffect` now uses
+  `traverse_dir` and `create_route_if_needed` for `Search` ancestors, leaving
+  unselected workspace root and parent directory extended attributes untouched
+  on both matching and unmatched `**/cache` runs and crediting `0` planned /
+  `0` applications when absent routes do not materialize (`G-N3` fix).
+- **Aliased-inode refusal on native tracked refresh:** `reconcile_listed`
+  (`RetainedAttributes::ManifestExecutable`) refuses hardlinked targets whose
+  executable bit would change before `chmod`; `NativeGuard` / lane acceptance
+  tests confirm incomplete coverage blocks native adoption while no-op
+  hardlinks stay zero-write.
+- **Default Linux `file-comparison` build + pre-mutation `--no-default-features`
+  refusal:** `jj-waltz` enables `file-comparison` by default so `--sharing`
+  works without rebuilding; lazily boxing `AcquisitionCell::comparison`
+  (`496 B` align 16 → `216 B` align 8, `H-R1` fix) eliminated the `12,000`-file
+  compile-time tax (`add` `+0.20%`, `mixed` `ordinary_ms` `-0.05%` vs
+  `--no-default-features`, `0` `FIEMAP` and `0` xattr syscalls when `--sharing`
+  is disabled). On `--no-default-features` builds, `ResolvedCommand::resolve`
+  rejects any active `--sharing` before preview, `Phase::Preserve`, or tracked
+  writes (`G-B1` fix).
+- **Explicit `best-effort-*` vs `ensure-*` sharing modes (opt-in only):**
+  `best-effort-*` probes Btrfs extents and attempts `CopyPolicy::ReflinkRequired`
+  renewals without re-probing (`~194 µs`/file on 64 KiB incompressible extents);
+  `ensure-*` freshly re-probes repaired pairs (`+90.8 µs`/repaired file above
+  `best-effort`) and fails explicitly on unmet verification. Because Btrfs
+  inline small files stay `Unknown(inline)` (`+204 ms` / `6.3×` `ordinary_ms`
+  across 4,096 tiny files for 0 repairs), `--sharing` remains strictly opt-in.
 
 **December 15: JW `d7de022a` / provider `ecaee572` (0.13.0).** JW added
 `--xattrs` and `--sharing` for ordinary reseed payloads, both off by default.

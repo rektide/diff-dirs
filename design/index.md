@@ -5,8 +5,12 @@ description: Reading paths through consumer fit, I/O research, implementation de
 resource: /design/index.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-22" }
+updated: { by: "model:google/gemini-4-neon#high", at: "2026-12-22" }
 sources:
+  - resource: "agy://66eb7505-c2bd-4d06-ba5f-1c7a4cc04845"
+    title: "Linked Wave 4 correctness review, performance review, and joint baseline decision."
+  - resource: "agy://0206d7f1-fa76-41cf-8d41-a9eab7113b8a"
+    title: "Updated design index with Wave 4 reviews and joint decision."
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
     title: "Connect the joined review, consumer checks and subsequent four-wave performance and safety plan."
   - resource: "opencode://ses_d84c39a47ffer3gnPw5WN0EONo"
@@ -102,8 +106,11 @@ sources:
 The [root specification](../README.md) owns the current public contract.
 
 - [Performance and safety plan](performance-safety/README.md): after the
-  first fixes, four proposed waves cover write authority and reporting,
-  the cost of safer replacement, end-to-end sharing and independent validation.
+  first fixes, four waves cover write authority and reporting,
+  the cost of safer replacement, end-to-end sharing, and independent validation
+  ([Reviewer G correctness](performance-safety/wave4-correctness-review0.gem4nh.md),
+  [Reviewer H performance](performance-safety/wave4-perf-review0.gem4nh.md), and
+  the [Wave 4 joint decision](performance-safety/wave4-decision0.gem4nh.md)).
 - [Morning review synthesis](overnight-review/review0-syn0.gpt63a.md):
   start here for the cross-tree example, what the rebuild earned, and which
   writes and reports to fix first. The [reading guide](overnight-review/README.md)

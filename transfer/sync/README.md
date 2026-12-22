@@ -1,12 +1,18 @@
 ---
 type: Specification
 title: diff-dirs-transfer-sync
-description: Streaming Walker-driven filesystem synchronization, slot-bound EffectPolicy, explicit copy/publication policies, listed manifest execution, and forward-only PartsV6 quiescent continuation.
+description: Streaming Walker-driven filesystem synchronization, slot-bound EffectPolicy, explicit copy/publication/replacement/sharing policies, listed manifest execution, and forward-only PartsV7 quiescent continuation.
 resource: /transfer/sync/README.md
 status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:google/gemini-4-carbon#high", at: 2026-12-15 }
+updated: { by: "model:google/gemini-4-neon#high", at: 2026-12-22 }
 sources:
+  - resource: "agy://66eb7505-c2bd-4d06-ba5f-1c7a4cc04845"
+    title: "Wave 4 coordinator integration and maintained crate contract sync on diff-dirs 9344c7a3."
+  - resource: "agy://0206d7f1-fa76-41cf-8d41-a9eab7113b8a"
+    title: "Synced transfer/sync README with verified Wave 1–4 behavior (PartsV7, aliased-inode guards, route-only traversal, DirectReplace/Collapse safety, and SharingPolicy)."
+  - resource: /design/performance-safety/wave4-decision0.gem4nh.md
+    title: "Wave 4 joint correctness/performance decision and verified contract recommendations."
   - resource: "agy://8df9e1dc-f0a0-409f-ae4c-84a2368c8e28"
     title: Documented truthful stream publication receipts, facade Report parity, and listed AbsentOnly vs. ReplaceLeaf publication boundary
   - resource: "agy://3edb1ee5-c520-4893-a0cd-058d4d7fda3c"
@@ -22,9 +28,9 @@ sources:
   - resource: /transfer/sync/src/stream/mod.rs
     title: Unified SyncStream engine, WriteOperation, LaneMode, StreamLaneSpec, and ParallelLeafWorkers
   - resource: /transfer/sync/src/stream/policy.rs
-    title: Slot-bound EffectPolicy, MirrorEffectPolicy, SelectionBuilder::preview, PublicationPolicy, ReplaceMode, and FailPolicy
+    title: Slot-bound EffectPolicy, MirrorEffectPolicy, SelectionBuilder::preview, PublicationPolicy, ReplaceMode, SharingPolicy, and FailPolicy
   - resource: /transfer/sync/src/stream/checkpoint.rs
-    title: Forward-only QuiescentSync and PartsV6 continuation
+    title: Forward-only QuiescentSync and PartsV7 continuation
   - resource: /transfer/sync/src/facade.rs
     title: Convenience mirror, mirror_checked, mirror_in_pool, update, and clear entrypoints over SyncStream
   - resource: /transfer/sync/src/listed.rs
@@ -113,19 +119,51 @@ listings in one pass:
     `0700` staging (Tier 1 sibling or Tier 2 wrapper) plus verified
     `renameat2(RENAME_NOREPLACE)`.
   - `ReplaceMode::{DirectReplace, AtomicStagedReplace}` governs changed leaf
-    replacement (`DirectReplace` default; `AtomicStagedReplace` stages in a
-    private sibling slot and renames atomically so preparation failure leaves
-    the old leaf untouched).
+    replacement. `DirectReplace` (default) opens the donor regular file before
+    unlinking the existing target leaf so donor-open errors preserve the old
+    inode and bytes (`FailureSide::Donor`, `FailureDisposition::PreRetirement`),
+    while late post-unlink clone/copy failures report
+    `FailureDisposition::RetiredUnfilled` with zero partial residue. Opt-in
+    `AtomicStagedReplace` stages in a private sibling slot and renames
+    atomically so late clone/copy or strict pre-publish verification failures
+    preserve the old leaf untouched (`FailureDisposition::PreRetirement`).
   - `CreateMode::{Default, VisibleDirect, PrivateStaged, RequirePrivate}` allows
     per-directory overrides inside `EffectPolicy`.
-- **Conditional routing, transitions, and failure policies:**
-  - `PlannedAction::CreateIfNeeded` descends source-only directories lazily,
-    materializing pending ancestor chains only when a descendant actually needs
-    a namespace write and applying directory modes in postorder.
+  - `SharingPolicy::{Disabled, BestEffortShared, EnsureShared}` (default
+    `Disabled`: zero `FIEMAP` ioctls and zero heap allocations) opts into
+    pairwise Btrfs extent-sharing observation and `CopyPolicy::ReflinkRequired`
+    repair on `Comparison::Equal` regular files, recording structured
+    [`SharingAccounting`](src/stream/policy.rs) (`observation_probes`,
+    verdict/unknown breakdowns, privacy vs. sharing renewals, and post-repair
+    verification counts). `BestEffortShared` attempts renewals without
+    post-repair re-probing (`sharing_repairs_verified == 0`); `EnsureShared`
+    re-probes ONLY repaired pairs with fresh kernel evidence
+    (`probe_pair_sharing_fresh`) before crediting `sharing_repairs_verified`
+    and fails explicitly on unmet verification obligations. Pre-mutation
+    `validate_sharing_policy` / `pair_sharing_backend_available()` reject active
+    sharing policies when the `file-comparison` backend is absent or
+    `CopyPolicy` is not `ReflinkRequired`.
+- **Conditional routing, transitions, failure provenance, and failure policies:**
+  - `SelectionBuilder::traverse_dir` and `SelectionBuilder::create_route_if_needed`
+    traverse or lazily materialize unselected routing-only ancestor directories
+    without acquiring or modifying donor permissions or extended attributes
+    (preserving unselected ancestor tags and enforcing `DeclaredRole::RouteOnly`
+    boundaries). `SelectionBuilder::keep_dir` and `create_if_needed` manage
+    explicit directory modes and opt-in `XattrSyncPolicy` on selected
+    directories.
   - Directory↔leaf transitions (`Expand` and `Collapse`) run inside the same
     streaming state machine: `Expand` stages non-destructively; `Collapse`
-    preflights the affected target subtree read-only via `Walker` before
-    dismantling.
+    enforces unrestricted recursive subtree authority (refusing narrowed
+    manifests in both preview and execution with `EffectErrorKind::Refused`),
+    preflights the target subtree read-only via `Walker`, pre-stages the
+    incoming leaf outside the doomed subtree before destructive removal,
+    credits incremental removals, and restores `0550` directory modes on
+    partial removal failure.
+  - Failures distinguish `FailureSide::{Donor, Target}` and
+    `FailureDisposition::{PreRetirement, RetiredUnfilled, PublishedCleanupFailed}`,
+    preserving `published_roots` and visible progress when post-publication
+    wrapper cleanup fails, and preserving `observed.scoped = true` across both
+    `Step::Finish` and `Step::Cleanup` when failing inside a focused directory.
   - `FailPolicy::ContinueOtherLanes` (default) unwinds only the failed lane
     through `Step::Cleanup` while healthy peer lanes finish;
     `FailPolicy::SoftFailFast` invokes `walker.abort_all()` at step boundaries.
@@ -164,35 +202,42 @@ println!("lanes: {}", report.lanes.len());
 
 ### Read-only dry-run lowering (`SelectionBuilder::preview`)
 
-[`SelectionBuilder::preview(lane, &effect_policy)`](src/stream/policy.rs) runs
-the exact same `EffectPolicy::prepare` lowering against an `EnrichableLane`
-without touching the target filesystem, returning a [`LanePreview`](src/stream/policy.rs)
-containing the validated `(entry_index, PlannedAction)` list and committed
-`PlannedDescent`s. Callers can inspect planned work directly inside a custom
-`Walker` loop without constructing a writer scope or mutating target paths.
+[`SelectionBuilder::preview(lane, &effect_policy)`](src/stream/policy.rs) (and
+[`SelectionBuilder::preview_with_options`](src/stream/policy.rs) when binding
+`ScopeOptions`-level `XattrSyncPolicy` / `CopyPolicy`) runs the exact same
+`EffectPolicy::select` lowering against an `EnrichableLane` without touching the
+target filesystem, returning a [`LanePreview`](src/stream/policy.rs) containing
+the validated `(entry_index, PlannedAction)` list, committed `PlannedDescent`s,
+`SharingValidation`, and optional `SharingAccounting`. Preview enforces the same
+`DeclaredRole::RouteOnly` and narrowed-manifest `Collapse` authority checks as
+live `SyncStream` execution.
 
-## Quiescent continuation (`QuiescentSync` and `PartsV6`)
+## Quiescent continuation (`QuiescentSync` and `PartsV7`)
 
 [`QuiescentSync`](src/stream/checkpoint.rs) wraps `SyncStream` for opt-in
 cross-process continuation while imposing zero checkpoint overhead on in-process
 `SyncStream` callers. See the [continuation reading guide](/doc/continuation/README.md)
 and runnable [`examples/reconcile`](/examples/reconcile/README.md) consumer.
 
-- **Forward-only `PartsV6` (`PARTS_V6_VERSION == 6`):** `PartsV6::validate()`
-  and `QuiescentSync::resume(...)` require `version == 6` and reject any other
-  version cleanly with `CheckpointError::UnsupportedVersion` (no legacy v3/v5
-  migration code).
+- **Forward-only `PartsV7` (`PARTS_V7_VERSION == 7`):** `PartsV7::validate()`
+  and `QuiescentSync::resume(...)` require `version == 7`, rejecting `v3`/`v5`/`v6`
+  checkpoints with `CheckpointError::UnsupportedVersion` and rejecting
+  `DirectoryInput`, observation-recipe, `EffectPolicy` descriptor, or
+  `policy_identity` drift before touching disk (`CheckpointError::PolicyMismatch`).
 - **Quiescent-only boundaries:** Live metadata, `AcquisitionCell`s,
   `StreamScope`s, `AdmittedRoute`s, open file descriptors, `ExpandStage`s,
   `LazyAncestor` chains, `RemoveDir`s, and unfinalized `CreateDir`s never cross
-  a checkpoint boundary.
-  - `pause()` returns `PauseStatus::Paused(PartsV6)` at quiescent boundaries or
+  a checkpoint boundary, while accumulated partiality (`observed.scoped`,
+  `caller_pruned_children`), `primary_effect_error`, and
+  `materialized_lazy_ancestors` survive pause/resume intact.
+  - `pause()` returns `PauseStatus::Paused(PartsV7)` at quiescent boundaries or
     `PauseStatus::BusyPinnedRegion` with zero extra writes when a lane holds a
     pinned staging/removal/unfinalized region.
   - `drain_and_pause()` settles active pinned regions through their closing
-    `Step::Finish` before emitting `PartsV6`.
-  - `resume(parts, ...)` validates `PartsV6`, binds fresh policies, and
-    re-admits all active-ancestry routes afresh in a new `Walker`.
+    `Step::Finish` before emitting `PartsV7`.
+  - `resume(parts, ...)` validates `PartsV7`, checks policy/input compatibility,
+    binds fresh policies, and re-admits all active-ancestry routes afresh in a
+    new `Walker`.
 
 ## Complete desired and owned manifests (`reconcile_listed`)
 
@@ -215,6 +260,11 @@ independently declared previously owned leaves (`OwnedLeafSet`) across ordered
 - `RetainedAttributes::ManifestExecutable` opts into conforming Unix `0o111`
   executable bits in place on retained regular leaves that declared an exact
   executable expectation (`RetainedAttributes::Preserve` leaves them untouched).
+  Before `chmod`, `conform_retained_executable` refuses any aliased target
+  inode (`st_nlink > 1` or same `(dev, ino)` as the donor) with
+  `EffectErrorKind::Refused` so unselected hardlinked aliases are never
+  modified, while already-matching no-op hardlinks succeed with zero writes
+  (same aliased-inode refusal applies to streaming `ConformXattrs`).
 - A pure [`ListedGuard`](src/listed.rs) can inspect route and entry facts and
   refuse invalid candidates, without dropping obligations or widening authority.
 - [`ListedReport`](src/listed.rs) returns independent per-lane `ListedOutcome`s

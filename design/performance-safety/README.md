@@ -5,7 +5,14 @@ description: "Four proposed waves for diff-dirs and jj-waltz: shared constraints
 resource: /design/performance-safety/README.md
 status: proposed
 generated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-22" }
+updated: { by: "model:google/gemini-4-neon#high", at: "2026-12-22" }
 sources:
+  - resource: "agy://66eb7505-c2bd-4d06-ba5f-1c7a4cc04845"
+    title: "Linked completed Wave 4 correctness/performance reviews and joint baseline decision."
+  - resource: "agy://0206d7f1-fa76-41cf-8d41-a9eab7113b8a"
+    title: "Recorded Wave 4 review reports and joint decision links after post-review fixes and recheck."
+  - resource: /design/performance-safety/wave4-decision0.gem4nh.md
+    title: "Wave 4 joint decision and verified pair receipts (diff-dirs 9344c7a3 + jj-waltz b328ba13)."
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
     title: "Operator's performance-first direction, post-fix checks, commit composition and request for four wave briefs."
   - resource: /design/overnight-review/review0-syn0.gpt63a.md
@@ -56,7 +63,7 @@ interpretation of evidence.
 | [1 · Correctness](wave1-correctness0.gpt63a.md) | A: retained permissions. B: directory authority. C: reports and resume. | Do actual writes stay in scope, and can callers trust the answer? |
 | [2 · Replacement](wave2-replacement0.gpt63a.md) | D: cheaper failure protection. E: independent staged-replacement experiments. | Which protections earn default status, and which remain opt-in? |
 | [3 · Sharing](wave3-sharing0.gpt63a.md) | F: one cross-repository owner for the library and `jw reseed`. | What can the application actually establish, at what cost? |
-| [4 · Validation](wave4-validation0.gpt63a.md) | G: independent correctness review. H: independent performance comparison. | Which exact revision pair, guarantees and limits form the next baseline? |
+| [4 · Validation](wave4-validation0.gpt63a.md) | G: [independent correctness review](wave4-correctness-review0.gem4nh.md). H: [independent performance comparison](wave4-perf-review0.gem4nh.md). | [Joint decision](wave4-decision0.gem4nh.md): verified pair `diff-dirs` `9344c7a3` + `jj-waltz` `b328ba13` after post-review fixes (`H-R1`, `G-B1`, `G-N1`, `G-N2`, `G-N3`) and 12k-file ABBA recheck. |
 
 **Start A, B and C together.** E may start measuring the unchanged baseline
 alongside them. Join A–C before D changes the writer. Compare D and E on
