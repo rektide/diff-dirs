@@ -425,12 +425,19 @@ impl<C> BoundAction<C> {
             Self::ConformXattrs { namespace, .. } => PlannedAction::ConformXattrs(*namespace),
             Self::RemoveLeaf { .. } => PlannedAction::RemoveLeaf,
             Self::TraverseDir { .. } => PlannedAction::TraverseDir,
-            Self::KeepDir { desired_mode, .. } => PlannedAction::KeepDir {
+            Self::KeepDir {
+                desired_mode,
+                desired_xattrs,
+                ..
+            } => PlannedAction::KeepDir {
                 desired_mode: *desired_mode,
+                conform_xattrs: desired_xattrs.as_deref().and_then(|d| d.policy.namespace()),
             },
             Self::CreateDir { mode, .. } => PlannedAction::CreateDir(*mode),
             Self::CreateRouteIfNeeded { .. } => PlannedAction::CreateRouteIfNeeded,
-            Self::CreateIfNeeded { .. } => PlannedAction::CreateIfNeeded,
+            Self::CreateIfNeeded { desired_xattrs, .. } => PlannedAction::CreateIfNeeded {
+                copy_xattrs: desired_xattrs.as_deref().and_then(|d| d.policy.namespace()),
+            },
             Self::RemoveDir { .. } => PlannedAction::RemoveDir,
             Self::Expand { .. } => PlannedAction::Expand,
             Self::Collapse { .. } => PlannedAction::Collapse,
@@ -505,7 +512,7 @@ impl SelectionReceipt {
                 // `CreateIfNeeded` / `CreateRouteIfNeeded` are credited once on their owning
                 // `LazyAncestor` coordinate only when descendant work actually attempts/performs
                 // materialization.
-                PlannedAction::CreateIfNeeded
+                PlannedAction::CreateIfNeeded { .. }
                 | PlannedAction::CreateRouteIfNeeded
                 | PlannedAction::TraverseDir
                 | PlannedAction::KeepDir { .. }
@@ -530,16 +537,22 @@ pub enum PlannedAction {
     /// managing its permissions or extended attributes (zero attribute/xattr acquisition).
     TraverseDir,
     /// Retain and descend into a selected existing target directory, managing explicit
-    /// `desired_mode` and/or extended attributes per the active [`XattrSyncPolicy`].
-    KeepDir { desired_mode: Option<u32> },
+    /// `desired_mode` and/or extended attributes (`conform_xattrs`) when enabled.
+    KeepDir {
+        desired_mode: Option<u32>,
+        conform_xattrs: Option<XattrNamespace>,
+    },
     CreateDir(CreateMode),
     /// Lazily create a missing routing-only ancestor directory only when a descendant
     /// writes, without managing donor permissions or extended attributes (zero
     /// attribute/xattr acquisition).
     CreateRouteIfNeeded,
     /// Lazily create a missing managed conditional ancestor directory only when a
-    /// descendant writes, inheriting donor permissions and active extended attributes.
-    CreateIfNeeded,
+    /// descendant writes, inheriting donor permissions and (when `copy_xattrs` is `Some`)
+    /// donor extended attributes.
+    CreateIfNeeded {
+        copy_xattrs: Option<XattrNamespace>,
+    },
     RemoveDir,
     Expand,
     Collapse,
@@ -647,8 +660,27 @@ impl<'a, C> SelectionBuilder<'a, C> {
 
     /// Run `policy.select(&mut builder)` and full sealing validation strictly read-only,
     /// skipping execution-only donor/target payload enrichment (`lstat`/`read_link`) while
-    /// preserving every slot-bound invariant and legal descent rule.
+    /// preserving every slot-bound invariant, directory xattr conformance check, and legal
+    /// descent rule.
+    ///
+    /// Callers that configure [`XattrSyncPolicy`] or [`CopyPolicy`] via
+    /// [`ScopeOptions`](super::ScopeOptions) rather than inside `policy` itself should call
+    /// [`Self::preview_with_options`] so preview evaluates the exact same policies as live
+    /// execution.
     pub fn preview<E: EffectPolicy<C>>(lane: EnrichableLane<'a, C>, policy: &E) -> Result<LanePreview<C>, EffectError> {
+        Self::preview_with_options(lane, policy, XattrSyncPolicy::Disabled, None)
+    }
+
+    /// Run [`Self::preview`] with explicit initial [`XattrSyncPolicy`] and optional
+    /// [`CopyPolicy`], matching live [`SyncStream`](super::SyncStream) option binding so
+    /// managed directory xattr conformance and copy-policy checks are reflected identically
+    /// in preview.
+    pub fn preview_with_options<E: EffectPolicy<C>>(
+        lane: EnrichableLane<'a, C>,
+        policy: &E,
+        xattr_policy: XattrSyncPolicy,
+        copy_policy: Option<CopyPolicy>,
+    ) -> Result<LanePreview<C>, EffectError> {
         let len = lane.len();
         let mut builder = Self {
             lane,
@@ -657,8 +689,8 @@ impl<'a, C> SelectionBuilder<'a, C> {
             kept_leaves: 0,
             kept_retained: 0,
             preview_mode: true,
-            xattr_policy: XattrSyncPolicy::Disabled,
-            copy_policy: None,
+            xattr_policy,
+            copy_policy,
             ops: Vec::new(),
             preview_ops: Vec::new(),
             preview_descents: Vec::new(),
@@ -1354,8 +1386,20 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 ));
             }
         };
+        let desired_xattrs = if sides == Sides::BOTH {
+            self.enrich_paired_dir_xattrs(slot_idx)?
+        } else {
+            None
+        };
         if self.preview_mode {
-            self.preview_ops.push((slot_idx, PlannedAction::KeepDir { desired_mode }));
+            let conform_xattrs = desired_xattrs.as_deref().and_then(|d| d.policy.namespace());
+            self.preview_ops.push((
+                slot_idx,
+                PlannedAction::KeepDir {
+                    desired_mode,
+                    conform_xattrs,
+                },
+            ));
             self.preview_descents.push(PlannedDescent {
                 slot_idx,
                 sides,
@@ -1363,11 +1407,6 @@ impl<'a, C> SelectionBuilder<'a, C> {
             });
             return Ok(());
         }
-        let desired_xattrs = if sides == Sides::BOTH {
-            self.enrich_paired_dir_xattrs(slot_idx)?
-        } else {
-            None
-        };
         self.ops.push(BoundSlotOp {
             slot_idx,
             action: BoundAction::KeepDir {
@@ -1486,8 +1525,11 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 "create_if_needed requires target to be observed Absent",
             ));
         }
+        let desired_xattrs = self.enrich_donor_desired_xattrs(slot_idx)?;
         if self.preview_mode {
-            self.preview_ops.push((slot_idx, PlannedAction::CreateIfNeeded));
+            let copy_xattrs = desired_xattrs.as_deref().and_then(|d| d.policy.namespace());
+            self.preview_ops
+                .push((slot_idx, PlannedAction::CreateIfNeeded { copy_xattrs }));
             self.preview_descents.push(PlannedDescent {
                 slot_idx,
                 sides: Sides::SOURCE_ONLY,
@@ -1496,7 +1538,6 @@ impl<'a, C> SelectionBuilder<'a, C> {
             return Ok(());
         }
         let desired_mode = self.enrich_donor_dir_mode(slot_idx)?;
-        let desired_xattrs = self.enrich_donor_desired_xattrs(slot_idx)?;
         self.ops.push(BoundSlotOp {
             slot_idx,
             action: BoundAction::CreateIfNeeded {

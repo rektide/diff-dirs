@@ -4474,7 +4474,13 @@ fn selection_builder_preview_read_only_mirror_jw_collapse_and_unsupported_refusa
     assert!(planned_by_path.contains(&(PathBuf::from("fresh_link"), PlannedAction::CreateLeaf)));
     assert!(planned_by_path.contains(&(PathBuf::from("new_dir"), PlannedAction::CreateDir(CreateMode::Default))));
     assert!(planned_by_path.contains(&(PathBuf::from("new_dir/inside.txt"), PlannedAction::CreateLeaf)));
-    assert!(planned_by_path.contains(&(PathBuf::from("keep_dir"), PlannedAction::KeepDir { desired_mode: None })));
+    assert!(planned_by_path.contains(&(
+        PathBuf::from("keep_dir"),
+        PlannedAction::KeepDir {
+            desired_mode: None,
+            conform_xattrs: None,
+        }
+    )));
     assert!(planned_by_path.contains(&(PathBuf::from("keep_dir/sub_new.txt"), PlannedAction::CreateLeaf)));
     assert!(planned_by_path.contains(&(PathBuf::from("stale.txt"), PlannedAction::RemoveLeaf)));
     assert!(planned_by_path.contains(&(PathBuf::from("stale_dir"), PlannedAction::RemoveDir)));
@@ -4608,7 +4614,10 @@ fn selection_builder_preview_read_only_mirror_jw_collapse_and_unsupported_refusa
             });
         }
     }
-    assert!(jw_ops.contains(&(PathBuf::from("packages"), PlannedAction::CreateIfNeeded)));
+    assert!(jw_ops.contains(&(
+        PathBuf::from("packages"),
+        PlannedAction::CreateIfNeeded { copy_xattrs: None }
+    )));
     assert!(jw_ops.contains(&(
         PathBuf::from("packages/selected"),
         PlannedAction::CreateDir(CreateMode::VisibleDirect)
@@ -4616,7 +4625,10 @@ fn selection_builder_preview_read_only_mirror_jw_collapse_and_unsupported_refusa
     assert!(jw_ops.contains(&(PathBuf::from("packages/selected/art.bin"), PlannedAction::CreateLeaf)));
     assert!(jw_ops.contains(&(
         PathBuf::from("existing_pkg"),
-        PlannedAction::KeepDir { desired_mode: Some(0o755) }
+        PlannedAction::KeepDir {
+            desired_mode: Some(0o755),
+            conform_xattrs: None,
+        }
     )));
     assert!(jw_ops.contains(&(
         PathBuf::from("existing_pkg/renew.txt"),
@@ -6942,6 +6954,16 @@ mod xattr_sync_tests {
                 planned.contains(&(PathBuf::from("ro_same.txt"), PlannedAction::ConformXattrs(XattrNamespace::UserOnly))),
                 "expected PlannedAction::ConformXattrs on ro_same.txt, got {planned:?}"
             );
+            assert!(
+                planned.contains(&(
+                    PathBuf::from("paired_dir"),
+                    PlannedAction::KeepDir {
+                        desired_mode: None,
+                        conform_xattrs: Some(XattrNamespace::UserOnly),
+                    }
+                )),
+                "expected PlannedAction::KeepDir with conform_xattrs on paired_dir, got {planned:?}"
+            );
         }
 
         // Now run live SyncStream and prove ZERO file copies/reflinks and IDENTICAL inodes!
@@ -7914,6 +7936,234 @@ mod xattr_sync_tests {
             get_user_xattrs(&target5.join("pkg/cache")).get(b"user.cache"),
             Some(b"fresh".as_slice())
         );
+    }
+
+    /// Wave 1B Preview Honesty Witness & Controls:
+    /// - Route traversal (`traverse_dir` / `create_route_if_needed`) exposes `TraverseDir` /
+    ///   `CreateRouteIfNeeded` in preview with ZERO xattr acquisitions and ZERO metadata writes.
+    /// - Managed `keep_dir` exposes `conform_xattrs: Some(UserOnly)` in preview whenever donor
+    ///   and target directory xattrs actually differ (and `None` when already equal or disabled),
+    ///   matching live execution 1-for-1.
+    /// - Managed `create_if_needed` exposes `copy_xattrs: Some(UserOnly)` when donor carries
+    ///   xattrs and `None` when untagged or disabled.
+    /// - `SelectionBuilder::preview_with_options` propagates `ScopeOptions`-side `XattrSyncPolicy`
+    ///   faithfully when the `EffectPolicy` itself delegates to `builder.xattr_policy()`.
+    #[test]
+    fn preview_exposes_managed_dir_xattr_work_and_keeps_routes_zero_acquisition() {
+        let run_preview = |donor: &Path,
+                           target: &Path,
+                           effect: &CacheSearchEffect,
+                           builder_xattr: Option<XattrSyncPolicy>|
+         -> (Vec<(PathBuf, PlannedAction)>, diff_dirs_tree_inspect::ObservationCountersSnapshot) {
+            let mut walker: Walker<CacheSearchObs, (), ()> =
+                Walker::bind_roots(CacheSearchObs, donor, vec![LaneSpec::new(target)]).unwrap();
+            let mut planned = Vec::new();
+            while let Some(step) = walker.next_step().unwrap() {
+                if let Step::Group(mut visit) = step {
+                    let preview = {
+                        let lane = visit.lane_mut(0).unwrap();
+                        match builder_xattr {
+                            Some(xp) => SelectionBuilder::preview_with_options(lane, effect, xp, None).unwrap(),
+                            None => SelectionBuilder::preview(lane, effect).unwrap(),
+                        }
+                    };
+                    let obs = visit.lane(0).unwrap();
+                    for (slot_idx, action) in &preview.ops {
+                        planned.push((obs.entry(*slot_idx).rel.to_path_buf(), *action));
+                    }
+                    let child_descents = preview
+                        .descents
+                        .into_iter()
+                        .map(|d| ChildChoice {
+                            name: obs.entry(d.slot_idx).name.to_os_string(),
+                            sides: d.sides,
+                            context: d.context,
+                            state: (),
+                            acc: (),
+                        })
+                        .collect();
+                    visit.commit(CommitPlan {
+                        lanes: vec![LaneCommit {
+                            lane: 0,
+                            child_descents,
+                            extra_pruned_children: 0,
+                        }],
+                    });
+                }
+            }
+            (planned, walker.metrics().observation)
+        };
+
+        for xattr_policy in [
+            XattrSyncPolicy::Disabled,
+            XattrSyncPolicy::BestEffort(XattrNamespace::UserOnly),
+            XattrSyncPolicy::Require(XattrNamespace::UserOnly),
+        ] {
+            let s = Scratch::new("w1b-preview-honesty");
+            let donor = s.path("donor");
+            let target = s.path("target");
+            // 1. Existing route `pkg/` (tagged on target, untagged on donor) with:
+            //    - `pkg/drifted/cache/` (paired dir with real tag drift)
+            //    - `pkg/clean/cache/` (paired dir with matching tags)
+            //    - `pkg/nohit/other/` (unmatched route)
+            // 2. Missing route `absent_tagged/` (tagged on donor, absent on target)
+            // 3. Missing route `absent_plain/` (untagged on donor, absent on target)
+            fs::create_dir_all(donor.join("pkg/drifted/cache")).unwrap();
+            fs::create_dir_all(donor.join("pkg/clean/cache")).unwrap();
+            fs::create_dir_all(donor.join("pkg/nohit/other")).unwrap();
+            fs::create_dir_all(donor.join("absent_tagged/other")).unwrap();
+            fs::create_dir_all(donor.join("absent_plain/other")).unwrap();
+
+            fs::create_dir_all(target.join("pkg/drifted/cache")).unwrap();
+            fs::create_dir_all(target.join("pkg/clean/cache")).unwrap();
+            fs::create_dir_all(target.join("pkg/nohit/other")).unwrap();
+
+            set_xattr(&target.join("pkg"), b"user.review", b"keep");
+            set_xattr(&donor.join("pkg/drifted/cache"), b"user.cache", b"fresh");
+            set_xattr(&target.join("pkg/drifted/cache"), b"user.stale", b"old");
+            set_xattr(&donor.join("pkg/clean/cache"), b"user.cache", b"same");
+            set_xattr(&target.join("pkg/clean/cache"), b"user.cache", b"same");
+            set_xattr(&donor.join("absent_tagged"), b"user.donor_dir", b"tag");
+
+            let route_effect = CacheSearchEffect {
+                xattr_policy,
+                manage_lazy_ancestors: false,
+            };
+            let (planned, preview_obs) = run_preview(&donor, &target, &route_effect, None);
+
+            // Preview must be strictly read-only.
+            assert_eq!(get_user_xattrs(&target.join("pkg")).get(b"user.review"), Some(b"keep".as_slice()));
+            assert_eq!(
+                get_user_xattrs(&target.join("pkg/drifted/cache")).get(b"user.stale"),
+                Some(b"old".as_slice())
+            );
+            assert!(!target.join("absent_tagged").exists());
+
+            // Routing ancestors always plan TraverseDir / CreateRouteIfNeeded with ZERO xattr reads on routes!
+            assert!(planned.contains(&(PathBuf::from("pkg"), PlannedAction::TraverseDir)));
+            assert!(planned.contains(&(PathBuf::from("pkg/drifted"), PlannedAction::TraverseDir)));
+            assert!(planned.contains(&(PathBuf::from("pkg/clean"), PlannedAction::TraverseDir)));
+            assert!(planned.contains(&(PathBuf::from("pkg/nohit"), PlannedAction::TraverseDir)));
+            assert!(planned.contains(&(PathBuf::from("absent_tagged"), PlannedAction::CreateRouteIfNeeded)));
+            assert!(planned.contains(&(PathBuf::from("absent_plain"), PlannedAction::CreateRouteIfNeeded)));
+
+            let expected_conform = xattr_policy.namespace();
+            assert!(
+                planned.contains(&(
+                    PathBuf::from("pkg/drifted/cache"),
+                    PlannedAction::KeepDir {
+                        desired_mode: None,
+                        conform_xattrs: expected_conform,
+                    }
+                )),
+                "drifted selected dir must expose conform_xattrs={expected_conform:?} in preview ({xattr_policy:?}): {planned:?}"
+            );
+            assert!(
+                planned.contains(&(
+                    PathBuf::from("pkg/clean/cache"),
+                    PlannedAction::KeepDir {
+                        desired_mode: None,
+                        conform_xattrs: None,
+                    }
+                )),
+                "equal selected dir must report conform_xattrs=None in preview ({xattr_policy:?}): {planned:?}"
+            );
+
+            if xattr_policy.is_enabled() {
+                // ONLY the two selected `cache` dirs incurred xattr reads (2 donor, 2 target);
+                // ZERO on `pkg`, `pkg/drifted`, `pkg/clean`, `pkg/nohit`, `absent_tagged`, `absent_plain`!
+                assert_eq!(preview_obs.donor_xattr_acquisitions, 2, "{xattr_policy:?}");
+                assert_eq!(preview_obs.target_xattr_acquisitions, 2, "{xattr_policy:?}");
+            } else {
+                assert_eq!(preview_obs.donor_xattr_acquisitions, 0);
+                assert_eq!(preview_obs.target_xattr_acquisitions, 0);
+            }
+
+            // Managed `create_if_needed` preview exposes `copy_xattrs: Some(UserOnly)` on tagged donor
+            // and `None` on untagged donor (or when disabled).
+            let managed_effect = CacheSearchEffect {
+                xattr_policy,
+                manage_lazy_ancestors: true,
+            };
+            let (managed_planned, _) = run_preview(&donor, &target, &managed_effect, None);
+            assert!(
+                managed_planned.contains(&(
+                    PathBuf::from("absent_tagged"),
+                    PlannedAction::CreateIfNeeded {
+                        copy_xattrs: expected_conform,
+                    }
+                )),
+                "managed CreateIfNeeded must expose copy_xattrs={expected_conform:?}: {managed_planned:?}"
+            );
+            assert!(
+                managed_planned.contains(&(
+                    PathBuf::from("absent_plain"),
+                    PlannedAction::CreateIfNeeded { copy_xattrs: None }
+                )),
+                "untagged managed CreateIfNeeded must report copy_xattrs=None: {managed_planned:?}"
+            );
+
+            // Live execution must match preview 1-for-1!
+            let preview_conform_count = planned
+                .iter()
+                .filter(|(_, a)| matches!(a, PlannedAction::KeepDir { conform_xattrs: Some(_), .. }))
+                .count() as u64;
+            let rep = SyncStream::bind(
+                CacheSearchObs,
+                route_effect,
+                &donor,
+                vec![StreamLaneSpec::writer(
+                    &target,
+                    ScopeOptions::default().with_xattr_policy(xattr_policy),
+                )],
+                SyncStreamConfig::default(),
+            )
+            .unwrap()
+            .run_to_completion()
+            .unwrap();
+            assert_eq!(rep.lanes[0].outcome, LaneOutcome::Completed);
+            assert_eq!(
+                rep.lanes[0].accounting.xattrs_conformed, preview_conform_count,
+                "preview conform_xattrs count must equal live xattrs_conformed ({xattr_policy:?})"
+            );
+            assert_eq!(
+                get_user_xattrs(&target.join("pkg")).get(b"user.review"),
+                Some(b"keep".as_slice()),
+                "unselected routing ancestor `pkg/` must preserve its tag"
+            );
+        }
+
+        // Control: `SelectionBuilder::preview_with_options` exposes directory xattr conformance even
+        // when `EffectPolicy` itself leaves `xattr_policy == Disabled` and delegates to `builder.xattr_policy()`.
+        let s_opt = Scratch::new("w1b-preview-with-options");
+        let donor_opt = s_opt.path("donor");
+        let target_opt = s_opt.path("target");
+        fs::create_dir_all(donor_opt.join("pkg/cache")).unwrap();
+        fs::create_dir_all(target_opt.join("pkg/cache")).unwrap();
+        set_xattr(&target_opt.join("pkg"), b"user.review", b"keep");
+        set_xattr(&donor_opt.join("pkg/cache"), b"user.cache", b"new");
+        set_xattr(&target_opt.join("pkg/cache"), b"user.cache", b"old");
+
+        let delegating_effect = CacheSearchEffect {
+            xattr_policy: XattrSyncPolicy::Disabled,
+            manage_lazy_ancestors: false,
+        };
+        let (opt_planned, opt_obs) = run_preview(
+            &donor_opt,
+            &target_opt,
+            &delegating_effect,
+            Some(XattrSyncPolicy::BestEffort(XattrNamespace::UserOnly)),
+        );
+        assert!(opt_planned.contains(&(PathBuf::from("pkg"), PlannedAction::TraverseDir)));
+        assert!(opt_planned.contains(&(
+            PathBuf::from("pkg/cache"),
+            PlannedAction::KeepDir {
+                desired_mode: None,
+                conform_xattrs: Some(XattrNamespace::UserOnly),
+            }
+        )));
+        assert_eq!(opt_obs.donor_xattr_acquisitions, 1);
+        assert_eq!(opt_obs.target_xattr_acquisitions, 1);
     }
 }
 
