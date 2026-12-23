@@ -5,14 +5,14 @@ description: Reading paths through consumer fit, I/O research, implementation de
 resource: /design/index.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-22" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-23" }
 sources:
   - resource: "agy://66eb7505-c2bd-4d06-ba5f-1c7a4cc04845"
     title: "Linked Wave 4 correctness review, performance review, and joint baseline decision."
   - resource: "agy://0206d7f1-fa76-41cf-8d41-a9eab7113b8a"
     title: "Updated design index with Wave 4 reviews and joint decision."
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Connect both reviews, the four-wave plan, final-pair checks and open decisions from the root README's reading map."
+    title: "Connect both reviews, the four-wave plan, final-pair checks, open decisions and 1.0 assessment."
   - resource: "opencode://ses_d84c39a47ffer3gnPw5WN0EONo"
     title: "Connect the independent morning review and its reading guide."
   - resource: "agy://b97593d7-caf6-47bb-a005-c95ea886a5ad"
@@ -105,6 +105,9 @@ sources:
 
 The [root specification](../README.md) owns the current public contract.
 
+- [Before 1.0](performance-safety/one-oh0.gpt63a.md): proposed compatibility
+  boundary, ordered fixes and enhancements, with [23 December test and
+  package evidence](performance-safety/recheck1.gpt63a.md).
 - [After the four waves](performance-safety/assessment0.gpt63a.md):
   recommendations on the proposed defaults, [new final-pair experiments](performance-safety/recheck0.gpt63a.md)
   and [four unresolved decisions](performance-safety/README.md#after-the-build--22-december).
@@ -300,7 +303,7 @@ The [root specification](../README.md) owns the current public contract.
 
 - [What can we rely on after the rebuild?](overnight-review/README.md#reading-guide)
   Start with the findings that changed across reviews, or go straight to
-  the [latest recommendations](performance-safety/assessment0.gpt63a.md#landing-order).
+  the [pre-1.0 recommendations](performance-safety/one-oh0.gpt63a.md#what-to-do-next-in-order).
 - [Current Kubeless fit](architecture/kubeless-execution1.gpt62s.md):
   implemented comparison recipes, checked requests and Process-backed reference Walk,
   and a proposed read-only receiving proof. No dependency or adapter added.

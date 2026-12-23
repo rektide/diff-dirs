@@ -5,7 +5,7 @@ description: "Four-wave build, final-pair review, open design decisions, origina
 resource: /design/performance-safety/README.md
 status: proposed
 generated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-22" }
-updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-22" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-23" }
 sources:
   - resource: "agy://66eb7505-c2bd-4d06-ba5f-1c7a4cc04845"
     title: "Linked completed Wave 4 correctness/performance reviews and joint baseline decision."
@@ -14,7 +14,12 @@ sources:
   - resource: /design/performance-safety/wave4-decision0.gem4nh.md
     title: "Wave 4 joint decision and verified pair receipts (diff-dirs 9344c7a3 + jj-waltz b328ba13)."
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Performance-first brief, final-pair review with three independent Astra high studies, and reading paths across both reviews."
+    title: "Performance-first brief, final-pair review with three Astra high studies, and 23 December readiness recheck."
+  - resource: /design/performance-safety/one-oh0.gpt63a.md
+    title: "Proposed 1.0 boundary, fixes and feature choices."
+  - resource: /design/performance-safety/recheck1.gpt63a.md
+    revision: 3ea48655
+    title: "Rechecks on e5412e3f and JW 3896ddd3."
   - resource: /design/performance-safety/assessment0.gpt63a.md
     title: "Owner's assessment and reading paths through four open decisions."
   - resource: /design/overnight-review/review0-syn0.gpt63a.md
@@ -34,6 +39,14 @@ sources:
 ---
 
 # Correctness and failure safety on a fast path
+
+## Before 1.0 · 23 December
+
+**[What to stabilize first](one-oh0.gpt63a.md)** · [Current test results and remaining failures](recheck1.gpt63a.md)
+· [Feature shortlist](one-oh0.gpt63a.md#additions-that-would-earn-their-place).
+The latest pair (`e5412e3f` + JW `3896ddd3`) cleared the earlier suite
+failures. The four decisions below remain open. Start with the paired
+reader; the new mixed-lane case explains why the wider API needs more work.
 
 ## After the build · 22 December
 
