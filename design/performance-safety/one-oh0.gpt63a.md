@@ -7,7 +7,10 @@ status: proposed
 generated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-23" }
 sources:
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Assessed the current pair, tested the simple reader independently, reviewed public interfaces and proposed a 1.0 sequence."
+    title: "Assessed the current pair and proposed a sequence; recorded the owner's correction on multi-tree scope and experimental continuation."
+  - resource: /design/roadmap/multi-tree-v1-0.gpt63a.md
+    revision: 9a0cb360
+    title: "Revised release boundary and proposed work, including the real JW cohort test."
   - resource: /design/performance-safety/recheck1.gpt63a.md
     revision: 3ea48655
     title: "Current verification results and new mixed-lane counterexample."
@@ -36,6 +39,14 @@ sources:
 ---
 
 # What should diff-dirs 1.0 promise?
+
+**Owner direction · 23 December:** [Multi-tree execution is essential for
+1.0](../roadmap/multi-tree-v1-0.gpt63a.md). The acceptance case is `jw`
+copying a prepared donor into multiple workspaces. Continuation remains
+experimental. This supersedes the paired-first scope below; the evidence,
+API concerns and enhancement ideas still inform the ticket proposal.
+
+## Earlier assessment
 
 **I would start stabilizing the paired reader now, and keep the full
 workspace pre-1.0.** The latest work did finish the old test cleanups and

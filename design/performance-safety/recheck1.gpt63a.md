@@ -7,7 +7,7 @@ status: measured-bounded
 generated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-23" }
 sources:
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Fresh Linux checks, command and public-API probes, mixed-lane experiment, artifact checks and release assessment."
+    title: "Fresh Linux checks, public-API probes, artifact checks, and the operator's clarification of heavy concurrent workstation I/O."
   - resource: /design/performance-safety/recheck0.gpt63a.md
     revision: 47bd1a35
     title: "Previous receiver, path, xattr and manifest controls."
@@ -104,6 +104,12 @@ before advertising this API as stable.
 | [Failure receipt and tag-only change](recheck0.gpt63a.md#2-the-receiver-disappeared-the-adapter-said-it-had-not-been-retired) | Real incompatible clone left the name absent. Provider `RetiredUnfilled`; JW typed failure `PreRetirement`, zero planned versus one on the lane. Unreadable donor still blamed receiver. The tag-only CLI case still changed the directory without a corresponding metadata count. |
 | [Deferred sharing decisions](adr-sharing0.gpt63a.md#a-second-gap-a-custom-caller-can-lose-the-check-entirely) | Two inline pairs, staged custom selector: forward order completed with two reflinks and zero verification probes. Reversing the jobs or using immediate selection failed verification before publication. With mtime-only comparison, unequal-length targets with outside links remained linked, with zero probes. These were provider callers. |
 | [Manifest width](recheck0.gpt63a.md#4-a-preview-fix-made-an-unrelated-read-45-times-slower) | Same 2,048-file group, four release samples after warmup per size. Medians at 0 / 128 / 512 / 2,048 unrelated rows: **7.30 / 28.36 / 87.00 / 335.63 ms**. Same binary, one ascending sweep, uncontrolled host. This confirms the scaling shape, not a fresh matched comparison or a JW latency figure. |
+
+**Host condition:** the operator reported heavy concurrent I/O during this
+recheck. Don't compare these elapsed times to earlier runs or use their ratio
+as a release threshold. The [per-slot map scan](adr-manifest0.gpt63a.md#where-the-work-went)
+is independently visible in the code. Count visits now and repeat matched
+timings when the host is quiet.
 
 The additional probes collect diagnostics. Their successful exit means
 the experiment ran, not that the desired safety assertions passed.

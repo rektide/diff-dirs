@@ -14,7 +14,10 @@ sources:
   - resource: /design/performance-safety/wave4-decision0.gem4nh.md
     title: "Wave 4 joint decision and verified pair receipts (diff-dirs 9344c7a3 + jj-waltz b328ba13)."
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Performance-first brief, final-pair review with three Astra high studies, and 23 December readiness recheck."
+    title: "Performance-first brief, review, readiness checks and the owner's multi-tree 1.0 direction."
+  - resource: /design/roadmap/multi-tree-v1-0.gpt63a.md
+    revision: 9a0cb360
+    title: "Proposed tickets and the JW acceptance scenario."
   - resource: /design/performance-safety/one-oh0.gpt63a.md
     title: "Proposed 1.0 boundary, fixes and feature choices."
   - resource: /design/performance-safety/recheck1.gpt63a.md
@@ -42,11 +45,12 @@ sources:
 
 ## Before 1.0 · 23 December
 
-**[What to stabilize first](one-oh0.gpt63a.md)** · [Current test results and remaining failures](recheck1.gpt63a.md)
-· [Feature shortlist](one-oh0.gpt63a.md#additions-that-would-earn-their-place).
-The latest pair (`e5412e3f` + JW `3896ddd3`) cleared the earlier suite
-failures. The four decisions below remain open. Start with the paired
-reader; the new mixed-lane case explains why the wider API needs more work.
+**[1.0 ticket proposal: one donor, many workspaces](../roadmap/multi-tree-v1-0.gpt63a.md).**
+JW's in-process multi-tree execution is required. Continuation stays
+experimental. The [23 December checks](recheck1.gpt63a.md) cleared the
+old suite failures and exposed a mixed-lane bug. Use [work counts under
+contention](../roadmap/multi-tree-v1-0.gpt63a.md#performance-evidence-on-a-busy-workstation)
+and defer timing comparisons. See also the [feature shortlist](one-oh0.gpt63a.md#additions-that-would-earn-their-place).
 
 ## After the build · 22 December
 

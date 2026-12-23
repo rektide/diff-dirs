@@ -8,7 +8,7 @@ generated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-15" }
 updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-23" }
 sources:
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Joined all five answers and connected the original findings to the four-wave build, rechecks and 1.0 assessment."
+    title: "Joined all five answers and connected the original findings to the four-wave build, rechecks and multi-tree 1.0 ticket proposal."
   - resource: /design/performance-safety/assessment0.gpt63a.md
     revision: 5de767dd
     title: "Post-build assessment of the proposed defaults and recommended landing order."
@@ -36,8 +36,9 @@ sources:
 
 # Rebuild reviews · 15–22 December 2026
 
-**Considering 1.0?** Read the [23 December assessment](../performance-safety/one-oh0.gpt63a.md)
-and [recheck](../performance-safety/recheck1.gpt63a.md) for the latest pair.
+**Considering 1.0?** Start with the [multi-workspace acceptance scenario
+and proposed tickets](../roadmap/multi-tree-v1-0.gpt63a.md) and the
+[23 December recheck](../performance-safety/recheck1.gpt63a.md).
 
 **Returning after the four waves? [Start with the 22 December assessment](../performance-safety/assessment0.gpt63a.md).**
 It recommends keeping the fast writer and holding off on accepting the
