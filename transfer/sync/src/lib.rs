@@ -34,7 +34,8 @@ pub use seed::seed_leaves;
 pub use stream::ParallelLeafWorkers;
 pub use diff_dirs_tree_inspect::{
     DonorSharingCache, DonorSharingCacheStats, InodeRelation, PairSharing, SharingUnknownReason, SharingVerdict, XattrNamespace, XattrObservation,
-    XattrSet, pair_sharing_backend_available, probe_pair_sharing_fresh, probe_pair_sharing_verify_repaired,
+    XattrSet, classify_inode_relation_metadata, pair_sharing_backend_available, probe_pair_inode_relation_fresh, probe_pair_sharing_fresh,
+    probe_pair_sharing_verify_repaired,
 };
 pub use stream::{
     CheckpointError, ChildOpenIntent, CleanupEvent, CreateMode, DesiredXattrs, EffectError, EffectErrorKind, EffectPolicy, EqualFileSharingDecision,
@@ -43,7 +44,7 @@ pub use stream::{
     ScopeAccounting, ScopeKind, ScopeOptions, SelectionBuilder, SharingAccounting, SharingPolicy, SharingRenewalTrigger, SharingSlotAction,
     SharingUnknownBreakdown, SharingUnknownCount, SharingValidation, StreamFaults, StreamLaneReport, StreamLaneSpec, StreamScope, StreamSyncReport,
     SyncStream, SyncStreamConfig, UnknownSharingAction, WriteOperation, XattrSyncPolicy, checkpoint::PARTS_V7_VERSION, decide_equal_file_sharing,
-    evaluate_pair_sharing, validate_sharing_policy,
+    evaluate_inode_privacy, evaluate_pair_sharing, validate_sharing_policy,
 };
 
 #[cfg(feature = "phase-diagnostics")]

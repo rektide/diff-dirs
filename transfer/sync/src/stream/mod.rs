@@ -32,7 +32,7 @@ pub use policy::{
     CreateMode, DesiredXattrs, EffectError, EffectErrorKind, EffectPolicy, EqualFileSharingDecision, FailPolicy, FailureDisposition, FailureSide,
     LanePreview, MirrorEffectPolicy, PlannedAction, PlannedDescent, PublicationPolicy, ReplaceMode, SelectionBuilder, SharingAccounting,
     SharingPolicy, SharingRenewalTrigger, SharingSlotAction, SharingUnknownBreakdown, SharingUnknownCount, SharingValidation, UnknownSharingAction,
-    XattrSyncPolicy, decide_equal_file_sharing, evaluate_pair_sharing, validate_sharing_policy,
+    XattrSyncPolicy, decide_equal_file_sharing, evaluate_inode_privacy, evaluate_pair_sharing, validate_sharing_policy,
 };
 pub use scope::{
     ChildOpenIntent, ExpandStageState, LaneFrame, LazyAncestor, ObsTrack, PrivateStageLayout, PrivateStageState, ScopeAccounting, ScopeKind, ScopeOptions,

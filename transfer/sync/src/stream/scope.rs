@@ -21,8 +21,8 @@ use diff_dirs_tree_inspect::observation::{
     Available, EarlyHints, NameAdmission, ObservationPolicy, PolicyError, RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides,
 };
 use diff_dirs_tree_inspect::{
-    AdmittedRoute, DonorSharingCache, InodeRelation, Kind, ObservationResources, RouteValidation, SharingVerdict, XattrSet,
-    probe_pair_sharing_verify_repaired,
+    AdmittedRoute, DonorSharingCache, InodeRelation, Kind, ObservationResources, RouteValidation, SharingUnknownReason, SharingVerdict, XattrSet,
+    probe_pair_inode_relation_fresh, probe_pair_sharing_verify_repaired,
 };
 
 use crate::model::{CopyPolicy, Policy, Progress};
@@ -3322,14 +3322,22 @@ fn payload_metadata(payload: &LeafPayload) -> Option<&Metadata> {
     }
 }
 
-/// Freshly re-probe `(donor_path, target_path)` after a sharing/privacy repair and validate
-/// it against `plan`. Increments `repair_verification_probes` on every call and
-/// `sharing_verification_unmet` on any unmet or errored verification.
+/// Re-probe `(donor_path, target_path)` after a sharing or inode-privacy repair and validate
+/// it against `plan`.
 ///
-/// Returns `Ok(true)` when fresh evidence confirms `FullyShared` (or vacuous empty/sparse)
-/// alongside any required inode privacy; returns `Ok(false)` when a privacy-only repair on
-/// an `Unknown` file (under `on_unknown: Keep`) satisfied `DistinctPrivateInode` while
-/// leaving physical extent sharing unknown (so `sharing_repairs_verified` is not credited).
+/// - When `plan.verify_extents` is `false` (pure-metadata [`SharingPolicy::EnsurePrivateInode`]):
+///   checks `DistinctPrivateInode` strictly via `symlink_metadata` (`probe_pair_inode_relation_fresh`)
+///   with ZERO `FIEMAP` syscalls and ZERO `repair_verification_probes`; returns `Ok(false)` on
+///   success (never falsely crediting `sharing_repairs_verified`) or increments
+///   `sharing_verification_unmet` on failure.
+/// - When `plan.verify_extents` is `true` ([`SharingPolicy::EnsureShared`]):
+///   increments `repair_verification_probes` and calls `probe_pair_sharing_verify_repaired`
+///   (fresh target `FIEMAP_FLAG_SYNC` compared against the same-group cached `Ready` donor
+///   extent map when `ObjectStamp` still matches under the stable-layout assumption, or a fresh
+///   donor probe otherwise). Returns `Ok(true)` when `FullyShared` (or vacuous empty/sparse)
+///   plus required inode privacy is confirmed; returns `Ok(false)` when a privacy-only repair
+///   on a non-`BackendUnavailable` `Unknown` file (under `on_unknown: Keep`) satisfied
+///   `DistinctPrivateInode` while leaving physical extent sharing unknown.
 #[allow(clippy::too_many_arguments)]
 fn verify_repaired_pair(
     donor_slot_idx: usize,
@@ -3341,6 +3349,33 @@ fn verify_repaired_pair(
     resources: &ObservationResources,
     accounting: &mut ScopeAccounting,
 ) -> Result<bool, EffectError> {
+    if !plan.verify_extents {
+        let inode = match probe_pair_inode_relation_fresh(donor_path, target_path) {
+            Ok(Some(inode)) => inode,
+            Ok(None) => {
+                accounting.sharing_mut().sharing_verification_unmet += 1;
+                return Err(EffectError::refused(
+                    "verify_privacy",
+                    rel,
+                    "post-repair inode privacy verification found non-regular file",
+                ));
+            }
+            Err(err) => {
+                accounting.sharing_mut().sharing_verification_unmet += 1;
+                return Err(EffectError::from_inspect("verify_privacy", rel, &err));
+            }
+        };
+        if plan.require_private_inode && inode != InodeRelation::DistinctPrivateInode {
+            accounting.sharing_mut().sharing_verification_unmet += 1;
+            return Err(EffectError::refused(
+                "verify_privacy",
+                rel,
+                format!("post-repair inode privacy verification unmet: inode={inode:?}"),
+            ));
+        }
+        return Ok(false);
+    }
+
     accounting.sharing_mut().repair_verification_probes += 1;
     let fresh = match probe_pair_sharing_verify_repaired(donor_slot_idx, donor_path, target_path, donor_sharing, resources) {
         Ok(Some(pair)) => pair,
@@ -3363,7 +3398,12 @@ fn verify_repaired_pair(
         fresh.verdict,
         SharingVerdict::FullyShared { .. } | SharingVerdict::VacuousEmpty | SharingVerdict::VacuousSparseHoles
     );
-    let sharing_ok = sharing_established || (!plan.require_shared_extents && matches!(fresh.verdict, SharingVerdict::Unknown(_)));
+    let sharing_ok = sharing_established
+        || (!plan.require_shared_extents
+            && matches!(
+                fresh.verdict,
+                SharingVerdict::Unknown(reason) if reason != SharingUnknownReason::BackendUnavailable
+            ));
 
     if !privacy_ok || !sharing_ok {
         accounting.sharing_mut().sharing_verification_unmet += 1;
@@ -4502,5 +4542,156 @@ mod tests {
         let long_prefix = ".diff-dirs-leaf-".repeat(8);
         write_stage_leaf_path(&mut scratch.stage, parent, &long_prefix, 42, 7);
         assert_eq!(scratch.stage, parent.join(format!("{long_prefix}42-7")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verify_repaired_pair_pure_metadata_privacy_verifies_without_fiemap_probes() {
+        let dir = tempfile::tempdir().unwrap();
+        let donor = dir.path().join("donor.bin");
+        let target_private = dir.path().join("private.bin");
+        let target_linked = dir.path().join("linked.bin");
+        let outside = dir.path().join("outside.bin");
+        let target_same = dir.path().join("same.bin");
+        fs::write(&donor, b"donor-bytes-64").unwrap();
+        fs::write(&target_private, b"private-bytes").unwrap();
+        fs::write(&target_linked, b"linked-bytes").unwrap();
+        fs::hard_link(&target_linked, &outside).unwrap();
+        fs::hard_link(&donor, &target_same).unwrap();
+
+        let plan = SharingRenewalPlan {
+            privacy_repair: true,
+            sharing_repair: false,
+            require_private_inode: true,
+            require_shared_extents: false,
+            requires_reflink: false,
+            verify_after_install: true,
+            verify_extents: false,
+        };
+        let resources = ObservationResources::default();
+        let mut cache = DonorSharingCache::new();
+        let mut accounting = ScopeAccounting::default();
+
+        // Private inode succeeds, returns Ok(false) (does not falsely credit extent sharing),
+        // and issues ZERO FIEMAP probes.
+        let verified_extents = verify_repaired_pair(
+            0,
+            &donor,
+            &target_private,
+            Path::new("private.bin"),
+            plan,
+            &mut cache,
+            &resources,
+            &mut accounting,
+        )
+        .unwrap();
+        assert!(!verified_extents);
+        assert_eq!(cache.stats(), diff_dirs_tree_inspect::DonorSharingCacheStats::default());
+        assert_eq!(accounting.sharing(), None);
+
+        // LinkedTarget and SameInode fail closed at verify_privacy with sharing_verification_unmet.
+        for (path, rel) in [(&target_linked, "linked.bin"), (&target_same, "same.bin")] {
+            let err = verify_repaired_pair(
+                0,
+                &donor,
+                path,
+                Path::new(rel),
+                plan,
+                &mut cache,
+                &resources,
+                &mut accounting,
+            )
+            .unwrap_err();
+            assert_eq!(err.stage, "verify_privacy");
+            assert_eq!(err.kind, super::super::policy::EffectErrorKind::Refused);
+        }
+        let sh = accounting.sharing().expect("unmet privacy verification recorded");
+        assert_eq!(sh.repair_verification_probes, 0);
+        assert_eq!(sh.sharing_repairs_verified, 0);
+        assert_eq!(sh.sharing_verification_unmet, 2);
+        assert_eq!(cache.stats(), diff_dirs_tree_inspect::DonorSharingCacheStats::default());
+    }
+
+    #[cfg(all(target_os = "linux", feature = "file-comparison"))]
+    #[test]
+    fn verify_repaired_pair_warm_donor_cache_still_rejects_unshared_target() {
+        use std::process::Command;
+
+        let target_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        let dir = if target_dir.is_dir() {
+            tempfile::tempdir_in(&target_dir).unwrap()
+        } else {
+            tempfile::tempdir().unwrap()
+        };
+        let donor = dir.path().join("donor.bin");
+        let shared = dir.path().join("shared.bin");
+        let unshared = dir.path().join("unshared.bin");
+        let payload: Vec<u8> = (0..(64 * 1024)).map(|i| ((i * 73 + 17) & 0xff) as u8).collect();
+        fs::write(&donor, &payload).unwrap();
+        fs::write(&unshared, &payload).unwrap();
+        let Ok(status) = Command::new("cp").arg("--reflink=always").arg(&donor).arg(&shared).status() else {
+            return;
+        };
+        if !status.success() {
+            return;
+        }
+
+        let resources = ObservationResources::default();
+        let mut cache = DonorSharingCache::new();
+        let plan = SharingRenewalPlan {
+            privacy_repair: false,
+            sharing_repair: true,
+            require_private_inode: true,
+            require_shared_extents: true,
+            requires_reflink: true,
+            verify_after_install: true,
+            verify_extents: true,
+        };
+        let mut accounting = ScopeAccounting::default();
+
+        // 1. Warm the donor cache via a valid reflinked peer.
+        let ok = match verify_repaired_pair(
+            0,
+            &donor,
+            &shared,
+            Path::new("shared.bin"),
+            plan,
+            &mut cache,
+            &resources,
+            &mut accounting,
+        ) {
+            Ok(v) => v,
+            Err(_) => return, // Non-Btrfs reflink filesystem (e.g. XFS).
+        };
+        assert!(ok);
+        assert_eq!(cache.stats().donor_fiemap_probes, 1);
+        assert_eq!(cache.stats().donor_run_reuses, 0);
+        assert_eq!(cache.stats().target_fiemap_probes, 1);
+
+        // 2. Warm donor cache against an unshared copy MUST still probe target fresh and reject!
+        let err = verify_repaired_pair(
+            0,
+            &donor,
+            &unshared,
+            Path::new("unshared.bin"),
+            plan,
+            &mut cache,
+            &resources,
+            &mut accounting,
+        )
+        .unwrap_err();
+        assert_eq!(err.stage, "verify_sharing");
+        assert_eq!(err.kind, super::super::policy::EffectErrorKind::Refused);
+        let sh = accounting.sharing().expect("sharing accounting");
+        assert_eq!(sh.repair_verification_probes, 2);
+        assert_eq!(sh.sharing_verification_unmet, 1);
+        assert_eq!(
+            cache.stats(),
+            diff_dirs_tree_inspect::DonorSharingCacheStats {
+                donor_fiemap_probes: 1,
+                donor_run_reuses: 1,
+                target_fiemap_probes: 2,
+            }
+        );
     }
 }
