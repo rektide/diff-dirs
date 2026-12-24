@@ -11,15 +11,14 @@ mod native_wire;
 mod paths;
 mod platform;
 mod seed;
-pub mod stream;
+mod stream;
 
 pub use binding::{EffectBinding, Postcheck, Postcheck as InstallPostcheck};
 pub use diff_dirs_tree_inspect::{
-    DonorSharingCache, DonorSharingCacheStats, InodeRelation, PairProbeError, PairSharing,
-    SharingUnknownReason, SharingVerdict, XattrNamespace, XattrObservation, XattrSet,
-    classify_inode_relation_metadata, inode_privacy_backend_available,
-    pair_sharing_backend_available, probe_pair_inode_relation_fresh, probe_pair_sharing_fresh,
-    probe_pair_sharing_verify_repaired,
+    InodeRelation, PairProbeError, PairSharing, SharingUnknownReason, SharingVerdict,
+    XattrNamespace, XattrObservation, XattrSet, classify_inode_relation_metadata,
+    inode_privacy_backend_available, pair_sharing_backend_available,
+    probe_pair_inode_relation_fresh, probe_pair_sharing_fresh,
 };
 pub use facade::{clear, clear_with_policy, mirror, mirror_checked, update};
 #[cfg(feature = "phase-diagnostics")]
@@ -43,21 +42,29 @@ pub use seed::seed_leaves;
 #[cfg(feature = "parallel")]
 pub use stream::ParallelLeafWorkers;
 #[cfg(feature = "experimental-continuation")]
-pub use stream::{
-    CheckpointError, PartsV7, PauseStatus, QuiescentSync, checkpoint::PARTS_V7_VERSION,
+pub use stream::checkpoint::{
+    CheckpointError, PARTS_V7_VERSION, PartsV7, PauseStatus, QuiescentFrame, QuiescentFrameLane,
+    QuiescentLaneState, QuiescentPendingChild, QuiescentSync, SavedCleanupEvent, SavedCopyPolicy,
+    SavedCoverage, SavedDesiredXattrs, SavedEffectError, SavedEffectErrorKind, SavedLaneError,
+    SavedLaneOutcome, SavedLeafKind, SavedObservedRecipe, SavedObservedSummary, SavedOpenIntent,
+    SavedPostcheck, SavedProgress, SavedSemanticId,
 };
 pub use stream::{
-    ChildOpenIntent, CleanupEvent, CreateMode, DesiredXattrs, EffectError, EffectErrorKind,
-    EffectPolicy, EqualFileSharingDecision, ExpandStageState, FailPolicy, FailureDisposition,
-    FailureSide, LaneFrame, LaneMode, LanePreview, LazyAncestor, MirrorEffectPolicy, PlannedAction,
-    PlannedDescent, PrivateStageLayout, PrivateStageState, PublicationPolicy, ReadOnlyCounts,
-    ReplaceMode, ScopeAccounting, ScopeKind, ScopeOptions, SelectionBuilder, SharingAccounting,
-    SharingPolicy, SharingRenewalTrigger, SharingSlotAction, SharingUnknownBreakdown,
-    SharingUnknownCount, SharingValidation, StreamFaults, StreamLaneReport, StreamLaneSpec,
-    StreamScope, StreamSyncReport, SyncStream, SyncStreamConfig, UnknownSharingAction,
-    WriteOperation, XattrSyncPolicy, evaluate_inode_privacy, evaluate_pair_sharing,
-    validate_sharing_policy,
+    CleanupEvent, CreateMode, EffectError, EffectErrorKind, EffectPolicy,
+    EqualFileSharingDecision, FailPolicy, FailureDisposition, FailureSide, LaneMode, LanePreview,
+    MirrorEffectPolicy, PlannedAction, PlannedDescent, PublicationPolicy, ReadOnlyCounts,
+    ReplaceMode, ScopeAccounting, ScopeOptions, SelectionBuilder, SharingAccounting, SharingPolicy,
+    SharingRenewalTrigger, SharingSlotAction, SharingUnknownBreakdown, SharingUnknownCount,
+    SharingValidation, StreamLaneReport, StreamLaneSpec, StreamSyncReport, SyncStream,
+    SyncStreamConfig, UnknownSharingAction, WriteOperation, XattrSyncPolicy,
+    evaluate_inode_privacy, evaluate_pair_sharing, validate_sharing_policy,
 };
 
 #[cfg(feature = "phase-diagnostics")]
 pub use diff_dirs_tree_inspect::{PhaseRecorderConfig, PhaseRunRecorder};
+
+/// Internal test-only hooks. Not part of the stable public API.
+#[doc(hidden)]
+pub mod __test_support {
+    pub use crate::stream::StreamFaults;
+}

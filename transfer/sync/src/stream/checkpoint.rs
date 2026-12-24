@@ -862,7 +862,7 @@ impl From<SavedLeafKind> for Kind {
     }
 }
 
-/// Serializable mirror of [`DesiredXattrs`] stored on pending child edges in [`PartsV7`].
+/// Serializable mirror of desired extended attributes stored on pending child edges in [`PartsV7`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedDesiredXattrs {
     pub policy: XattrSyncPolicy,
@@ -891,7 +891,7 @@ impl From<SavedDesiredXattrs> for DesiredXattrs {
     }
 }
 
-/// Serializable mirror of inert [`ChildOpenIntent`] stored on pending child edges in [`PartsV7`].
+/// Serializable mirror of an inert child opening intent stored on pending child edges in [`PartsV7`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SavedOpenIntent {
     Visible {
@@ -1547,7 +1547,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
         if any_writer {
             // Match `SyncStream::bind`: whenever any resumed lane is a writer, keep
             // target-side speculative prefetch strictly sealed.
-            walker_config.seal_target_prefetch = true;
+            walker_config = walker_config.with_target_prefetch_sealed(true);
         }
         let _ = any_writer;
         let route_validation = walker_config.route_validation;

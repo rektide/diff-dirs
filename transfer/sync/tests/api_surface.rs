@@ -12,10 +12,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use diff_dirs_transfer_sync::{
-    CopyPolicy, CreateMode, DonorSharingCache, EffectError, EffectPolicy, FailPolicy, Failure,
-    FailureDisposition, FailureSide, LaneFailureReceipt, LanePreview, MirrorEffectPolicy,
-    PlannedAction, PublicationPolicy, ScopeOptions, SelectionBuilder, StreamLaneReport,
-    StreamLaneSpec, StreamSyncReport, SyncStream, SyncStreamConfig, WriteOperation, XattrNamespace,
+    CopyPolicy, CreateMode, EffectError, EffectPolicy, FailPolicy, Failure, FailureDisposition,
+    FailureSide, LaneFailureReceipt, LanePreview, MirrorEffectPolicy, PlannedAction,
+    PublicationPolicy, ScopeOptions, SelectionBuilder, StreamLaneReport, StreamLaneSpec,
+    StreamSyncReport, SyncStream, SyncStreamConfig, WriteOperation, XattrNamespace,
 };
 use diff_dirs_tree_compare::{
     ChildChoice, CommitPlan, LaneCommit, LaneOutcome, LaneSpec, Step, Walker, WalkerConfig,
@@ -26,7 +26,7 @@ use diff_dirs_tree_inspect::observation::{
     RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides, SourceObservation,
 };
 use diff_dirs_tree_inspect::{
-    ComparisonRecipe, Kind, ObservationConfig, ObservationResources, SideDemands,
+    ComparisonRecipe, Demand, Kind, ObservationConfig, ObservationResources, SideDemands,
 };
 
 /// Independent per-lane observation policy: lane 0 excludes `"skip_a"`, lane 1 excludes `"skip_b"`.
@@ -81,8 +81,13 @@ impl ObservationPolicy for PerLaneExclusionPolicy {
             SourceObservation::Observed(Available::Present(Kind::Directory))
         );
         let dst_dir = matches!(input.target_kind, Available::Present(Kind::Directory));
-        let mut decision =
-            ShapeDecision::compare(ComparisonRecipe::stat_key(), SideDemands::default());
+        let mut decision = ShapeDecision::compare(
+            ComparisonRecipe::stat_key(),
+            SideDemands {
+                source: Demand::NONE.with_attributes(true),
+                target: Demand::NONE.with_attributes(true),
+            },
+        );
         if src_dir || dst_dir {
             let sides = match (src_dir, dst_dir) {
                 (true, true) => Sides::BOTH,
@@ -169,13 +174,7 @@ fn v1_multi_tree_public_surface_end_to_end() {
     resources.clear_layout_cache();
     assert_eq!(resources.layout_binding_cache_stats(), (0, 0, 0));
 
-    // 2. DonorSharingCache is zero-sized when the Linux file-comparison backend is inactive.
-    #[cfg(not(all(target_os = "linux", feature = "file-comparison")))]
-    assert_eq!(std::mem::size_of::<DonorSharingCache>(), 0);
-    #[cfg(all(target_os = "linux", feature = "file-comparison"))]
-    let _ = DonorSharingCache::new();
-
-    // 3. DirectoryManifest construction on the public surface.
+    // 2. DirectoryManifest construction on the public surface.
     let manifest = DirectoryManifest::from_entries([
         (
             PathBuf::new(),
@@ -210,11 +209,9 @@ fn v1_multi_tree_public_surface_end_to_end() {
     let preview_policy = PerLaneExclusionPolicy {
         excludes: vec!["skip_a", "skip_b"],
     };
-    let preview_cfg = WalkerConfig {
-        input: DirectoryInput::Manifest(manifest.clone()),
-        resources: Some(Arc::clone(&resources)),
-        ..WalkerConfig::default()
-    };
+    let preview_cfg = WalkerConfig::default()
+        .with_input(DirectoryInput::Manifest(manifest.clone()))
+        .with_resources(Arc::clone(&resources));
     let mut walker: Walker<_, (), ()> = Walker::bind_roots_with_config(
         preview_policy.clone(),
         &donor,
@@ -266,21 +263,17 @@ fn v1_multi_tree_public_surface_end_to_end() {
     );
 
     // 5. Multi-receiver execution with independent per-lane policies + read-only lane.
-    let stream_cfg = SyncStreamConfig {
-        fail_policy: FailPolicy::ContinueOtherLanes,
-        walker: WalkerConfig {
-            input: DirectoryInput::Manifest(manifest.clone()),
-            resources: Some(Arc::clone(&resources)),
-            ..WalkerConfig::default()
-        },
-        ..SyncStreamConfig::default()
-    };
+    let stream_cfg = SyncStreamConfig::default()
+        .with_fail_policy(FailPolicy::ContinueOtherLanes)
+        .with_walker(
+            WalkerConfig::default()
+                .with_input(DirectoryInput::Manifest(manifest.clone()))
+                .with_resources(Arc::clone(&resources)),
+        );
 
-    let opts = ScopeOptions {
-        copy_policy: CopyPolicy::Copy,
-        publication: PublicationPolicy::VisibleDirect,
-        ..ScopeOptions::default()
-    };
+    let opts = ScopeOptions::default()
+        .with_copy_policy(CopyPolicy::Copy)
+        .with_publication(PublicationPolicy::VisibleDirect);
     let mut spec_a = StreamLaneSpec::writer(&recv_a, opts.clone());
     spec_a.operation = WriteOperation::Mirror;
     let spec_b = StreamLaneSpec::writer(&recv_b, opts);
@@ -345,30 +338,42 @@ fn v1_multi_tree_public_surface_end_to_end() {
         assert_eq!(fs::read(recv_pool.join("sub/item.txt")).unwrap(), b"nested");
     }
 
-    // 7. Per-lane failure receipt projection on a failed lane alongside a succeeding peer.
+    // 7. Per-lane failure receipt projection on a failed lane alongside a succeeding peer
+    //    (using only public EffectPolicy error return — zero test-only fault hooks).
+    struct RefuseKeepOnLane1 {
+        inner: MirrorEffectPolicy,
+    }
+
+    impl EffectPolicy<()> for RefuseKeepOnLane1 {
+        fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+            if builder.lane() == 1
+                && (0..builder.len()).any(|i| builder.entry(i).name == OsStr::new("keep.txt"))
+            {
+                return Err(EffectError::refused(
+                    "select",
+                    "keep.txt",
+                    "simulated surface policy refusal",
+                ));
+            }
+            self.inner.select(builder)
+        }
+    }
+
     let recv_ok = dir.path().join("recv_ok");
     let recv_fail = dir.path().join("recv_fail");
     fs::create_dir_all(&recv_ok).unwrap();
     fs::create_dir_all(&recv_fail).unwrap();
-    let fail_opts = ScopeOptions {
-        faults: diff_dirs_transfer_sync::StreamFaults::new(),
-        ..ScopeOptions::default()
-    };
-    fail_opts
-        .faults
-        .inject_write_error("keep.txt", "simulated surface fault");
 
-    let fail_cfg = SyncStreamConfig {
-        fail_policy: FailPolicy::ContinueOtherLanes,
-        ..SyncStreamConfig::default()
-    };
+    let fail_cfg = SyncStreamConfig::default().with_fail_policy(FailPolicy::ContinueOtherLanes);
     let stream = SyncStream::bind(
         ObserveAll::including_one_sided(),
-        MirrorEffectPolicy::default(),
+        RefuseKeepOnLane1 {
+            inner: MirrorEffectPolicy::default(),
+        },
         &donor,
         vec![
             StreamLaneSpec::writer(&recv_ok, ScopeOptions::default()),
-            StreamLaneSpec::writer(&recv_fail, fail_opts),
+            StreamLaneSpec::writer(&recv_fail, ScopeOptions::default()),
         ],
         fail_cfg,
     )

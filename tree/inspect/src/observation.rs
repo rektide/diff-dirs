@@ -1605,16 +1605,19 @@ impl<C> ObservedGroup<C> {
     /// Temporarily move out this directory's per-slot donor sharing cache (zero allocation)
     /// so execution can borrow [`ObservedLane`] immutably while mutably reusing/updating
     /// donor extent maps during post-repair verification.
+    #[doc(hidden)]
     pub fn take_donor_sharing(&mut self) -> crate::sharing::DonorSharingCache {
         std::mem::take(&mut self.donor_sharing)
     }
 
     /// Return a previously taken per-slot donor sharing cache back to this directory group.
+    #[doc(hidden)]
     pub fn restore_donor_sharing(&mut self, cache: crate::sharing::DonorSharingCache) {
         self.donor_sharing = cache;
     }
 
     /// Snapshot donor extent-sharing cache diagnostics accumulated during this directory step.
+    #[doc(hidden)]
     pub fn donor_sharing_stats(&self) -> crate::sharing::DonorSharingCacheStats {
         self.donor_sharing.stats()
     }

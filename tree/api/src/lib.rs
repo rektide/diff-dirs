@@ -42,9 +42,9 @@ pub use diff_dirs_tree_compare::{
 };
 pub use diff_dirs_tree_compare::{
     ChildChoice, CleanupFrame, CommitPlan, Coverage, DirFinish, GroupVisit, LaneCommit, LaneError,
-    LaneOutcome, LaneSpec, PrefetchMetrics, SnapshotFrame, SnapshotLane, SnapshotPendingChild,
-    Step, Walk, Walker, WalkerConfig, WalkerError, WalkerMetrics, walk, walk_checked, walk_scoped,
-    walk_with_options, walk_with_options_checked, walk_with_options_scoped,
+    LaneOutcome, LaneSpec, PrefetchMetrics, Step, Walk, Walker, WalkerConfig, WalkerError,
+    WalkerMetrics, walk, walk_checked, walk_scoped, walk_with_options, walk_with_options_checked,
+    walk_with_options_scoped,
 };
 pub use diff_dirs_tree_inspect::observation;
 pub use diff_dirs_tree_inspect::{

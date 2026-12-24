@@ -144,10 +144,7 @@ fn main() -> Result<()> {
                     .map(|root| {
                         StreamLaneSpec::writer(
                             root,
-                            ScopeOptions {
-                                copy_policy: copy_policy.into(),
-                                ..ScopeOptions::default()
-                            },
+                            ScopeOptions::default().with_copy_policy(copy_policy.into()),
                         )
                     })
                     .collect();

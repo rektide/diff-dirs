@@ -10,9 +10,9 @@
 //!   for in-process `SyncStream` callers.
 
 #[cfg(feature = "experimental-continuation")]
-pub mod checkpoint;
-pub mod policy;
-pub mod scope;
+pub(crate) mod checkpoint;
+pub(crate) mod policy;
+pub(crate) mod scope;
 
 use std::fs;
 use std::io;
@@ -32,23 +32,18 @@ use diff_dirs_tree_inspect::{
 };
 use serde::{Deserialize, Serialize};
 
-#[cfg(feature = "experimental-continuation")]
-pub use checkpoint::{CheckpointError, PartsV7, PauseStatus, QuiescentSync};
 pub use policy::{
-    CreateMode, DesiredXattrs, EffectError, EffectErrorKind, EffectPolicy,
-    EqualFileSharingDecision, FailPolicy, FailureDisposition, FailureSide, LanePreview,
-    MirrorEffectPolicy, PlannedAction, PlannedDescent, PublicationPolicy, ReplaceMode,
-    SelectionBuilder, SharingAccounting, SharingPolicy, SharingRenewalTrigger, SharingSlotAction,
-    SharingUnknownBreakdown, SharingUnknownCount, SharingValidation, UnknownSharingAction,
-    XattrSyncPolicy, evaluate_inode_privacy, evaluate_pair_sharing, validate_sharing_policy,
+    CreateMode, EffectError, EffectErrorKind, EffectPolicy, EqualFileSharingDecision, FailPolicy,
+    FailureDisposition, FailureSide, LanePreview, MirrorEffectPolicy, PlannedAction,
+    PlannedDescent, PublicationPolicy, ReplaceMode, SelectionBuilder, SharingAccounting,
+    SharingPolicy, SharingRenewalTrigger, SharingSlotAction, SharingUnknownBreakdown,
+    SharingUnknownCount, SharingValidation, UnknownSharingAction, XattrSyncPolicy,
+    evaluate_inode_privacy, evaluate_pair_sharing, validate_sharing_policy,
 };
-use scope::ObsTrack;
-pub use scope::{
-    ChildOpenIntent, ExpandStageState, LaneFrame, LazyAncestor, PrivateStageLayout,
-    PrivateStageState, ScopeAccounting, ScopeKind, ScopeOptions, StreamFaults, StreamScope,
-};
+pub use scope::{ScopeAccounting, ScopeOptions, StreamFaults};
+use scope::{ChildOpenIntent, LaneFrame, ObsTrack, ScopeKind, StreamScope};
 
-use policy::{BoundAction, SelectionReceipt};
+use policy::{BoundAction, DesiredXattrs, SelectionReceipt};
 use scope::ObservedLeafMeta;
 
 /// Explicit write operation bound to a writer lane in [`SyncStream`].
@@ -74,7 +69,7 @@ pub enum WriteOperation {
 pub enum LaneMode {
     /// Pure read-only observer lane sharing donor listings with peer writer lanes.
     ReadOnly,
-    /// Streaming writer lane executing effects through [`StreamScope`].
+    /// Streaming writer lane executing effects with the supplied [`ScopeOptions`].
     Writer(ScopeOptions),
 }
 
@@ -152,6 +147,7 @@ pub enum ParallelLeafWorkers {
 
 /// Configuration for [`SyncStream`].
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct SyncStreamConfig {
     pub walker: WalkerConfig,
     pub fail_policy: FailPolicy,
@@ -173,17 +169,35 @@ pub struct SyncStreamConfig {
     /// symlinks and symlinks to non-directories). Interior symlinks inside the tree
     /// remain strictly no-follow. Defaults to `false`.
     pub follow_root_symlinks: bool,
-    /// Optional caller-owned policy/input identity bound into [`PartsV7`] checkpoints and
-    /// checked before resuming via [`QuiescentSync::resume_with_policy_identity`].
+    /// Optional caller-owned policy/input identity bound into `PartsV7` checkpoints and
+    /// checked before resuming via `QuiescentSync::resume_with_policy_identity`.
     /// Defaults to `None` (zero cost for in-process callers).
     #[cfg(feature = "experimental-continuation")]
-    pub policy_identity: Option<String>,
+    policy_identity: Option<String>,
     /// Optional bounded parallel sibling `CreateLeaf` execution inside absent / private scopes.
     #[cfg(feature = "parallel")]
-    pub parallel_leaf_workers: ParallelLeafWorkers,
+    parallel_leaf_workers: ParallelLeafWorkers,
 }
 
 impl SyncStreamConfig {
+    /// Configure the underlying [`WalkerConfig`].
+    pub fn with_walker(mut self, walker: WalkerConfig) -> Self {
+        self.walker = walker;
+        self
+    }
+
+    /// Configure multi-lane failure handling (`ContinueOtherLanes` or `SoftFailFast`).
+    pub fn with_fail_policy(mut self, fail_policy: FailPolicy) -> Self {
+        self.fail_policy = fail_policy;
+        self
+    }
+
+    /// Opt in to retaining every finished directory's relative path in [`StreamLaneReport::finishes`].
+    pub fn with_retain_finished_paths(mut self, retain: bool) -> Self {
+        self.retain_finished_paths = retain;
+        self
+    }
+
     /// Opt in to collecting a pre-application paired comparison [`Summary`] on `Sides::BOTH` lanes.
     pub fn with_collect_observed_summary(mut self, collect: bool) -> Self {
         self.collect_observed_summary = collect;
@@ -203,7 +217,7 @@ impl SyncStreamConfig {
         self
     }
 
-    /// Attach a caller-owned policy/input identity persisted in [`PartsV7`] checkpoints and
+    /// Attach a caller-owned policy/input identity persisted in `PartsV7` checkpoints and
     /// validated on resume before touching the filesystem.
     #[cfg(feature = "experimental-continuation")]
     pub fn with_policy_identity(mut self, id: impl Into<String>) -> Self {
@@ -211,11 +225,17 @@ impl SyncStreamConfig {
         self
     }
 
+    /// Return the configured policy/input identity bound into checkpoints, if any.
+    #[cfg(feature = "experimental-continuation")]
+    pub fn policy_identity(&self) -> Option<&str> {
+        self.policy_identity.as_deref()
+    }
+
     /// Attach an explicit phase-diagnostics context to both `Walker` observation and
-    /// `StreamScope` physical effect execution.
+    /// physical effect execution.
     #[cfg(feature = "phase-diagnostics")]
     pub fn with_phases(mut self, phases: diff_dirs_tree_inspect::PhaseContext) -> Self {
-        self.walker.phases = Some(phases);
+        self.walker = self.walker.with_phases(phases);
         self
     }
 }
@@ -236,6 +256,17 @@ impl SyncStreamConfig {
     pub fn with_parallel_leaf_pool(mut self, pool: std::sync::Arc<rayon::ThreadPool>) -> Self {
         self.parallel_leaf_workers = ParallelLeafWorkers::Pool(pool);
         self
+    }
+
+    /// Configure the explicit [`ParallelLeafWorkers`] execution strategy.
+    pub fn with_parallel_leaf_strategy(mut self, strategy: ParallelLeafWorkers) -> Self {
+        self.parallel_leaf_workers = strategy;
+        self
+    }
+
+    /// Return the configured [`ParallelLeafWorkers`] execution strategy.
+    pub fn parallel_leaf_workers(&self) -> &ParallelLeafWorkers {
+        &self.parallel_leaf_workers
     }
 }
 
@@ -354,6 +385,7 @@ pub struct StreamSyncReport {
 impl StreamSyncReport {
     /// Diagnostic counters for per-directory donor extent-sharing reuse accumulated across
     /// all directories visited by this stream (all zeroes when sharing probing is disabled).
+    #[doc(hidden)]
     pub fn sharing_donor_cache_stats(&self) -> DonorSharingCacheStats {
         self.sharing_donor_cache_stats
     }
@@ -575,7 +607,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         )
                     };
                     #[cfg(feature = "phase-diagnostics")]
-                    let scope = scope.with_phases(config.walker.phases.clone());
+                    let scope = scope.with_phases(config.walker.phases().cloned());
                     let frame = LaneFrame::writer(scope);
                     (resolved, frame)
                 }
@@ -643,7 +675,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         if !bound_writers.is_empty() {
             // Sealed against target mutations: whenever any lane is mutating the target tree,
             // target-side prefetch stays strictly sealed.
-            walker_config.seal_target_prefetch = true;
+            walker_config = walker_config.with_target_prefetch_sealed(true);
         }
         let walker =
             Walker::bind_roots_with_config(obs_policy, source_root, walker_specs, walker_config)?;
@@ -756,7 +788,8 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         })
     }
 
-    pub fn walker(&self) -> &Walker<P, LaneFrame, ReadOnlyCounts> {
+    #[cfg(feature = "experimental-continuation")]
+    pub(crate) fn walker(&self) -> &Walker<P, LaneFrame, ReadOnlyCounts> {
         &self.walker
     }
 
@@ -776,7 +809,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
     }
 
     /// Returns `true` if the very next [`Self::step_once`] would enter an unentered pending
-    /// child whose [`ChildOpenIntent`] opens a pinned scope (`CreateDir`, `CreateIfNeeded`,
+    /// child whose opening intent opens a pinned scope (`CreateDir`, `CreateIfNeeded`,
     /// `Expand`, `RemoveDir`, or `Visible` with a pending `desired_mode`).
     pub fn next_step_would_enter_pinned(&self) -> bool {
         self.walker.any_next_pending_child_state(|frame| {

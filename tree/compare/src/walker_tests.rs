@@ -552,19 +552,12 @@ fn manifest_declared_exact_and_target_census_respect_not_requested() {
             let mut decision = ShapeDecision::compare(
                 ComparisonRecipe::stat_key(),
                 SideDemands {
-                    source: Demand {
-                        attributes: matches!(
-                            input.source_kind,
-                            SourceObservation::Observed(Available::Present(_))
-                        ),
-                        literal_link: false,
-                        xattrs: None,
-                    },
-                    target: Demand {
-                        attributes: matches!(input.target_kind, Available::Present(_)),
-                        literal_link: false,
-                        xattrs: None,
-                    },
+                    source: Demand::NONE.with_attributes(matches!(
+                        input.source_kind,
+                        SourceObservation::Observed(Available::Present(_))
+                    )),
+                    target: Demand::NONE
+                        .with_attributes(matches!(input.target_kind, Available::Present(_))),
                 },
             );
             if input.name == "obsolete_dir"
@@ -788,16 +781,8 @@ fn future_jw_monorepo_policy_zero_stats_on_pruned_vcs_and_source_subtrees() {
                         let mut d = ShapeDecision::compare(
                             ComparisonRecipe::stat_key(),
                             SideDemands {
-                                source: Demand {
-                                    attributes: src_present,
-                                    literal_link: false,
-                                    xattrs: None,
-                                },
-                                target: Demand {
-                                    attributes: tgt_present,
-                                    literal_link: false,
-                                    xattrs: None,
-                                },
+                                source: Demand::NONE.with_attributes(src_present),
+                                target: Demand::NONE.with_attributes(tgt_present),
                             },
                         );
                         if src_dir || tgt_dir {
@@ -827,16 +812,8 @@ fn future_jw_monorepo_policy_zero_stats_on_pruned_vcs_and_source_subtrees() {
                     let mut d = ShapeDecision::compare(
                         ComparisonRecipe::stat_key(),
                         SideDemands {
-                            source: Demand {
-                                attributes: src_present,
-                                literal_link: false,
-                                xattrs: None,
-                            },
-                            target: Demand {
-                                attributes: tgt_present,
-                                literal_link: false,
-                                xattrs: None,
-                            },
+                            source: Demand::NONE.with_attributes(src_present),
+                            target: Demand::NONE.with_attributes(tgt_present),
                         },
                     );
                     if src_dir || tgt_dir {
@@ -977,6 +954,7 @@ fn future_jw_monorepo_policy_zero_stats_on_pruned_vcs_and_source_subtrees() {
 /// Test 9: `Walker::resume_from_snapshot` chains `AdmittedRoute` parent pointers across
 /// nested resumed frames so parent invalidation under `RevalidateOnChildMutation`
 /// propagates to already-open resumed children.
+#[cfg(feature = "experimental-continuation")]
 #[test]
 fn resume_from_snapshot_chains_admitted_route_parents_and_propagates_invalidation() {
     use diff_dirs_tree_inspect::RouteValidation;
@@ -2047,58 +2025,61 @@ fn stopped_paired_descent_never_certifies_complete_and_survives_snapshot_resume(
     );
 
     // 2. Snapshot/resume after `nested` finishes (and while `zzz` is pending) MUST retain stopped_paired_children == 2.
-    let mut w_snap =
-        Walker::bind_roots(StopDocsObs, &f.original, vec![LaneSpec::new(&f.target)]).unwrap();
-    let mut saw_nested_finish = false;
-    while let Some(step) = w_snap.next_step().unwrap() {
-        match step {
-            Step::Group(visit) => visit.commit_default(),
-            Step::Finish(fin) => {
-                if fin.relative == Path::new("nested") {
-                    saw_nested_finish = true;
-                    break;
+    #[cfg(feature = "experimental-continuation")]
+    {
+        let mut w_snap =
+            Walker::bind_roots(StopDocsObs, &f.original, vec![LaneSpec::new(&f.target)]).unwrap();
+        let mut saw_nested_finish = false;
+        while let Some(step) = w_snap.next_step().unwrap() {
+            match step {
+                Step::Group(visit) => visit.commit_default(),
+                Step::Finish(fin) => {
+                    if fin.relative == Path::new("nested") {
+                        saw_nested_finish = true;
+                        break;
+                    }
                 }
+                Step::Cleanup(c) => panic!("unexpected cleanup: {}", c.primary_error),
             }
-            Step::Cleanup(c) => panic!("unexpected cleanup: {}", c.primary_error),
         }
-    }
-    assert!(saw_nested_finish);
-    assert_eq!(w_snap.open_stopped_paired_children(0), 2);
-    let snap = w_snap.snapshot_frames();
-    assert_eq!(snap[0].lanes[0].stopped_paired_children, 2);
+        assert!(saw_nested_finish);
+        assert_eq!(w_snap.open_stopped_paired_children(0), 2);
+        let snap = w_snap.snapshot_frames();
+        assert_eq!(snap[0].lanes[0].stopped_paired_children, 2);
 
-    let mut w_resumed: Walker<StopDocsObs, (), ()> = Walker::resume_from_snapshot(
-        StopDocsObs,
-        &f.original,
-        vec![f.target.clone()],
-        w_snap.outcomes().to_vec(),
-        snap,
-        |_, _, _, _| (),
-        |_, _| (),
-        WalkerConfig::default(),
-    )
-    .unwrap();
-    assert_eq!(w_resumed.open_stopped_paired_children(0), 2);
-    let mut resumed_root = None;
-    while let Some(step) = w_resumed.next_step().unwrap() {
-        match step {
-            Step::Group(visit) => visit.commit_default(),
-            Step::Finish(fin) => {
-                if fin.relative.as_os_str().is_empty() {
-                    resumed_root = Some((
-                        fin.coverage,
-                        fin.stopped_paired_children(),
-                        fin.caller_pruned_children(),
-                    ));
+        let mut w_resumed: Walker<StopDocsObs, (), ()> = Walker::resume_from_snapshot(
+            StopDocsObs,
+            &f.original,
+            vec![f.target.clone()],
+            w_snap.outcomes().to_vec(),
+            snap,
+            |_, _, _, _| (),
+            |_, _| (),
+            WalkerConfig::default(),
+        )
+        .unwrap();
+        assert_eq!(w_resumed.open_stopped_paired_children(0), 2);
+        let mut resumed_root = None;
+        while let Some(step) = w_resumed.next_step().unwrap() {
+            match step {
+                Step::Group(visit) => visit.commit_default(),
+                Step::Finish(fin) => {
+                    if fin.relative.as_os_str().is_empty() {
+                        resumed_root = Some((
+                            fin.coverage,
+                            fin.stopped_paired_children(),
+                            fin.caller_pruned_children(),
+                        ));
+                    }
                 }
+                Step::Cleanup(c) => panic!("unexpected cleanup: {}", c.primary_error),
             }
-            Step::Cleanup(c) => panic!("unexpected cleanup: {}", c.primary_error),
         }
+        assert_eq!(
+            resumed_root,
+            Some((Coverage::Partial { pruned_children: 0 }, 2, 0))
+        );
     }
-    assert_eq!(
-        resumed_root,
-        Some((Coverage::Partial { pruned_children: 0 }, 2, 0))
-    );
 
     // 3. Custom commit omitting paired `docs` AND downgrading `nested/docs` to one-sided `SOURCE_ONLY`
     //    even though `ObserveAll` supplied `default_descent = Some(Sides::BOTH)`.

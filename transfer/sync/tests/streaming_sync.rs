@@ -20,11 +20,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use diff_dirs_transfer_sync::{
     CheckpointError, PARTS_V7_VERSION, PartsV7, PauseStatus, QuiescentSync,
 };
+use diff_dirs_transfer_sync::__test_support::StreamFaults;
 use diff_dirs_transfer_sync::{
     CopyPolicy, CreateMode, EffectError, EffectErrorKind, EffectPolicy, FailPolicy,
     FailureDisposition, FailureSide, LanePreview, MirrorEffectPolicy, PlannedAction,
-    PlannedDescent, PublicationPolicy, ReplaceMode, ScopeOptions, SelectionBuilder, StreamFaults,
-    StreamLaneSpec, SyncStream, SyncStreamConfig,
+    PlannedDescent, PublicationPolicy, ReplaceMode, ScopeOptions, SelectionBuilder, StreamLaneSpec,
+    SyncStream, SyncStreamConfig,
 };
 use diff_dirs_tree_compare::{
     ChildChoice, CommitPlan, Coverage, LaneCommit, LaneOutcome, LaneSpec, Step, Walker,
@@ -144,10 +145,7 @@ fn mixed_absent_writer_and_paired_reader_share_one_walk() {
             StreamLaneSpec::writer(&target_a, ScopeOptions::default()),
             StreamLaneSpec::read_only(&target_b),
         ],
-        SyncStreamConfig {
-            retain_finished_paths: true,
-            ..SyncStreamConfig::default()
-        },
+        SyncStreamConfig::default().with_retain_finished_paths(true),
     )
     .unwrap();
 
@@ -237,11 +235,7 @@ fn late_failure_cleanup_separation_continue_and_soft_fail_fast() {
         faults_a.inject_write_error("new/b_boom", "injected late write failure");
         faults_a.inject_cleanup_error("new", "injected secondary cleanup error");
 
-        let opts_a = ScopeOptions {
-            copy_policy: CopyPolicy::Copy,
-            faults: faults_a,
-            ..ScopeOptions::default()
-        };
+        let opts_a = ScopeOptions::default().with_copy_policy(CopyPolicy::Copy).with_faults(faults_a);
 
         let report = SyncStream::bind(
             ObserveAll::including_one_sided(),
@@ -251,12 +245,7 @@ fn late_failure_cleanup_separation_continue_and_soft_fail_fast() {
                 StreamLaneSpec::writer(&target_a, opts_a),
                 StreamLaneSpec::writer(&target_b, ScopeOptions::default()),
             ],
-            SyncStreamConfig {
-                walker: WalkerConfig::default(),
-                fail_policy,
-                retain_finished_paths: false,
-                ..SyncStreamConfig::default()
-            },
+            SyncStreamConfig::default().with_walker(WalkerConfig::default()).with_fail_policy(fail_policy).with_retain_finished_paths(false),
         )
         .unwrap()
         .run_to_completion()
@@ -428,16 +417,8 @@ fn future_jw_monorepo_streaming_sync() {
             let tgt_present = matches!(input.target_kind, Available::Present(_));
 
             let demands = SideDemands {
-                source: Demand {
-                    attributes: src_present,
-                    literal_link: false,
-                    xattrs: None,
-                },
-                target: Demand {
-                    attributes: tgt_present,
-                    literal_link: false,
-                    xattrs: None,
-                },
+                source: Demand::NONE.with_attributes(src_present),
+                target: Demand::NONE.with_attributes(tgt_present),
             };
 
             let mut decision = ShapeDecision::compare(ComparisonRecipe::stat_key(), demands);
@@ -655,11 +636,7 @@ fn expand_leaf_to_dir_is_nondestructive_on_mid_descent_failure_and_succeeds_clea
     // Pass 1: inject write failure on `foo/y` AFTER `foo/0_ro` (finalized `0550`!) and `foo/x` wrote.
     let faults = StreamFaults::new();
     faults.inject_write_error("foo/y", "injected mid-expand failure");
-    let opts = ScopeOptions {
-        copy_policy: CopyPolicy::Copy,
-        faults,
-        ..ScopeOptions::default()
-    };
+    let opts = ScopeOptions::default().with_copy_policy(CopyPolicy::Copy).with_faults(faults);
 
     let stream = SyncStream::bind(
         ObserveAll::including_one_sided(),
@@ -896,11 +873,7 @@ fn direct_replace_vs_atomic_staged_replace() {
         &donor,
         vec![StreamLaneSpec::writer(
             &target_atomic_fail,
-            ScopeOptions {
-                copy_policy: CopyPolicy::Copy,
-                faults,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_copy_policy(CopyPolicy::Copy).with_faults(faults),
         )],
         SyncStreamConfig::default(),
     )
@@ -1547,10 +1520,7 @@ fn secondary_cleanup_errors_preserved_on_intra_group_and_root_finish_failures() 
         &donor1,
         vec![StreamLaneSpec::writer(
             &target1,
-            ScopeOptions {
-                faults: faults1,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_faults(faults1),
         )],
         SyncStreamConfig::default(),
     )
@@ -1597,10 +1567,7 @@ fn secondary_cleanup_errors_preserved_on_intra_group_and_root_finish_failures() 
         &donor2,
         vec![StreamLaneSpec::writer(
             &target2,
-            ScopeOptions {
-                faults: faults2,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_faults(faults2),
         )],
         SyncStreamConfig::default(),
     )
@@ -1653,16 +1620,8 @@ fn mirror_effect_policy_fails_closed_on_unsupported_comparison_without_overwriti
             Ok(ShapeDecision::compare(
                 ComparisonRecipe::exact_bytes(),
                 SideDemands {
-                    source: Demand {
-                        attributes: true,
-                        literal_link: false,
-                        xattrs: None,
-                    },
-                    target: Demand {
-                        attributes: true,
-                        literal_link: false,
-                        xattrs: None,
-                    },
+                    source: Demand::NONE.with_attributes(true),
+                    target: Demand::NONE.with_attributes(true),
                 },
             ))
         }
@@ -2246,10 +2205,7 @@ fn lane_permutation_invariant_for_cohort_projection() {
             },
             &donor,
             lanes,
-            SyncStreamConfig {
-                retain_finished_paths: true,
-                ..SyncStreamConfig::default()
-            },
+            SyncStreamConfig::default().with_retain_finished_paths(true),
         )
         .unwrap()
         .run_to_completion()
@@ -2390,10 +2346,7 @@ fn abort_and_drain_admits_no_fresh_work_unwinds_started_scopes_and_returns_clean
         &donor,
         vec![StreamLaneSpec::writer(
             &target,
-            ScopeOptions {
-                faults,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_faults(faults),
         )],
         SyncStreamConfig::default(),
     )
@@ -2537,10 +2490,7 @@ fn unified_soft_fail_fast_stops_peer_on_observation_shape_failure() {
             StreamLaneSpec::writer(&target_a, ScopeOptions::default()),
             StreamLaneSpec::writer(&target_b, ScopeOptions::default()),
         ],
-        SyncStreamConfig {
-            fail_policy: FailPolicy::SoftFailFast,
-            ..SyncStreamConfig::default()
-        },
+        SyncStreamConfig::default().with_fail_policy(FailPolicy::SoftFailFast),
     )
     .unwrap()
     .run_to_completion()
@@ -2775,10 +2725,7 @@ fn nearest_unpublished_owner_credit_rule_matches_across_visible_direct_and_priva
         &donor2,
         vec![StreamLaneSpec::writer(
             &tgt_fail,
-            ScopeOptions {
-                faults,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_faults(faults),
         )],
         SyncStreamConfig::default(),
     )
@@ -2954,13 +2901,7 @@ fn declared_exact_not_requested_is_symmetric_on_source_and_target() {
         MirrorEffectPolicy::default(),
         &donor,
         vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
-        SyncStreamConfig {
-            walker: WalkerConfig {
-                input,
-                ..WalkerConfig::default()
-            },
-            ..SyncStreamConfig::default()
-        },
+        SyncStreamConfig::default().with_walker(WalkerConfig::default().with_input(input)),
     )
     .unwrap()
     .run_to_completion()
@@ -3052,10 +2993,7 @@ fn opt_in_finish_path_retention_defaults_to_counts_only_and_retains_when_enabled
             &target_trace,
             ScopeOptions::default(),
         )],
-        SyncStreamConfig {
-            retain_finished_paths: true,
-            ..SyncStreamConfig::default()
-        },
+        SyncStreamConfig::default().with_retain_finished_paths(true),
     )
     .unwrap()
     .run_to_completion()
@@ -3148,16 +3086,8 @@ fn thin_real_jw_selector_refuses_vcs_inside_selected_preserves_unqualified_searc
             // Request attributes on both present sides so the shared post-fact `st_dev` mount-guard
             // can inspect every admitted entry for BOTH read-only assessors and writers!
             let demands = SideDemands {
-                source: Demand {
-                    attributes: src_present,
-                    literal_link: false,
-                    xattrs: None,
-                },
-                target: Demand {
-                    attributes: tgt_present,
-                    literal_link: false,
-                    xattrs: None,
-                },
+                source: Demand::NONE.with_attributes(src_present),
+                target: Demand::NONE.with_attributes(tgt_present),
             };
 
             let mut decision = ShapeDecision::compare(ComparisonRecipe::stat_key(), demands);
@@ -3699,10 +3629,7 @@ fn slice4_tier2_wrapper_publishes_0755_root_with_0550_interior_and_preserves_cre
         &donor,
         vec![StreamLaneSpec::writer(
             &target_wrap_err,
-            ScopeOptions {
-                faults,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_faults(faults),
         )],
         SyncStreamConfig::default(),
     )
@@ -3961,10 +3888,7 @@ fn slice4_multi_root_partial_failure_keeps_first_root_credited_and_cleans_second
             &donor,
             vec![StreamLaneSpec::writer(
                 &target,
-                ScopeOptions {
-                    faults,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_faults(faults),
             )],
             SyncStreamConfig::default(),
         )
@@ -4027,10 +3951,7 @@ fn slice4_publication_policy_copy_policy_orthogonality_and_eexist_safe_atomic_re
             &donor,
             vec![StreamLaneSpec::writer(
                 &target,
-                ScopeOptions {
-                    copy_policy,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(copy_policy),
             )],
             SyncStreamConfig::default(),
         )
@@ -4056,10 +3977,7 @@ fn slice4_publication_policy_copy_policy_orthogonality_and_eexist_safe_atomic_re
         &donor,
         vec![StreamLaneSpec::writer(
             &target_refl,
-            ScopeOptions {
-                copy_policy: CopyPolicy::ReflinkRequired,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired),
         )],
         SyncStreamConfig::default(),
     )
@@ -4085,11 +4003,7 @@ fn slice4_publication_policy_copy_policy_orthogonality_and_eexist_safe_atomic_re
         &donor,
         vec![StreamLaneSpec::create_only(
             &absent_root,
-            ScopeOptions {
-                copy_policy: CopyPolicy::ReflinkOrCopy,
-                publication: PublicationPolicy::RequirePrivate,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkOrCopy).with_publication(PublicationPolicy::RequirePrivate),
         )],
         SyncStreamConfig::default(),
     )
@@ -4195,10 +4109,7 @@ fn slice4_parallel_sibling_leaves_match_sequential_across_visible_tier1_and_tier
             &donor,
             vec![StreamLaneSpec::writer(
                 &tgt_seq,
-                ScopeOptions {
-                    copy_policy: CopyPolicy::ReflinkOrCopy,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkOrCopy),
             )],
             SyncStreamConfig::default().with_parallel_leaf_workers(1),
         )
@@ -4212,10 +4123,7 @@ fn slice4_parallel_sibling_leaves_match_sequential_across_visible_tier1_and_tier
             &donor,
             vec![StreamLaneSpec::writer(
                 &tgt_par,
-                ScopeOptions {
-                    copy_policy: CopyPolicy::ReflinkOrCopy,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkOrCopy),
             )],
             SyncStreamConfig::default().with_parallel_leaf_workers(4),
         )
@@ -4306,11 +4214,7 @@ fn slice4_parallel_sibling_leaves_mid_batch_clone_fault_soft_stops_deterministic
             &donor,
             vec![StreamLaneSpec::writer(
                 &target,
-                ScopeOptions {
-                    copy_policy: CopyPolicy::ReflinkOrCopy,
-                    faults,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkOrCopy).with_faults(faults),
             )],
             SyncStreamConfig::default(),
         )
@@ -4860,16 +4764,8 @@ fn replace_not_assessed_override_allows_omitted_comparison_overwrite_while_unsup
                 Ok(ShapeDecision::compare(
                     ComparisonRecipe::exact_bytes(),
                     SideDemands {
-                        source: Demand {
-                            attributes: true,
-                            literal_link: false,
-                            xattrs: None,
-                        },
-                        target: Demand {
-                            attributes: true,
-                            literal_link: false,
-                            xattrs: None,
-                        },
+                        source: Demand::NONE.with_attributes(true),
+                        target: Demand::NONE.with_attributes(true),
                     },
                 ))
             }
@@ -4966,16 +4862,8 @@ fn replace_not_assessed_override_allows_omitted_comparison_overwrite_while_unsup
                 Ok(ShapeDecision::compare(
                     ComparisonRecipe::direct_layout(),
                     SideDemands {
-                        source: Demand {
-                            attributes: true,
-                            literal_link: false,
-                            xattrs: None,
-                        },
-                        target: Demand {
-                            attributes: true,
-                            literal_link: false,
-                            xattrs: None,
-                        },
+                        source: Demand::NONE.with_attributes(true),
+                        target: Demand::NONE.with_attributes(true),
                     },
                 ))
             }
@@ -5376,16 +5264,8 @@ fn selection_builder_preview_read_only_mirror_jw_collapse_and_unsupported_refusa
             Ok(ShapeDecision::compare(
                 ComparisonRecipe::stat_key(),
                 SideDemands {
-                    source: Demand {
-                        attributes: true,
-                        literal_link: false,
-                        xattrs: None,
-                    },
-                    target: Demand {
-                        attributes: true,
-                        literal_link: false,
-                        xattrs: None,
-                    },
+                    source: Demand::NONE.with_attributes(true),
+                    target: Demand::NONE.with_attributes(true),
                 },
             ))
         }
@@ -5585,10 +5465,7 @@ fn selection_builder_preview_read_only_mirror_jw_collapse_and_unsupported_refusa
         TargetCensusObs,
         &donor,
         vec![LaneSpec::new(&target)],
-        WalkerConfig {
-            input: DirectoryInput::TargetCensus,
-            ..WalkerConfig::default()
-        },
+        WalkerConfig::default().with_input(DirectoryInput::TargetCensus),
     )
     .unwrap();
     if let Some(Step::Group(mut visit)) = w_nr.next_step().unwrap() {
@@ -5652,16 +5529,8 @@ fn selection_builder_preview_read_only_mirror_jw_collapse_and_unsupported_refusa
                 Ok(ShapeDecision::compare(
                     ComparisonRecipe::direct_layout(),
                     SideDemands {
-                        source: Demand {
-                            attributes: true,
-                            literal_link: false,
-                            xattrs: None,
-                        },
-                        target: Demand {
-                            attributes: true,
-                            literal_link: false,
-                            xattrs: None,
-                        },
+                        source: Demand::NONE.with_attributes(true),
+                        target: Demand::NONE.with_attributes(true),
                     },
                 ))
             }
@@ -5741,11 +5610,7 @@ fn explicit_visible_direct_overrides_scope_prefer_private_and_require_private() 
             &donor,
             vec![StreamLaneSpec::writer(
                 &target,
-                ScopeOptions {
-                    copy_policy: CopyPolicy::ReflinkOrCopy,
-                    publication: scope_pub,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkOrCopy).with_publication(scope_pub),
             )],
             SyncStreamConfig::default(),
         )
@@ -5775,11 +5640,7 @@ fn explicit_visible_direct_overrides_scope_prefer_private_and_require_private() 
         &donor,
         vec![StreamLaneSpec::writer(
             &target_mirror_vis,
-            ScopeOptions {
-                copy_policy: CopyPolicy::ReflinkOrCopy,
-                publication: PublicationPolicy::PreferPrivate,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkOrCopy).with_publication(PublicationPolicy::PreferPrivate),
         )],
         SyncStreamConfig::default(),
     )
@@ -5807,11 +5668,7 @@ fn explicit_visible_direct_overrides_scope_prefer_private_and_require_private() 
         &donor,
         vec![StreamLaneSpec::writer(
             &target_mirror_def,
-            ScopeOptions {
-                copy_policy: CopyPolicy::ReflinkOrCopy,
-                publication: PublicationPolicy::PreferPrivate,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkOrCopy).with_publication(PublicationPolicy::PreferPrivate),
         )],
         SyncStreamConfig::default(),
     )
@@ -5841,11 +5698,7 @@ fn explicit_visible_direct_overrides_scope_prefer_private_and_require_private() 
         &donor,
         vec![StreamLaneSpec::create_only(
             &absent_root,
-            ScopeOptions {
-                copy_policy: CopyPolicy::ReflinkOrCopy,
-                publication: PublicationPolicy::PreferPrivate,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkOrCopy).with_publication(PublicationPolicy::PreferPrivate),
         )],
         SyncStreamConfig::default(),
     )
@@ -5903,13 +5756,7 @@ fn wave3_astra_two_receiver_focused_traversal_refreshes_docs_preserves_b_cache_a
     );
     manifest.insert(PathBuf::from("docs"), DeclaredDirectory::PhysicalSubtree);
 
-    let cfg = SyncStreamConfig {
-        walker: WalkerConfig {
-            input: DirectoryInput::manifest(manifest),
-            ..WalkerConfig::default()
-        },
-        ..SyncStreamConfig::default()
-    };
+    let cfg = SyncStreamConfig::default().with_walker(WalkerConfig::default().with_input(DirectoryInput::manifest(manifest)));
 
     let report = SyncStream::bind(
         ObserveAll::including_one_sided(),
@@ -5998,13 +5845,7 @@ fn wave3_route_only_prefix_refuses_blocking_leaf_and_avoids_empty_dir_creation_o
             &target_blocked,
             ScopeOptions::default(),
         )],
-        SyncStreamConfig {
-            walker: WalkerConfig {
-                input: DirectoryInput::manifest(manifest.clone()),
-                ..WalkerConfig::default()
-            },
-            ..SyncStreamConfig::default()
-        },
+        SyncStreamConfig::default().with_walker(WalkerConfig::default().with_input(DirectoryInput::manifest(manifest.clone()))),
     )
     .unwrap()
     .run_to_completion()
@@ -6067,13 +5908,7 @@ fn wave3_route_only_prefix_refuses_blocking_leaf_and_avoids_empty_dir_creation_o
             &target_noop,
             ScopeOptions::default(),
         )],
-        SyncStreamConfig {
-            walker: WalkerConfig {
-                input: DirectoryInput::manifest(noop_manifest),
-                ..WalkerConfig::default()
-            },
-            ..SyncStreamConfig::default()
-        },
+        SyncStreamConfig::default().with_walker(WalkerConfig::default().with_input(DirectoryInput::manifest(noop_manifest))),
     )
     .unwrap()
     .run_to_completion()
@@ -6102,13 +5937,7 @@ fn wave3_route_only_prefix_refuses_blocking_leaf_and_avoids_empty_dir_creation_o
             &target_write,
             ScopeOptions::default(),
         )],
-        SyncStreamConfig {
-            walker: WalkerConfig {
-                input: DirectoryInput::manifest(manifest),
-                ..WalkerConfig::default()
-            },
-            ..SyncStreamConfig::default()
-        },
+        SyncStreamConfig::default().with_walker(WalkerConfig::default().with_input(DirectoryInput::manifest(manifest))),
     )
     .unwrap()
     .run_to_completion()
@@ -6254,10 +6083,7 @@ fn wave3_selection_builder_enforces_route_only_guards_directly() {
         ObserveAll::including_one_sided(),
         &donor,
         vec![LaneSpec::new(&target)],
-        WalkerConfig {
-            input: DirectoryInput::manifest(manifest),
-            ..WalkerConfig::default()
-        },
+        WalkerConfig::default().with_input(DirectoryInput::manifest(manifest)),
     )
     .unwrap();
 
@@ -6322,10 +6148,7 @@ fn wave4_receipt_child_finishes_inside_private_root_then_sibling_fails_nothing_p
         &donor,
         vec![StreamLaneSpec::writer(
             &target,
-            ScopeOptions {
-                faults,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_faults(faults),
         )],
         SyncStreamConfig::default(),
     )
@@ -6379,10 +6202,7 @@ fn wave4_receipt_child_finishes_inside_private_root_then_sibling_fails_nothing_p
         &donor,
         vec![StreamLaneSpec::writer(
             &target_exp,
-            ScopeOptions {
-                faults: faults_exp,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_faults(faults_exp),
         )],
         SyncStreamConfig::default(),
     )
@@ -6437,10 +6257,7 @@ fn wave4_receipt_root_rename_succeeds_then_wrapper_rmdir_fails_preserves_publish
         &donor,
         vec![StreamLaneSpec::writer(
             &target_child,
-            ScopeOptions {
-                faults: faults1,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_faults(faults1),
         )],
         SyncStreamConfig::default(),
     )
@@ -6505,11 +6322,7 @@ fn wave4_receipt_root_rename_succeeds_then_wrapper_rmdir_fails_preserves_publish
         &donor_root,
         vec![StreamLaneSpec::create_only(
             &absent_target,
-            ScopeOptions {
-                publication: PublicationPolicy::RequirePrivate,
-                faults: faults2,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_publication(PublicationPolicy::RequirePrivate).with_faults(faults2),
         )],
         SyncStreamConfig::default(),
     )
@@ -6767,10 +6580,7 @@ fn wave4_receipt_two_selected_roots_share_one_lazy_packages_ancestor_order_indep
             &donor_fail,
             vec![StreamLaneSpec::writer(
                 &target_fail,
-                ScopeOptions {
-                    faults,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_faults(faults),
             )],
             SyncStreamConfig::default(),
         )
@@ -6850,19 +6660,11 @@ fn annealing1_p1_collapse_preflight_forwards_validate_lane_with_rebased_coords_c
             let mut next_ctx = ctx.clone();
             next_ctx.0.push(input.name.to_string_lossy().into_owned());
             let demands = SideDemands {
-                source: Demand {
-                    attributes: matches!(
+                source: Demand::NONE.with_attributes(matches!(
                         input.source_kind,
                         SourceObservation::Observed(Available::Present(_))
-                    ),
-                    literal_link: false,
-                    xattrs: None,
-                },
-                target: Demand {
-                    attributes: matches!(input.target_kind, Available::Present(_)),
-                    literal_link: false,
-                    xattrs: None,
-                },
+                    )),
+                target: Demand::NONE.with_attributes(matches!(input.target_kind, Available::Present(_))),
             };
             let mut d = ShapeDecision::compare(ComparisonRecipe::stat_key(), demands);
             if src_dir || tgt_dir {
@@ -7206,10 +7008,7 @@ fn annealing1_p2a_retained_and_failed_remove_dir_restores_readonly_parent_mode()
         &donor2,
         vec![StreamLaneSpec::writer(
             &target2,
-            ScopeOptions {
-                faults,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_faults(faults),
         )],
         SyncStreamConfig::default(),
     )
@@ -7432,10 +7231,7 @@ fn annealing1_p2b_lazy_ancestor_under_readonly_parent_relaxes_lazily_and_restore
         &donor_f,
         vec![StreamLaneSpec::writer(
             &target_f,
-            ScopeOptions {
-                faults,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_faults(faults),
         )],
         SyncStreamConfig::default(),
     )
@@ -7617,10 +7413,7 @@ fn annealing1_pinned_prune_guard_blocks_incomplete_stage_publication_but_allows_
         if expand {
             fs::write(target.join("d"), b"old").unwrap();
         }
-        let opt = ScopeOptions {
-            publication: PublicationPolicy::RequirePrivate,
-            ..ScopeOptions::default()
-        };
+        let opt = ScopeOptions::default().with_publication(PublicationPolicy::RequirePrivate);
         let mut sync = SyncStream::bind(
             ObserveAll::including_one_sided(),
             MirrorEffectPolicy::default(),
@@ -7725,10 +7518,7 @@ fn annealing1_pinned_prune_guard_blocks_incomplete_stage_publication_but_allows_
             &donor_sc,
             vec![StreamLaneSpec::writer(
                 &target_sc,
-                ScopeOptions {
-                    publication: PublicationPolicy::RequirePrivate,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_publication(PublicationPolicy::RequirePrivate),
             )],
             SyncStreamConfig::default(),
         )
@@ -7845,10 +7635,7 @@ fn annealing1_continuation_parts_v6_child_validation_report_snapshot_and_next_st
         &donor_p,
         vec![StreamLaneSpec::writer(
             &target_p,
-            ScopeOptions {
-                publication: PublicationPolicy::RequirePrivate,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_publication(PublicationPolicy::RequirePrivate),
         )],
         SyncStreamConfig::default(),
     )
@@ -7911,13 +7698,10 @@ fn annealing1_quiescent_resume_forces_seal_target_prefetch_for_writers() {
             .unwrap(),
     );
     let limits = diff_dirs_tree_compare::ParallelLimits::for_pool(&pool);
-    let walker_cfg = diff_dirs_tree_compare::WalkerConfig {
-        execution: diff_dirs_tree_inspect::Execution::Parallel,
-        prefetch: Some(limits),
-        prefetch_pool: Some(pool),
-        seal_target_prefetch: false,
-        ..diff_dirs_tree_compare::WalkerConfig::default()
-    };
+    let walker_cfg = diff_dirs_tree_compare::WalkerConfig::default()
+        .with_execution(diff_dirs_tree_inspect::Execution::Parallel)
+        .with_prefetch_in_pool(limits, pool)
+        .with_target_prefetch_sealed(false);
     let resumed = QuiescentSync::resume(
         parts,
         ObserveAll::including_one_sided(),
@@ -8667,16 +8451,8 @@ mod xattr_sync_tests {
                 Ok(ShapeDecision::compare(
                     ComparisonRecipe::stat_key(),
                     SideDemands {
-                        source: Demand {
-                            attributes: true,
-                            literal_link: false,
-                            xattrs: None,
-                        },
-                        target: Demand {
-                            attributes: true,
-                            literal_link: false,
-                            xattrs: None,
-                        },
+                        source: Demand::NONE.with_attributes(true),
+                        target: Demand::NONE.with_attributes(true),
                     },
                 ))
             }
@@ -8968,16 +8744,8 @@ mod xattr_sync_tests {
                     let mut decision = ShapeDecision::compare(
                         ComparisonRecipe::stat_key(),
                         SideDemands {
-                            source: Demand {
-                                attributes: src_present,
-                                literal_link: false,
-                                xattrs: None,
-                            },
-                            target: Demand {
-                                attributes: tgt_present,
-                                literal_link: false,
-                                xattrs: None,
-                            },
+                            source: Demand::NONE.with_attributes(src_present),
+                            target: Demand::NONE.with_attributes(tgt_present),
                         },
                     );
                     if src_dir || tgt_dir {
@@ -10606,10 +10374,7 @@ mod btrfs_sharing_tests {
         }
 
         // 3. Pass 1: VerifyRepairedShared { require_private_inode: true, on_unknown: Keep } with ReflinkRequired!
-        let writer_opts = ScopeOptions {
-            copy_policy: CopyPolicy::ReflinkRequired,
-            ..ScopeOptions::default()
-        };
+        let writer_opts = ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired);
         let pass1 = SyncStream::bind(
             ObserveAll::including_one_sided(),
             ensure_policy,
@@ -10878,10 +10643,7 @@ mod btrfs_sharing_tests {
             &donor,
             vec![StreamLaneSpec::writer(
                 &target_a,
-                ScopeOptions {
-                    copy_policy: CopyPolicy::ReflinkRequired,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired),
             )],
             SyncStreamConfig::default(),
         )
@@ -10975,10 +10737,7 @@ mod btrfs_sharing_tests {
             require_private_inode: true,
             on_unknown: UnknownSharingAction::Keep,
         };
-        let opts = ScopeOptions {
-            copy_policy: CopyPolicy::ReflinkRequired,
-            ..ScopeOptions::default()
-        }
+        let opts = ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired)
         .with_xattr_policy(xattr_policy);
 
         let report = SyncStream::bind(
@@ -11083,10 +10842,7 @@ mod btrfs_sharing_tests {
         );
 
         let tiny_ino_before = fs::symlink_metadata(target.join("tiny.bin")).unwrap().ino();
-        let writer_opts = ScopeOptions {
-            copy_policy: CopyPolicy::ReflinkRequired,
-            ..ScopeOptions::default()
-        };
+        let writer_opts = ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired);
 
         // Pass 1: on_unknown = Keep -> repairs ONLY data.bin via FICLONE; tiny.bin untouched.
         let keep_policy =
@@ -11295,10 +11051,7 @@ mod btrfs_sharing_tests {
             let policy = MirrorEffectPolicy::default()
                 .with_replace_mode(replace_mode)
                 .with_sharing_policy(sharing_policy);
-            let opts = ScopeOptions {
-                copy_policy: CopyPolicy::ReflinkRequired,
-                ..ScopeOptions::default()
-            };
+            let opts = ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired);
 
             // Run 1: repair.
             let run1 = SyncStream::bind(
@@ -11513,10 +11266,7 @@ mod btrfs_sharing_tests {
             &donor,
             vec![StreamLaneSpec::writer(
                 &target,
-                ScopeOptions {
-                    copy_policy: CopyPolicy::ReflinkRequired,
-                    ..ScopeOptions::default()
-                }
+                ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired)
                 .with_xattr_policy(xattr_policy),
             )],
             SyncStreamConfig::default(),
@@ -11653,10 +11403,7 @@ mod btrfs_sharing_tests {
             "unexpected verdict for compressible text file: {comp_pair:?}"
         );
 
-        let opts = ScopeOptions {
-            copy_policy: CopyPolicy::ReflinkRequired,
-            ..ScopeOptions::default()
-        };
+        let opts = ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired);
 
         // 1. on_unknown = Keep across 2 consecutive runs: discloses skipped unknowns, 0 writes, 0 verification probes!
         let keep_strict =
@@ -12001,10 +11748,7 @@ mod btrfs_sharing_tests {
                 require_private_inode: true,
                 on_unknown: UnknownSharingAction::Keep,
             });
-        let opts = ScopeOptions {
-            copy_policy: CopyPolicy::ReflinkRequired,
-            ..ScopeOptions::default()
-        };
+        let opts = ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired);
 
         // Run 1: repairs ONLY partial.bin; vacuous & already-shared stay untouched and separate.
         let run1 = SyncStream::bind(
@@ -12160,10 +11904,7 @@ mod btrfs_sharing_tests {
                 &donor_s,
                 vec![StreamLaneSpec::writer(
                     &target_s,
-                    ScopeOptions {
-                        copy_policy: CopyPolicy::ReflinkRequired,
-                        ..ScopeOptions::default()
-                    },
+                    ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired),
                 )],
                 SyncStreamConfig::default(),
             )
@@ -12257,10 +11998,7 @@ mod btrfs_sharing_tests {
                 &donor_d,
                 vec![StreamLaneSpec::writer(
                     &target_d,
-                    ScopeOptions {
-                        copy_policy: CopyPolicy::ReflinkRequired,
-                        ..ScopeOptions::default()
-                    },
+                    ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired),
                 )],
                 SyncStreamConfig::default(),
             )
@@ -12302,7 +12040,8 @@ mod btrfs_sharing_tests {
     /// identity is probed ONCE per walk.
     #[test]
     fn multi_receiver_ensure_shared_reuses_donor_extents_and_st_dev_cache() {
-        use diff_dirs_transfer_sync::{DonorSharingCacheStats, probe_pair_sharing_fresh};
+        use diff_dirs_transfer_sync::probe_pair_sharing_fresh;
+        use diff_dirs_tree_inspect::DonorSharingCacheStats;
         use diff_dirs_tree_inspect::ObservationResources;
         use std::sync::Arc;
 
@@ -12333,10 +12072,7 @@ mod btrfs_sharing_tests {
                     require_private_inode: true,
                     on_unknown: UnknownSharingAction::Keep,
                 });
-            let opts = ScopeOptions {
-                copy_policy: CopyPolicy::ReflinkRequired,
-                ..ScopeOptions::default()
-            };
+            let opts = ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired);
 
             let report = SyncStream::bind(
                 ObserveAll::including_one_sided(),
@@ -12458,10 +12194,7 @@ mod btrfs_sharing_tests {
                 &donor,
                 vec![StreamLaneSpec::writer(
                     &target,
-                    ScopeOptions {
-                        copy_policy: CopyPolicy::Copy,
-                        ..ScopeOptions::default()
-                    },
+                    ScopeOptions::default().with_copy_policy(CopyPolicy::Copy),
                 )],
                 SyncStreamConfig::default(),
             )
@@ -12615,10 +12348,7 @@ mod btrfs_sharing_tests {
                     &donor,
                     vec![StreamLaneSpec::writer(
                         &target,
-                        ScopeOptions {
-                            copy_policy: CopyPolicy::ReflinkRequired,
-                            ..ScopeOptions::default()
-                        },
+                        ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired),
                     )],
                     SyncStreamConfig::default(),
                 )
@@ -12801,10 +12531,7 @@ mod btrfs_sharing_tests {
                 &donor,
                 vec![StreamLaneSpec::writer(
                     &target,
-                    ScopeOptions {
-                        copy_policy: CopyPolicy::ReflinkRequired,
-                        ..ScopeOptions::default()
-                    },
+                    ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired),
                 )],
                 SyncStreamConfig::default(),
             )
@@ -12904,10 +12631,7 @@ mod btrfs_sharing_tests {
                 &donor,
                 vec![StreamLaneSpec::writer(
                     &target,
-                    ScopeOptions {
-                        copy_policy: CopyPolicy::ReflinkRequired,
-                        ..ScopeOptions::default()
-                    },
+                    ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired),
                 )],
                 SyncStreamConfig::default(),
             )
@@ -12966,10 +12690,7 @@ mod btrfs_sharing_tests {
                 &donor,
                 vec![StreamLaneSpec::writer(
                     &target,
-                    ScopeOptions {
-                        copy_policy: CopyPolicy::ReflinkRequired,
-                        ..ScopeOptions::default()
-                    },
+                    ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired),
                 )],
                 SyncStreamConfig::default(),
             )
@@ -13012,10 +12733,10 @@ mod btrfs_sharing_tests {
     /// unshared targets.
     #[test]
     fn verify_repaired_cold_donor_cache_probes_once_and_reuses_across_peers() {
-        use diff_dirs_transfer_sync::{
-            DonorSharingCache, DonorSharingCacheStats, probe_pair_sharing_verify_repaired,
+        use diff_dirs_tree_inspect::{
+            DonorSharingCache, DonorSharingCacheStats, ObservationResources,
+            probe_pair_sharing_verify_repaired,
         };
-        use diff_dirs_tree_inspect::ObservationResources;
         use std::process::Command;
 
         let s = Scratch::new("verify-cold-cache");
@@ -13134,13 +12855,7 @@ fn focused_and_exact_conflicting_duplicate_basenames_fail_closed_without_mutatio
             MirrorEffectPolicy::default(),
             &donor,
             vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
-            SyncStreamConfig {
-                walker: WalkerConfig {
-                    input: DirectoryInput::manifest(manifest),
-                    ..WalkerConfig::default()
-                },
-                ..SyncStreamConfig::default()
-            },
+            SyncStreamConfig::default().with_walker(WalkerConfig::default().with_input(DirectoryInput::manifest(manifest))),
         )
         .unwrap()
         .run_to_completion()
@@ -13198,13 +12913,7 @@ fn focused_and_exact_conflicting_duplicate_basenames_fail_closed_without_mutatio
             MirrorEffectPolicy::default(),
             &donor,
             vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
-            SyncStreamConfig {
-                walker: WalkerConfig {
-                    input: DirectoryInput::manifest(manifest),
-                    ..WalkerConfig::default()
-                },
-                ..SyncStreamConfig::default()
-            },
+            SyncStreamConfig::default().with_walker(WalkerConfig::default().with_input(DirectoryInput::manifest(manifest))),
         )
         .unwrap()
         .run_to_completion()
@@ -13251,13 +12960,7 @@ fn focused_and_exact_conflicting_duplicate_basenames_fail_closed_without_mutatio
             MirrorEffectPolicy::default(),
             &donor,
             vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
-            SyncStreamConfig {
-                walker: WalkerConfig {
-                    input: DirectoryInput::manifest(manifest),
-                    ..WalkerConfig::default()
-                },
-                ..SyncStreamConfig::default()
-            },
+            SyncStreamConfig::default().with_walker(WalkerConfig::default().with_input(DirectoryInput::manifest(manifest))),
         )
         .unwrap()
         .run_to_completion()
@@ -13302,13 +13005,7 @@ fn focused_and_exact_conflicting_duplicate_basenames_fail_closed_without_mutatio
             MirrorEffectPolicy::default(),
             &donor,
             vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
-            SyncStreamConfig {
-                walker: WalkerConfig {
-                    input: DirectoryInput::manifest(manifest),
-                    ..WalkerConfig::default()
-                },
-                ..SyncStreamConfig::default()
-            },
+            SyncStreamConfig::default().with_walker(WalkerConfig::default().with_input(DirectoryInput::manifest(manifest))),
         )
         .unwrap()
         .run_to_completion()
@@ -13376,13 +13073,7 @@ fn narrowed_manifest_focus_refuses_collapse_and_unrestricted_subtree_allows_coll
             MirrorEffectPolicy::default(),
             &donor,
             vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
-            SyncStreamConfig {
-                walker: WalkerConfig {
-                    input: DirectoryInput::manifest(manifest),
-                    ..WalkerConfig::default()
-                },
-                ..SyncStreamConfig::default()
-            },
+            SyncStreamConfig::default().with_walker(WalkerConfig::default().with_input(DirectoryInput::manifest(manifest))),
         )
         .unwrap()
         .run_to_completion()
@@ -13433,13 +13124,7 @@ fn narrowed_manifest_focus_refuses_collapse_and_unrestricted_subtree_allows_coll
             MirrorEffectPolicy::default(),
             &donor,
             vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
-            SyncStreamConfig {
-                walker: WalkerConfig {
-                    input: DirectoryInput::manifest(manifest),
-                    ..WalkerConfig::default()
-                },
-                ..SyncStreamConfig::default()
-            },
+            SyncStreamConfig::default().with_walker(WalkerConfig::default().with_input(DirectoryInput::manifest(manifest))),
         )
         .unwrap()
         .run_to_completion()
@@ -13505,10 +13190,7 @@ fn ensure_shared_rejects_renew_equal_files_and_non_reflink_required_copy_policie
             &donor,
             vec![StreamLaneSpec::writer(
                 &target,
-                ScopeOptions {
-                    copy_policy: CopyPolicy::ReflinkRequired,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired),
             )],
             SyncStreamConfig::default(),
         )
@@ -13541,10 +13223,7 @@ fn ensure_shared_rejects_renew_equal_files_and_non_reflink_required_copy_policie
             &donor,
             vec![StreamLaneSpec::writer(
                 &target,
-                ScopeOptions {
-                    copy_policy: cp,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(cp),
             )],
             SyncStreamConfig::default(),
         )
@@ -13626,10 +13305,7 @@ fn ensure_shared_without_file_comparison_fails_loud_with_unsupported_even_on_kee
         &donor,
         vec![StreamLaneSpec::writer(
             &target,
-            ScopeOptions {
-                copy_policy: CopyPolicy::ReflinkRequired,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired),
         )],
         SyncStreamConfig::default(),
     )
@@ -13700,10 +13376,7 @@ fn w3_sharing_validation_rejects_unavailable_backend_before_any_mutation_even_wi
             &donor,
             vec![StreamLaneSpec::writer(
                 &target,
-                ScopeOptions {
-                    copy_policy: CopyPolicy::ReflinkRequired,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired),
             )],
             SyncStreamConfig::default(),
         )
@@ -13780,10 +13453,7 @@ fn w3_sharing_validation_rejects_unavailable_backend_before_any_mutation_even_wi
         &donor,
         vec![StreamLaneSpec::writer(
             &target,
-            ScopeOptions {
-                copy_policy: CopyPolicy::Copy,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_copy_policy(CopyPolicy::Copy),
         )],
         SyncStreamConfig::default(),
     )
@@ -14340,10 +14010,7 @@ fn w1c_obligations_unrequested_side_is_not_assessed_on_both_permutations() {
                 StreamLaneSpec::writer(&target, ScopeOptions::default()),
                 StreamLaneSpec::read_only(&target),
             ],
-            SyncStreamConfig {
-                allow_overlapping_roots: true,
-                ..cfg
-            },
+            cfg.with_allow_overlapping_roots(true),
         )
         .unwrap()
         .run_to_completion()
@@ -14440,10 +14107,7 @@ fn w1c_obligations_peer_only_preview_never_removes_and_target_only_mirror_fails_
         let mut w = Walker::bind_peers_with_config(
             PeerObs,
             vec![LaneSpec::new(&peer)],
-            WalkerConfig {
-                input: input.clone(),
-                ..WalkerConfig::default()
-            },
+            WalkerConfig::default().with_input(input.clone()),
         )
         .unwrap();
         let mut saw_a = false;
@@ -14854,11 +14518,7 @@ fn w1c_snapshots_settle_finish_failure_immediately_and_agree_with_terminal_drain
         &donor,
         vec![StreamLaneSpec::create_only(
             &target,
-            ScopeOptions {
-                publication: PublicationPolicy::RequirePrivate,
-                faults,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_publication(PublicationPolicy::RequirePrivate).with_faults(faults),
         )],
         SyncStreamConfig::default(),
     )
@@ -14929,11 +14589,7 @@ fn w1c_snapshots_settle_finish_failure_immediately_and_agree_with_terminal_drain
         &donor2,
         vec![StreamLaneSpec::writer(
             &target2,
-            ScopeOptions {
-                publication: PublicationPolicy::RequirePrivate,
-                faults: faults2,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_publication(PublicationPolicy::RequirePrivate).with_faults(faults2),
         )],
         SyncStreamConfig::default(),
     )
@@ -15193,10 +14849,7 @@ fn w1c_resume_every_legal_cut_preserves_partiality_summary_and_obligations_in_pa
             decoded,
             ObserveAll::including_one_sided().with_recipe(recipe),
             MirrorEffectPolicy::default(),
-            WalkerConfig {
-                input: make_manifest(),
-                ..WalkerConfig::default()
-            },
+            WalkerConfig::default().with_input(make_manifest()),
         )
         .unwrap()
         .run_to_completion()
@@ -15408,10 +15061,7 @@ fn w1c_resume_rejects_changed_effect_policy_observation_policy_input_and_caller_
             parts.clone(),
             ObserveAll::including_one_sided(),
             bad_effect,
-            WalkerConfig {
-                input: DirectoryInput::manifest(manifest.clone()),
-                ..WalkerConfig::default()
-            },
+            WalkerConfig::default().with_input(DirectoryInput::manifest(manifest.clone())),
             Some("job-v1/docs-only".to_owned()),
         )
         .err()
@@ -15433,10 +15083,7 @@ fn w1c_resume_rejects_changed_effect_policy_observation_policy_input_and_caller_
         parts.clone(),
         ObserveAll::including_one_sided(),
         MirrorEffectPolicy::default(),
-        WalkerConfig {
-            input: DirectoryInput::Physical,
-            ..WalkerConfig::default()
-        },
+        WalkerConfig::default().with_input(DirectoryInput::Physical),
         Some("job-v1/docs-only".to_owned()),
     )
     .err()
@@ -15457,10 +15104,7 @@ fn w1c_resume_rejects_changed_effect_policy_observation_policy_input_and_caller_
         parts.clone(),
         ObserveAll::including_one_sided().with_recipe(ComparisonRecipe::stat(StatChecks::SIZE)),
         MirrorEffectPolicy::default(),
-        WalkerConfig {
-            input: DirectoryInput::manifest(manifest.clone()),
-            ..WalkerConfig::default()
-        },
+        WalkerConfig::default().with_input(DirectoryInput::manifest(manifest.clone())),
         Some("job-v1/docs-only".to_owned()),
     )
     .err()
@@ -15482,10 +15126,7 @@ fn w1c_resume_rejects_changed_effect_policy_observation_policy_input_and_caller_
             parts.clone(),
             ObserveAll::including_one_sided(),
             MirrorEffectPolicy::default(),
-            WalkerConfig {
-                input: DirectoryInput::manifest(manifest.clone()),
-                ..WalkerConfig::default()
-            },
+            WalkerConfig::default().with_input(DirectoryInput::manifest(manifest.clone())),
             bad_id.clone(),
         )
         .err()
@@ -15514,10 +15155,7 @@ fn w1c_resume_rejects_changed_effect_policy_observation_policy_input_and_caller_
         parts,
         ObserveAll::including_one_sided(),
         MirrorEffectPolicy::default(),
-        WalkerConfig {
-            input: DirectoryInput::manifest(manifest),
-            ..WalkerConfig::default()
-        },
+        WalkerConfig::default().with_input(DirectoryInput::manifest(manifest)),
         Some("job-v1/docs-only".to_owned()),
     )
     .unwrap()
@@ -15587,10 +15225,7 @@ fn d1_direct_replace_opens_donor_before_retiring_receiver_and_preserves_controls
             &donor,
             vec![StreamLaneSpec::writer(
                 &target,
-                ScopeOptions {
-                    copy_policy: policy,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(policy),
             )],
             SyncStreamConfig::default(),
         )
@@ -15657,10 +15292,7 @@ fn d1_direct_replace_opens_donor_before_retiring_receiver_and_preserves_controls
             &donor_sym,
             vec![StreamLaneSpec::writer(
                 &target_sym,
-                ScopeOptions {
-                    copy_policy: policy,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(policy),
             )],
             SyncStreamConfig::default(),
         )
@@ -15720,10 +15352,7 @@ fn d1_direct_replace_opens_donor_before_retiring_receiver_and_preserves_controls
             &donor_ren,
             vec![StreamLaneSpec::writer(
                 &target_ren,
-                ScopeOptions {
-                    copy_policy: policy,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(policy),
             )],
             SyncStreamConfig::default(),
         )
@@ -15782,10 +15411,7 @@ fn d1_direct_replace_opens_donor_before_retiring_receiver_and_preserves_controls
             &donor,
             vec![StreamLaneSpec::writer(
                 &target,
-                ScopeOptions {
-                    copy_policy: policy,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(policy),
             )],
             SyncStreamConfig::default(),
         )
@@ -15857,10 +15483,7 @@ fn d1_direct_replace_opens_donor_before_retiring_receiver_and_preserves_controls
             &donor_ren,
             vec![StreamLaneSpec::writer(
                 &target_ren,
-                ScopeOptions {
-                    copy_policy: policy,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(policy),
             )],
             SyncStreamConfig::default(),
         )
@@ -15951,11 +15574,7 @@ fn d2_failure_side_disposition_btrfs_nocow_clone_and_post_publication_cleanup() 
             &donor,
             vec![StreamLaneSpec::writer(
                 &target,
-                ScopeOptions {
-                    copy_policy: CopyPolicy::ReflinkRequired,
-                    faults,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired).with_faults(faults),
             )],
             SyncStreamConfig::default(),
         )
@@ -16056,10 +15675,7 @@ fn d2_failure_side_disposition_btrfs_nocow_clone_and_post_publication_cleanup() 
                 &donor,
                 vec![StreamLaneSpec::writer(
                     &target_staged,
-                    ScopeOptions {
-                        copy_policy: CopyPolicy::ReflinkRequired,
-                        ..ScopeOptions::default()
-                    },
+                    ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired),
                 )],
                 SyncStreamConfig::default(),
             )
@@ -16099,10 +15715,7 @@ fn d2_failure_side_disposition_btrfs_nocow_clone_and_post_publication_cleanup() 
                 &donor,
                 vec![StreamLaneSpec::writer(
                     &target_direct,
-                    ScopeOptions {
-                        copy_policy: CopyPolicy::ReflinkRequired,
-                        ..ScopeOptions::default()
-                    },
+                    ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired),
                 )],
                 SyncStreamConfig::default(),
             )
@@ -16137,10 +15750,7 @@ fn d2_failure_side_disposition_btrfs_nocow_clone_and_post_publication_cleanup() 
                 &donor,
                 vec![StreamLaneSpec::writer(
                     &target_fallback,
-                    ScopeOptions {
-                        copy_policy: CopyPolicy::ReflinkOrCopy,
-                        ..ScopeOptions::default()
-                    },
+                    ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkOrCopy),
                 )],
                 SyncStreamConfig::default(),
             )
@@ -16178,11 +15788,7 @@ fn d2_failure_side_disposition_btrfs_nocow_clone_and_post_publication_cleanup() 
         &donor,
         vec![StreamLaneSpec::writer(
             &target,
-            ScopeOptions {
-                publication: PublicationPolicy::RequirePrivate,
-                faults,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_publication(PublicationPolicy::RequirePrivate).with_faults(faults),
         )],
         SyncStreamConfig::default(),
     )
@@ -16250,10 +15856,7 @@ fn d2_collapse_incremental_interior_removal_credits_first_deletion_and_restores_
             &donor,
             vec![StreamLaneSpec::writer(
                 &target,
-                ScopeOptions {
-                    faults,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_faults(faults),
             )],
             SyncStreamConfig::default(),
         )
@@ -16343,10 +15946,7 @@ fn d2_collapse_incremental_interior_removal_credits_first_deletion_and_restores_
             &donor,
             vec![StreamLaneSpec::writer(
                 &target,
-                ScopeOptions {
-                    faults,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_faults(faults),
             )],
             SyncStreamConfig::default(),
         )
@@ -16434,10 +16034,7 @@ fn d2_collapse_incremental_interior_removal_credits_first_deletion_and_restores_
             &donor,
             vec![StreamLaneSpec::writer(
                 &target,
-                ScopeOptions {
-                    faults,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_faults(faults),
             )],
             SyncStreamConfig::default(),
         )
@@ -16508,10 +16105,7 @@ fn d3_collapse_stages_leaf_before_removal_preserves_subtree_and_cleans_up() {
                 &donor,
                 vec![StreamLaneSpec::writer(
                     &target,
-                    ScopeOptions {
-                        copy_policy: policy,
-                        ..ScopeOptions::default()
-                    },
+                    ScopeOptions::default().with_copy_policy(policy),
                 )],
                 SyncStreamConfig::default(),
             )
@@ -16724,10 +16318,7 @@ fn d3_collapse_stages_leaf_before_removal_preserves_subtree_and_cleans_up() {
                 &donor,
                 vec![StreamLaneSpec::writer(
                     &target_req,
-                    ScopeOptions {
-                        copy_policy: CopyPolicy::ReflinkRequired,
-                        ..ScopeOptions::default()
-                    },
+                    ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired),
                 )],
                 SyncStreamConfig::default(),
             )
@@ -16774,10 +16365,7 @@ fn d3_collapse_stages_leaf_before_removal_preserves_subtree_and_cleans_up() {
                 &donor,
                 vec![StreamLaneSpec::writer(
                     &target_fb,
-                    ScopeOptions {
-                        copy_policy: CopyPolicy::ReflinkOrCopy,
-                        ..ScopeOptions::default()
-                    },
+                    ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkOrCopy),
                 )],
                 SyncStreamConfig::default(),
             )
@@ -16822,10 +16410,7 @@ fn d3_collapse_stages_leaf_before_removal_preserves_subtree_and_cleans_up() {
             &donor,
             vec![StreamLaneSpec::writer(
                 &target,
-                ScopeOptions {
-                    faults,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_faults(faults),
             )],
             SyncStreamConfig::default(),
         )
@@ -16891,10 +16476,7 @@ fn d3_collapse_stages_leaf_before_removal_preserves_subtree_and_cleans_up() {
             &donor,
             vec![StreamLaneSpec::writer(
                 &target,
-                ScopeOptions {
-                    faults,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_faults(faults),
             )],
             SyncStreamConfig::default(),
         )
@@ -17021,11 +16603,7 @@ fn d3_collapse_stages_leaf_before_removal_preserves_subtree_and_cleans_up() {
             &donor,
             vec![StreamLaneSpec::writer(
                 &target,
-                ScopeOptions {
-                    copy_policy: CopyPolicy::ReflinkOrCopy,
-                    xattr_policy,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkOrCopy).with_xattr_policy(xattr_policy),
             )],
             SyncStreamConfig::default(),
         )
@@ -17141,10 +16719,7 @@ fn g_n1_preview_and_execution_agree_on_narrowed_manifest_collapse() {
             ObserveAll::including_one_sided(),
             &donor,
             vec![LaneSpec::new(&target)],
-            WalkerConfig {
-                input: DirectoryInput::manifest(manifest.clone()),
-                ..WalkerConfig::default()
-            },
+            WalkerConfig::default().with_input(DirectoryInput::manifest(manifest.clone())),
         )
         .unwrap();
         let mirror = MirrorEffectPolicy::default();
@@ -17169,13 +16744,7 @@ fn g_n1_preview_and_execution_agree_on_narrowed_manifest_collapse() {
             MirrorEffectPolicy::default(),
             &donor,
             vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
-            SyncStreamConfig {
-                walker: WalkerConfig {
-                    input: DirectoryInput::manifest(manifest),
-                    ..WalkerConfig::default()
-                },
-                ..SyncStreamConfig::default()
-            },
+            SyncStreamConfig::default().with_walker(WalkerConfig::default().with_input(DirectoryInput::manifest(manifest))),
         )
         .unwrap()
         .run_to_completion()
@@ -17219,10 +16788,7 @@ fn g_n1_preview_and_execution_agree_on_narrowed_manifest_collapse() {
             ObserveAll::including_one_sided(),
             &donor,
             vec![LaneSpec::new(&target)],
-            WalkerConfig {
-                input: DirectoryInput::manifest(manifest.clone()),
-                ..WalkerConfig::default()
-            },
+            WalkerConfig::default().with_input(DirectoryInput::manifest(manifest.clone())),
         )
         .unwrap();
         let mirror = MirrorEffectPolicy::default();
@@ -17243,13 +16809,7 @@ fn g_n1_preview_and_execution_agree_on_narrowed_manifest_collapse() {
             MirrorEffectPolicy::default(),
             &donor,
             vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
-            SyncStreamConfig {
-                walker: WalkerConfig {
-                    input: DirectoryInput::manifest(manifest),
-                    ..WalkerConfig::default()
-                },
-                ..SyncStreamConfig::default()
-            },
+            SyncStreamConfig::default().with_walker(WalkerConfig::default().with_input(DirectoryInput::manifest(manifest))),
         )
         .unwrap()
         .run_to_completion()
@@ -17317,14 +16877,7 @@ fn g_n2_step_cleanup_preserves_focused_scope_when_lane_fails_inside_focused_dir(
         FailInsideFocusedDir,
         &donor,
         vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
-        SyncStreamConfig {
-            walker: WalkerConfig {
-                input: DirectoryInput::manifest(manifest),
-                ..WalkerConfig::default()
-            },
-            collect_observed_summary: true,
-            ..SyncStreamConfig::default()
-        },
+        SyncStreamConfig::default().with_walker(WalkerConfig::default().with_input(DirectoryInput::manifest(manifest))).with_collect_observed_summary(true),
     )
     .unwrap()
     .run_to_completion()
@@ -18073,7 +17626,8 @@ fn manifest_detached_preview_and_empty_override_above_deeper_request() {
 #[test]
 fn ensure_private_inode_privatizes_unequal_length_hardlinks_with_zero_fiemap_and_zero_repeat_writes()
  {
-    use diff_dirs_transfer_sync::{DonorSharingCacheStats, SharingPolicy};
+    use diff_dirs_transfer_sync::SharingPolicy;
+    use diff_dirs_tree_inspect::DonorSharingCacheStats;
     use diff_dirs_tree_inspect::{ComparisonRecipe, StatChecks};
     use std::os::unix::fs::MetadataExt;
     use std::time::{Duration, SystemTime};
@@ -18153,10 +17707,7 @@ fn ensure_private_inode_privatizes_unequal_length_hardlinks_with_zero_fiemap_and
         let policy = MirrorEffectPolicy::default()
             .with_replace_mode(replace_mode)
             .with_sharing_policy(SharingPolicy::EnsurePrivateInode);
-        let opts = ScopeOptions {
-            copy_policy: CopyPolicy::Copy,
-            ..ScopeOptions::default()
-        };
+        let opts = ScopeOptions::default().with_copy_policy(CopyPolicy::Copy);
 
         // Pass 1: privatizes ext_linked and same_inode with CopyPolicy::Copy and ZERO FIEMAP probes!
         let rep1 = SyncStream::bind(
@@ -18450,10 +18001,7 @@ fn adr_continuation0_private_stage_name_collision_and_reserved_names_survive_pau
             &donor,
             vec![StreamLaneSpec::writer(
                 &target,
-                ScopeOptions {
-                    publication: PublicationPolicy::RequirePrivate,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_publication(PublicationPolicy::RequirePrivate),
             )],
             SyncStreamConfig::default(),
         )
@@ -18699,11 +18247,7 @@ fn adr_continuation0_nested_published_cleanup_failure_survives_double_json_round
         &donor,
         vec![StreamLaneSpec::writer(
             &target,
-            ScopeOptions {
-                publication: PublicationPolicy::RequirePrivate,
-                faults,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_publication(PublicationPolicy::RequirePrivate).with_faults(faults),
         )],
         SyncStreamConfig::default(),
     )

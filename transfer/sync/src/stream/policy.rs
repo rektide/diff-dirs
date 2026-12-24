@@ -62,7 +62,7 @@ impl XattrSyncPolicy {
 
 /// Desired extended attributes and enforcement policy carried on opt-in write payloads.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DesiredXattrs {
+pub(crate) struct DesiredXattrs {
     pub policy: XattrSyncPolicy,
     pub xattrs: Arc<XattrSet>,
 }
@@ -3303,7 +3303,7 @@ impl MirrorEffectPolicy {
 }
 
 /// Extract Unix permission bits (defaulting cleanly on non-Unix).
-pub fn mode_bits(meta: &Metadata, default_mode: u32) -> u32 {
+pub(crate) fn mode_bits(meta: &Metadata, default_mode: u32) -> u32 {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

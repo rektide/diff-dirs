@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use diff_dirs_tree_compare::{
-    CommitPlan, LaneCommit, LaneError, LaneOutcome, LaneSpec, Step, Walker, WalkerConfig,
+    CommitPlan, LaneCommit, LaneOutcome, LaneSpec, Step, Walker, WalkerConfig,
 };
 use diff_dirs_tree_inspect::observation::{
     Available, EarlyHints, NameAdmission, ObservationPolicy, PolicyError, RootAdmission,
@@ -43,6 +43,7 @@ use super::policy::{
 /// Default (`StreamFaults::none()` / `Default::default()`) is completely inert:
 /// zero heap allocation, zero atomic refcount churn on clone, and zero mutex locks
 /// on the hot write/clone/finalize/cleanup paths.
+#[doc(hidden)]
 #[derive(Clone, Debug, Default)]
 pub struct StreamFaults {
     inner: Option<Arc<Mutex<StreamFaultState>>>,
@@ -228,8 +229,9 @@ impl StreamFaults {
     }
 }
 
-/// Execution options attached to each writer lane's [`StreamScope`].
+/// Execution options attached to each writer lane.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct ScopeOptions {
     pub copy_policy: CopyPolicy,
     pub publication: PublicationPolicy,
@@ -243,7 +245,7 @@ pub struct ScopeOptions {
     /// wiped. Absent target roots created fresh still inherit donor root xattrs automatically
     /// whenever `xattr_policy` is enabled.
     pub conform_existing_root_xattrs: bool,
-    pub faults: StreamFaults,
+    pub(crate) faults: StreamFaults,
 }
 
 impl Default for ScopeOptions {
@@ -260,6 +262,21 @@ impl Default for ScopeOptions {
 }
 
 impl ScopeOptions {
+    pub fn with_copy_policy(mut self, copy_policy: CopyPolicy) -> Self {
+        self.copy_policy = copy_policy;
+        self
+    }
+
+    pub fn with_publication(mut self, publication: PublicationPolicy) -> Self {
+        self.publication = publication;
+        self
+    }
+
+    pub fn with_postcheck(mut self, postcheck: Postcheck) -> Self {
+        self.postcheck = postcheck;
+        self
+    }
+
     pub fn with_xattr_policy(mut self, policy: XattrSyncPolicy) -> Self {
         self.xattr_policy = policy;
         self
@@ -267,6 +284,13 @@ impl ScopeOptions {
 
     pub fn with_conform_existing_root_xattrs(mut self, enabled: bool) -> Self {
         self.conform_existing_root_xattrs = enabled;
+        self
+    }
+
+    /// Attach deterministic test fault-injection hooks (internal testing seam only).
+    #[doc(hidden)]
+    pub fn with_faults(mut self, faults: StreamFaults) -> Self {
+        self.faults = faults;
         self
     }
 }
@@ -461,7 +485,7 @@ impl SharedWriteLease {
 /// so the owning ancestor coordinate credits creation **exactly once** independent of
 /// which or how many descendant roots triggered it.
 #[derive(Debug)]
-pub struct LazyAncestor {
+pub(crate) struct LazyAncestor {
     pub parent: Option<Arc<Mutex<LazyAncestor>>>,
     parent_lease: Option<Arc<Mutex<SharedWriteLease>>>,
     pub parent_route: Option<Arc<AdmittedRoute>>,
@@ -473,30 +497,10 @@ pub struct LazyAncestor {
     pub materialized_used_chmod: bool,
     pub credited: bool,
     pub needs_deferred_finalize: bool,
-    pub inside_private: bool,
     cached_umask: Option<u32>,
 }
 
 impl LazyAncestor {
-    pub fn new(
-        parent: Option<Arc<Mutex<LazyAncestor>>>,
-        parent_route: Option<Arc<AdmittedRoute>>,
-        physical_path: PathBuf,
-        desired_mode: Option<u32>,
-        inside_private: bool,
-    ) -> Arc<Mutex<Self>> {
-        Self::new_with_umask(
-            parent,
-            None,
-            parent_route,
-            physical_path,
-            desired_mode,
-            None,
-            inside_private,
-            read_process_umask(),
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn new_with_umask(
         parent: Option<Arc<Mutex<LazyAncestor>>>,
@@ -505,7 +509,7 @@ impl LazyAncestor {
         physical_path: PathBuf,
         desired_mode: Option<u32>,
         desired_xattrs: Option<Box<DesiredXattrs>>,
-        inside_private: bool,
+        _inside_private: bool,
         cached_umask: Option<u32>,
     ) -> Arc<Mutex<Self>> {
         Arc::new(Mutex::new(Self {
@@ -520,21 +524,8 @@ impl LazyAncestor {
             materialized_used_chmod: false,
             credited: false,
             needs_deferred_finalize: desired_mode.is_some_and(needs_deferred_dir_mode),
-            inside_private,
             cached_umask,
         }))
-    }
-
-    pub fn is_materialized(node: &Arc<Mutex<Self>>) -> bool {
-        node.lock().expect("lazy lock").materialized
-    }
-
-    /// Materialize this ancestor and any unmaterialized parents top-down.
-    /// Returns `(dirs_created, chmods_done, visible_credit)` for direct callers, while
-    /// preserving each node's own uncredited receipt so its owning `ScopeKind::LazyConditional`
-    /// scope claims credit exactly once on `Step::Finish` / `Step::Cleanup`.
-    pub fn ensure_materialized(node: &Arc<Mutex<Self>>) -> Result<(u64, u64, usize), EffectError> {
-        Self::ensure_materialized_with_phases(node, kernel::Phases::NONE)
     }
 
     pub(crate) fn ensure_materialized_with_phases(
@@ -647,7 +638,7 @@ impl LazyAncestor {
 /// Extension hook for Slice 4's optional Tier 1 (`0700` sibling) / Tier 2 (`0700` wrapper)
 /// private root publication.
 #[derive(Clone, Debug)]
-pub enum PrivateStageLayout {
+pub(crate) enum PrivateStageLayout {
     /// Tier 1: exclusive sibling directory inside an already-private (`0700`) parent.
     Sibling { stage_path: PathBuf },
     /// Tier 2: exclusive `0700` wrapper directory holding the owner-writable root inside.
@@ -659,7 +650,7 @@ pub enum PrivateStageLayout {
 
 /// State for a two-tier `PrivateStage` root (Tier 1 `0700` sibling or Tier 2 `0700` wrapper).
 #[derive(Clone, Debug)]
-pub struct PrivateStageState {
+pub(crate) struct PrivateStageState {
     pub layout: PrivateStageLayout,
     pub final_path: PathBuf,
     pub desired_mode: u32,
@@ -690,7 +681,7 @@ impl PrivateStageState {
 
 /// State for non-destructive `Expand` (leaf -> directory replacement).
 #[derive(Clone, Debug)]
-pub struct ExpandStageState {
+pub(crate) struct ExpandStageState {
     pub stage_path: PathBuf,
     pub final_path: PathBuf,
     pub old_kind: Kind,
@@ -700,7 +691,7 @@ pub struct ExpandStageState {
 
 /// Physical scope kind attached to a walker frame.
 #[derive(Clone, Debug)]
-pub enum ScopeKind {
+pub(crate) enum ScopeKind {
     /// Paired existing directory (quiescent when `desired_mode` and `desired_xattrs` are `None`!).
     Visible {
         desired_mode: Option<u32>,
@@ -730,7 +721,7 @@ pub enum ScopeKind {
 /// Holds ZERO physical directories, stages, permission leases, or `StreamScope`s until
 /// `Walker` actually enters the child directory, keeping active stages strictly `O(depth)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ChildOpenIntent {
+pub(crate) enum ChildOpenIntent {
     /// Existing paired directory (`KeepDir`).
     Visible {
         desired_mode: Option<u32>,
@@ -886,9 +877,8 @@ pub(crate) struct ObservedLeafMeta<'a> {
 
 /// Compact 1-byte per-frame observation-summary tracking shared by both read-only and
 /// writer lanes so `topmost_divergent` and `changed_dirs` fold identically across lane modes.
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ObsTrack(u8);
+pub(crate) struct ObsTrack(u8);
 
 impl ObsTrack {
     const BOTH_SIDES: u8 = 1 << 0;
@@ -901,11 +891,13 @@ impl ObsTrack {
         Self(0)
     }
 
+    #[cfg(feature = "experimental-continuation")]
     #[inline]
     pub const fn from_bits(bits: u8) -> Self {
         Self(bits & 0x0f)
     }
 
+    #[cfg(feature = "experimental-continuation")]
     #[inline]
     pub const fn to_bits(self) -> u8 {
         self.0
@@ -949,7 +941,7 @@ impl ObsTrack {
 
 /// Streaming writer scope owned directly inside `Walker`'s `S` frame state.
 #[derive(Debug)]
-pub struct StreamScope {
+pub(crate) struct StreamScope {
     pub relative: PathBuf,
     pub physical_path: PathBuf,
     pub final_path: PathBuf,
@@ -1048,7 +1040,7 @@ impl Drop for StreamScope {
 
 /// Polymorphic per-lane frame state allowing mixed read-only and writer lanes in ONE `Walker`.
 #[derive(Debug)]
-pub enum LaneFrame {
+pub(crate) enum LaneFrame {
     ReadOnly(ObsTrack),
     /// Inert opening intent on an unentered pending child edge (0 disk I/O until entry).
     PendingWriter(ChildOpenIntent),
@@ -1071,13 +1063,6 @@ impl LaneFrame {
 
     pub fn pending_writer(intent: ChildOpenIntent) -> Self {
         Self::PendingWriter(intent)
-    }
-
-    pub fn as_writer(&self) -> Option<&StreamScope> {
-        match self {
-            Self::Writer(s) => Some(s),
-            Self::ReadOnly(_) | Self::PendingWriter(_) => None,
-        }
     }
 
     pub fn as_writer_mut(&mut self) -> Option<&mut StreamScope> {
@@ -1139,7 +1124,7 @@ impl LaneFrame {
 }
 
 impl StreamScope {
-    /// Root scope for a paired/existing target root directory.
+    #[cfg(test)]
     pub fn visible_root(target_root: PathBuf, options: ScopeOptions) -> Self {
         Self::visible_root_with_umask(target_root, options, read_process_umask())
     }
@@ -1198,26 +1183,6 @@ impl StreamScope {
         s
     }
 
-    /// Root scope for an absent target root that will be created directly (`VisibleDirect`).
-    pub fn absent_root(target_root: PathBuf, desired_mode: u32, options: ScopeOptions) -> Self {
-        Self::absent_root_with_umask(target_root, desired_mode, options, read_process_umask())
-    }
-
-    pub(crate) fn absent_root_with_umask(
-        target_root: PathBuf,
-        desired_mode: u32,
-        options: ScopeOptions,
-        cached_umask: Option<u32>,
-    ) -> Self {
-        Self::absent_root_with_umask_and_xattrs(
-            target_root,
-            desired_mode,
-            None,
-            options,
-            cached_umask,
-        )
-    }
-
     pub(crate) fn absent_root_with_umask_and_xattrs(
         target_root: PathBuf,
         desired_mode: u32,
@@ -1250,11 +1215,7 @@ impl StreamScope {
         }
     }
 
-    /// Reconstruct a clean paired visible scope for `QuiescentSync::resume(PartsV7)`.
-    pub fn visible_at(relative: PathBuf, target_abs: PathBuf, options: ScopeOptions) -> Self {
-        Self::visible_at_with_umask(relative, target_abs, options, read_process_umask())
-    }
-
+    #[cfg(feature = "experimental-continuation")]
     pub(crate) fn visible_at_with_umask(
         relative: PathBuf,
         target_abs: PathBuf,
@@ -1891,10 +1852,6 @@ impl StreamScope {
     }
 
     /// Open a paired existing child directory scope (`KeepDir`).
-    pub fn open_paired_child(&self, name: &OsStr, rel: PathBuf, desired_mode: Option<u32>) -> Self {
-        self.open_paired_child_with_xattrs(name, rel, desired_mode, None)
-    }
-
     fn open_paired_child_with_xattrs(
         &self,
         name: &OsStr,
@@ -1924,18 +1881,6 @@ impl StreamScope {
             obs_track: ObsTrack::child_of(self.obs_track),
             phases: self.phases.clone(),
         }
-    }
-
-    /// Open a newly created child directory scope (`CreateDir`: `VisibleDirect` or two-tier
-    /// `PrivateStage` according to `CreateMode` / `ScopeOptions::publication`).
-    pub fn open_created_child(
-        &mut self,
-        name: &OsStr,
-        rel: PathBuf,
-        mode: CreateMode,
-        desired_mode: u32,
-    ) -> Result<Self, EffectError> {
-        self.open_created_child_with_avoid(name, rel, mode, desired_mode, None, &[])
     }
 
     fn open_created_child_with_avoid(
@@ -2183,16 +2128,6 @@ impl StreamScope {
         })
     }
 
-    /// Open a lazy `CreateIfNeeded` / `CreateRouteIfNeeded` child scope without touching the filesystem yet.
-    pub fn open_conditional_child(
-        &mut self,
-        name: &OsStr,
-        rel: PathBuf,
-        desired_mode: Option<u32>,
-    ) -> Self {
-        self.open_conditional_child_with_xattrs(name, rel, desired_mode, None)
-    }
-
     fn open_conditional_child_with_xattrs(
         &mut self,
         name: &OsStr,
@@ -2252,6 +2187,7 @@ impl StreamScope {
     }
 
     /// Open an `ExpandStage` private directory for non-destructive leaf -> directory replacement.
+    #[cfg(test)]
     pub fn open_expand_child(
         &mut self,
         name: &OsStr,
@@ -2973,23 +2909,6 @@ impl StreamScope {
         self.retained_descendant = true;
     }
 
-    /// Postorder finalization invoked ONLY on `Step::Finish`.
-    ///
-    /// Finalizes read-only directory modes (`0550`), publishes `ExpandStage` / `PrivateStage`,
-    /// or removes an emptied `RemoveDir`, folding visible progress into `parent`.
-    pub fn finalize(&mut self, parent: Option<&mut StreamScope>) -> Result<(), EffectError> {
-        self.finalize_with_coverage(parent, true)
-    }
-
-    /// Postorder finalization with explicit child coverage knowledge.
-    pub fn finalize_with_coverage(
-        &mut self,
-        parent: Option<&mut StreamScope>,
-        complete_coverage: bool,
-    ) -> Result<(), EffectError> {
-        self.finalize_with_coverage_and_pruning(parent, complete_coverage, 0)
-    }
-
     /// Postorder finalization with explicit child coverage and caller-pruning knowledge.
     ///
     /// - `complete_coverage` tracks whether any descendants were excluded/pruned/unenumerated
@@ -3272,21 +3191,14 @@ impl StreamScope {
 
     /// Mandatory postorder cleanup invoked ONLY on `Step::Cleanup` when a lane has failed.
     ///
+    /// Cold-path typed failure cleanup preserving [`EffectError`]
+    /// kind, OS error code, side, and post-publication disposition.
+    ///
     /// - Restores `0700` on finalized `0550` interiors before removing unpublished `ExpandStage`
     ///   or `PrivateStage` directories.
     /// - Restores deferred target modes on created visible dirs so we don't leave broken modes.
     /// - Preserves secondary cleanup errors instead of swallowing them.
     /// - Folds honest visible completed credit (0 for unpublished private stages) into `parent`.
-    pub fn cleanup_on_failure(
-        &mut self,
-        parent: Option<&mut StreamScope>,
-    ) -> Result<(), LaneError> {
-        self.cleanup_on_failure_effect(parent)
-            .map_err(EffectError::into_lane_error)
-    }
-
-    /// Cold-path typed variant of [`Self::cleanup_on_failure`] preserving [`EffectError`]
-    /// kind, OS error code, side, and post-publication disposition.
     pub(crate) fn cleanup_on_failure_effect(
         &mut self,
         parent: Option<&mut StreamScope>,
@@ -4601,10 +4513,7 @@ where
         adapter,
         target_dir, // Unused because `sides = TARGET_ONLY` (0 donor syscalls)
         vec![LaneSpec::new(target_dir)],
-        WalkerConfig {
-            route_validation,
-            ..WalkerConfig::default()
-        },
+        WalkerConfig::default().with_route_validation(route_validation),
     )
     .map_err(|e| EffectError::new("collapse_preflight", base_rel, e.to_string()))?;
 
@@ -4749,6 +4658,12 @@ fn collapse_remove_on_walker(
     let phases = kernel::Phases::new(phase_ctx.as_ref());
     #[cfg(not(feature = "phase-diagnostics"))]
     let phases = kernel::Phases::NONE;
+    let walker_cfg = WalkerConfig::default().with_route_validation(route_validation);
+    #[cfg(feature = "phase-diagnostics")]
+    let walker_cfg = match phase_ctx.clone() {
+        Some(ctx) => walker_cfg.with_phases(ctx),
+        None => walker_cfg,
+    };
     let mut walker: Walker<TargetOnlyRemovalPolicy, CollapseDirState, ()> =
         Walker::bind_roots_with_config(
             TargetOnlyRemovalPolicy,
@@ -4761,12 +4676,7 @@ fn collapse_remove_on_walker(
                 },
                 (),
             )],
-            WalkerConfig {
-                route_validation,
-                #[cfg(feature = "phase-diagnostics")]
-                phases: phase_ctx.clone(),
-                ..WalkerConfig::default()
-            },
+            walker_cfg,
         )
         .map_err(|e| EffectError::new("collapse_remove", base_rel, e.to_string()))?;
 
@@ -5057,7 +4967,9 @@ mod tests {
             expand.accounting.renewed_owned, 0,
             "unpublished ExpandStage must not credit renewed_owned into self.accounting prematurely"
         );
-        expand.finalize(Some(&mut parent)).unwrap();
+        expand
+            .finalize_with_coverage_and_pruning(Some(&mut parent), true, 0)
+            .unwrap();
         assert_eq!(
             expand.accounting.renewed_owned, 1,
             "published ExpandStage must count renewed_owned exactly once"

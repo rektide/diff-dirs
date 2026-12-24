@@ -68,13 +68,14 @@ pub use selection::{
     Shape,
 };
 pub use sharing::{
-    DonorSharingCache, DonorSharingCacheStats, InodeRelation, PairProbeError, PairSharing,
-    SharingUnknownReason, SharingVerdict, classify_inode_relation,
-    classify_inode_relation_metadata, compare_bound_extent_runs, compare_extent_runs,
-    inode_privacy_backend_available, pair_sharing_backend_available,
+    InodeRelation, PairProbeError, PairSharing, SharingUnknownReason, SharingVerdict,
+    classify_inode_relation, classify_inode_relation_metadata, compare_bound_extent_runs,
+    compare_extent_runs, inode_privacy_backend_available, pair_sharing_backend_available,
     probe_pair_inode_relation_fresh, probe_pair_sharing_fresh,
-    probe_pair_sharing_fresh_with_resources, probe_pair_sharing_verify_repaired,
+    probe_pair_sharing_fresh_with_resources,
 };
+#[doc(hidden)]
+pub use sharing::{DonorSharingCache, DonorSharingCacheStats, probe_pair_sharing_verify_repaired};
 pub use source::{
     SourceCacheLimits, SourceDiagnostics, SourceSession, SourceWork, SourceWorkDiagnostics,
 };

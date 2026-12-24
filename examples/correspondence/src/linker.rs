@@ -282,11 +282,9 @@ where
     };
 
     let lane_specs: Vec<LaneSpec<(), ()>> = layers.iter().map(|l| LaneSpec::new(&l.root)).collect();
-    let config = WalkerConfig {
-        execution: Execution::Sequential,
-        input: DirectoryInput::TargetCensus,
-        ..WalkerConfig::default()
-    };
+    let config = WalkerConfig::default()
+        .with_execution(Execution::Sequential)
+        .with_input(DirectoryInput::TargetCensus);
 
     let mut walker = Walker::bind_peers_with_config(policy, lane_specs, config)?;
     let mut scratch = CorrespondenceScratch::new();
@@ -588,11 +586,9 @@ pub fn resolve_contested_round2(
         let policy = ContestedExactPolicy {
             target_leaves: paths.clone(),
         };
-        let config = WalkerConfig {
-            execution: Execution::Sequential,
-            input: DirectoryInput::Manifest(focused_manifest),
-            ..WalkerConfig::default()
-        };
+        let config = WalkerConfig::default()
+            .with_execution(Execution::Sequential)
+            .with_input(DirectoryInput::Manifest(focused_manifest));
 
         let mut walker: Walker<ContestedExactPolicy, (), ()> = Walker::bind_roots_with_config(
             policy,
@@ -825,16 +821,8 @@ impl ObservationPolicy for ContestedExactPolicy {
                 Ok(ShapeDecision::compare(
                     ComparisonRecipe::exact_bytes(),
                     SideDemands {
-                        source: Demand {
-                            attributes: true,
-                            literal_link: false,
-                            xattrs: None,
-                        },
-                        target: Demand {
-                            attributes: true,
-                            literal_link: false,
-                            xattrs: None,
-                        },
+                        source: Demand::NONE.with_attributes(true),
+                        target: Demand::NONE.with_attributes(true),
                     },
                 ))
             }

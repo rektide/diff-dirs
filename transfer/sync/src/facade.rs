@@ -197,11 +197,9 @@ impl<C: Check, S: Scope> ObservationPolicy for FacadeObservePolicy<C, S> {
             let tgt_present = tgt_kind.is_some();
             let demands = SideDemands {
                 source: Demand::NONE,
-                target: Demand {
-                    attributes: C::ENABLED && tgt_present,
-                    literal_link: C::ENABLED && tgt_kind == Some(Kind::Symlink),
-                    xattrs: None,
-                },
+                target: Demand::NONE
+                    .with_attributes(C::ENABLED && tgt_present)
+                    .with_literal_link(C::ENABLED && tgt_kind == Some(Kind::Symlink)),
             };
             let mut decision = ShapeDecision::compare(self.recipe, demands);
             if tgt_kind == Some(Kind::Directory) {
@@ -213,16 +211,12 @@ impl<C: Check, S: Scope> ObservationPolicy for FacadeObservePolicy<C, S> {
         let src_present = src_kind.is_some();
         let tgt_present = tgt_kind.is_some();
         let demands = SideDemands {
-            source: Demand {
-                attributes: src_present,
-                literal_link: C::ENABLED && src_kind == Some(Kind::Symlink),
-                xattrs: None,
-            },
-            target: Demand {
-                attributes: tgt_present,
-                literal_link: C::ENABLED && tgt_kind == Some(Kind::Symlink),
-                xattrs: None,
-            },
+            source: Demand::NONE
+                .with_attributes(src_present)
+                .with_literal_link(C::ENABLED && src_kind == Some(Kind::Symlink)),
+            target: Demand::NONE
+                .with_attributes(tgt_present)
+                .with_literal_link(C::ENABLED && tgt_kind == Some(Kind::Symlink)),
         };
         let mut decision = ShapeDecision::compare(self.recipe, demands);
         if src_kind == Some(Kind::Directory) && tgt_kind == Some(Kind::Directory) {
@@ -799,14 +793,12 @@ fn mirror_in_pool_impl(
         },
     );
     spec.absent_root_mode = donor_root_mode(original);
-    let config = SyncStreamConfig {
-        walker: diff_dirs_tree_compare::WalkerConfig {
-            execution: diff_dirs_tree_inspect::Execution::Parallel,
-            ..diff_dirs_tree_compare::WalkerConfig::default()
-        },
-        collect_observed_summary: true,
-        ..SyncStreamConfig::default()
-    };
+    let config = SyncStreamConfig::default()
+        .with_walker(
+            diff_dirs_tree_compare::WalkerConfig::default()
+                .with_execution(diff_dirs_tree_inspect::Execution::Parallel),
+        )
+        .with_collect_observed_summary(true);
     #[cfg(feature = "phase-diagnostics")]
     let config = match phases {
         Some(ctx) => config.with_phases(ctx),
@@ -914,14 +906,12 @@ fn mirror_checked_in_pool_impl<C: Check>(
         inner: MirrorEffectPolicy::default(),
         clear_mode: false,
     };
-    let config = SyncStreamConfig {
-        walker: diff_dirs_tree_compare::WalkerConfig {
-            execution: diff_dirs_tree_inspect::Execution::Parallel,
-            ..diff_dirs_tree_compare::WalkerConfig::default()
-        },
-        collect_observed_summary: true,
-        ..SyncStreamConfig::default()
-    };
+    let config = SyncStreamConfig::default()
+        .with_walker(
+            diff_dirs_tree_compare::WalkerConfig::default()
+                .with_execution(diff_dirs_tree_inspect::Execution::Parallel),
+        )
+        .with_collect_observed_summary(true);
     #[cfg(feature = "phase-diagnostics")]
     let config = match phases {
         Some(ctx) => config.with_phases(ctx),

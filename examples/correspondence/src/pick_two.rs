@@ -549,11 +549,9 @@ impl Survey {
             let policy = Round2ExactPolicy {
                 target_leaves: rel_set.clone(),
             };
-            let config = WalkerConfig {
-                execution: Execution::Sequential,
-                input: DirectoryInput::Manifest(focused_manifest),
-                ..WalkerConfig::default()
-            };
+            let config = WalkerConfig::default()
+                .with_execution(Execution::Sequential)
+                .with_input(DirectoryInput::Manifest(focused_manifest));
 
             let mut walker: Walker<Round2ExactPolicy, (), ()> = Walker::bind_roots_with_config(
                 policy,
@@ -1187,11 +1185,9 @@ where
         .iter()
         .map(|d| LaneSpec::with_state(&d.root, (), None))
         .collect();
-    let config = WalkerConfig {
-        execution: Execution::Sequential,
-        input: DirectoryInput::Physical,
-        ..WalkerConfig::default()
-    };
+    let config = WalkerConfig::default()
+        .with_execution(Execution::Sequential)
+        .with_input(DirectoryInput::Physical);
 
     let mut walker = Walker::bind_roots_with_config(policy, master, lane_specs, config)?;
     let n = prep.canonical_ids.len();
@@ -1470,11 +1466,9 @@ where
     };
 
     let lane_specs: Vec<LaneSpec<(), ()>> = drives.iter().map(|d| LaneSpec::new(&d.root)).collect();
-    let config = WalkerConfig {
-        execution: Execution::Sequential,
-        input: DirectoryInput::Physical,
-        ..WalkerConfig::default()
-    };
+    let config = WalkerConfig::default()
+        .with_execution(Execution::Sequential)
+        .with_input(DirectoryInput::Physical);
 
     let mut walker = Walker::bind_roots_with_config(policy, master, lane_specs, config)?;
     let n = prep.canonical_ids.len();
@@ -1914,11 +1908,7 @@ where
                 Ok(decision)
             }
             Kind::File => {
-                let src_demand = Demand {
-                    attributes: true,
-                    literal_link: false,
-                    xattrs: None,
-                };
+                let src_demand = Demand::NONE.with_attributes(true);
                 if ctx.base_possible && input.target_kind == Available::Present(Kind::File) {
                     let rel = if input.parent_rel.as_os_str().is_empty() {
                         PathBuf::from(input.name)
@@ -1933,11 +1923,7 @@ where
                             assessment: Assessment::Omit,
                             demands: SideDemands {
                                 source: src_demand,
-                                target: Demand {
-                                    attributes: true,
-                                    literal_link: false,
-                                    xattrs: None,
-                                },
+                                target: Demand::NONE.with_attributes(true),
                             },
                             default_descent: None,
                         });
@@ -1946,11 +1932,7 @@ where
                         ComparisonRecipe::exact_bytes(),
                         SideDemands {
                             source: src_demand,
-                            target: Demand {
-                                attributes: true,
-                                literal_link: false,
-                                xattrs: None,
-                            },
+                            target: Demand::NONE.with_attributes(true),
                         },
                     ))
                 } else {
@@ -2009,16 +1991,8 @@ impl ObservationPolicy for Round2ExactPolicy {
                 Ok(ShapeDecision::compare(
                     ComparisonRecipe::exact_bytes(),
                     SideDemands {
-                        source: Demand {
-                            attributes: true,
-                            literal_link: false,
-                            xattrs: None,
-                        },
-                        target: Demand {
-                            attributes: true,
-                            literal_link: false,
-                            xattrs: None,
-                        },
+                        source: Demand::NONE.with_attributes(true),
+                        target: Demand::NONE.with_attributes(true),
                     },
                 ))
             }

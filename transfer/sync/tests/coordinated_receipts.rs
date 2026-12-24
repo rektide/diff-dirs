@@ -9,10 +9,11 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 use std::process::Command;
 
+use diff_dirs_transfer_sync::__test_support::StreamFaults;
 use diff_dirs_transfer_sync::{
     CopyPolicy, Failure, FailureDisposition, FailureSide, Issue, MirrorEffectPolicy, Progress,
-    PublicationPolicy, ScopeOptions, StreamFaults, StreamLaneSpec, SyncStream, SyncStreamConfig,
-    XattrNamespace, XattrSyncPolicy, mirror, project_lane_failure, project_lane_failure_receipt,
+    PublicationPolicy, ScopeOptions, StreamLaneSpec, SyncStream, SyncStreamConfig, XattrNamespace,
+    XattrSyncPolicy, mirror, project_lane_failure, project_lane_failure_receipt,
 };
 #[cfg(feature = "experimental-continuation")]
 use diff_dirs_transfer_sync::{EffectErrorKind, FailPolicy, PartsV7, PauseStatus, QuiescentSync};
@@ -242,10 +243,7 @@ fn real_btrfs_nocow_direct_replace_reports_retired_unfilled_and_einval() {
         &donor,
         vec![StreamLaneSpec::writer(
             &target,
-            ScopeOptions {
-                copy_policy: CopyPolicy::ReflinkRequired,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired),
         )],
         SyncStreamConfig::default(),
     )
@@ -349,10 +347,7 @@ fn direct_replace_ensure_shared_unmet_preserves_install_credit_and_disposition()
         &donor,
         vec![StreamLaneSpec::writer(
             &target,
-            ScopeOptions {
-                copy_policy: CopyPolicy::ReflinkRequired,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired),
         )],
         SyncStreamConfig::default(),
     )
@@ -409,12 +404,7 @@ fn published_wrapper_cleanup_failed_preserves_published_root_credit_and_secondar
         &donor,
         vec![StreamLaneSpec::writer(
             &target,
-            ScopeOptions {
-                copy_policy: CopyPolicy::Copy,
-                publication: PublicationPolicy::RequirePrivate,
-                faults,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_copy_policy(CopyPolicy::Copy).with_publication(PublicationPolicy::RequirePrivate).with_faults(faults),
         )],
         SyncStreamConfig::default(),
     )
@@ -482,11 +472,7 @@ fn failure_after_successful_sibling_preserves_earlier_work_and_ordered_secondary
         &donor,
         vec![StreamLaneSpec::writer(
             &target,
-            ScopeOptions {
-                copy_policy: CopyPolicy::Copy,
-                faults,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_copy_policy(CopyPolicy::Copy).with_faults(faults),
         )],
         SyncStreamConfig::default(),
     )
@@ -548,18 +534,11 @@ fn resumed_failed_lane_preserves_structured_receipt_and_missing_checkpoint_evide
         vec![
             StreamLaneSpec::writer(
                 &target_a,
-                ScopeOptions {
-                    copy_policy: CopyPolicy::Copy,
-                    faults: faults_a,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(CopyPolicy::Copy).with_faults(faults_a),
             ),
             StreamLaneSpec::writer(&target_b, ScopeOptions::default()),
         ],
-        SyncStreamConfig {
-            fail_policy: FailPolicy::ContinueOtherLanes,
-            ..SyncStreamConfig::default()
-        },
+        SyncStreamConfig::default().with_fail_policy(FailPolicy::ContinueOtherLanes),
     )
     .unwrap();
 
@@ -762,10 +741,7 @@ fn paired_sharing_probe_and_changed_file_preserve_donor_vs_target_error_side() {
             on_unknown: UnknownSharingAction::Keep,
         },
     );
-    let opts = ScopeOptions {
-        copy_policy: CopyPolicy::ReflinkRequired,
-        ..ScopeOptions::default()
-    };
+    let opts = ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired);
 
     // 1. Equal file with donor chmod 0000 -> FailureSide::Donor and donor path in Issue + Receipt!
     {
@@ -977,11 +953,7 @@ fn lane_failure_receipt_lossless_serde_json_for_non_utf8_and_utf8_paths() {
         vec![
             StreamLaneSpec::writer(
                 &target_bad,
-                ScopeOptions {
-                    copy_policy: CopyPolicy::Copy,
-                    faults,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(CopyPolicy::Copy).with_faults(faults),
             ),
             StreamLaneSpec::writer(&target_ok, ScopeOptions::default()),
         ],
@@ -1059,11 +1031,7 @@ fn lane_failure_receipt_lossless_serde_json_for_non_utf8_and_utf8_paths() {
         &donor,
         vec![StreamLaneSpec::writer(
             &target_utf8,
-            ScopeOptions {
-                copy_policy: CopyPolicy::Copy,
-                faults: utf8_faults,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default().with_copy_policy(CopyPolicy::Copy).with_faults(utf8_faults),
         )],
         SyncStreamConfig::default(),
     )

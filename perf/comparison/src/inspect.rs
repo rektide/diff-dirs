@@ -419,19 +419,21 @@ impl Prepared {
                         .iter()
                         .map(|&i| LaneSpec::new(&self.targets[i]))
                         .collect();
+                    let walker_cfg = WalkerConfig::default()
+                        .with_execution(execution(self.spec.threads))
+                        .with_input(DirectoryInput::Physical)
+                        .with_resources(Arc::new(session.resources().clone()));
+                    #[cfg(feature = "phase-diagnostics")]
+                    let walker_cfg = match session.phases().cloned() {
+                        Some(phases) => walker_cfg.with_phases(phases),
+                        None => walker_cfg,
+                    };
                     let mut walker: Walker<PerfObservePolicy<'_>, (), ()> =
                         Walker::bind_roots_with_config(
                             policy,
                             &self.source,
                             specs,
-                            WalkerConfig {
-                                execution: execution(self.spec.threads),
-                                input: DirectoryInput::Physical,
-                                resources: Some(Arc::new(session.resources().clone())),
-                                #[cfg(feature = "phase-diagnostics")]
-                                phases: session.phases().cloned(),
-                                ..WalkerConfig::default()
-                            },
+                            walker_cfg,
                         )?;
                     while let Some(step) = walker.next_step()? {
                         match step {
@@ -488,19 +490,21 @@ impl Prepared {
                         recipe: inputs.recipe,
                         descend_paired: false,
                     };
+                    let walker_cfg = WalkerConfig::default()
+                        .with_execution(execution(self.spec.threads))
+                        .with_input(DirectoryInput::Physical)
+                        .with_resources(Arc::new(session.resources().clone()));
+                    #[cfg(feature = "phase-diagnostics")]
+                    let walker_cfg = match session.phases().cloned() {
+                        Some(phases) => walker_cfg.with_phases(phases),
+                        None => walker_cfg,
+                    };
                     let mut walker: Walker<PerfObservePolicy<'_>, (), ()> =
                         Walker::bind_roots_with_config(
                             policy,
                             source,
                             specs,
-                            WalkerConfig {
-                                execution: execution(self.spec.threads),
-                                input: DirectoryInput::Physical,
-                                resources: Some(Arc::new(session.resources().clone())),
-                                #[cfg(feature = "phase-diagnostics")]
-                                phases: session.phases().cloned(),
-                                ..WalkerConfig::default()
-                            },
+                            walker_cfg,
                         )?;
                     while let Some(step) = walker.next_step()? {
                         match step {
@@ -580,6 +584,18 @@ impl Prepared {
                             lane_names: per_lane_sets,
                             recipe: inputs.recipe,
                         };
+                        let walker_cfg = WalkerConfig::default()
+                            .with_execution(execution(self.spec.threads))
+                            .with_input(DirectoryInput::DeclaredExact(BTreeMap::from([(
+                                PathBuf::new(),
+                                entries,
+                            )])))
+                            .with_resources(Arc::new(session.resources().clone()));
+                        #[cfg(feature = "phase-diagnostics")]
+                        let walker_cfg = match session.phases().cloned() {
+                            Some(phases) => walker_cfg.with_phases(phases),
+                            None => walker_cfg,
+                        };
                         let mut walker: Walker<PerfDeclaredPolicy<'_>, usize, ()> =
                             Walker::bind_roots_with_config(
                                 policy,
@@ -589,17 +605,7 @@ impl Prepared {
                                     .enumerate()
                                     .map(|(slot, s)| LaneSpec::with_state(s.target_root, slot, ()))
                                     .collect(),
-                                WalkerConfig {
-                                    execution: execution(self.spec.threads),
-                                    input: DirectoryInput::DeclaredExact(BTreeMap::from([(
-                                        PathBuf::new(),
-                                        entries,
-                                    )])),
-                                    resources: Some(Arc::new(session.resources().clone())),
-                                    #[cfg(feature = "phase-diagnostics")]
-                                    phases: session.phases().cloned(),
-                                    ..WalkerConfig::default()
-                                },
+                                walker_cfg,
                             )?;
                         while let Some(step) = walker.next_step()? {
                             match step {

@@ -30,10 +30,11 @@ pub use walk::{
     Walk, walk, walk_checked, walk_scoped, walk_with_options, walk_with_options_checked,
     walk_with_options_scoped,
 };
+#[cfg(feature = "experimental-continuation")]
+pub use walker::{SnapshotFrame, SnapshotLane, SnapshotPendingChild};
 pub use walker::{
     ChildChoice, CleanupFrame, CommitPlan, Coverage, DirFinish, GroupVisit, LaneCommit, LaneError,
-    LaneOutcome, LaneSpec, PrefetchMetrics, SnapshotFrame, SnapshotLane, SnapshotPendingChild,
-    Step, Walker, WalkerConfig, WalkerError, WalkerMetrics,
+    LaneOutcome, LaneSpec, PrefetchMetrics, Step, Walker, WalkerConfig, WalkerError, WalkerMetrics,
 };
 
 #[cfg(test)]

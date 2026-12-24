@@ -8,6 +8,7 @@ use diff_dirs_tree_observe as observe;
 
 use crate::{Available, EarlyFacts, Error, FactOrigin, Kind};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Demand {
     pub attributes: bool,
     pub literal_link: bool,
@@ -24,6 +25,14 @@ impl Demand {
         literal_link: true,
         xattrs: None,
     };
+    pub const fn with_attributes(mut self, attributes: bool) -> Self {
+        self.attributes = attributes;
+        self
+    }
+    pub const fn with_literal_link(mut self, literal_link: bool) -> Self {
+        self.literal_link = literal_link;
+        self
+    }
     pub const fn with_xattrs(mut self, ns: observe::XattrNamespace) -> Self {
         self.xattrs = Some(ns);
         self

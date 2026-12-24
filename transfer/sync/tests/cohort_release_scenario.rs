@@ -28,10 +28,11 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use diff_dirs_transfer_sync::__test_support::StreamFaults;
 use diff_dirs_transfer_sync::{
     CopyPolicy, EffectError, EffectErrorKind, EffectPolicy, FailPolicy, FailureDisposition,
     FailureSide, MirrorEffectPolicy, Progress, PublicationPolicy, ScopeOptions, SelectionBuilder,
-    StreamFaults, StreamLaneSpec, SyncStream, SyncStreamConfig,
+    StreamLaneSpec, SyncStream, SyncStreamConfig,
 };
 use diff_dirs_tree_compare::{LaneOutcome, WalkerConfig};
 use diff_dirs_tree_inspect::Execution;
@@ -656,22 +657,12 @@ fn run_cohort(
         .map(|id| {
             StreamLaneSpec::writer(
                 &roots[id],
-                ScopeOptions {
-                    copy_policy: CopyPolicy::Copy,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(CopyPolicy::Copy),
             )
         })
         .collect();
 
-    let cfg = SyncStreamConfig {
-        walker: WalkerConfig {
-            execution,
-            ..WalkerConfig::default()
-        },
-        fail_policy: FailPolicy::ContinueOtherLanes,
-        ..SyncStreamConfig::default()
-    };
+    let cfg = SyncStreamConfig::default().with_walker(WalkerConfig::default().with_execution(execution)).with_fail_policy(FailPolicy::ContinueOtherLanes);
 
     let stream = SyncStream::bind(
         CohortObsPolicy::new(order),
@@ -855,10 +846,7 @@ fn cohort_clean_repeat_performs_zero_payload_writes() {
             .map(|p| {
                 StreamLaneSpec::writer(
                     p,
-                    ScopeOptions {
-                        copy_policy: CopyPolicy::Copy,
-                        ..ScopeOptions::default()
-                    },
+                    ScopeOptions::default().with_copy_policy(CopyPolicy::Copy),
                 )
             })
             .collect();
@@ -958,10 +946,7 @@ fn continue_independent_lanes_isolates_obstructed_receiver_c_from_a_and_b() {
             .map(|id| {
                 StreamLaneSpec::writer(
                     &roots[id],
-                    ScopeOptions {
-                        copy_policy: CopyPolicy::Copy,
-                        ..ScopeOptions::default()
-                    },
+                    ScopeOptions::default().with_copy_policy(CopyPolicy::Copy),
                 )
             })
             .collect();
@@ -971,14 +956,7 @@ fn continue_independent_lanes_isolates_obstructed_receiver_c_from_a_and_b() {
             MirrorEffectPolicy::default(),
             &donor,
             lanes,
-            SyncStreamConfig {
-                walker: WalkerConfig {
-                    input: route_only_pkg_manifest(),
-                    ..WalkerConfig::default()
-                },
-                fail_policy: FailPolicy::ContinueOtherLanes,
-                ..SyncStreamConfig::default()
-            },
+            SyncStreamConfig::default().with_walker(WalkerConfig::default().with_input(route_only_pkg_manifest())).with_fail_policy(FailPolicy::ContinueOtherLanes),
         )
         .unwrap()
         .run_to_completion()
@@ -1126,30 +1104,18 @@ fn continue_independent_lanes_isolates_obstructed_receiver_c_from_a_and_b() {
         vec![
             StreamLaneSpec::writer(
                 &target_a,
-                ScopeOptions {
-                    copy_policy: CopyPolicy::Copy,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(CopyPolicy::Copy),
             ),
             StreamLaneSpec::writer(
                 &target_b,
-                ScopeOptions {
-                    copy_policy: CopyPolicy::Copy,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(CopyPolicy::Copy),
             ),
             StreamLaneSpec::writer(
                 &target_c,
-                ScopeOptions {
-                    copy_policy: CopyPolicy::Copy,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(CopyPolicy::Copy),
             ),
         ],
-        SyncStreamConfig {
-            fail_policy: FailPolicy::ContinueOtherLanes,
-            ..SyncStreamConfig::default()
-        },
+        SyncStreamConfig::default().with_fail_policy(FailPolicy::ContinueOtherLanes),
     )
     .unwrap()
     .run_to_completion()
@@ -1211,34 +1177,18 @@ fn soft_fail_fast_records_allowed_committed_prefix_and_explicit_abandonment() {
             vec![
                 StreamLaneSpec::writer(
                     &target_a,
-                    ScopeOptions {
-                        copy_policy: CopyPolicy::Copy,
-                        ..ScopeOptions::default()
-                    },
+                    ScopeOptions::default().with_copy_policy(CopyPolicy::Copy),
                 ),
                 StreamLaneSpec::writer(
                     &target_b,
-                    ScopeOptions {
-                        copy_policy: CopyPolicy::Copy,
-                        ..ScopeOptions::default()
-                    },
+                    ScopeOptions::default().with_copy_policy(CopyPolicy::Copy),
                 ),
                 StreamLaneSpec::writer(
                     &target_c,
-                    ScopeOptions {
-                        copy_policy: CopyPolicy::Copy,
-                        ..ScopeOptions::default()
-                    },
+                    ScopeOptions::default().with_copy_policy(CopyPolicy::Copy),
                 ),
             ],
-            SyncStreamConfig {
-                walker: WalkerConfig {
-                    input: route_only_pkg_manifest(),
-                    ..WalkerConfig::default()
-                },
-                fail_policy: FailPolicy::SoftFailFast,
-                ..SyncStreamConfig::default()
-            },
+            SyncStreamConfig::default().with_walker(WalkerConfig::default().with_input(route_only_pkg_manifest())).with_fail_policy(FailPolicy::SoftFailFast),
         )
         .unwrap()
         .run_to_completion()
@@ -1297,31 +1247,18 @@ fn soft_fail_fast_records_allowed_committed_prefix_and_explicit_abandonment() {
             vec![
                 StreamLaneSpec::writer(
                     &target_a,
-                    ScopeOptions {
-                        copy_policy: CopyPolicy::Copy,
-                        ..ScopeOptions::default()
-                    },
+                    ScopeOptions::default().with_copy_policy(CopyPolicy::Copy),
                 ),
                 StreamLaneSpec::writer(
                     &target_b,
-                    ScopeOptions {
-                        copy_policy: CopyPolicy::Copy,
-                        ..ScopeOptions::default()
-                    },
+                    ScopeOptions::default().with_copy_policy(CopyPolicy::Copy),
                 ),
                 StreamLaneSpec::writer(
                     &target_c,
-                    ScopeOptions {
-                        copy_policy: CopyPolicy::Copy,
-                        faults: faults_c,
-                        ..ScopeOptions::default()
-                    },
+                    ScopeOptions::default().with_copy_policy(CopyPolicy::Copy).with_faults(faults_c),
                 ),
             ],
-            SyncStreamConfig {
-                fail_policy: FailPolicy::SoftFailFast,
-                ..SyncStreamConfig::default()
-            },
+            SyncStreamConfig::default().with_fail_policy(FailPolicy::SoftFailFast),
         )
         .unwrap()
         .run_to_completion()
@@ -1417,30 +1354,18 @@ fn shared_donor_failure_reports_donor_pre_retirement_and_preserves_receivers() {
         vec![
             StreamLaneSpec::writer(
                 &target_a,
-                ScopeOptions {
-                    copy_policy: CopyPolicy::Copy,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(CopyPolicy::Copy),
             ),
             StreamLaneSpec::writer(
                 &target_b,
-                ScopeOptions {
-                    copy_policy: CopyPolicy::Copy,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(CopyPolicy::Copy),
             ),
             StreamLaneSpec::writer(
                 &target_c,
-                ScopeOptions {
-                    copy_policy: CopyPolicy::Copy,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(CopyPolicy::Copy),
             ),
         ],
-        SyncStreamConfig {
-            fail_policy: FailPolicy::ContinueOtherLanes,
-            ..SyncStreamConfig::default()
-        },
+        SyncStreamConfig::default().with_fail_policy(FailPolicy::ContinueOtherLanes),
     )
     .unwrap()
     .run_to_completion()
@@ -1562,12 +1487,7 @@ fn post_publication_wrapper_cleanup_failure_preserves_publication_credit_and_iso
                 }
                 StreamLaneSpec::writer(
                     &roots[&id],
-                    ScopeOptions {
-                        copy_policy: CopyPolicy::Copy,
-                        publication: PublicationPolicy::RequirePrivate,
-                        faults,
-                        ..ScopeOptions::default()
-                    },
+                    ScopeOptions::default().with_copy_policy(CopyPolicy::Copy).with_publication(PublicationPolicy::RequirePrivate).with_faults(faults),
                 )
             })
             .collect();
@@ -1577,10 +1497,7 @@ fn post_publication_wrapper_cleanup_failure_preserves_publication_credit_and_iso
             MirrorEffectPolicy::default(),
             &donor,
             lanes,
-            SyncStreamConfig {
-                fail_policy: FailPolicy::ContinueOtherLanes,
-                ..SyncStreamConfig::default()
-            },
+            SyncStreamConfig::default().with_fail_policy(FailPolicy::ContinueOtherLanes),
         )
         .unwrap()
         .run_to_completion()
@@ -1692,10 +1609,7 @@ fn measure_identical_receivers_run(
         .map(|p| {
             StreamLaneSpec::writer(
                 p,
-                ScopeOptions {
-                    copy_policy: CopyPolicy::Copy,
-                    ..ScopeOptions::default()
-                },
+                ScopeOptions::default().with_copy_policy(CopyPolicy::Copy),
             )
         })
         .collect();
@@ -1705,13 +1619,7 @@ fn measure_identical_receivers_run(
         MirrorEffectPolicy::default(),
         &donor,
         lanes,
-        SyncStreamConfig {
-            walker: WalkerConfig {
-                execution,
-                ..WalkerConfig::default()
-            },
-            ..SyncStreamConfig::default()
-        },
+        SyncStreamConfig::default().with_walker(WalkerConfig::default().with_execution(execution)),
     )
     .unwrap();
 

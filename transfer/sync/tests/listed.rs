@@ -943,11 +943,9 @@ fn ordinary_refresh_uses_the_same_mask_and_postcheck_is_a_saved_binding() {
         let obs = ObserveAll::paired_only().with_recipe(ComparisonRecipe::stat(checks));
         let spec = StreamLaneSpec::writer(
             &f.targets[0],
-            ScopeOptions {
-                copy_policy: CopyPolicy::ReflinkRequired,
-                postcheck,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default()
+                .with_copy_policy(CopyPolicy::ReflinkRequired)
+                .with_postcheck(postcheck),
         );
         let stream = SyncStream::bind(
             obs,
@@ -982,11 +980,9 @@ fn ordinary_refresh_uses_the_same_mask_and_postcheck_is_a_saved_binding() {
     {
         let spec = StreamLaneSpec::writer(
             &f.targets[0],
-            ScopeOptions {
-                copy_policy: CopyPolicy::ReflinkRequired,
-                postcheck: Postcheck::Mtime,
-                ..ScopeOptions::default()
-            },
+            ScopeOptions::default()
+                .with_copy_policy(CopyPolicy::ReflinkRequired)
+                .with_postcheck(Postcheck::Mtime),
         );
         let mut sync = QuiescentSync::bind(
             ObserveAll::paired_only(),
@@ -1000,7 +996,7 @@ fn ordinary_refresh_uses_the_same_mask_and_postcheck_is_a_saved_binding() {
         assert_eq!(parts.version, PARTS_V7_VERSION);
         assert_eq!(
             parts.lanes[0].postcheck,
-            diff_dirs_transfer_sync::stream::checkpoint::SavedPostcheck::Mtime
+            diff_dirs_transfer_sync::SavedPostcheck::Mtime
         );
         let resumed = QuiescentSync::resume(
             parts,

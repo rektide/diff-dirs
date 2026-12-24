@@ -167,16 +167,8 @@ impl ObservationPolicy for ReconcilePolicy {
         let src_kind = input.source_kind.observed().and_then(|a| a.present());
         let tgt_kind = input.target_kind.present();
         let demands = SideDemands {
-            source: Demand {
-                attributes: src_kind.is_some(),
-                literal_link: false,
-                xattrs: None,
-            },
-            target: Demand {
-                attributes: tgt_kind.is_some(),
-                literal_link: false,
-                xattrs: None,
-            },
+            source: Demand::NONE.with_attributes(src_kind.is_some()),
+            target: Demand::NONE.with_attributes(tgt_kind.is_some()),
         };
         let mut decision = ShapeDecision::compare(ComparisonRecipe::stat_key(), demands);
         let next = LaneContext {

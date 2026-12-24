@@ -121,11 +121,9 @@ pub fn audit_scoped<C: Check, S: Scope>(
                 },
                 Side::Target => input.target_kind.present(),
             };
-            let demand = Demand {
-                attributes: active_kind.is_some(),
-                literal_link: active_kind == Some(Kind::Symlink),
-                xattrs: None,
-            };
+            let demand = Demand::NONE
+                .with_attributes(active_kind.is_some())
+                .with_literal_link(active_kind == Some(Kind::Symlink));
             let demands = match self.side {
                 Side::Original => SideDemands {
                     source: demand,

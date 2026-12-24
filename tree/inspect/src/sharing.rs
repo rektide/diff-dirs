@@ -466,6 +466,7 @@ pub(crate) fn compare_extent_streams<E>(
 /// `ObjectStamp` matching checks `dev`/`ino`/`len`/`mtime`/`ctime` rather than a
 /// kernel write-generation counter. Callers requiring an uncached two-sided probe
 /// should call [`probe_pair_sharing_fresh`].
+#[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DonorSharingCacheStats {
     /// Number of donor `FIEMAP_FLAG_SYNC` run collections executed.
@@ -508,6 +509,7 @@ struct CachedDonorSharing {
 /// Zero-sized (`size_of::<DonorSharingCache>() == 0`) when the Linux `file-comparison`
 /// backend is not active, and zero heap allocations when empty (unused when sharing
 /// observation is disabled).
+#[doc(hidden)]
 #[derive(Default)]
 pub struct DonorSharingCache {
     #[cfg(all(target_os = "linux", feature = "file-comparison"))]
@@ -1070,6 +1072,7 @@ pub fn probe_pair_inode_relation_fresh(
 /// - Shares `resources`'s per-walk `st_dev` Btrfs identity cache.
 ///
 /// Returns `Ok(None)` when either path is not a regular file or their logical lengths differ.
+#[doc(hidden)]
 pub fn probe_pair_sharing_verify_repaired(
     slot_idx: usize,
     donor_path: &Path,

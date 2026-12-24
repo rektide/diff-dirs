@@ -582,10 +582,7 @@ fn probe_reflink_support(base: &Path) -> Result<bool, String> {
     fs::create_dir_all(&dst).map_err(|e| format!("probe mkdir a: {e}"))?;
     fs::write(src.join("one"), b"1").map_err(|e| format!("probe write: {e}"))?;
 
-    let opts = ScopeOptions {
-        copy_policy: CopyPolicy::ReflinkRequired,
-        ..Default::default()
-    };
+    let opts = ScopeOptions::default().with_copy_policy(CopyPolicy::ReflinkRequired);
     let stream = SyncStream::bind(
         ObserveAll::including_one_sided(),
         MirrorEffectPolicy::default(),
@@ -658,10 +655,7 @@ where
         .map(|target| {
             StreamLaneSpec::writer(
                 *target,
-                ScopeOptions {
-                    copy_policy,
-                    ..Default::default()
-                },
+                ScopeOptions::default().with_copy_policy(copy_policy),
             )
         })
         .collect();
@@ -1155,16 +1149,8 @@ impl ObservationPolicy for PrunedSearchPolicy {
         let tgt_present = matches!(input.target_kind, Available::Present(_));
 
         let demands = SideDemands {
-            source: Demand {
-                attributes: src_present,
-                literal_link: false,
-                xattrs: None,
-            },
-            target: Demand {
-                attributes: tgt_present,
-                literal_link: false,
-                xattrs: None,
-            },
+            source: Demand::NONE.with_attributes(src_present),
+            target: Demand::NONE.with_attributes(tgt_present),
         };
         let mut decision = ShapeDecision::compare(ComparisonRecipe::stat_key(), demands);
         if src_dir || tgt_dir {
@@ -1494,11 +1480,7 @@ impl ObservationPolicy for PeerCensusPolicy {
             ComparisonRecipe::stat_key(),
             SideDemands {
                 source: Demand::NONE,
-                target: Demand {
-                    attributes: tgt_present,
-                    literal_link: false,
-                    xattrs: None,
-                },
+                target: Demand::NONE.with_attributes(tgt_present),
             },
         );
         if tgt_dir {
@@ -1516,10 +1498,7 @@ fn run_peer_control_once(
     let mut walker: Walker<PeerCensusPolicy, (), ()> = Walker::bind_peers_with_config(
         PeerCensusPolicy,
         specs,
-        WalkerConfig {
-            input: DirectoryInput::TargetCensus,
-            ..WalkerConfig::default()
-        },
+        WalkerConfig::default().with_input(DirectoryInput::TargetCensus),
     )
     .map_err(|e| format!("peer control bind failed: {e}"))?;
 

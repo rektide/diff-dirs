@@ -71,20 +71,12 @@ impl<C: Check> ListedGuard for CheckedListedGuard<C> {
             ListedObserved::Route(route) => {
                 if route.side == Side::Original {
                     SideDemands {
-                        source: Demand {
-                            attributes: true,
-                            literal_link: false,
-                            xattrs: None,
-                        },
+                        source: Demand::NONE.with_attributes(true),
                         target: Demand::NONE,
                     }
                 } else {
                     SideDemands {
-                        target: Demand {
-                            attributes: true,
-                            literal_link: false,
-                            xattrs: None,
-                        },
+                        target: Demand::NONE.with_attributes(true),
                         source: Demand::NONE,
                     }
                 }
@@ -95,11 +87,8 @@ impl<C: Check> ListedGuard for CheckedListedGuard<C> {
                 } else {
                     Demand::NONE
                 },
-                target: Demand {
-                    attributes: entry.target_kind.present() == Some(Kind::Directory),
-                    literal_link: false,
-                    xattrs: None,
-                },
+                target: Demand::NONE
+                    .with_attributes(entry.target_kind.present() == Some(Kind::Directory)),
             },
         }
     }

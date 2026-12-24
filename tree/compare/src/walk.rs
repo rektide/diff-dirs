@@ -241,16 +241,12 @@ impl<C: Check, S: Scope> ObservationPolicy for WalkPolicy<C, S> {
 
         let demands = if C::ENABLED {
             SideDemands {
-                source: Demand {
-                    attributes: src_k.is_some(),
-                    literal_link: src_k == Some(Kind::Symlink),
-                    xattrs: None,
-                },
-                target: Demand {
-                    attributes: tgt_k.is_some(),
-                    literal_link: tgt_k == Some(Kind::Symlink),
-                    xattrs: None,
-                },
+                source: Demand::NONE
+                    .with_attributes(src_k.is_some())
+                    .with_literal_link(src_k == Some(Kind::Symlink)),
+                target: Demand::NONE
+                    .with_attributes(tgt_k.is_some())
+                    .with_literal_link(tgt_k == Some(Kind::Symlink)),
             }
         } else {
             SideDemands::default()

@@ -31,6 +31,7 @@ use diff_dirs_tree_inspect::{
 
 /// Configuration for [`Walker::bind_roots_with_config`].
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct WalkerConfig {
     pub execution: Execution,
     pub route_validation: RouteValidation,
@@ -38,17 +39,17 @@ pub struct WalkerConfig {
     pub resources: Option<Arc<ObservationResources>>,
     /// Optional explicit phase-diagnostics context for attribution of physical observation work.
     #[cfg(feature = "phase-diagnostics")]
-    pub phases: Option<diff_dirs_tree_inspect::PhaseContext>,
+    pub(crate) phases: Option<diff_dirs_tree_inspect::PhaseContext>,
     /// Optional bounded `J`/`K` + demand-reserve read-only directory prefetch (`Frontier` model).
     #[cfg(feature = "parallel")]
-    pub prefetch: Option<crate::ParallelLimits>,
+    pub(crate) prefetch: Option<crate::ParallelLimits>,
     /// Optional caller-owned Rayon thread pool used by `prefetch` (defaults to current Rayon pool).
     #[cfg(feature = "parallel")]
-    pub prefetch_pool: Option<Arc<rayon::ThreadPool>>,
+    pub(crate) prefetch_pool: Option<Arc<rayon::ThreadPool>>,
     /// When `true`, target-side prefetch is strictly sealed (required whenever any lane may mutate
     /// the target tree).
     #[cfg(feature = "parallel")]
-    pub seal_target_prefetch: bool,
+    pub(crate) seal_target_prefetch: bool,
 }
 
 impl std::fmt::Debug for WalkerConfig {
@@ -87,6 +88,45 @@ impl Default for WalkerConfig {
     }
 }
 
+impl WalkerConfig {
+    /// Set execution mode (`Sequential` or `Parallel`).
+    pub fn with_execution(mut self, execution: Execution) -> Self {
+        self.execution = execution;
+        self
+    }
+
+    /// Set route-validation strategy for active ancestry routes.
+    pub fn with_route_validation(mut self, route_validation: RouteValidation) -> Self {
+        self.route_validation = route_validation;
+        self
+    }
+
+    /// Set directory input source (`Physical`, `DeclaredExact`, `TargetCensus`, or `Manifest`).
+    pub fn with_input(mut self, input: DirectoryInput) -> Self {
+        self.input = input;
+        self
+    }
+
+    /// Attach caller-owned [`ObservationResources`] (buffer pool and layout binding cache).
+    pub fn with_resources(mut self, resources: Arc<ObservationResources>) -> Self {
+        self.resources = Some(resources);
+        self
+    }
+
+    /// Attach an explicit phase-diagnostics context for attribution of physical observation work.
+    #[cfg(feature = "phase-diagnostics")]
+    pub fn with_phases(mut self, phases: diff_dirs_tree_inspect::PhaseContext) -> Self {
+        self.phases = Some(phases);
+        self
+    }
+
+    /// Return the configured phase-diagnostics context, if any.
+    #[cfg(feature = "phase-diagnostics")]
+    pub fn phases(&self) -> Option<&diff_dirs_tree_inspect::PhaseContext> {
+        self.phases.as_ref()
+    }
+}
+
 #[cfg(feature = "parallel")]
 impl WalkerConfig {
     /// Enable bounded `J`/`K` + demand-reserve read-only directory prefetch on `Walker`.
@@ -111,6 +151,21 @@ impl WalkerConfig {
     pub fn with_target_prefetch_sealed(mut self, sealed: bool) -> Self {
         self.seal_target_prefetch = sealed;
         self
+    }
+
+    /// Return the configured read-only directory prefetch limits, if enabled.
+    pub fn prefetch(&self) -> Option<crate::ParallelLimits> {
+        self.prefetch
+    }
+
+    /// Return the caller-owned Rayon thread pool configured for prefetch, if any.
+    pub fn prefetch_pool(&self) -> Option<&Arc<rayon::ThreadPool>> {
+        self.prefetch_pool.as_ref()
+    }
+
+    /// Returns `true` when target-side prefetch is sealed against pending target mutations.
+    pub fn is_target_prefetch_sealed(&self) -> bool {
+        self.seal_target_prefetch
     }
 }
 
@@ -326,6 +381,7 @@ impl<C, S, A> Default for CommitPlan<C, S, A> {
 }
 
 /// Pure, handle-free snapshot of one lane participating in a walker frame.
+#[cfg(feature = "experimental-continuation")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SnapshotLane<C> {
     pub lane: usize,
@@ -339,6 +395,7 @@ pub struct SnapshotLane<C> {
 }
 
 /// Pure, handle-free snapshot of an unentered pending child directory.
+#[cfg(feature = "experimental-continuation")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SnapshotPendingChild<C> {
     pub name: OsString,
@@ -347,6 +404,7 @@ pub struct SnapshotPendingChild<C> {
 }
 
 /// Pure, handle-free snapshot of one active DFS frame on the walker stack.
+#[cfg(feature = "experimental-continuation")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SnapshotFrame<C> {
     pub relative: PathBuf,
@@ -432,6 +490,7 @@ impl<P: ObservationPolicy, S, A> GroupVisit<'_, P, S, A> {
         &self.walker.resources
     }
 
+    #[doc(hidden)]
     pub fn take_donor_sharing(&mut self) -> diff_dirs_tree_inspect::DonorSharingCache {
         self.walker
             .live_group
@@ -440,6 +499,7 @@ impl<P: ObservationPolicy, S, A> GroupVisit<'_, P, S, A> {
             .take_donor_sharing()
     }
 
+    #[doc(hidden)]
     pub fn restore_donor_sharing(&mut self, cache: diff_dirs_tree_inspect::DonorSharingCache) {
         self.walker
             .live_group
@@ -448,6 +508,7 @@ impl<P: ObservationPolicy, S, A> GroupVisit<'_, P, S, A> {
             .restore_donor_sharing(cache);
     }
 
+    #[doc(hidden)]
     pub fn donor_sharing_stats(&self) -> diff_dirs_tree_inspect::DonorSharingCacheStats {
         self.walker
             .live_group
@@ -1344,6 +1405,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
 
     /// Capture a pure, handle-free snapshot of the current stack frames and pending children
     /// (zero `AdmittedRoute`s, metadata, or live scopes).
+    #[cfg(feature = "experimental-continuation")]
     pub fn snapshot_frames(&self) -> Vec<SnapshotFrame<P::Context>> {
         self.stack
             .iter()
@@ -1392,6 +1454,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
 
     /// Resume a walker from a pure quiescent frame snapshot, re-admitting all active-ancestry
     /// [`AdmittedRoute`]s afresh from disk without reviving any old handles or metadata.
+    #[cfg(feature = "experimental-continuation")]
     #[allow(clippy::too_many_arguments)]
     pub fn resume_from_snapshot(
         policy: P,
@@ -1418,6 +1481,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
 
     /// Resume a walker from a pure quiescent frame snapshot with distinct constructors for
     /// open active frames vs. inert unentered pending child edges.
+    #[cfg(feature = "experimental-continuation")]
     #[allow(clippy::too_many_arguments)]
     pub fn resume_from_snapshot_with_pending(
         policy: P,
@@ -1443,6 +1507,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         )
     }
 
+    #[cfg(feature = "experimental-continuation")]
     #[allow(clippy::too_many_arguments)]
     fn resume_from_snapshot_inner(
         policy: P,
@@ -2669,6 +2734,7 @@ fn count_stopped_paired_dirs<C, S, A>(
     stopped
 }
 
+#[cfg(feature = "experimental-continuation")]
 fn admit_chained_route(
     route_validator: &RouteValidator,
     parent_route: Option<&Arc<AdmittedRoute>>,

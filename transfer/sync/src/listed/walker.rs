@@ -805,11 +805,9 @@ pub(super) fn run<G: ListedGuard>(
         policy,
         source.root(),
         walker_specs,
-        WalkerConfig {
-            input: manifest,
-            resources: Some(Arc::new(source.resources().clone())),
-            ..WalkerConfig::default()
-        },
+        WalkerConfig::default()
+            .with_input(manifest)
+            .with_resources(Arc::new(source.resources().clone())),
     )
     .map_err(|e| {
         ListedError::Binding(Box::new(Failure::io(
@@ -2084,10 +2082,7 @@ fn listed_collapse_preflight_on_walker<G: ListedGuard>(
         policy,
         target_dir,
         vec![LaneSpec::new(target_dir)],
-        WalkerConfig {
-            input: DirectoryInput::TargetCensus,
-            ..WalkerConfig::default()
-        },
+        WalkerConfig::default().with_input(DirectoryInput::TargetCensus),
     )
     .map_err(|e| Failure::io("preflight collapse", target_dir, io::Error::other(e)))?;
 
@@ -2169,10 +2164,7 @@ fn listed_collapse_remove_on_walker<G: ListedGuard>(
             policy,
             target_dir,
             vec![LaneSpec::with_state(target_dir, Some(root_frame), ())],
-            WalkerConfig {
-                input: DirectoryInput::TargetCensus,
-                ..WalkerConfig::default()
-            },
+            WalkerConfig::default().with_input(DirectoryInput::TargetCensus),
         )
         .map_err(|e| Failure::io("remove collapse tree", target_dir, io::Error::other(e)))?;
 
