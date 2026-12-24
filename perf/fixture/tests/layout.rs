@@ -1,4 +1,6 @@
-use diff_dirs_perf_fixture::layout::{self, Category, Difference, Limits, Relation, Scope, inventory};
+use diff_dirs_perf_fixture::layout::{
+    self, Category, Difference, Limits, Relation, Scope, inventory,
+};
 use diff_dirs_perf_fixture::mutation::Operation;
 use diff_dirs_perf_fixture::plan::EntryKind;
 use diff_dirs_perf_fixture::spec::{ContentKind, MutationClass, OptionalPolicy};
@@ -20,7 +22,10 @@ fn scratch(label: &str) -> PathBuf {
     let path = root.join(format!(
         "{label}-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     fs::create_dir(&path).unwrap();
     path
@@ -36,7 +41,10 @@ fn layout_real_capture_has_reflinks_cow_independent_bytes_sparse_and_stable_doma
     let ready = match materialize(&plan, &root) {
         Ok(ready) => ready,
         Err(e) if e.to_string().contains("required reflink failed") => {
-            eprintln!("CAPABILITY SKIP: required reflinks unavailable: {e}; retained {}", scratch.display());
+            eprintln!(
+                "CAPABILITY SKIP: required reflinks unavailable: {e}; retained {}",
+                scratch.display()
+            );
             return;
         }
         Err(e) => panic!("{e}"),
@@ -44,17 +52,43 @@ fn layout_real_capture_has_reflinks_cow_independent_bytes_sparse_and_stable_doma
     let capture = scratch.join("capture");
     let result = inventory::capture(&root, &capture, inventory::Options::default()).unwrap();
     let first = inventory::read_capture(&capture).unwrap();
-    assert_eq!(first.coverage.io_failures, 0, "unexpected acquisition I/O failures: {:?}", first.files);
+    assert_eq!(
+        first.coverage.io_failures, 0,
+        "unexpected acquisition I/O failures: {:?}",
+        first.files
+    );
     assert_eq!(result.ready_identity, ready.identity().unwrap());
-    assert_eq!(verify(&root).unwrap().identity().unwrap(), ready.identity().unwrap());
-    assert_eq!(fs::metadata(capture.join("layout.json")).unwrap().mode() & 0o777, 0o444);
-    assert_eq!(fs::metadata(capture.join("capture.json")).unwrap().mode() & 0o777, 0o444);
+    assert_eq!(
+        verify(&root).unwrap().identity().unwrap(),
+        ready.identity().unwrap()
+    );
+    assert_eq!(
+        fs::metadata(capture.join("layout.json")).unwrap().mode() & 0o777,
+        0o444
+    );
+    assert_eq!(
+        fs::metadata(capture.join("capture.json")).unwrap().mode() & 0o777,
+        0o444
+    );
     assert!(inventory::capture(&root, &capture, inventory::Options::default()).is_err());
-    assert!(inventory::capture(&root, &root.join("refused-evidence"), inventory::Options::default()).is_err());
+    assert!(
+        inventory::capture(
+            &root,
+            &root.join("refused-evidence"),
+            inventory::Options::default()
+        )
+        .is_err()
+    );
     assert!(!root.join("refused-evidence").exists());
-    let old_coverage: serde_json::Value = serde_json::from_slice(&fs::read(root.join("oracle/layout-coverage.json")).unwrap()).unwrap();
+    let old_coverage: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("oracle/layout-coverage.json")).unwrap())
+            .unwrap();
     assert_eq!(old_coverage["status"], "not-assessed");
-    let Some(probe) = first.files.values().find_map(|e| e.observation().filter(|o| o.before.is_some())) else {
+    let Some(probe) = first
+        .files
+        .values()
+        .find_map(|e| e.observation().filter(|o| o.before.is_some()))
+    else {
         eprintln!(
             "CAPABILITY SKIP: no Btrfs fd domain available; coverage {}",
             serde_json::to_string(&first.coverage).unwrap()
@@ -78,7 +112,11 @@ fn layout_real_capture_has_reflinks_cow_independent_bytes_sparse_and_stable_doma
         for class in &row.mutation_classes {
             if !matches!(
                 class,
-                MutationClass::EqualIndependent | MutationClass::CowEqual | MutationClass::CowChanged | MutationClass::HoleFill | MutationClass::HolePunch
+                MutationClass::EqualIndependent
+                    | MutationClass::CowEqual
+                    | MutationClass::CowChanged
+                    | MutationClass::HoleFill
+                    | MutationClass::HolePunch
             ) {
                 continue;
             }
@@ -90,12 +128,18 @@ fn layout_real_capture_has_reflinks_cow_independent_bytes_sparse_and_stable_doma
                     *exercised.entry(*class).or_default() += 1;
                     if matches!(
                         class,
-                        MutationClass::EqualIndependent | MutationClass::CowEqual | MutationClass::HoleFill | MutationClass::HolePunch
+                        MutationClass::EqualIndependent
+                            | MutationClass::CowEqual
+                            | MutationClass::HoleFill
+                            | MutationClass::HolePunch
                     ) {
                         assert!(
                             diff_dirs_perf_fixture::oracle::exact_files(
                                 &root.join("source").join(&row.path),
-                                &root.join("destinations").join(&row.destination).join(&row.path)
+                                &root
+                                    .join("destinations")
+                                    .join(&row.destination)
+                                    .join(&row.path)
                             )
                             .unwrap()
                         );
@@ -128,13 +172,22 @@ fn layout_real_capture_has_reflinks_cow_independent_bytes_sparse_and_stable_doma
                 Relation::Equal => {
                     // Filesystems may optimize zero/equal writes: retain observed
                     // realization instead of requiring every intent to change a map.
-                    eprintln!("REALIZATION: {} {:?} did not change the supported map", row.path, class);
+                    eprintln!(
+                        "REALIZATION: {} {:?} did not change the supported map",
+                        row.path, class
+                    );
                 }
-                Relation::PrefixMatch { .. } => panic!("full supported relation must not be prefix-only"),
+                Relation::PrefixMatch { .. } => {
+                    panic!("full supported relation must not be prefix-only")
+                }
             }
         }
     }
-    assert!(supported_clean > 0, "no supported clean cohort: {:?}", first.coverage);
+    assert!(
+        supported_clean > 0,
+        "no supported clean cohort: {:?}",
+        first.coverage
+    );
     for class in [
         MutationClass::EqualIndependent,
         MutationClass::CowEqual,
@@ -153,17 +206,28 @@ fn layout_real_capture_has_reflinks_cow_independent_bytes_sparse_and_stable_doma
     let all_hole = plan
         .entries
         .iter()
-        .find(|e| e.size().is_some_and(|n| n > 0) && e.payload().is_some_and(|p| p.kind == ContentKind::AllHole))
+        .find(|e| {
+            e.size().is_some_and(|n| n > 0)
+                && e.payload().is_some_and(|p| p.kind == ContentKind::AllHole)
+        })
         .unwrap();
-    let all_hole = first.files[&format!("source/{}", all_hole.path)].observation().unwrap();
-    assert_eq!(layout::relation(all_hole, all_hole, Scope::Full), Relation::Equal);
+    let all_hole = first.files[&format!("source/{}", all_hole.path)]
+        .observation()
+        .unwrap();
+    assert_eq!(
+        layout::relation(all_hole, all_hole, Scope::Full),
+        Relation::Equal
+    );
     assert_eq!(all_hole.raw_extents(), 0);
     assert_eq!(all_hole.coverage_end, all_hole.size.unwrap());
     let second = inventory::inventory(&root, &ready, inventory::Options::default()).unwrap();
     let stability = inventory::stable(&first, &second).unwrap();
     assert!(stability.changed.is_empty(), "{stability:?}");
     assert!(!stability.stable_supported.is_empty());
-    assert_eq!(stability.stable_supported.len() + stability.uncertified.len(), first.files.len());
+    assert_eq!(
+        stability.stable_supported.len() + stability.uncertified.len(),
+        first.files.len()
+    );
     if !stability.uncertified.is_empty() {
         assert!(!stability.complete_and_stable());
     }
@@ -176,7 +240,11 @@ fn layout_real_capture_has_reflinks_cow_independent_bytes_sparse_and_stable_doma
         .args(["--max-total-extents", "4"])
         .output()
         .unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let limited_inventory = inventory::read_capture(&limited).unwrap();
     assert!(limited_inventory.coverage.not_acquired > 0);
     assert!(limited_inventory.coverage.raw_extents <= 4);
@@ -199,18 +267,35 @@ fn layout_real_capture_has_reflinks_cow_independent_bytes_sparse_and_stable_doma
     let candidate = first.files.iter().find_map(|(key, evidence)| {
         evidence
             .observation()
-            .filter(|o| o.raw_extents() > 1 && o.size.is_some_and(|n| n > 32768) && layout::relation(o, o, Scope::Full) == Relation::Equal)
+            .filter(|o| {
+                o.raw_extents() > 1
+                    && o.size.is_some_and(|n| n > 32768)
+                    && layout::relation(o, o, Scope::Full) == Relation::Equal
+            })
             .map(|o| (key, o))
     });
     if let Some((key, full)) = candidate {
-        let prefix = layout::acquire(&root.join(key), Scope::Prefix { end: 16384 }, Limits::default()).unwrap();
+        let prefix = layout::acquire(
+            &root.join(key),
+            Scope::Prefix { end: 16384 },
+            Limits::default(),
+        )
+        .unwrap();
         assert_eq!(prefix.coverage_end, 16384);
-        assert!(prefix.pages.iter().all(|p| p.input_flags == layout::SYNC && p.start + p.length == 16384));
+        assert!(
+            prefix
+                .pages
+                .iter()
+                .all(|p| p.input_flags == layout::SYNC && p.start + p.length == 16384)
+        );
         assert!(matches!(
             layout::relation(&prefix, full, Scope::Prefix { end: 16384 }),
             Relation::PrefixMatch { .. }
         ));
-        assert!(matches!(layout::relation(&prefix, full, Scope::Full), Relation::Unresolved { .. }));
+        assert!(matches!(
+            layout::relation(&prefix, full, Scope::Full),
+            Relation::Unresolved { .. }
+        ));
         let bounded = layout::acquire(
             &root.join(key),
             Scope::Full,
@@ -241,9 +326,15 @@ fn layout_real_capture_has_reflinks_cow_independent_bytes_sparse_and_stable_doma
         .unwrap();
         assert!(paged.pages.len() > 1);
         assert_eq!(layout::relation(&paged, full, Scope::Full), Relation::Equal);
-        assert!(paths.values().any(|e| matches!(e.entry, EntryKind::File { .. })));
+        assert!(
+            paths
+                .values()
+                .any(|e| matches!(e.entry, EntryKind::File { .. }))
+        );
     } else {
-        eprintln!("CAPABILITY SKIP: no supported multi-extent case for actual pagination limit test");
+        eprintln!(
+            "CAPABILITY SKIP: no supported multi-extent case for actual pagination limit test"
+        );
     }
     eprintln!(
         "EXECUTED: Btrfs layout capture {}; supported clean {supported_clean}, class differences {exercised:?}, unsupported classes {deferred:?}, coverage {}",
@@ -255,10 +346,16 @@ fn layout_real_capture_has_reflinks_cow_independent_bytes_sparse_and_stable_doma
 #[test]
 fn layout_real_error_causes_and_wrong_filesystem_are_not_equal_maps() {
     let scratch = scratch("errors");
-    let error = layout::acquire(&scratch.join("absent"), Scope::Full, Limits::default()).unwrap_err();
+    let error =
+        layout::acquire(&scratch.join("absent"), Scope::Full, Limits::default()).unwrap_err();
     assert_eq!(error.source.raw_os_error(), Some(libc::ENOENT));
     assert_eq!(error.operation, "lstat admission");
-    assert!(std::error::Error::source(&error).unwrap().downcast_ref::<std::io::Error>().is_some());
+    assert!(
+        std::error::Error::source(&error)
+            .unwrap()
+            .downcast_ref::<std::io::Error>()
+            .is_some()
+    );
     std::os::unix::fs::symlink("absent", scratch.join("link")).unwrap();
     let link = layout::acquire(&scratch.join("link"), Scope::Full, Limits::default()).unwrap();
     assert!(matches!(
@@ -279,7 +376,10 @@ fn layout_real_error_causes_and_wrong_filesystem_are_not_equal_maps() {
                 ..
             })
         ));
-        assert!(matches!(layout::relation(&observed, &observed, Scope::Full), Relation::Unsupported { .. }));
+        assert!(matches!(
+            layout::relation(&observed, &observed, Scope::Full),
+            Relation::Unsupported { .. }
+        ));
     } else {
         eprintln!("CAPABILITY SKIP: /tmp/opencode is Btrfs, wrong-filesystem test not exercised");
     }
@@ -314,14 +414,19 @@ fn layout_real_same_mounted_instance_cross_subvolume_domain_and_object_identity(
     let source = scratch.join("left/file");
     let target = scratch.join("right/file");
     let mut rng = diff_dirs_perf_fixture::rng::SplitMix64(71);
-    let bytes: Vec<_> = (0..8192).flat_map(|_| rng.next_u64().to_le_bytes()).collect();
+    let bytes: Vec<_> = (0..8192)
+        .flat_map(|_| rng.next_u64().to_le_bytes())
+        .collect();
     fs::write(&source, bytes).unwrap();
     fs::File::open(&source).unwrap().sync_all().unwrap();
     diff_dirs_perf_runner::fixture::clone_tree(&source, &target).unwrap();
     let a = layout::acquire(&source, Scope::Full, Limits::default()).unwrap();
     let b = layout::acquire(&target, Scope::Full, Limits::default()).unwrap();
     let (Some(ba), Some(bb)) = (&a.before, &b.before) else {
-        eprintln!("CAPABILITY SKIP: Btrfs domain acquisition unavailable: {:?} {:?}", a.terminal, b.terminal);
+        eprintln!(
+            "CAPABILITY SKIP: Btrfs domain acquisition unavailable: {:?} {:?}",
+            a.terminal, b.terminal
+        );
         return;
     };
     assert_eq!(ba.domain, bb.domain);
@@ -330,23 +435,42 @@ fn layout_real_same_mounted_instance_cross_subvolume_domain_and_object_identity(
     match layout::relation(&a, &b, Scope::Full) {
         Relation::Equal => eprintln!(
             "EXECUTED: cross-subvolume same unique mount {} fsid {:?}, subvolumes {} / {}, devices {} / {}, inodes {} / {}",
-            ba.domain.unique_mount_id, ba.domain.filesystem_id, ba.subvolume_id, bb.subvolume_id, ba.device, bb.device, ba.inode, bb.inode
+            ba.domain.unique_mount_id,
+            ba.domain.filesystem_id,
+            ba.subvolume_id,
+            bb.subvolume_id,
+            ba.device,
+            bb.device,
+            ba.inode,
+            bb.inode
         ),
-        other => eprintln!("CAPABILITY SKIP: cross-subvolume domain binding worked, linear map not supported: {other:?}"),
+        other => eprintln!(
+            "CAPABILITY SKIP: cross-subvolume domain binding worked, linear map not supported: {other:?}"
+        ),
     }
     // Same-length/mtime-preserved actual CoW rewrite has equal logical bytes but
     // the stable-start checker must see either a new stamp or mapping evidence.
-    let file = fs::OpenOptions::new().read(true).write(true).open(&target).unwrap();
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&target)
+        .unwrap();
     let before = file.metadata().unwrap();
     let mut block = [0; 4096];
     file.read_exact_at(&mut block, 49152).unwrap();
     file.write_all_at(&block, 49152).unwrap();
     file.sync_all().unwrap();
-    file.set_times(fs::FileTimes::new().set_modified(before.modified().unwrap())).unwrap();
+    file.set_times(fs::FileTimes::new().set_modified(before.modified().unwrap()))
+        .unwrap();
     let after = layout::acquire(&target, Scope::Full, Limits::default()).unwrap();
     let source_after = layout::acquire(&source, Scope::Full, Limits::default()).unwrap();
     assert_eq!(a.before, source_after.before);
-    if matches!(layout::relation(&b, &b, Scope::Full), Relation::Equal) && matches!(layout::relation(&after, &after, Scope::Full), Relation::Equal) {
+    if matches!(layout::relation(&b, &b, Scope::Full), Relation::Equal)
+        && matches!(
+            layout::relation(&after, &after, Scope::Full),
+            Relation::Equal
+        )
+    {
         assert!(matches!(
             layout::relation(&b, &after, Scope::Full),
             Relation::Different {

@@ -15,13 +15,14 @@ pub fn summarize_csv(paths: &[PathBuf]) -> Result<Value> {
     for path in paths {
         let mut reader = csv::Reader::from_path(path)?;
         let headers = reader.headers()?.clone();
-        let (column, scale) = if let Some(i) = headers.iter().position(|s| s == "elapsed_ns" || s == "ns") {
-            (i, 1e-9)
-        } else if let Some(i) = headers.iter().position(|s| s == "seconds") {
-            (i, 1.0)
-        } else {
-            return Err("CSV needs elapsed_ns, ns or seconds".into());
-        };
+        let (column, scale) =
+            if let Some(i) = headers.iter().position(|s| s == "elapsed_ns" || s == "ns") {
+                (i, 1e-9)
+            } else if let Some(i) = headers.iter().position(|s| s == "seconds") {
+                (i, 1.0)
+            } else {
+                return Err("CSV needs elapsed_ns, ns or seconds".into());
+            };
         let dimensions: Vec<_> = headers
             .iter()
             .enumerate()
@@ -50,7 +51,10 @@ pub fn summarize_csv(paths: &[PathBuf]) -> Result<Value> {
             if !value.is_finite() || value <= 0.0 {
                 return Err("latency must be positive and finite".into());
             }
-            let key = dimensions.iter().map(|(i, _)| row.get(*i).unwrap_or("").to_string()).collect();
+            let key = dimensions
+                .iter()
+                .map(|(i, _)| row.get(*i).unwrap_or("").to_string())
+                .collect();
             values.entry(key).or_default().push(value);
         }
         for (key, mut times) in values {
@@ -69,7 +73,9 @@ pub fn summarize_csv(paths: &[PathBuf]) -> Result<Value> {
             );
         }
     }
-    Ok(json!({"groups":groups,"limits":"descriptive per-file groups only; no cross-file pooling, pairing, significance, or inferred timing-scope equivalence"}))
+    Ok(
+        json!({"groups":groups,"limits":"descriptive per-file groups only; no cross-file pooling, pairing, significance, or inferred timing-scope equivalence"}),
+    )
 }
 
 pub fn audit(trace: &Path, fixture: &str) -> Result<Value> {
@@ -95,8 +101,8 @@ pub fn audit(trace: &Path, fixture: &str) -> Result<Value> {
                     violations.push(line);
                 }
             }
-            "read" | "readv" | "pread64" | "preadv" | "preadv2" | "mmap" | "write" | "pwrite64" | "unlink" | "unlinkat" | "rename" | "renameat"
-            | "renameat2" => violations.push(line),
+            "read" | "readv" | "pread64" | "preadv" | "preadv2" | "mmap" | "write" | "pwrite64"
+            | "unlink" | "unlinkat" | "rename" | "renameat" | "renameat2" => violations.push(line),
             "readlink" | "readlinkat" => links += 1,
             _ => {}
         }
@@ -105,7 +111,11 @@ pub fn audit(trace: &Path, fixture: &str) -> Result<Value> {
         return Err("no fixture directory opens matched; use fd-annotated strace and an exact fixture substring".into());
     }
     if !violations.is_empty() {
-        return Err(format!("unexpected fixture payload IO/mutation: {}", violations.join("\n")).into());
+        return Err(format!(
+            "unexpected fixture payload IO/mutation: {}",
+            violations.join("\n")
+        )
+        .into());
     }
     Ok(
         json!({"fixture_directory_opens":opens,"symlink_reads":links,"payload_opens_reads_mmaps_writes":0,
@@ -123,7 +133,11 @@ pub fn resources(binary: &Path, output: &Path, args: &[String]) -> Result<()> {
     }
     fs::create_dir(output)?;
     let output = fs::canonicalize(output)?;
-    let result = process::run(Command::new(&binary).args(args), &output.join("process"), Duration::from_secs(1800))?;
+    let result = process::run(
+        Command::new(&binary).args(args),
+        &output.join("process"),
+        Duration::from_secs(1800),
+    )?;
     write_json(
         &output.join("resources.json"),
         &json!({"binary":binary,"sha256":artifacts::sha256(&binary)?,"process":result,
@@ -149,7 +163,14 @@ fn csv_scopes_stay_separate_and_pid_prefixed_audit_rejects_payload() {
         "123 openat(AT_FDCWD, \"/owned/payload\", O_RDONLY|O_DIRECTORY) = 3\n123 readlink(\"/owned/payload/link\", \"target\", 6) = 6\n",
     )
     .unwrap();
-    assert_eq!(audit(&trace, "/owned/payload").unwrap()["fixture_directory_opens"], 1);
-    fs::write(&trace, "123 openat(AT_FDCWD, \"/owned/payload/file\", O_RDONLY) = 3\n").unwrap();
+    assert_eq!(
+        audit(&trace, "/owned/payload").unwrap()["fixture_directory_opens"],
+        1
+    );
+    fs::write(
+        &trace,
+        "123 openat(AT_FDCWD, \"/owned/payload/file\", O_RDONLY) = 3\n",
+    )
+    .unwrap();
     assert!(audit(&trace, "/owned/payload").is_err());
 }

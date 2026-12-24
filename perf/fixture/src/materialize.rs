@@ -104,7 +104,10 @@ pub fn materialize(plan: &Plan, root: &Path) -> Result<Ready> {
         let failure = serde_json::json!({"schema":"diff-dirs.fixture-failure/v1", "state":"failed", "stage":stage,
             "root":root,"plan_sha256":plan.identity().ok(),"error":error.to_string(),"cleanup":"none; use a new root"});
         if let Err(record_error) = write_record(&root.join("failure.json"), &failure) {
-            return Err(format!("{error}; additionally could not retain failure record: {record_error}").into());
+            return Err(format!(
+                "{error}; additionally could not retain failure record: {record_error}"
+            )
+            .into());
         }
     }
     result
@@ -129,12 +132,22 @@ fn realize(plan: &Plan, root: &Path, stage: &mut &str) -> Result<Ready> {
         status: "available".into(),
         detail: "GNU cp -a --reflink=always succeeded; distinct source/destination inodes; no copy fallback".into(),
     }];
-    let needs_punch = plan.destinations.iter().flat_map(|d| &d.mutations).any(|m| m.class == MutationClass::HolePunch);
+    let needs_punch = plan
+        .destinations
+        .iter()
+        .flat_map(|d| &d.mutations)
+        .any(|m| m.class == MutationClass::HolePunch);
     *stage = "optional-feature-preflight";
     let punch = if needs_punch {
         let path = root.join("preflight/hole-punch");
         write_new(&path, &[0; 16384])?;
-        match punch_hole(&OpenOptions::new().write(true).open(path)?, Range { offset: 4096, length: 4096 }) {
+        match punch_hole(
+            &OpenOptions::new().write(true).open(path)?,
+            Range {
+                offset: 4096,
+                length: 4096,
+            },
+        ) {
             Ok(()) => {
                 capabilities.push(Capability {
                     name: "hole-punch".into(),
@@ -143,7 +156,10 @@ fn realize(plan: &Plan, root: &Path, stage: &mut &str) -> Result<Ready> {
                 });
                 true
             }
-            Err(e) if unsupported(&e) && plan.spec.optional_policy == OptionalPolicy::AllowUnsupported => {
+            Err(e)
+                if unsupported(&e)
+                    && plan.spec.optional_policy == OptionalPolicy::AllowUnsupported =>
+            {
                 capabilities.push(Capability {
                     name: "hole-punch".into(),
                     status: "unsupported".into(),
@@ -161,10 +177,18 @@ fn realize(plan: &Plan, root: &Path, stage: &mut &str) -> Result<Ready> {
     fs::create_dir(&source)?;
     let source_expected = oracle::source_entries(&plan.entries);
     create_entries(&source, &source_expected)?;
-    let mut ignore_link_mtime = normalize(&source, &source_expected, plan.spec.optional_policy, &mut capabilities)?;
+    let mut ignore_link_mtime = normalize(
+        &source,
+        &source_expected,
+        plan.spec.optional_policy,
+        &mut capabilities,
+    )?;
     sync_filesystem(&source)?;
     let mut inventories = BTreeMap::new();
-    inventories.insert("source".into(), oracle::verify_tree(&source, &source_expected, ignore_link_mtime)?);
+    inventories.insert(
+        "source".into(),
+        oracle::verify_tree(&source, &source_expected, ignore_link_mtime)?,
+    );
     let source_before = tree(&source, true, true)?;
     let mut private_inodes: BTreeSet<_> = inventories["source"]
         .bindings
@@ -175,7 +199,10 @@ fn realize(plan: &Plan, root: &Path, stage: &mut &str) -> Result<Ready> {
     fs::create_dir(root.join("destinations"))?;
     fs::create_dir(root.join("staging"))?;
     fs::create_dir(root.join("oracle"))?;
-    let journal_file = OpenOptions::new().write(true).create_new(true).open(root.join("mutations.jsonl"))?;
+    let journal_file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(root.join("mutations.jsonl"))?;
     let mut journal = BufWriter::new(journal_file);
     let mut all_journal = Vec::new();
     let mut records = BTreeMap::new();
@@ -188,7 +215,11 @@ fn realize(plan: &Plan, root: &Path, stage: &mut &str) -> Result<Ready> {
         let baseline = oracle::verify_tree(&destination, &source_expected, ignore_link_mtime)?;
         for binding in baseline.bindings.iter().filter(|b| b.kind == "file") {
             if !private_inodes.insert((binding.device, binding.inode)) {
-                return Err(format!("destination {} inode aliases source/another destination", d.id).into());
+                return Err(format!(
+                    "destination {} inode aliases source/another destination",
+                    d.id
+                )
+                .into());
             }
         }
         *stage = "destination-mutations";
@@ -222,7 +253,11 @@ fn realize(plan: &Plan, root: &Path, stage: &mut &str) -> Result<Ready> {
                 applied += 1;
                 if matches!(
                     mutation.class,
-                    MutationClass::EqualIndependent | MutationClass::CowEqual | MutationClass::CowChanged | MutationClass::HoleFill | MutationClass::HolePunch
+                    MutationClass::EqualIndependent
+                        | MutationClass::CowEqual
+                        | MutationClass::CowChanged
+                        | MutationClass::HoleFill
+                        | MutationClass::HolePunch
                 ) {
                     row.detail =
                         Some("logical operation completed; physical layout effect is not asserted; FIEMAP oracle pending core-integration stage".into());
@@ -232,7 +267,12 @@ fn realize(plan: &Plan, root: &Path, stage: &mut &str) -> Result<Ready> {
             all_journal.push(row);
         }
         let expected = oracle::expected_entries(&plan.entries, d, &skipped)?;
-        ignore_link_mtime |= normalize(&destination, &expected, plan.spec.optional_policy, &mut capabilities)?;
+        ignore_link_mtime |= normalize(
+            &destination,
+            &expected,
+            plan.spec.optional_policy,
+            &mut capabilities,
+        )?;
         sync_filesystem(&destination)?;
         *stage = "destination-exact-verification";
         inventories.insert(
@@ -244,7 +284,12 @@ fn realize(plan: &Plan, root: &Path, stage: &mut &str) -> Result<Ready> {
         }
         let rows = oracle::reference_rows(&source, &destination, d)?;
         let path = format!("oracle/{}.jsonl", d.id);
-        let mut file = BufWriter::new(OpenOptions::new().write(true).create_new(true).open(root.join(&path))?);
+        let mut file = BufWriter::new(
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(root.join(&path))?,
+        );
         for row in rows {
             file.write_all(&canonical(&row)?)?;
         }
@@ -271,7 +316,10 @@ fn realize(plan: &Plan, root: &Path, stage: &mut &str) -> Result<Ready> {
         "requested_classes":["equal-independent","cow-equal","cow-changed","hole-punch","hole-fill"],
         "positive_layout_equality_claims":0});
     write_record(&root.join("oracle/layout-coverage.json"), &layout)?;
-    records.insert("oracle/layout-coverage.json".into(), file_sha(&root.join("oracle/layout-coverage.json"))?);
+    records.insert(
+        "oracle/layout-coverage.json".into(),
+        file_sha(&root.join("oracle/layout-coverage.json"))?,
+    );
     let realization = Realization {
         schema: "diff-dirs.fixture-realization/v1".into(),
         root: root.into(),
@@ -341,10 +389,20 @@ fn write_recipe(path: &Path, expected: &Expected, dense: bool) -> Result<()> {
         .create_new(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(path)?;
-    let size = expected.entry.size().ok_or("write_recipe requires regular file")?;
+    let size = expected
+        .entry
+        .size()
+        .ok_or("write_recipe requires regular file")?;
     file.set_len(size)?;
     let ranges = if dense {
-        if size == 0 { Vec::new() } else { vec![Range { offset: 0, length: size }] }
+        if size == 0 {
+            Vec::new()
+        } else {
+            vec![Range {
+                offset: 0,
+                length: size,
+            }]
+        }
     } else {
         expected.entry.payload().unwrap().written.clone()
     };
@@ -363,7 +421,12 @@ fn write_recipe(path: &Path, expected: &Expected, dense: bool) -> Result<()> {
     Ok(())
 }
 
-fn apply(destination: &Path, root: &Path, mutation: &Mutation, source: &BTreeMap<String, Expected>) -> Result<()> {
+fn apply(
+    destination: &Path,
+    root: &Path,
+    mutation: &Mutation,
+    source: &BTreeMap<String, Expected>,
+) -> Result<()> {
     let path = destination.join(&mutation.path);
     match &mutation.op {
         Operation::Remove => {
@@ -390,7 +453,13 @@ fn apply(destination: &Path, root: &Path, mutation: &Mutation, source: &BTreeMap
         Operation::EqualIndependent => {
             let old = fs::symlink_metadata(&path)?;
             let new = root.join("staging").join(&mutation.id);
-            write_recipe(&new, source.get(&mutation.path).ok_or("missing independent recipe")?, true)?;
+            write_recipe(
+                &new,
+                source
+                    .get(&mutation.path)
+                    .ok_or("missing independent recipe")?,
+                true,
+            )?;
             let new_meta = fs::symlink_metadata(&new)?;
             if (old.dev(), old.ino()) == (new_meta.dev(), new_meta.ino()) {
                 return Err("independent replacement reused live inode".into());
@@ -413,7 +482,10 @@ fn apply(destination: &Path, root: &Path, mutation: &Mutation, source: &BTreeMap
                     byte[0] ^= mask;
                     file.write_all_at(&byte, *offset)?;
                 }
-                Operation::Resize { new_size, append_byte } => {
+                Operation::Resize {
+                    new_size,
+                    append_byte,
+                } => {
                     let old = file.metadata()?.len();
                     file.set_len(*new_size)?;
                     let bytes = vec![*append_byte; BUFFER_BYTES];
@@ -461,9 +533,19 @@ fn apply(destination: &Path, root: &Path, mutation: &Mutation, source: &BTreeMap
     Ok(())
 }
 
-fn normalize(root: &Path, expected: &BTreeMap<String, Expected>, policy: OptionalPolicy, capabilities: &mut Vec<Capability>) -> Result<bool> {
+fn normalize(
+    root: &Path,
+    expected: &BTreeMap<String, Expected>,
+    policy: OptionalPolicy,
+    capabilities: &mut Vec<Capability>,
+) -> Result<bool> {
     let mut entries: Vec<_> = expected.values().collect();
-    entries.sort_by_key(|e| (std::cmp::Reverse(crate::plan::depth(&e.entry.path)), &e.entry.path));
+    entries.sort_by_key(|e| {
+        (
+            std::cmp::Reverse(crate::plan::depth(&e.entry.path)),
+            &e.entry.path,
+        )
+    });
     let mut ignored_link = false;
     for value in entries {
         let path = root.join(&value.entry.path);
@@ -508,23 +590,44 @@ fn set_mtime(path: &Path, seconds: i64) -> std::io::Result<()> {
         },
     ];
     // SAFETY: valid terminated path and two initialized timespec values; no-follow.
-    if unsafe { libc::utimensat(libc::AT_FDCWD, path.as_ptr(), times.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+    if unsafe {
+        libc::utimensat(
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            times.as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())
 }
 
 fn punch_hole(file: &File, range: Range) -> std::io::Result<()> {
-    let offset = libc::off_t::try_from(range.offset).map_err(|_| std::io::Error::other("hole offset overflow"))?;
-    let length = libc::off_t::try_from(range.length).map_err(|_| std::io::Error::other("hole length overflow"))?;
+    let offset = libc::off_t::try_from(range.offset)
+        .map_err(|_| std::io::Error::other("hole offset overflow"))?;
+    let length = libc::off_t::try_from(range.length)
+        .map_err(|_| std::io::Error::other("hole length overflow"))?;
     // SAFETY: borrowed live descriptor, checked bounded offsets, no memory pointers.
-    if unsafe { libc::fallocate(file.as_raw_fd(), libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE, offset, length) } != 0 {
+    if unsafe {
+        libc::fallocate(
+            file.as_raw_fd(),
+            libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE,
+            offset,
+            length,
+        )
+    } != 0
+    {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())
 }
 fn unsupported(error: &std::io::Error) -> bool {
-    matches!(error.raw_os_error(), Some(libc::EOPNOTSUPP | libc::ENOSYS | libc::EINVAL))
+    matches!(
+        error.raw_os_error(),
+        Some(libc::EOPNOTSUPP | libc::ENOSYS | libc::EINVAL)
+    )
 }
 fn sync_filesystem(path: &Path) -> Result<()> {
     let file = File::open(path)?;
@@ -549,7 +652,11 @@ fn mountinfo(root: &Path) -> Result<Option<String>> {
     let data = fs::read_to_string("/proc/self/mountinfo")?;
     Ok(data
         .lines()
-        .filter(|line| line.split_whitespace().nth(4).is_some_and(|mount| root.starts_with(mount)))
+        .filter(|line| {
+            line.split_whitespace()
+                .nth(4)
+                .is_some_and(|mount| root.starts_with(mount))
+        })
         .max_by_key(|line| line.split_whitespace().nth(4).unwrap().len())
         .map(str::to_owned))
 }
@@ -557,7 +664,11 @@ fn file_sha(path: &Path) -> Result<String> {
     diff_dirs_perf_runner::artifacts::sha256(path)
 }
 
-fn validate_journal(plan: &Plan, rows: &[JournalRow], ready: &Ready) -> Result<BTreeMap<String, BTreeSet<String>>> {
+fn validate_journal(
+    plan: &Plan,
+    rows: &[JournalRow],
+    ready: &Ready,
+) -> Result<BTreeMap<String, BTreeSet<String>>> {
     let mut at = 0;
     let mut applied = 0;
     let mut skipped_count = 0;
@@ -583,7 +694,10 @@ fn validate_journal(plan: &Plan, rows: &[JournalRow], ready: &Ready) -> Result<B
             }
             match completed.status.as_str() {
                 "applied" => applied += 1,
-                "skipped" if plan.spec.optional_policy == OptionalPolicy::AllowUnsupported && m.class == MutationClass::HolePunch => {
+                "skipped"
+                    if plan.spec.optional_policy == OptionalPolicy::AllowUnsupported
+                        && m.class == MutationClass::HolePunch =>
+                {
                     skip.insert(m.id.clone());
                     skipped_count += 1;
                 }
@@ -603,14 +717,29 @@ fn validate_journal(plan: &Plan, rows: &[JournalRow], ready: &Ready) -> Result<B
     Ok(skipped)
 }
 
-fn histogram(plan: &Plan, rows: &[JournalRow]) -> BTreeMap<String, BTreeMap<MutationClass, ClassCounts>> {
+fn histogram(
+    plan: &Plan,
+    rows: &[JournalRow],
+) -> BTreeMap<String, BTreeMap<MutationClass, ClassCounts>> {
     let mut result: BTreeMap<_, BTreeMap<_, _>> = plan
         .destinations
         .iter()
-        .map(|d| (d.id.clone(), MutationClass::ALL.into_iter().map(|c| (c, ClassCounts::default())).collect()))
+        .map(|d| {
+            (
+                d.id.clone(),
+                MutationClass::ALL
+                    .into_iter()
+                    .map(|c| (c, ClassCounts::default()))
+                    .collect(),
+            )
+        })
         .collect();
     for row in rows {
-        let counts = result.get_mut(&row.destination).unwrap().get_mut(&row.class).unwrap();
+        let counts = result
+            .get_mut(&row.destination)
+            .unwrap()
+            .get_mut(&row.class)
+            .unwrap();
         match row.status.as_str() {
             "requested" => {
                 counts.requested += 1;
@@ -660,7 +789,8 @@ pub fn verify(root: &Path) -> Result<Ready> {
     if plan.identity()? != ready.plan_sha256 {
         return Err("plan identity mismatch".into());
     }
-    let realization: Realization = serde_json::from_slice(&fs::read(root.join("realization.json"))?)?;
+    let realization: Realization =
+        serde_json::from_slice(&fs::read(root.join("realization.json"))?)?;
     if realization.schema != "diff-dirs.fixture-realization/v1"
         || realization.root != root
         || realization.fingerprints != ready.fingerprints
@@ -676,18 +806,30 @@ pub fn verify(root: &Path) -> Result<Ready> {
     if histogram(&plan, &rows) != realization.mutation_counts {
         return Err("realized mutation histogram mismatch".into());
     }
-    let ignore_links = realization.capabilities.iter().any(|c| c.name == "symlink-mtime" && c.status == "unsupported");
+    let ignore_links = realization
+        .capabilities
+        .iter()
+        .any(|c| c.name == "symlink-mtime" && c.status == "unsupported");
     let mut expected_trees = BTreeSet::from(["source".to_string()]);
-    oracle::verify_tree(&root.join("source"), &oracle::source_entries(&plan.entries), ignore_links)?;
+    oracle::verify_tree(
+        &root.join("source"),
+        &oracle::source_entries(&plan.entries),
+        ignore_links,
+    )?;
     for d in &plan.destinations {
         let path = format!("destinations/{}", d.id);
         expected_trees.insert(path.clone());
-        oracle::verify_tree(&root.join(&path), &oracle::expected_entries(&plan.entries, d, &skipped[&d.id])?, ignore_links)?;
+        oracle::verify_tree(
+            &root.join(&path),
+            &oracle::expected_entries(&plan.entries, d, &skipped[&d.id])?,
+            ignore_links,
+        )?;
         let actual_rows = oracle::reference_rows(&root.join("source"), &root.join(path), d)?;
-        let stored_rows: Vec<oracle::ReferenceRow> = fs::read_to_string(root.join("oracle").join(format!("{}.jsonl", d.id)))?
-            .lines()
-            .map(serde_json::from_str)
-            .collect::<std::result::Result<_, _>>()?;
+        let stored_rows: Vec<oracle::ReferenceRow> =
+            fs::read_to_string(root.join("oracle").join(format!("{}.jsonl", d.id)))?
+                .lines()
+                .map(serde_json::from_str)
+                .collect::<std::result::Result<_, _>>()?;
         if actual_rows != stored_rows {
             return Err("independent reference coordinates/verdicts changed".into());
         }
@@ -702,13 +844,22 @@ pub fn verify(root: &Path) -> Result<Ready> {
     }
     // Records are created only by this package, but explicitly require the essential
     // names so removing entries from a hand-edited manifest cannot relax validation.
-    for path in ["plan.json", "realization.json", "mutations.jsonl", ".owned", "oracle/layout-coverage.json"] {
+    for path in [
+        "plan.json",
+        "realization.json",
+        "mutations.jsonl",
+        ".owned",
+        "oracle/layout-coverage.json",
+    ] {
         if !ready.records.contains_key(path) {
             return Err("missing required record binding".into());
         }
     }
     for d in &plan.destinations {
-        if !ready.records.contains_key(&format!("oracle/{}.jsonl", d.id)) {
+        if !ready
+            .records
+            .contains_key(&format!("oracle/{}.jsonl", d.id))
+        {
             return Err("missing oracle binding".into());
         }
     }

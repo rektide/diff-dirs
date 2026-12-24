@@ -34,7 +34,10 @@ fn scope_is_pair_wide_and_precedes_observation_of_equal_and_one_sided_names() {
     std::fs::remove_dir_all(f.original.join("private")).unwrap();
     let mut walk = diff_dirs::walk_scoped(&f.original, &f.target, NoCheck, scope).unwrap();
     assert!(walk.next().is_none()); // hidden source absence is not a removal
-    assert!(!diff_dirs::scope_includes(&scope, Path::new("private/fabricated/reincluded")));
+    assert!(!diff_dirs::scope_includes(
+        &scope,
+        Path::new("private/fabricated/reincluded")
+    ));
 }
 
 #[cfg(unix)]
@@ -44,12 +47,21 @@ fn excluded_special_entries_and_unreadable_interiors_are_not_inspected() {
     let f = Fixture::new();
     let _socket = std::os::unix::net::UnixListener::bind(f.original.join("private")).unwrap();
     std::fs::create_dir(f.target.join("private")).unwrap();
-    std::fs::set_permissions(f.target.join("private"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::set_permissions(
+        f.target.join("private"),
+        std::fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
     let mut walk = diff_dirs::walk_scoped(&f.original, &f.target, NoCheck, scope).unwrap();
     assert!(walk.next().is_none());
-    let audit = diff_dirs::audit_scoped(&f.original, diff_dirs::Side::Original, &NoCheck, &scope).unwrap();
+    let audit =
+        diff_dirs::audit_scoped(&f.original, diff_dirs::Side::Original, &NoCheck, &scope).unwrap();
     assert_eq!(audit.excluded, 1);
-    std::fs::set_permissions(f.target.join("private"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(
+        f.target.join("private"),
+        std::fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
 }
 
 #[cfg(feature = "parallel")]
@@ -64,11 +76,19 @@ fn scoped_frontier_joins_policy_before_children_and_commits_only_prefix_counts()
     let mut serial = diff_dirs::walk_scoped(&f.original, &f.target, NoCheck, scope).unwrap();
     let records = serial.by_ref().collect::<Result<Vec<_>, _>>().unwrap();
     let expected = serial.into_summary();
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
     for k in [0, 4] {
         let limits = diff_dirs::ParallelLimits::new(std::num::NonZeroUsize::new(2).unwrap(), k);
-        let mut walk = diff_dirs::walk_in_pool_scoped(&f.original, &f.target, &pool, limits, NoCheck, scope).unwrap();
-        assert_eq!(walk.by_ref().collect::<Result<Vec<_>, _>>().unwrap(), records);
+        let mut walk =
+            diff_dirs::walk_in_pool_scoped(&f.original, &f.target, &pool, limits, NoCheck, scope)
+                .unwrap();
+        assert_eq!(
+            walk.by_ref().collect::<Result<Vec<_>, _>>().unwrap(),
+            records
+        );
         assert_eq!(walk.into_summary(), expected);
     }
 }
@@ -89,7 +109,10 @@ fn walk_scoped_root_preserve_tree_suppresses_contents_after_structural_checks() 
 
     // 1. Valid directory roots: zero diffs, exhausted, not complete, excluded == 1.
     let mut walk = diff_dirs::walk_scoped(&f.original, &f.target, NoCheck, preserve_root).unwrap();
-    assert!(walk.next().is_none(), "preserving root must yield zero diffs");
+    assert!(
+        walk.next().is_none(),
+        "preserving root must yield zero diffs"
+    );
     let summary = walk.into_summary();
     assert!(summary.is_exhausted());
     assert!(!summary.is_complete());
@@ -121,9 +144,20 @@ fn walk_scoped_root_preserve_tree_suppresses_contents_after_structural_checks() 
     // 4. Pooled walk_in_pool_scoped matches identically.
     #[cfg(feature = "parallel")]
     {
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
         let limits = diff_dirs::ParallelLimits::for_pool(&pool);
-        let mut pwalk = diff_dirs::walk_in_pool_scoped(&f.original, &f.target, &pool, limits, NoCheck, preserve_root).unwrap();
+        let mut pwalk = diff_dirs::walk_in_pool_scoped(
+            &f.original,
+            &f.target,
+            &pool,
+            limits,
+            NoCheck,
+            preserve_root,
+        )
+        .unwrap();
         assert!(pwalk.next().is_none());
         let psummary = pwalk.into_summary();
         assert_eq!(psummary, summary);

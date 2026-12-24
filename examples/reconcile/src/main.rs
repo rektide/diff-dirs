@@ -16,7 +16,9 @@ use diff_dirs_transfer_sync::{
 use diff_dirs_tree_compare::{LaneOutcome, WalkerConfig};
 
 #[derive(Parser)]
-#[command(about = "Bounded source-to-many streaming reconciliation with PartsV7 fresh-process continuation")]
+#[command(
+    about = "Bounded source-to-many streaming reconciliation with PartsV7 fresh-process continuation"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -83,74 +85,124 @@ enum Command {
 
 fn main() -> Result<()> {
     let hooks = Arc::new(AtomicU64::new(0));
-    let (mut sync, config, cursor, max_steps, drain, prune, do_abort, source_root, target_roots) = match Cli::parse().command {
-        Command::Start {
-            source,
-            targets,
-            copy_policy,
-            preserve,
-            refuse,
-            cursor,
-            steps,
-            drain,
-        } => {
-            let parsed_targets: Vec<_> = targets.iter().map(|v| assignment(v)).collect::<Result<_>>()?;
-            let mut rules_by_lane: Vec<(String, Rules)> = parsed_targets.iter().map(|(id, _)| (id.clone(), Rules::default())).collect();
-            for value in preserve {
-                let (id, p) = assignment(&value)?;
-                let (_, r) = rules_by_lane.iter_mut().find(|(k, _)| k == &id).ok_or("preserve names unknown target")?;
-                r.preserve.push(NativeString::new(p.as_os_str()));
-            }
-            for value in refuse {
-                let (id, p) = assignment(&value)?;
-                let (_, r) = rules_by_lane.iter_mut().find(|(k, _)| k == &id).ok_or("refuse names unknown target")?;
-                if r.refuse.replace(NativeString::new(p.as_os_str())).is_some() {
-                    return Err("only one refusal per target".into());
+    let (mut sync, config, cursor, max_steps, drain, prune, do_abort, source_root, target_roots) =
+        match Cli::parse().command {
+            Command::Start {
+                source,
+                targets,
+                copy_policy,
+                preserve,
+                refuse,
+                cursor,
+                steps,
+                drain,
+            } => {
+                let parsed_targets: Vec<_> = targets
+                    .iter()
+                    .map(|v| assignment(v))
+                    .collect::<Result<_>>()?;
+                let mut rules_by_lane: Vec<(String, Rules)> = parsed_targets
+                    .iter()
+                    .map(|(id, _)| (id.clone(), Rules::default()))
+                    .collect();
+                for value in preserve {
+                    let (id, p) = assignment(&value)?;
+                    let (_, r) = rules_by_lane
+                        .iter_mut()
+                        .find(|(k, _)| k == &id)
+                        .ok_or("preserve names unknown target")?;
+                    r.preserve.push(NativeString::new(p.as_os_str()));
                 }
+                for value in refuse {
+                    let (id, p) = assignment(&value)?;
+                    let (_, r) = rules_by_lane
+                        .iter_mut()
+                        .find(|(k, _)| k == &id)
+                        .ok_or("refuse names unknown target")?;
+                    if r.refuse.replace(NativeString::new(p.as_os_str())).is_some() {
+                        return Err("only one refusal per target".into());
+                    }
+                }
+                let config: Vec<PolicyConfig> = rules_by_lane
+                    .into_iter()
+                    .map(|(target, rules)| {
+                        rules.validate()?;
+                        let descriptor = rules.descriptor()?;
+                        Ok(PolicyConfig {
+                            target,
+                            descriptor,
+                            rules,
+                        })
+                    })
+                    .collect::<Result<_>>()?;
+                let target_roots: Vec<PathBuf> =
+                    parsed_targets.iter().map(|(_, p)| p.clone()).collect();
+                let cursor = transport::publication_path(&cursor, &source, &target_roots)?;
+                let policy = ReconcilePolicy::from_configs(&config, hooks.clone())?;
+                let specs: Vec<StreamLaneSpec> = target_roots
+                    .iter()
+                    .map(|root| {
+                        StreamLaneSpec::writer(
+                            root,
+                            ScopeOptions {
+                                copy_policy: copy_policy.into(),
+                                ..ScopeOptions::default()
+                            },
+                        )
+                    })
+                    .collect();
+                let sync = QuiescentSync::bind(
+                    policy,
+                    default_effect_policy(),
+                    &source,
+                    specs,
+                    SyncStreamConfig::default(),
+                )?;
+                (
+                    sync,
+                    config,
+                    cursor,
+                    Some(steps),
+                    drain,
+                    Vec::new(),
+                    false,
+                    source,
+                    target_roots,
+                )
             }
-            let config: Vec<PolicyConfig> = rules_by_lane
-                .into_iter()
-                .map(|(target, rules)| {
-                    rules.validate()?;
-                    let descriptor = rules.descriptor()?;
-                    Ok(PolicyConfig { target, descriptor, rules })
-                })
-                .collect::<Result<_>>()?;
-            let target_roots: Vec<PathBuf> = parsed_targets.iter().map(|(_, p)| p.clone()).collect();
-            let cursor = transport::publication_path(&cursor, &source, &target_roots)?;
-            let policy = ReconcilePolicy::from_configs(&config, hooks.clone())?;
-            let specs: Vec<StreamLaneSpec> = target_roots
-                .iter()
-                .map(|root| {
-                    StreamLaneSpec::writer(
-                        root,
-                        ScopeOptions {
-                            copy_policy: copy_policy.into(),
-                            ..ScopeOptions::default()
-                        },
-                    )
-                })
-                .collect();
-            let sync = QuiescentSync::bind(policy, default_effect_policy(), &source, specs, SyncStreamConfig::default())?;
-            (sync, config, cursor, Some(steps), drain, Vec::new(), false, source, target_roots)
-        }
-        Command::Resume {
-            cursor,
-            steps,
-            drain,
-            prune,
-            abort,
-        } => {
-            let (parts, config) = transport::read(&cursor)?;
-            let source_root = parts.source_root.clone();
-            let target_roots: Vec<PathBuf> = parts.lanes.iter().map(|l| l.target_root.clone()).collect();
-            let cursor = transport::publication_path(&cursor, &source_root, &target_roots)?;
-            let policy = ReconcilePolicy::from_configs(&config, hooks.clone())?;
-            let sync = QuiescentSync::resume(parts, policy, default_effect_policy(), WalkerConfig::default())?;
-            let limit = if steps == 0 { None } else { Some(steps) };
-            (sync, config, cursor, limit, drain, prune, abort, source_root, target_roots)
-        }
-    };
+            Command::Resume {
+                cursor,
+                steps,
+                drain,
+                prune,
+                abort,
+            } => {
+                let (parts, config) = transport::read(&cursor)?;
+                let source_root = parts.source_root.clone();
+                let target_roots: Vec<PathBuf> =
+                    parts.lanes.iter().map(|l| l.target_root.clone()).collect();
+                let cursor = transport::publication_path(&cursor, &source_root, &target_roots)?;
+                let policy = ReconcilePolicy::from_configs(&config, hooks.clone())?;
+                let sync = QuiescentSync::resume(
+                    parts,
+                    policy,
+                    default_effect_policy(),
+                    WalkerConfig::default(),
+                )?;
+                let limit = if steps == 0 { None } else { Some(steps) };
+                (
+                    sync,
+                    config,
+                    cursor,
+                    limit,
+                    drain,
+                    prune,
+                    abort,
+                    source_root,
+                    target_roots,
+                )
+            }
+        };
     let _ = (&source_root, &target_roots);
 
     for target_id in &prune {
@@ -211,7 +263,10 @@ fn main() -> Result<()> {
         cursor_superseded = true;
     }
 
-    let any_failed = report.lanes.iter().any(|l| matches!(l.outcome, LaneOutcome::Failed { .. }));
+    let any_failed = report
+        .lanes
+        .iter()
+        .any(|l| matches!(l.outcome, LaneOutcome::Failed { .. }));
     let reports: Vec<_> = report
         .lanes
         .iter()

@@ -35,7 +35,10 @@ impl ParallelLimits {
     }
 
     pub(crate) fn for_threads(threads: usize) -> Self {
-        Self::new(NonZeroUsize::new(threads).expect("Rayon pool has workers"), threads.saturating_mul(4))
+        Self::new(
+            NonZeroUsize::new(threads).expect("Rayon pool has workers"),
+            threads.saturating_mul(4),
+        )
     }
 }
 

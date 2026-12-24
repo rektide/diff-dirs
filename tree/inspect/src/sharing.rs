@@ -5,19 +5,19 @@
 //! regular-file endpoints `(donor, target)`. It performs zero `FIEMAP` syscalls unless
 //! explicitly probed.
 
-use std::fs::{self, Metadata};
-use std::path::Path;
 #[cfg(all(target_os = "linux", feature = "file-comparison"))]
 use std::collections::BTreeMap;
+use std::fs::{self, Metadata};
+use std::path::Path;
 #[cfg(all(target_os = "linux", feature = "file-comparison"))]
 use std::sync::Arc;
 
 use diff_dirs_tree_observe::ObservationResources;
 #[cfg(any(test, all(target_os = "linux", feature = "file-comparison")))]
 use diff_dirs_tree_observe::file::{ADDRESS_DOMAIN, BACKEND_UNAVAILABLE, Observed};
-use diff_dirs_tree_observe::layout::{LayoutBinding, LayoutRun};
 #[cfg(all(target_os = "linux", feature = "file-comparison"))]
 use diff_dirs_tree_observe::file::{ObjectStamp, RegularFile};
+use diff_dirs_tree_observe::layout::{LayoutBinding, LayoutRun};
 #[cfg(all(target_os = "linux", feature = "file-comparison"))]
 use diff_dirs_tree_observe::layout::{LayoutBindingCache, LayoutCursor, MAX_DIRECT_RUNS};
 
@@ -63,7 +63,10 @@ pub enum SharingVerdict {
     /// Every allocated logical byte in `[0..len)` maps to the exact same physical byte address in the same `LayoutDomain` (and holes align).
     FullyShared { shared_bytes: u64 },
     /// Same `LayoutDomain` and readable mappings, but at least one logical sub-range differs in physical backing (e.g. independent copy or partial CoW write).
-    NotFullyShared { shared_bytes: u64, unshared_bytes: u64 },
+    NotFullyShared {
+        shared_bytes: u64,
+        unshared_bytes: u64,
+    },
     /// Sharing could not be established or disproved by conservative FIEMAP inspection.
     Unknown(SharingUnknownReason),
 }
@@ -88,7 +91,11 @@ pub const fn pair_sharing_backend_available() -> bool {
 
 /// Classify the inode relation from two verified Btrfs [`LayoutBinding`]s and the target's link count.
 #[inline]
-pub fn classify_inode_relation(source: LayoutBinding, target: LayoutBinding, target_nlink: u64) -> InodeRelation {
+pub fn classify_inode_relation(
+    source: LayoutBinding,
+    target: LayoutBinding,
+    target_nlink: u64,
+) -> InodeRelation {
     if source == target {
         InodeRelation::SameInode
     } else if target_nlink > 1 {
@@ -162,7 +169,10 @@ fn unknown_reason_from_flags(flags: u32, fallback: SharingUnknownReason) -> Shar
 /// One step from a layout stream, carrying fine-grained [`SharingUnknownReason`] on rejection.
 pub(crate) enum SharingStreamItem {
     Run(Option<LayoutRun>),
-    #[cfg_attr(not(any(test, all(target_os = "linux", feature = "file-comparison"))), allow(dead_code))]
+    #[cfg_attr(
+        not(any(test, all(target_os = "linux", feature = "file-comparison"))),
+        allow(dead_code)
+    )]
     Unknown(SharingUnknownReason),
 }
 
@@ -194,8 +204,13 @@ fn cursor_next_for_sharing<E>(
 fn valid_run_at(run: LayoutRun, pos: u64, len: u64) -> bool {
     run.length > 0
         && run.logical == pos
-        && run.logical.checked_add(run.length).is_some_and(|end| end <= len)
-        && run.physical.is_none_or(|p| p.checked_add(run.length).is_some())
+        && run
+            .logical
+            .checked_add(run.length)
+            .is_some_and(|end| end <= len)
+        && run
+            .physical
+            .is_none_or(|p| p.checked_add(run.length).is_some())
 }
 
 #[inline]
@@ -216,7 +231,11 @@ fn advance_run(run: LayoutRun, step: u64) -> Option<LayoutRun> {
 ///
 /// Properly slices overlapping runs of unequal lengths so split vs. coalesced contiguous physical
 /// extents verify identically as [`SharingVerdict::FullyShared`].
-pub fn compare_extent_runs(len: u64, source_runs: &[LayoutRun], target_runs: &[LayoutRun]) -> SharingVerdict {
+pub fn compare_extent_runs(
+    len: u64,
+    source_runs: &[LayoutRun],
+    target_runs: &[LayoutRun],
+) -> SharingVerdict {
     let mut src = source_runs.iter().copied();
     let mut tgt = target_runs.iter().copied();
     match compare_extent_streams::<std::convert::Infallible>(
@@ -276,12 +295,16 @@ pub(crate) fn compare_extent_streams<E>(
             match next_source()? {
                 SharingStreamItem::Run(Some(run)) => {
                     if !valid_run_at(run, pos, len) {
-                        return Ok(SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping));
+                        return Ok(SharingVerdict::Unknown(
+                            SharingUnknownReason::UnresolvedMapping,
+                        ));
                     }
                     src_cur = Some(run);
                 }
                 SharingStreamItem::Run(None) => {
-                    return Ok(SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping));
+                    return Ok(SharingVerdict::Unknown(
+                        SharingUnknownReason::UnresolvedMapping,
+                    ));
                 }
                 SharingStreamItem::Unknown(reason) => {
                     return Ok(SharingVerdict::Unknown(reason));
@@ -292,12 +315,16 @@ pub(crate) fn compare_extent_streams<E>(
             match next_target()? {
                 SharingStreamItem::Run(Some(run)) => {
                     if !valid_run_at(run, pos, len) {
-                        return Ok(SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping));
+                        return Ok(SharingVerdict::Unknown(
+                            SharingUnknownReason::UnresolvedMapping,
+                        ));
                     }
                     tgt_cur = Some(run);
                 }
                 SharingStreamItem::Run(None) => {
-                    return Ok(SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping));
+                    return Ok(SharingVerdict::Unknown(
+                        SharingUnknownReason::UnresolvedMapping,
+                    ));
                 }
                 SharingStreamItem::Unknown(reason) => {
                     return Ok(SharingVerdict::Unknown(reason));
@@ -331,13 +358,17 @@ pub(crate) fn compare_extent_streams<E>(
     }
 
     if src_cur.is_some() || tgt_cur.is_some() {
-        return Ok(SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping));
+        return Ok(SharingVerdict::Unknown(
+            SharingUnknownReason::UnresolvedMapping,
+        ));
     }
 
     match next_source()? {
         SharingStreamItem::Run(None) => {}
         SharingStreamItem::Run(Some(_)) => {
-            return Ok(SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping));
+            return Ok(SharingVerdict::Unknown(
+                SharingUnknownReason::UnresolvedMapping,
+            ));
         }
         SharingStreamItem::Unknown(reason) => {
             return Ok(SharingVerdict::Unknown(reason));
@@ -346,7 +377,9 @@ pub(crate) fn compare_extent_streams<E>(
     match next_target()? {
         SharingStreamItem::Run(None) => {}
         SharingStreamItem::Run(Some(_)) => {
-            return Ok(SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping));
+            return Ok(SharingVerdict::Unknown(
+                SharingUnknownReason::UnresolvedMapping,
+            ));
         }
         SharingStreamItem::Unknown(reason) => {
             return Ok(SharingVerdict::Unknown(reason));
@@ -464,7 +497,9 @@ fn collect_donor_runs(file: &RegularFile, len: u64) -> Result<CollectRunsOutcome
     let mut cursor = LayoutCursor::default();
     loop {
         match cursor_next_for_sharing(&mut cursor, len, |start, end| {
-            file.fiemap_page(start, end).map_err(Error::from).map_err(Arc::new)
+            file.fiemap_page(start, end)
+                .map_err(Error::from)
+                .map_err(Arc::new)
         })? {
             SharingStreamItem::Run(Some(run)) => {
                 if let Some(last) = runs.last_mut() {
@@ -486,7 +521,9 @@ fn collect_donor_runs(file: &RegularFile, len: u64) -> Result<CollectRunsOutcome
             SharingStreamItem::Run(None) => {
                 return match file.verify().map_err(Error::from).map_err(Arc::new)? {
                     Observed::Ready(()) => Ok(CollectRunsOutcome::Ready(runs)),
-                    Observed::Unsupported(c) => Ok(CollectRunsOutcome::Unknown(unknown_reason_from_unsupported(c))),
+                    Observed::Unsupported(c) => Ok(CollectRunsOutcome::Unknown(
+                        unknown_reason_from_unsupported(c),
+                    )),
                     Observed::Unresolved(_) => Ok(CollectRunsOutcome::TransientUnresolved),
                 };
             }
@@ -508,10 +545,19 @@ pub(crate) enum LayoutCacheRef<'a> {
 
 #[cfg(all(target_os = "linux", feature = "file-comparison"))]
 impl LayoutCacheRef<'_> {
-    fn layout_binding(&mut self, file: &RegularFile) -> Result<Observed<LayoutBinding>, Arc<Error>> {
+    fn layout_binding(
+        &mut self,
+        file: &RegularFile,
+    ) -> Result<Observed<LayoutBinding>, Arc<Error>> {
         match self {
-            Self::Resources(resources) => resources.layout_binding(file).map_err(Error::from).map_err(Arc::new),
-            Self::Local(cache) => file.layout_binding_cached(cache).map_err(Error::from).map_err(Arc::new),
+            Self::Resources(resources) => resources
+                .layout_binding(file)
+                .map_err(Error::from)
+                .map_err(Arc::new),
+            Self::Local(cache) => file
+                .layout_binding_cached(cache)
+                .map_err(Error::from)
+                .map_err(Arc::new),
         }
     }
 }
@@ -548,7 +594,10 @@ pub(crate) fn probe_pair_sharing_live(
         });
     };
 
-    let target_file = match RegularFile::open(target_path, target_meta).map_err(Error::from).map_err(Arc::new)? {
+    let target_file = match RegularFile::open(target_path, target_meta)
+        .map_err(Error::from)
+        .map_err(Arc::new)?
+    {
         Observed::Ready(f) => f,
         Observed::Unsupported(c) => {
             return Ok(PairSharing {
@@ -568,10 +617,14 @@ pub(crate) fn probe_pair_sharing_live(
     let cache_valid = donor_cache.slots.get(&slot_idx).is_some_and(|c| {
         c.stamp == donor_stamp
             && (!refresh_non_ready_donor
-                || (matches!(c.binding, Observed::Ready(_)) && (len == 0 || matches!(c.runs, CachedDonorRuns::Ready(_)))))
+                || (matches!(c.binding, Observed::Ready(_))
+                    && (len == 0 || matches!(c.runs, CachedDonorRuns::Ready(_)))))
     });
     if !cache_valid {
-        let sf = match RegularFile::open(donor_path, donor_meta).map_err(Error::from).map_err(Arc::new)? {
+        let sf = match RegularFile::open(donor_path, donor_meta)
+            .map_err(Error::from)
+            .map_err(Arc::new)?
+        {
             Observed::Ready(f) => f,
             Observed::Unsupported(c) => {
                 return Ok(PairSharing {
@@ -598,7 +651,12 @@ pub(crate) fn probe_pair_sharing_live(
         open_source = Some(sf);
     }
 
-    let sb = match donor_cache.slots.get(&slot_idx).expect("donor binding cached").binding {
+    let sb = match donor_cache
+        .slots
+        .get(&slot_idx)
+        .expect("donor binding cached")
+        .binding
+    {
         Observed::Ready(b) => b,
         Observed::Unsupported(c) => {
             return Ok(PairSharing {
@@ -640,14 +698,23 @@ pub(crate) fn probe_pair_sharing_live(
 
     if len == 0 {
         if let Some(sf) = &open_source
-            && !matches!(sf.verify().map_err(Error::from).map_err(Arc::new)?, Observed::Ready(()))
+            && !matches!(
+                sf.verify().map_err(Error::from).map_err(Arc::new)?,
+                Observed::Ready(())
+            )
         {
             return Ok(PairSharing {
                 verdict: SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping),
                 inode,
             });
         }
-        if !matches!(target_file.verify().map_err(Error::from).map_err(Arc::new)?, Observed::Ready(())) {
+        if !matches!(
+            target_file
+                .verify()
+                .map_err(Error::from)
+                .map_err(Arc::new)?,
+            Observed::Ready(())
+        ) {
             return Ok(PairSharing {
                 verdict: SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping),
                 inode,
@@ -661,17 +728,28 @@ pub(crate) fn probe_pair_sharing_live(
 
     let reused_cached_donor_runs = cache_valid
         && matches!(
-            donor_cache.slots.get(&slot_idx).expect("donor binding cached").runs,
+            donor_cache
+                .slots
+                .get(&slot_idx)
+                .expect("donor binding cached")
+                .runs,
             CachedDonorRuns::Ready(_)
         );
     let need_load = matches!(
-        donor_cache.slots.get(&slot_idx).expect("donor binding cached").runs,
+        donor_cache
+            .slots
+            .get(&slot_idx)
+            .expect("donor binding cached")
+            .runs,
         CachedDonorRuns::Unloaded
     );
     if need_load {
         let sf = match open_source.take() {
             Some(f) => f,
-            None => match RegularFile::open(donor_path, donor_meta).map_err(Error::from).map_err(Arc::new)? {
+            None => match RegularFile::open(donor_path, donor_meta)
+                .map_err(Error::from)
+                .map_err(Arc::new)?
+            {
                 Observed::Ready(f) => f,
                 Observed::Unsupported(c) => {
                     return Ok(PairSharing {
@@ -690,10 +768,18 @@ pub(crate) fn probe_pair_sharing_live(
         donor_cache.stats.donor_fiemap_probes += 1;
         match collect_donor_runs(&sf, len)? {
             CollectRunsOutcome::Ready(runs) => {
-                donor_cache.slots.get_mut(&slot_idx).expect("donor binding cached").runs = CachedDonorRuns::Ready(runs);
+                donor_cache
+                    .slots
+                    .get_mut(&slot_idx)
+                    .expect("donor binding cached")
+                    .runs = CachedDonorRuns::Ready(runs);
             }
             CollectRunsOutcome::Unknown(reason) => {
-                donor_cache.slots.get_mut(&slot_idx).expect("donor binding cached").runs = CachedDonorRuns::Unknown(reason);
+                donor_cache
+                    .slots
+                    .get_mut(&slot_idx)
+                    .expect("donor binding cached")
+                    .runs = CachedDonorRuns::Unknown(reason);
             }
             CollectRunsOutcome::TransientUnresolved => {
                 return Ok(PairSharing {
@@ -702,7 +788,11 @@ pub(crate) fn probe_pair_sharing_live(
                 });
             }
             CollectRunsOutcome::TooManyRuns => {
-                donor_cache.slots.get_mut(&slot_idx).expect("donor binding cached").runs = CachedDonorRuns::TooManyRuns;
+                donor_cache
+                    .slots
+                    .get_mut(&slot_idx)
+                    .expect("donor binding cached")
+                    .runs = CachedDonorRuns::TooManyRuns;
                 open_source = Some(sf);
             }
         }
@@ -712,7 +802,12 @@ pub(crate) fn probe_pair_sharing_live(
         donor_cache.stats.donor_run_reuses += 1;
     }
 
-    let verdict = match &donor_cache.slots.get(&slot_idx).expect("donor binding cached").runs {
+    let verdict = match &donor_cache
+        .slots
+        .get(&slot_idx)
+        .expect("donor binding cached")
+        .runs
+    {
         CachedDonorRuns::Unknown(reason) => SharingVerdict::Unknown(*reason),
         CachedDonorRuns::Ready(donor_runs) => {
             let v = if inode == InodeRelation::SameInode {
@@ -726,12 +821,21 @@ pub(crate) fn probe_pair_sharing_live(
                     || Ok(SharingStreamItem::Run(src_iter.next())),
                     || {
                         cursor_next_for_sharing(&mut tgt_cursor, len, |start, end| {
-                            target_file.fiemap_page(start, end).map_err(Error::from).map_err(Arc::new)
+                            target_file
+                                .fiemap_page(start, end)
+                                .map_err(Error::from)
+                                .map_err(Arc::new)
                         })
                     },
                 )?
             };
-            if !matches!(target_file.verify().map_err(Error::from).map_err(Arc::new)?, Observed::Ready(())) {
+            if !matches!(
+                target_file
+                    .verify()
+                    .map_err(Error::from)
+                    .map_err(Arc::new)?,
+                Observed::Ready(())
+            ) {
                 SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping)
             } else {
                 v
@@ -740,7 +844,10 @@ pub(crate) fn probe_pair_sharing_live(
         CachedDonorRuns::TooManyRuns => {
             let sf = match open_source.take() {
                 Some(f) => f,
-                None => match RegularFile::open(donor_path, donor_meta).map_err(Error::from).map_err(Arc::new)? {
+                None => match RegularFile::open(donor_path, donor_meta)
+                    .map_err(Error::from)
+                    .map_err(Arc::new)?
+                {
                     Observed::Ready(f) => f,
                     Observed::Unsupported(c) => {
                         return Ok(PairSharing {
@@ -750,7 +857,9 @@ pub(crate) fn probe_pair_sharing_live(
                     }
                     Observed::Unresolved(_) => {
                         return Ok(PairSharing {
-                            verdict: SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping),
+                            verdict: SharingVerdict::Unknown(
+                                SharingUnknownReason::UnresolvedMapping,
+                            ),
                             inode,
                         });
                     }
@@ -766,17 +875,31 @@ pub(crate) fn probe_pair_sharing_live(
                 len,
                 || {
                     cursor_next_for_sharing(&mut src_cursor, len, |start, end| {
-                        sf.fiemap_page(start, end).map_err(Error::from).map_err(Arc::new)
+                        sf.fiemap_page(start, end)
+                            .map_err(Error::from)
+                            .map_err(Arc::new)
                     })
                 },
                 || {
                     cursor_next_for_sharing(&mut tgt_cursor, len, |start, end| {
-                        target_file.fiemap_page(start, end).map_err(Error::from).map_err(Arc::new)
+                        target_file
+                            .fiemap_page(start, end)
+                            .map_err(Error::from)
+                            .map_err(Arc::new)
                     })
                 },
             )?;
-            let src_ok = matches!(sf.verify().map_err(Error::from).map_err(Arc::new)?, Observed::Ready(()));
-            let tgt_ok = matches!(target_file.verify().map_err(Error::from).map_err(Arc::new)?, Observed::Ready(()));
+            let src_ok = matches!(
+                sf.verify().map_err(Error::from).map_err(Arc::new)?,
+                Observed::Ready(())
+            );
+            let tgt_ok = matches!(
+                target_file
+                    .verify()
+                    .map_err(Error::from)
+                    .map_err(Arc::new)?,
+                Observed::Ready(())
+            );
             if !src_ok || !tgt_ok {
                 SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping)
             } else {
@@ -795,11 +918,18 @@ pub(crate) fn probe_pair_sharing_live(
 /// Returns `Ok(None)` when either path is not a regular file or their logical lengths differ.
 /// Never reuses any cached donor layout runs, making it suitable for post-repair verification
 /// and independent test assertions.
-pub fn probe_pair_sharing_fresh(donor_path: &Path, target_path: &Path) -> Result<Option<PairSharing>, Error> {
+pub fn probe_pair_sharing_fresh(
+    donor_path: &Path,
+    target_path: &Path,
+) -> Result<Option<PairSharing>, Error> {
     #[cfg(all(target_os = "linux", feature = "file-comparison"))]
     {
         let mut local_layout = LayoutBindingCache::new();
-        probe_pair_sharing_fresh_inner(donor_path, target_path, LayoutCacheRef::Local(&mut local_layout))
+        probe_pair_sharing_fresh_inner(
+            donor_path,
+            target_path,
+            LayoutCacheRef::Local(&mut local_layout),
+        )
     }
     #[cfg(not(all(target_os = "linux", feature = "file-comparison")))]
     {
@@ -817,7 +947,11 @@ pub fn probe_pair_sharing_fresh_with_resources(
 ) -> Result<Option<PairSharing>, Error> {
     #[cfg(all(target_os = "linux", feature = "file-comparison"))]
     {
-        probe_pair_sharing_fresh_inner(donor_path, target_path, LayoutCacheRef::Resources(resources))
+        probe_pair_sharing_fresh_inner(
+            donor_path,
+            target_path,
+            LayoutCacheRef::Resources(resources),
+        )
     }
     #[cfg(not(all(target_os = "linux", feature = "file-comparison")))]
     {
@@ -834,7 +968,10 @@ pub fn probe_pair_sharing_fresh_with_resources(
 /// on every Unix filesystem even when the `file-comparison` feature is disabled.
 ///
 /// Returns `Ok(None)` when either path is not a regular file.
-pub fn probe_pair_inode_relation_fresh(donor_path: &Path, target_path: &Path) -> Result<Option<InodeRelation>, Error> {
+pub fn probe_pair_inode_relation_fresh(
+    donor_path: &Path,
+    target_path: &Path,
+) -> Result<Option<InodeRelation>, Error> {
     let donor_meta = fs::symlink_metadata(donor_path).map_err(|source| Error::Io {
         path: donor_path.to_path_buf(),
         operation: "stat donor for inode privacy check",
@@ -848,7 +985,10 @@ pub fn probe_pair_inode_relation_fresh(donor_path: &Path, target_path: &Path) ->
     if !donor_meta.file_type().is_file() || !target_meta.file_type().is_file() {
         return Ok(None);
     }
-    Ok(Some(classify_inode_relation_metadata(&donor_meta, &target_meta)))
+    Ok(Some(classify_inode_relation_metadata(
+        &donor_meta,
+        &target_meta,
+    )))
 }
 
 /// Post-repair pairwise Btrfs extent-sharing verification with hybrid donor extent reuse.
@@ -900,7 +1040,14 @@ fn probe_pair_sharing_fresh_inner(
     layout_cache: LayoutCacheRef<'_>,
 ) -> Result<Option<PairSharing>, Error> {
     let mut fresh_cache = DonorSharingCache::new();
-    probe_pair_sharing_with_cache(0, donor_path, target_path, &mut fresh_cache, layout_cache, false)
+    probe_pair_sharing_with_cache(
+        0,
+        donor_path,
+        target_path,
+        &mut fresh_cache,
+        layout_cache,
+        false,
+    )
 }
 
 #[cfg(all(target_os = "linux", feature = "file-comparison"))]
@@ -922,7 +1069,10 @@ fn probe_pair_sharing_with_cache(
         operation: "stat target for sharing verification",
         source,
     })?;
-    if !donor_meta.file_type().is_file() || !target_meta.file_type().is_file() || donor_meta.len() != target_meta.len() {
+    if !donor_meta.file_type().is_file()
+        || !target_meta.file_type().is_file()
+        || donor_meta.len() != target_meta.len()
+    {
         return Ok(None);
     }
 
@@ -948,7 +1098,10 @@ fn probe_pair_sharing_with_cache(
 }
 
 #[cfg(not(all(target_os = "linux", feature = "file-comparison")))]
-fn probe_pair_sharing_fresh_fallback(donor_path: &Path, target_path: &Path) -> Result<Option<PairSharing>, Error> {
+fn probe_pair_sharing_fresh_fallback(
+    donor_path: &Path,
+    target_path: &Path,
+) -> Result<Option<PairSharing>, Error> {
     let donor_meta = fs::symlink_metadata(donor_path).map_err(|source| Error::Io {
         path: donor_path.to_path_buf(),
         operation: "stat donor for sharing verification",
@@ -959,7 +1112,10 @@ fn probe_pair_sharing_fresh_fallback(donor_path: &Path, target_path: &Path) -> R
         operation: "stat target for sharing verification",
         source,
     })?;
-    if !donor_meta.file_type().is_file() || !target_meta.file_type().is_file() || donor_meta.len() != target_meta.len() {
+    if !donor_meta.file_type().is_file()
+        || !target_meta.file_type().is_file()
+        || donor_meta.len() != target_meta.len()
+    {
         return Ok(None);
     }
     Ok(Some(PairSharing {
@@ -971,8 +1127,10 @@ fn probe_pair_sharing_fresh_fallback(donor_path: &Path, target_path: &Path) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use diff_dirs_tree_observe::layout::{
+        LayoutCursor, LayoutDomain, LayoutPage, MAX_PAGES, RawExtent,
+    };
     use std::convert::Infallible;
-    use diff_dirs_tree_observe::layout::{LayoutCursor, LayoutDomain, LayoutPage, MAX_PAGES, RawExtent};
 
     fn run(logical: u64, length: u64, physical: Option<u64>) -> LayoutRun {
         LayoutRun {
@@ -982,7 +1140,11 @@ mod tests {
         }
     }
 
-    fn compare_pages(len: u64, src_pages: Vec<Vec<RawExtent>>, tgt_pages: Vec<Vec<RawExtent>>) -> SharingVerdict {
+    fn compare_pages(
+        len: u64,
+        src_pages: Vec<Vec<RawExtent>>,
+        tgt_pages: Vec<Vec<RawExtent>>,
+    ) -> SharingVerdict {
         let mut src_cursor = LayoutCursor::default();
         let mut tgt_cursor = LayoutCursor::default();
         let mut src_iter = src_pages.into_iter();
@@ -1010,7 +1172,10 @@ mod tests {
     #[test]
     fn split_vs_coalesced_contiguous_physical_extents_are_fully_shared() {
         let coalesced = [run(0, 8192, Some(0x10_0000))];
-        let split = [run(0, 4096, Some(0x10_0000)), run(4096, 4096, Some(0x10_1000))];
+        let split = [
+            run(0, 4096, Some(0x10_0000)),
+            run(4096, 4096, Some(0x10_1000)),
+        ];
         assert_eq!(
             compare_extent_runs(8192, &coalesced, &split),
             SharingVerdict::FullyShared { shared_bytes: 8192 }
@@ -1036,7 +1201,9 @@ mod tests {
         ];
         assert_eq!(
             compare_extent_runs(16384, &src, &tgt),
-            SharingVerdict::FullyShared { shared_bytes: 12288 }
+            SharingVerdict::FullyShared {
+                shared_bytes: 12288
+            }
         );
     }
 
@@ -1076,7 +1243,10 @@ mod tests {
 
     #[test]
     fn vacuous_empty_vacuous_sparse_holes_and_hole_vs_allocated_mismatch() {
-        assert_eq!(compare_extent_runs(0, &[], &[]), SharingVerdict::VacuousEmpty);
+        assert_eq!(
+            compare_extent_runs(0, &[], &[]),
+            SharingVerdict::VacuousEmpty
+        );
 
         let holes_one = [run(0, 16384, None)];
         let holes_two = [run(0, 8192, None), run(8192, 8192, None)];
@@ -1118,7 +1288,10 @@ mod tests {
             inode: 42,
         };
         // Exact same (domain, subvolume, inode): hardlink alias!
-        assert_eq!(classify_inode_relation(src, src, 2), InodeRelation::SameInode);
+        assert_eq!(
+            classify_inode_relation(src, src, 2),
+            InodeRelation::SameInode
+        );
 
         // Same inode number in a DIFFERENT subvolume is distinct!
         let other_subvol = LayoutBinding {
@@ -1152,7 +1325,10 @@ mod tests {
             subvolume: 256,
             inode: 99,
         };
-        assert_eq!(classify_inode_relation(src, sibling, 1), InodeRelation::DistinctPrivateInode);
+        assert_eq!(
+            classify_inode_relation(src, sibling, 1),
+            InodeRelation::DistinctPrivateInode
+        );
         assert_eq!(
             classify_inode_relation(src, sibling, 2),
             InodeRelation::DistinctMultiplyLinkedInode
@@ -1160,7 +1336,8 @@ mod tests {
     }
 
     #[test]
-    fn unknown_verdicts_cover_inline_encoded_delalloc_unsupported_different_domain_and_unresolved_mappings() {
+    fn unknown_verdicts_cover_inline_encoded_delalloc_unsupported_different_domain_and_unresolved_mappings()
+     {
         // Inline extent (FIEMAP_EXTENT_DATA_INLINE = 0x200 | NOT_ALIGNED = 0x100) -> Inline.
         assert_eq!(
             compare_pages(
@@ -1243,7 +1420,11 @@ mod tests {
 
         // Truncated or gapped runs -> UnresolvedMapping.
         assert_eq!(
-            compare_extent_runs(8192, &[run(0, 4096, Some(0x1000))], &[run(0, 8192, Some(0x1000))]),
+            compare_extent_runs(
+                8192,
+                &[run(0, 4096, Some(0x1000))],
+                &[run(0, 8192, Some(0x1000))]
+            ),
             SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping)
         );
         assert_eq!(
@@ -1277,7 +1458,10 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(verdict, SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping));
+        assert_eq!(
+            verdict,
+            SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping)
+        );
     }
 
     #[cfg(all(target_os = "linux", feature = "file-comparison"))]
@@ -1317,15 +1501,19 @@ mod tests {
         assert_eq!(p2, probe_pair_sharing_fresh(&d2, &t2).unwrap());
         let (devs2, hits2, misses2) = resources.layout_binding_cache_stats();
         assert_eq!(devs2, 1);
-        assert_eq!(misses2, 1, "second pair on the same st_dev must not re-probe device identity");
+        assert_eq!(
+            misses2, 1,
+            "second pair on the same st_dev must not re-probe device identity"
+        );
         assert!(hits2 > hits1, "second pair must hit per-walk st_dev cache");
     }
 
     #[cfg(all(target_os = "linux", feature = "file-comparison"))]
     #[test]
-    fn probe_pair_sharing_verify_repaired_reuses_ready_donor_refreshes_delalloc_and_catches_unshared() {
-        use std::process::Command;
+    fn probe_pair_sharing_verify_repaired_reuses_ready_donor_refreshes_delalloc_and_catches_unshared()
+     {
         use crate::test_support::{Fixture, file};
+        use std::process::Command;
 
         let target_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
         let fixture = if target_dir.is_dir() {
@@ -1333,7 +1521,9 @@ mod tests {
         } else {
             Fixture::new()
         };
-        let payload: Vec<u8> = (0..(64 * 1024)).map(|i| ((i * 73 + 17) & 0xff) as u8).collect();
+        let payload: Vec<u8> = (0..(64 * 1024))
+            .map(|i| ((i * 73 + 17) & 0xff) as u8)
+            .collect();
         let donor = fixture.original.join("blob.bin");
         let shared_a = fixture.target.join("shared_a.bin");
         let shared_b = fixture.target.join("shared_b.bin");
@@ -1342,7 +1532,11 @@ mod tests {
         file(&unshared, &payload);
 
         // Create two reflinked receivers if running on Btrfs/reflink-capable FS.
-        let cp_a = Command::new("cp").arg("--reflink=always").arg(&donor).arg(&shared_a).status();
+        let cp_a = Command::new("cp")
+            .arg("--reflink=always")
+            .arg(&donor)
+            .arg(&shared_a)
+            .status();
         let Ok(status_a) = cp_a else { return };
         if !status_a.success() {
             return;

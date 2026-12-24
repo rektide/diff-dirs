@@ -4,7 +4,9 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;
 
-use diff_dirs_examples_correspondence::linker::{LayerSpec, LinkerOptions, census_layers, census_layers_with_filter, resolve_contested_round2};
+use diff_dirs_examples_correspondence::linker::{
+    LayerSpec, LinkerOptions, census_layers, census_layers_with_filter, resolve_contested_round2,
+};
 use diff_dirs_examples_correspondence::pick_two::{
     DriveSpec, PricingRule, Save, TieBreak, survey_dense, survey_dense_with_withhold, survey_sparse,
 };
@@ -22,7 +24,10 @@ fn write_bytes(path: &Path, data: &[u8]) {
 
 fn write_same_mtime(path: &Path, data: &[u8], mtime: std::time::SystemTime) {
     write_bytes(path, data);
-    let f = File::options().write(true).open(path).expect("open for mtime");
+    let f = File::options()
+        .write(true)
+        .open(path)
+        .expect("open for mtime");
     f.set_modified(mtime).expect("set_modified");
 }
 
@@ -42,7 +47,10 @@ fn main() {
     write_bytes(&master_dir.path().join("common/legend"), b"OK"); // 2B
     write_bytes(&master_dir.path().join("common/calibration"), b"X"); // 1B
     fs::create_dir_all(master_dir.path().join("common/empty")).expect("empty subdir");
-    let night_mtime = fs::metadata(master_dir.path().join("north/night")).unwrap().modified().unwrap();
+    let night_mtime = fs::metadata(master_dir.path().join("north/night"))
+        .unwrap()
+        .modified()
+        .unwrap();
 
     // Drive A: north/day (good), north/night (same len + mtime, WRONG bytes), south/day (good), common/legend (good), extra file
     write_bytes(&drive_a.path().join("north/day"), b"12345678");
@@ -68,11 +76,15 @@ fn main() {
         DriveSpec::new("C", drive_c.path()),
     ];
     let spool_path = spool_dir.path().join("witnesses.tsv");
-    let survey = survey_dense(master_dir.path(), &drives, Save::Witnesses(&spool_path)).expect("dense survey");
+    let survey = survey_dense(master_dir.path(), &drives, Save::Witnesses(&spool_path))
+        .expect("dense survey");
 
     for (subset, free_bounds) in survey.all_nonempty_quotes(PricingRule::FreeMixing).unwrap() {
         let one_base = survey
-            .quote(&subset.iter().map(String::as_str).collect::<Vec<_>>(), PricingRule::OneBasePerProject)
+            .quote(
+                &subset.iter().map(String::as_str).collect::<Vec<_>>(),
+                PricingRule::OneBasePerProject,
+            )
             .unwrap();
         println!(
             "  subset {:15} | free_mixing = {:2}B ({} files) | one_base_per_project = {:2}B ({} files)",
@@ -85,13 +97,20 @@ fn main() {
     }
 
     // Decisive-unknown Round 1 -> Round 2 while drives are still attached
-    let mut r1 = survey_dense_with_withhold(master_dir.path(), &drives, Save::QuoteOnly, |drive_id, rel| {
-        drive_id == "A" && rel == Path::new("north/night")
-    })
+    let mut r1 = survey_dense_with_withhold(
+        master_dir.path(),
+        &drives,
+        Save::QuoteOnly,
+        |drive_id, rel| drive_id == "A" && rel == Path::new("north/night"),
+    )
     .expect("Round 1 withheld survey");
     let lex_decision = r1.choose(2, PricingRule::OneBasePerProject).unwrap();
     let pref_c_before = r1
-        .choose_with_tie_break(2, PricingRule::OneBasePerProject, &TieBreak::PreferDrive("C".to_owned()))
+        .choose_with_tie_break(
+            2,
+            PricingRule::OneBasePerProject,
+            &TieBreak::PreferDrive("C".to_owned()),
+        )
         .unwrap();
     println!(
         "  Round 1 (withhold A:north/night): lex settled={} chosen={:?} decisive={}; prefer-C settled={} decisive={}",
@@ -102,10 +121,19 @@ fn main() {
         pref_c_before.decisive_unknowns.len(),
     );
     let r2_report = r1
-        .resolve_decisive_round2(master_dir.path(), &drives, &pref_c_before.decisive_unknowns, None)
+        .resolve_decisive_round2(
+            master_dir.path(),
+            &drives,
+            &pref_c_before.decisive_unknowns,
+            None,
+        )
         .expect("Round 2 resolution");
     let pref_c_after = r1
-        .choose_with_tie_break(2, PricingRule::OneBasePerProject, &TieBreak::PreferDrive("C".to_owned()))
+        .choose_with_tie_break(
+            2,
+            PricingRule::OneBasePerProject,
+            &TieBreak::PreferDrive("C".to_owned()),
+        )
         .unwrap();
     println!(
         "  Round 2 (Focused Manifest): donor_listings={} target_listings={} comparisons={} bytes={} -> prefer-C settled={} chosen={:?}",
@@ -129,10 +157,30 @@ fn main() {
 
     let free_patch = tempdir().unwrap();
     let base_patch = tempdir().unwrap();
-    seed_leaves(master_dir.path(), free_patch.path(), &free_paths, CopyPolicy::Copy, NoCheck).unwrap();
-    seed_leaves(master_dir.path(), base_patch.path(), &base_paths, CopyPolicy::Copy, NoCheck).unwrap();
-    println!("  Post-unplug FreeMixing winner: {:?} -> supplement {:?}", free_trip.chosen_drives, free_paths);
-    println!("  Post-unplug OneBasePerProject winner: {:?} -> supplement {:?}", base_trip.chosen_drives, base_paths);
+    seed_leaves(
+        master_dir.path(),
+        free_patch.path(),
+        &free_paths,
+        CopyPolicy::Copy,
+        NoCheck,
+    )
+    .unwrap();
+    seed_leaves(
+        master_dir.path(),
+        base_patch.path(),
+        &base_paths,
+        CopyPolicy::Copy,
+        NoCheck,
+    )
+    .unwrap();
+    println!(
+        "  Post-unplug FreeMixing winner: {:?} -> supplement {:?}",
+        free_trip.chosen_drives, free_paths
+    );
+    println!(
+        "  Post-unplug OneBasePerProject winner: {:?} -> supplement {:?}",
+        base_trip.chosen_drives, base_paths
+    );
 
     // Wide absent branch: dense vs sparse
     let wide_master = tempdir().unwrap();
@@ -146,7 +194,9 @@ fn main() {
     for d in 0..10 {
         for f in 0..20 {
             write_bytes(
-                &wide_master.path().join(format!("absent_wide/sub_{d:02}/file_{f:02}")),
+                &wide_master
+                    .path()
+                    .join(format!("absent_wide/sub_{d:02}/file_{f:02}")),
                 b"0123456789",
             );
         }
@@ -196,7 +246,10 @@ fn main() {
     write_bytes(&sysroot.path().join("lib/libc.so"), b"sysroot-libc-payload");
     // Byte-identical overlap across SDK & sysroot
     write_bytes(&sdk.path().join("lib/libz.so"), b"zlib-1.3.1-exact-bytes");
-    write_bytes(&sysroot.path().join("lib/libz.so"), b"zlib-1.3.1-exact-bytes");
+    write_bytes(
+        &sysroot.path().join("lib/libz.so"),
+        b"zlib-1.3.1-exact-bytes",
+    );
     // True content collision across compiler & sysroot
     write_bytes(&compiler.path().join("lib/libstdc++.so"), b"gcc-14-runtime");
     write_bytes(&sysroot.path().join("lib/libstdc++.so"), b"gcc-13-runtime");
@@ -236,7 +289,10 @@ fn main() {
     let lb = tempdir().unwrap();
     write_bytes(&la.path().join("lib/z"), b"only-a");
     fs::create_dir_all(lb.path().join("lib")).unwrap();
-    let pair_layers = vec![LayerSpec::required("A", la.path()), LayerSpec::required("B", lb.path())];
+    let pair_layers = vec![
+        LayerSpec::required("A", la.path()),
+        LayerSpec::required("B", lb.path()),
+    ];
     let run1 = census_layers(&pair_layers, LinkerOptions::default()).unwrap();
     write_bytes(&lb.path().join("lib/z"), b"hidden-in-b");
     let run2 = census_layers_with_filter(&pair_layers, LinkerOptions::default(), |layer, rel| {

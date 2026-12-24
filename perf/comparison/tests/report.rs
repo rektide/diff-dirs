@@ -120,7 +120,11 @@ fn fixture(unsupported: bool, single: bool) -> tempfile::TempDir {
                     logical: 0,
                     physical: 4096,
                     length: 8192,
-                    flags: if unsupported { layout::ENCODED | layout::LAST } else { layout::LAST },
+                    flags: if unsupported {
+                        layout::ENCODED | layout::LAST
+                    } else {
+                        layout::LAST
+                    },
                 }],
             }],
         };
@@ -163,7 +167,11 @@ fn fixture(unsupported: bool, single: bool) -> tempfile::TempDir {
             c
         })
         .collect::<Vec<_>>();
-    let order = if single { vec![vec![0]; 2] } else { schedule(2, 2, 1701).unwrap() };
+    let order = if single {
+        vec![vec![0]; 2]
+    } else {
+        schedule(2, 2, 1701).unwrap()
+    };
     write(
         cell.join("campaign.json"),
         &json!({"schema":2,"controls":controls,"seed":1701,"blocks":order,"initial_error":null,"artifact_preservation_ns":1,
@@ -188,7 +196,10 @@ fn fixture(unsupported: bool, single: bool) -> tempfile::TempDir {
             let prepared = Prepared::from_reference(
                 &ready,
                 spec,
-                std::collections::BTreeMap::from([(("d0".into(), "".into()), reference("")), (("d0".into(), "f".into()), reference("f"))]),
+                std::collections::BTreeMap::from([
+                    (("d0".into(), "".into()), reference("")),
+                    (("d0".into(), "f".into()), reference("f")),
+                ]),
                 Some(&maps),
             )
             .unwrap();
@@ -199,7 +210,11 @@ fn fixture(unsupported: bool, single: bool) -> tempfile::TempDir {
                 target: Some("file".into()),
                 selected: true,
                 opaque: false,
-                verdict: if unsupported { Verdict::Unsupported } else { Verdict::Equal },
+                verdict: if unsupported {
+                    Verdict::Unsupported
+                } else {
+                    Verdict::Equal
+                },
                 code: unsupported.then_some(1),
             }];
             let validation = oracle::validate(&prepared, Some(&maps), &outcomes).unwrap();
@@ -259,7 +274,13 @@ fn rows(cell: &Path) -> Vec<Value> {
         .collect()
 }
 fn write_rows(cell: &Path, rows: &[Value]) {
-    fs::write(cell.join("samples.jsonl"), rows.iter().flat_map(|r| canonical(r).unwrap()).collect::<Vec<_>>()).unwrap();
+    fs::write(
+        cell.join("samples.jsonl"),
+        rows.iter()
+            .flat_map(|r| canonical(r).unwrap())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
 }
 fn rewrite_child(cell: &Path, row: &Value) {
     write(
@@ -312,8 +333,7 @@ fn retained_reports_reject_inconsistent_chronology_failures_regimes_and_certific
                 rows[0]["details"]["observation"]["layout_certified"] = json!(true);
                 rows[0]["details"]["pairing"]["layout_certified"] = json!(true);
                 if variant == "forged-stability" {
-                    rows[0]["details"]["observation"]["layout_stability"] =
-                        json!({"stable_supported":["source/f","destinations/d0/f"],"changed":{},"uncertified":{}});
+                    rows[0]["details"]["observation"]["layout_stability"] = json!({"stable_supported":["source/f","destinations/d0/f"],"changed":{},"uncertified":{}});
                 }
                 rewrite_child(&cell, &rows[0]);
             }
@@ -364,7 +384,10 @@ fn retained_reports_reject_inconsistent_chronology_failures_regimes_and_certific
     let mut m = read(single.path().join("manifest.json"));
     m["blocks"] = json!(0);
     write(single.path().join("manifest.json"), &m);
-    assert!(report::retained(single.path()).is_err(), "zero single-control repeats must be rejected");
+    assert!(
+        report::retained(single.path()).is_err(),
+        "zero single-control repeats must be rejected"
+    );
     let root = fixture(false, false);
     let r = report::retained(root.path()).unwrap();
     assert_eq!(r["cells"]["layout"]["pairs"].as_array().unwrap().len(), 2);

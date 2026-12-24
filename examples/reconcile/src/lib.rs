@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use diff_dirs_transfer_sync::{MirrorEffectPolicy, PartsV7};
 use diff_dirs_tree_compare::observation::{
-    EarlyHints, NameAdmission, ObservationPolicy, PolicyError, RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides,
+    EarlyHints, NameAdmission, ObservationPolicy, PolicyError, RootAdmission, RootBinding,
+    ShapeDecision, ShapeInput, SidePresence, Sides,
 };
 use diff_dirs_tree_compare::{ComparisonRecipe, Demand, Kind, SideDemands};
 use serde::{Deserialize, Serialize};
@@ -28,7 +29,10 @@ pub struct Rules {
 
 impl Rules {
     pub fn descriptor(&self) -> Result<String> {
-        Ok(format!("reconcile-example/v7:{}", serde_json::to_string(self)?))
+        Ok(format!(
+            "reconcile-example/v7:{}",
+            serde_json::to_string(self)?
+        ))
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -78,8 +82,18 @@ impl ReconcilePolicy {
         let mut descriptors = Vec::with_capacity(configs.len());
         for c in configs {
             c.rules.validate()?;
-            let preserve = c.rules.preserve.iter().map(NativeString::path).collect::<Result<Vec<_>>>()?;
-            let refuse = c.rules.refuse.as_ref().map(NativeString::path).transpose()?;
+            let preserve = c
+                .rules
+                .preserve
+                .iter()
+                .map(NativeString::path)
+                .collect::<Result<Vec<_>>>()?;
+            let refuse = c
+                .rules
+                .refuse
+                .as_ref()
+                .map(NativeString::path)
+                .transpose()?;
             lanes.push(CompiledLaneRules { preserve, refuse });
             descriptors.push(format!("{}={}", c.target, c.rules.descriptor()?));
         }
@@ -94,7 +108,10 @@ impl ReconcilePolicy {
 impl ObservationPolicy for ReconcilePolicy {
     type Context = LaneContext;
 
-    fn bind_root(&self, root: RootBinding<'_>) -> std::result::Result<RootAdmission<Self::Context>, PolicyError> {
+    fn bind_root(
+        &self,
+        root: RootBinding<'_>,
+    ) -> std::result::Result<RootAdmission<Self::Context>, PolicyError> {
         self.root_hooks.fetch_add(1, Ordering::Relaxed);
         let sides = Sides {
             source: root.source_kind == Some(Kind::Directory),
@@ -112,7 +129,14 @@ impl ObservationPolicy for ReconcilePolicy {
         })
     }
 
-    fn names(&self, ctx: &Self::Context, parent_rel: &Path, name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+    fn names(
+        &self,
+        ctx: &Self::Context,
+        parent_rel: &Path,
+        name: &OsStr,
+        _presence: SidePresence,
+        _early: EarlyHints,
+    ) -> NameAdmission {
         let rel = if parent_rel.as_os_str().is_empty() {
             PathBuf::from(name)
         } else {
@@ -125,14 +149,20 @@ impl ObservationPolicy for ReconcilePolicy {
         }
     }
 
-    fn shape(&self, ctx: &Self::Context, input: ShapeInput<'_>) -> std::result::Result<ShapeDecision<Self::Context>, PolicyError> {
+    fn shape(
+        &self,
+        ctx: &Self::Context,
+        input: ShapeInput<'_>,
+    ) -> std::result::Result<ShapeDecision<Self::Context>, PolicyError> {
         let rel = if input.parent_rel.as_os_str().is_empty() {
             PathBuf::from(input.name)
         } else {
             input.parent_rel.join(input.name)
         };
         if self.lanes[ctx.lane].refuse.as_deref() == Some(rel.as_path()) {
-            return Err(PolicyError::new(format!("example policy refusal at {rel:?}")));
+            return Err(PolicyError::new(format!(
+                "example policy refusal at {rel:?}"
+            )));
         }
         let src_kind = input.source_kind.observed().and_then(|a| a.present());
         let tgt_kind = input.target_kind.present();

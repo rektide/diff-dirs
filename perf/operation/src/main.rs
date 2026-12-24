@@ -9,13 +9,22 @@ use diff_dirs_tree_api as diff_dirs;
 use std::{path::Path, time::Instant};
 
 #[cfg(feature = "phase-diagnostics")]
-use diff_dirs::{PhaseClass, PhaseOutcome, PhaseRecorderConfig, PhaseRunRecorder, PhaseSnapshot, PhaseStatus};
+use diff_dirs::{
+    PhaseClass, PhaseOutcome, PhaseRecorderConfig, PhaseRunRecorder, PhaseSnapshot, PhaseStatus,
+};
 
 // The undiagnosed entrypoint compiles only into timing artifacts; diagnostic
 // builds always attach a recorder.
 #[cfg(not(feature = "phase-diagnostics"))]
-fn apply(source: &Path, target: &Path, mode: &str, threads: usize, pool: &rayon::ThreadPool) -> Result<Report> {
-    let limits = diff_dirs::ParallelLimits::new(std::num::NonZeroUsize::new(threads.max(1)).unwrap(), 256);
+fn apply(
+    source: &Path,
+    target: &Path,
+    mode: &str,
+    threads: usize,
+    pool: &rayon::ThreadPool,
+) -> Result<Report> {
+    let limits =
+        diff_dirs::ParallelLimits::new(std::num::NonZeroUsize::new(threads.max(1)).unwrap(), 256);
     #[cfg(feature = "checks")]
     if mode != "none" {
         use diff_dirs::{Check, CheckError, Entry};
@@ -30,7 +39,14 @@ fn apply(source: &Path, target: &Path, mode: &str, threads: usize, pool: &rayon:
             Ok(if threads == 0 {
                 diff_dirs_sync::mirror_checked(source, target, CopyPolicy::ReflinkRequired, check)?
             } else {
-                diff_dirs_sync::mirror_checked_in_pool(source, target, CopyPolicy::ReflinkRequired, check, pool, limits)?
+                diff_dirs_sync::mirror_checked_in_pool(
+                    source,
+                    target,
+                    CopyPolicy::ReflinkRequired,
+                    check,
+                    pool,
+                    limits,
+                )?
             })
         }
         fn admin(entry: Entry<'_>) -> std::result::Result<(), CheckError> {
@@ -40,9 +56,14 @@ fn apply(source: &Path, target: &Path, mode: &str, threads: usize, pool: &rayon:
             Ok(())
         }
         return match mode {
-            "noop" => checked(source, target, threads, pool, limits, |_: Entry<'_>| -> std::result::Result<(), CheckError> {
-                Ok(())
-            }),
+            "noop" => checked(
+                source,
+                target,
+                threads,
+                pool,
+                limits,
+                |_: Entry<'_>| -> std::result::Result<(), CheckError> { Ok(()) },
+            ),
             "admin" => checked(source, target, threads, pool, limits, admin),
             _ => Err("invalid check mode".into()),
         };
@@ -60,8 +81,16 @@ fn apply(source: &Path, target: &Path, mode: &str, threads: usize, pool: &rayon:
 /// Diagnosed entrypoint running the unified `SyncStream`-backed mirror facade
 /// with the run's explicit phase-diagnostics recorder attached.
 #[cfg(feature = "phase-diagnostics")]
-fn apply_diagnosed(source: &Path, target: &Path, mode: &str, threads: usize, pool: &rayon::ThreadPool, recorder: &PhaseRunRecorder) -> Result<Report> {
-    let limits = diff_dirs::ParallelLimits::new(std::num::NonZeroUsize::new(threads.max(1)).unwrap(), 256);
+fn apply_diagnosed(
+    source: &Path,
+    target: &Path,
+    mode: &str,
+    threads: usize,
+    pool: &rayon::ThreadPool,
+    recorder: &PhaseRunRecorder,
+) -> Result<Report> {
+    let limits =
+        diff_dirs::ParallelLimits::new(std::num::NonZeroUsize::new(threads.max(1)).unwrap(), 256);
     #[cfg(feature = "checks")]
     if mode != "none" {
         use diff_dirs::{CheckError, Entry};
@@ -75,15 +104,43 @@ fn apply_diagnosed(source: &Path, target: &Path, mode: &str, threads: usize, poo
             "noop" => {
                 let noop = |_: Entry<'_>| -> std::result::Result<(), CheckError> { Ok(()) };
                 Ok(if threads == 0 {
-                    diff_dirs_sync::mirror_checked_diagnosed(source, target, CopyPolicy::ReflinkRequired, noop, recorder)?
+                    diff_dirs_sync::mirror_checked_diagnosed(
+                        source,
+                        target,
+                        CopyPolicy::ReflinkRequired,
+                        noop,
+                        recorder,
+                    )?
                 } else {
-                    diff_dirs_sync::mirror_checked_in_pool_diagnosed(source, target, CopyPolicy::ReflinkRequired, noop, pool, limits, recorder)?
+                    diff_dirs_sync::mirror_checked_in_pool_diagnosed(
+                        source,
+                        target,
+                        CopyPolicy::ReflinkRequired,
+                        noop,
+                        pool,
+                        limits,
+                        recorder,
+                    )?
                 })
             }
             "admin" => Ok(if threads == 0 {
-                diff_dirs_sync::mirror_checked_diagnosed(source, target, CopyPolicy::ReflinkRequired, admin, recorder)?
+                diff_dirs_sync::mirror_checked_diagnosed(
+                    source,
+                    target,
+                    CopyPolicy::ReflinkRequired,
+                    admin,
+                    recorder,
+                )?
             } else {
-                diff_dirs_sync::mirror_checked_in_pool_diagnosed(source, target, CopyPolicy::ReflinkRequired, admin, pool, limits, recorder)?
+                diff_dirs_sync::mirror_checked_in_pool_diagnosed(
+                    source,
+                    target,
+                    CopyPolicy::ReflinkRequired,
+                    admin,
+                    pool,
+                    limits,
+                    recorder,
+                )?
             }),
             _ => Err("invalid check mode".into()),
         };
@@ -94,7 +151,14 @@ fn apply_diagnosed(source: &Path, target: &Path, mode: &str, threads: usize, poo
     Ok(if threads == 0 {
         diff_dirs_sync::mirror_diagnosed(source, target, CopyPolicy::ReflinkRequired, recorder)?
     } else {
-        diff_dirs_sync::mirror_in_pool_diagnosed(source, target, CopyPolicy::ReflinkRequired, pool, limits, recorder)?
+        diff_dirs_sync::mirror_in_pool_diagnosed(
+            source,
+            target,
+            CopyPolicy::ReflinkRequired,
+            pool,
+            limits,
+            recorder,
+        )?
     })
 }
 
@@ -153,7 +217,10 @@ fn calibrate(workers: usize, histograms: bool) -> Calibration {
     }
     let serial_fully_timed_ns = full.elapsed().as_nanos();
     let pool_timed = PhaseRunRecorder::new(config).expect("calibration recorder");
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(workers).build().expect("calibration pool");
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(workers)
+        .build()
+        .expect("calibration pool");
     let pool_full = Instant::now();
     pool.install(|| {
         for index in 0..LOOP {
@@ -162,7 +229,8 @@ fn calibrate(workers: usize, histograms: bool) -> Calibration {
         }
     });
     let pool_fully_timed_ns = pool_full.elapsed().as_nanos();
-    let per = |total: u128, bare: u128| -> i64 { ((total as i128 - bare as i128) / LOOP as i128) as i64 };
+    let per =
+        |total: u128, bare: u128| -> i64 { ((total as i128 - bare as i128) / LOOP as i128) as i64 };
     // Empty clock-pair distribution using the recorder's monotonic source.
     let mut zeros = 0usize;
     let mut pairs = Vec::with_capacity(CLOCKS);
@@ -199,12 +267,22 @@ fn destination_row(index: usize, snapshot: &PhaseSnapshot) -> serde_json::Value 
     let classes: serde_json::Map<String, _> = snapshot
         .classes
         .iter()
-        .filter(|class| !matches!(class.status, PhaseStatus::Reserved | PhaseStatus::PlatformOpaque) || class.count > 0)
+        .filter(|class| {
+            !matches!(
+                class.status,
+                PhaseStatus::Reserved | PhaseStatus::PlatformOpaque
+            ) || class.count > 0
+        })
         .map(|class| {
-            let domain = PhaseClass::by_name(class.name).expect("snapshot class from the declared table").domain();
+            let domain = PhaseClass::by_name(class.name)
+                .expect("snapshot class from the declared table")
+                .domain();
             let mut outcomes = serde_json::Map::new();
             for outcome in domain.outcomes() {
-                outcomes.insert(outcome.name().to_string(), serde_json::json!(class.outcomes[outcome.index()]));
+                outcomes.insert(
+                    outcome.name().to_string(),
+                    serde_json::json!(class.outcomes[outcome.index()]),
+                );
             }
             let entry = serde_json::json!({
                 "count": class.count,
@@ -257,7 +335,9 @@ fn main() -> Result<()> {
     let case = Case::load(Path::new(&args[2]))?;
     let mode = &args[3];
     let threads: usize = args[4].parse()?;
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads.max(1)).build()?;
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads.max(1))
+        .build()?;
     // Collector allocation and calibration precede the timer. Calibration
     // runs on an isolated calibration recorder, never the run's collectors.
     #[cfg(feature = "phase-diagnostics")]
@@ -286,7 +366,14 @@ fn main() -> Result<()> {
             reports.push(apply(&case.source(), &destination, mode, threads, &pool)?);
         }
         #[cfg(feature = "phase-diagnostics")]
-        reports.push(apply_diagnosed(&case.source(), &destination, mode, threads, &pool, &recorders[index])?);
+        reports.push(apply_diagnosed(
+            &case.source(),
+            &destination,
+            mode,
+            threads,
+            &pool,
+            &recorders[index],
+        )?);
     }
     let api_ns = start.elapsed().as_nanos();
     // Snapshot, merge, validation and serialization follow the timer. Their
@@ -297,10 +384,15 @@ fn main() -> Result<()> {
     #[cfg(feature = "phase-diagnostics")]
     let snapshots: Vec<_> = recorders.iter().map(PhaseRunRecorder::snapshot).collect();
     #[cfg(feature = "phase-diagnostics")]
-    let mut total = snapshots.first().cloned().ok_or("case has no destinations")?;
+    let mut total = snapshots
+        .first()
+        .cloned()
+        .ok_or("case has no destinations")?;
     #[cfg(feature = "phase-diagnostics")]
     for snapshot in &snapshots[1..] {
-        total = total.merge(snapshot).map_err(|e| format!("destination merge failed: {e}"))?;
+        total = total
+            .merge(snapshot)
+            .map_err(|e| format!("destination merge failed: {e}"))?;
     }
     #[cfg(feature = "phase-diagnostics")]
     let snapshot_merge_ns = merged_started.elapsed().as_nanos();
@@ -325,7 +417,14 @@ fn main() -> Result<()> {
         .classes
         .iter()
         .filter(|class| class.name.starts_with("effect."))
-        .all(|class| class.count == 0 && class.duration_ns == 0 && class.histogram.as_ref().is_none_or(|h| h.iter().all(|&b| b == 0)));
+        .all(|class| {
+            class.count == 0
+                && class.duration_ns == 0
+                && class
+                    .histogram
+                    .as_ref()
+                    .is_none_or(|h| h.iter().all(|&b| b == 0))
+        });
     #[cfg(feature = "phase-diagnostics")]
     if case.scenario == Scenario::Clean && !zero_effect_phases {
         return Err("nonzero clean effect phases".into());
@@ -341,8 +440,8 @@ fn main() -> Result<()> {
         })
         .collect();
     #[cfg(feature = "phase-diagnostics")]
-    let estimated_recording_cost_ns: Option<u128> =
-        (calibration.serial_per_event_ns > 0).then(|| total.events_recorded as u128 * calibration.serial_per_event_ns as u128);
+    let estimated_recording_cost_ns: Option<u128> = (calibration.serial_per_event_ns > 0)
+        .then(|| total.events_recorded as u128 * calibration.serial_per_event_ns as u128);
     #[cfg(feature = "phase-diagnostics")]
     let phase_counters = serde_json::json!({
         "schema": 1,
@@ -398,7 +497,12 @@ fn main() -> Result<()> {
 /// gates run beside the existing `zero_operations` check; the runner
 /// re-checks the arithmetic independently rather than trusting this result.
 #[cfg(feature = "phase-diagnostics")]
-fn diagnostic_failures(total: &PhaseSnapshot, destinations: &[PhaseSnapshot], scenario: Scenario, reports: &[Report]) -> Vec<String> {
+fn diagnostic_failures(
+    total: &PhaseSnapshot,
+    destinations: &[PhaseSnapshot],
+    scenario: Scenario,
+    reports: &[Report],
+) -> Vec<String> {
     let mut failures = Vec::new();
     if !total.validity.valid {
         failures.push(format!("recorder validity: {:?}", total.validity));
@@ -412,7 +516,12 @@ fn diagnostic_failures(total: &PhaseSnapshot, destinations: &[PhaseSnapshot], sc
             failures.push("invalid destination snapshot".to_string());
             break;
         }
-        let class = |name: &str| snapshot.class(name).cloned().unwrap_or_else(|| unreachable!("class table missing {name}"));
+        let class = |name: &str| {
+            snapshot
+                .class(name)
+                .cloned()
+                .unwrap_or_else(|| unreachable!("class table missing {name}"))
+        };
         let regular = snapshot.denominators.regular_dispatches;
         let symlink = snapshot.denominators.symlink_dispatches;
         // Built-in stat-family dispatch bounds. StatKey enables size+mtime;
@@ -457,7 +566,9 @@ mod phases_tests {
     #[allow(unused_imports)]
     use super::Scenario;
     #[cfg(feature = "phase-diagnostics")]
-    use super::{PhaseClass, PhaseRecorderConfig, PhaseRunRecorder, destination_row, diagnostic_failures};
+    use super::{
+        PhaseClass, PhaseRecorderConfig, PhaseRunRecorder, destination_row, diagnostic_failures,
+    };
     #[cfg(feature = "phase-diagnostics")]
     #[test]
     fn clean_gate_rejects_injected_effect_work() {
@@ -466,9 +577,17 @@ mod phases_tests {
             ..PhaseRecorderConfig::default()
         })
         .unwrap();
-        recorder.context().operation::<(), ()>(PhaseClass::EFFECT_CLONE, || Ok(())).unwrap();
+        recorder
+            .context()
+            .operation::<(), ()>(PhaseClass::EFFECT_CLONE, || Ok(()))
+            .unwrap();
         let snapshot = recorder.snapshot();
-        let failures = diagnostic_failures(&snapshot, std::slice::from_ref(&snapshot), Scenario::Clean, &[]);
+        let failures = diagnostic_failures(
+            &snapshot,
+            std::slice::from_ref(&snapshot),
+            Scenario::Clean,
+            &[],
+        );
         assert!(failures.iter().any(|f| f.contains("effect work")));
     }
 
@@ -487,7 +606,15 @@ mod phases_tests {
             policy: Default::default(),
             observed: None,
         }];
-        assert!(diagnostic_failures(&snapshot, std::slice::from_ref(&snapshot), Scenario::Clean, &reports).is_empty());
+        assert!(
+            diagnostic_failures(
+                &snapshot,
+                std::slice::from_ref(&snapshot),
+                Scenario::Clean,
+                &reports
+            )
+            .is_empty()
+        );
         let row = destination_row(0, &snapshot);
         assert!(row["valid"].as_bool().unwrap());
     }

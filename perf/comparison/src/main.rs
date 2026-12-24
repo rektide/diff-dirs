@@ -10,7 +10,9 @@ use serde_json::json;
 use std::{fs, path::PathBuf};
 
 #[derive(Parser)]
-#[command(about = "Read-only production comparison benchmarks; immutable reflink fixtures, predicate-specific independent verification")]
+#[command(
+    about = "Read-only production comparison benchmarks; immutable reflink fixtures, predicate-specific independent verification"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -121,23 +123,39 @@ fn main() -> Result<()> {
                         "immediate" => Inspection::Immediate,
                         "enumerated" => Inspection::Enumerated,
                         "declared" => Inspection::Declared,
-                        _ => return Err("inspection must be immediate, enumerated, or declared".into()),
+                        _ => {
+                            return Err(
+                                "inspection must be immediate, enumerated, or declared".into()
+                            );
+                        }
                     },
                     directory,
-                    destination_ids: if destinations.is_empty() { vec!["d0".into()] } else { destinations },
+                    destination_ids: if destinations.is_empty() {
+                        vec!["d0".into()]
+                    } else {
+                        destinations
+                    },
                     source_mode: if separate_sessions {
                         SourceMode::SeparateSessions
                     } else {
                         SourceMode::Joined
                     },
-                    coverage: if supported_layout { Coverage::SupportedLayout } else { Coverage::Union },
+                    coverage: if supported_layout {
+                        Coverage::SupportedLayout
+                    } else {
+                        Coverage::Union
+                    },
                     threads,
                     max_outcomes: 1_000_000,
                     max_outcome_bytes: 256 * 1024 * 1024,
                 }
             };
             // Do not nest locks in campaign children; standalone runs cooperate too.
-            let _lock = if parent_lock_held { None } else { Some(diff_dirs_perf_runner::host_lock()?) };
+            let _lock = if parent_lock_held {
+                None
+            } else {
+                Some(diff_dirs_perf_runner::host_lock()?)
+            };
             let row = sample::observe(&fixture, &spec, regime(&cache)?, evidence_stem.as_deref())?;
             println!("{}", serde_json::to_string(&row)?);
             if !row.validation.valid {
@@ -196,12 +214,23 @@ fn main() -> Result<()> {
             regime: cache,
         } => {
             let matrix: Matrix = serde_json::from_slice(&fs::read(matrix)?)?;
-            if !campaign::campaign(&fixture, &output, &build, &matrix, blocks, seed, regime(&cache)?)? {
+            if !campaign::campaign(
+                &fixture,
+                &output,
+                &build,
+                &matrix,
+                blocks,
+                seed,
+                regime(&cache)?,
+            )? {
                 return Err("campaign retained failing attempts; inspect report".into());
             }
             println!("{}", json!({"campaign":output,"passed":true}));
         }
-        Commands::Report { campaign } => println!("{}", serde_json::to_string_pretty(&report::retained(&campaign)?)?),
+        Commands::Report { campaign } => println!(
+            "{}",
+            serde_json::to_string_pretty(&report::retained(&campaign)?)?
+        ),
     }
     Ok(())
 }

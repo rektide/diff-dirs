@@ -82,14 +82,26 @@ enum ProbeError {
     Io(&'static str, io::Error),
 }
 fn absence(error: &io::Error) -> bool {
-    matches!(error.raw_os_error(), Some(libc::ENOTTY | libc::EOPNOTSUPP | libc::ENOSYS))
+    matches!(
+        error.raw_os_error(),
+        Some(libc::ENOTTY | libc::EOPNOTSUPP | libc::ENOSYS)
+    )
 }
 
 fn unique_mount(fd: i32, name: &CStr, flags: i32) -> Result<u64, ProbeError> {
     let mut stat = std::mem::MaybeUninit::<libc::statx>::zeroed();
     // SAFETY: valid C string and output storage; AT_EMPTY_PATH associates fd queries
     // with the opened file. A separate NOFOLLOW name query checks final routing.
-    if unsafe { libc::statx(fd, name.as_ptr(), flags, libc::STATX_MNT_ID_UNIQUE, stat.as_mut_ptr()) } != 0 {
+    if unsafe {
+        libc::statx(
+            fd,
+            name.as_ptr(),
+            flags,
+            libc::STATX_MNT_ID_UNIQUE,
+            stat.as_mut_ptr(),
+        )
+    } != 0
+    {
         let error = io::Error::last_os_error();
         if absence(&error) || error.raw_os_error() == Some(libc::EINVAL) {
             return Err(ProbeError::Capability(Issue::unsupported(
@@ -111,14 +123,31 @@ fn unique_mount(fd: i32, name: &CStr, flags: i32) -> Result<u64, ProbeError> {
 }
 
 fn binding(file: &File) -> Result<ObjectBinding, ProbeError> {
-    let meta = file.metadata().map_err(|e| ProbeError::Io("fstat binding", e))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| ProbeError::Io("fstat binding", e))?;
     if !meta.is_file() {
-        return Err(ProbeError::Capability(Issue::unresolved(Reason::NotRegular, 0, "opened object is not regular")));
+        return Err(ProbeError::Capability(Issue::unresolved(
+            Reason::NotRegular,
+            0,
+            "opened object is not regular",
+        )));
     }
-    let mount_id = unique_mount(file.as_raw_fd(), c"", libc::AT_EMPTY_PATH | libc::AT_SYMLINK_NOFOLLOW)?;
+    let mount_id = unique_mount(
+        file.as_raw_fd(),
+        c"",
+        libc::AT_EMPTY_PATH | libc::AT_SYMLINK_NOFOLLOW,
+    )?;
     let mut info = std::mem::MaybeUninit::<FsInfo>::zeroed();
     // SAFETY: zeroed UAPI input/output storage (flags=0), live descriptor, correct _IOR size.
-    if unsafe { libc::ioctl(file.as_raw_fd(), libc::_IOR::<FsInfo>(0x94, 31), info.as_mut_ptr()) } < 0 {
+    if unsafe {
+        libc::ioctl(
+            file.as_raw_fd(),
+            libc::_IOR::<FsInfo>(0x94, 31),
+            info.as_mut_ptr(),
+        )
+    } < 0
+    {
         let e = io::Error::last_os_error();
         return if absence(&e) {
             Err(ProbeError::Capability(Issue::unsupported(
@@ -131,7 +160,11 @@ fn binding(file: &File) -> Result<ObjectBinding, ProbeError> {
     }
     // SAFETY: successful ioctl initialized the complete fixed-size structure.
     let info = unsafe { info.assume_init() };
-    if info.fsid == [0; 16] || info.sectorsize < 512 || info.sectorsize > 65536 || !info.sectorsize.is_power_of_two() {
+    if info.fsid == [0; 16]
+        || info.sectorsize < 512
+        || info.sectorsize > 65536
+        || !info.sectorsize.is_power_of_two()
+    {
         return Err(ProbeError::Capability(Issue::unresolved(
             Reason::FilesystemIdentity,
             0,
@@ -143,7 +176,14 @@ fn binding(file: &File) -> Result<ObjectBinding, ProbeError> {
     // dispatches to get_subvol_info(inode), selecting BTRFS_I(inode)->root.
     // GET_SUBVOL_INFO can return positive 1 after a successful non-exact
     // ROOT_BACKREF search. Only a negative libc ioctl result is an error.
-    if unsafe { libc::ioctl(file.as_raw_fd(), libc::_IOR::<SubvolInfo>(0x94, 60), subvol.as_mut_ptr()) } < 0 {
+    if unsafe {
+        libc::ioctl(
+            file.as_raw_fd(),
+            libc::_IOR::<SubvolInfo>(0x94, 60),
+            subvol.as_mut_ptr(),
+        )
+    } < 0
+    {
         let e = io::Error::last_os_error();
         return if absence(&e) {
             Err(ProbeError::Capability(Issue::unsupported(
@@ -174,7 +214,11 @@ fn binding(file: &File) -> Result<ObjectBinding, ProbeError> {
         Err(e) => return Err(ProbeError::Io("read kernel boot identity", e)),
     };
     if boot.len() != 36 {
-        return Err(ProbeError::Capability(Issue::unresolved(Reason::BootIdentity, 0, "invalid boot identity")));
+        return Err(ProbeError::Capability(Issue::unresolved(
+            Reason::BootIdentity,
+            0,
+            "invalid boot identity",
+        )));
     }
     Ok(ObjectBinding {
         domain: Domain {
@@ -208,14 +252,22 @@ fn same_metadata(a: &Metadata, b: &ObjectBinding) -> bool {
         && a.ctime_nsec() == b.ctime_nanoseconds
 }
 
-fn probe_result(result: Result<ObjectBinding, ProbeError>, observation: &mut Observation) -> Result<Option<ObjectBinding>, AcquireError> {
+fn probe_result(
+    result: Result<ObjectBinding, ProbeError>,
+    observation: &mut Observation,
+) -> Result<Option<ObjectBinding>, AcquireError> {
     match result {
         Ok(b) => Ok(Some(b)),
         Err(ProbeError::Capability(issue)) => {
             observation.terminal = Some(issue);
             Ok(None)
         }
-        Err(ProbeError::Io(operation, e)) => Err(AcquireError::new(operation, &observation.path, e, observation)),
+        Err(ProbeError::Io(operation, e)) => Err(AcquireError::new(
+            operation,
+            &observation.path,
+            e,
+            observation,
+        )),
     }
 }
 
@@ -224,7 +276,11 @@ pub(super) fn acquire(mut o: Observation) -> Result<Observation, AcquireError> {
     let admitted = fs::symlink_metadata(&o.path).map_err(|e| io_error("lstat admission", e, &o))?;
     o.size = Some(admitted.len());
     if !admitted.is_file() {
-        o.terminal = Some(Issue::unresolved(Reason::NotRegular, 0, "no-follow admission is not a regular file"));
+        o.terminal = Some(Issue::unresolved(
+            Reason::NotRegular,
+            0,
+            "no-follow admission is not a regular file",
+        ));
         return Ok(o);
     }
     let file = OpenOptions::new()
@@ -235,13 +291,20 @@ pub(super) fn acquire(mut o: Observation) -> Result<Observation, AcquireError> {
     let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
     // SAFETY: valid live descriptor and adequate writable statfs storage.
     if unsafe { libc::fstatfs(file.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
-        return Err(io_error("fstatfs filesystem type", io::Error::last_os_error(), &o));
+        return Err(io_error(
+            "fstatfs filesystem type",
+            io::Error::last_os_error(),
+            &o,
+        ));
     }
     // SAFETY: successful fstatfs initialized output.
     let magic = unsafe { stat.assume_init() }.f_type;
     o.filesystem_type = Some(magic);
     if magic != BTRFS_MAGIC {
-        o.terminal = Some(Issue::unsupported(Reason::Filesystem, format!("filesystem type {magic:#x} is not Btrfs")));
+        o.terminal = Some(Issue::unsupported(
+            Reason::Filesystem,
+            format!("filesystem type {magic:#x} is not Btrfs"),
+        ));
         return Ok(o);
     }
     let Some(before) = probe_result(binding(&file), &mut o)? else {
@@ -249,19 +312,31 @@ pub(super) fn acquire(mut o: Observation) -> Result<Observation, AcquireError> {
     };
     o.size = Some(before.size);
     if !same_metadata(&admitted, &before) {
-        o.terminal = Some(Issue::unresolved(Reason::ObservedChange, 0, "name/admitted descriptor changed before mapping"));
+        o.terminal = Some(Issue::unresolved(
+            Reason::ObservedChange,
+            0,
+            "name/admitted descriptor changed before mapping",
+        ));
         return Ok(o);
     }
     o.before = Some(before);
     let end = o.scope.end(o.size.unwrap());
     while o.coverage_end < end {
         if o.pages.len() >= o.limits.max_pages as usize {
-            o.terminal = Some(Issue::unresolved(Reason::PageLimit, o.coverage_end, "bounded FIEMAP page limit reached"));
+            o.terminal = Some(Issue::unresolved(
+                Reason::PageLimit,
+                o.coverage_end,
+                "bounded FIEMAP page limit reached",
+            ));
             break;
         }
         let remaining = o.limits.max_extents as usize - o.raw_extents();
         if remaining == 0 {
-            o.terminal = Some(Issue::unresolved(Reason::ExtentLimit, o.coverage_end, "bounded raw extent limit reached"));
+            o.terminal = Some(Issue::unresolved(
+                Reason::ExtentLimit,
+                o.coverage_end,
+                "bounded raw extent limit reached",
+            ));
             break;
         }
         let capacity = o.limits.page_extents.min(remaining as u32);
@@ -277,7 +352,14 @@ pub(super) fn acquire(mut o: Observation) -> Result<Observation, AcquireError> {
         };
         // SAFETY: Page begins with the 32-byte header named by _IOWR; its following
         // array has >=count initialized 56-byte extent slots. Count is never zero.
-        if unsafe { libc::ioctl(file.as_raw_fd(), libc::_IOWR::<Header>(u32::from(b'f'), 11), &mut page) } < 0 {
+        if unsafe {
+            libc::ioctl(
+                file.as_raw_fd(),
+                libc::_IOWR::<Header>(u32::from(b'f'), 11),
+                &mut page,
+            )
+        } < 0
+        {
             let e = io::Error::last_os_error();
             if absence(&e) || e.raw_os_error() == Some(libc::EBADR) {
                 o.terminal = Some(Issue::unsupported(
@@ -286,7 +368,10 @@ pub(super) fn acquire(mut o: Observation) -> Result<Observation, AcquireError> {
                     } else {
                         Reason::FiemapUnavailable
                     },
-                    format!("FIEMAP SYNC failed: {e}; returned flags {:#x}", page.header.flags),
+                    format!(
+                        "FIEMAP SYNC failed: {e}; returned flags {:#x}",
+                        page.header.flags
+                    ),
                 ));
                 break;
             }
@@ -342,12 +427,22 @@ pub(super) fn acquire(mut o: Observation) -> Result<Observation, AcquireError> {
     let final_name = match fs::symlink_metadata(&o.path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            o.terminal = Some(Issue::unresolved(Reason::ObservedChange, 0, "name disappeared after observation"));
+            o.terminal = Some(Issue::unresolved(
+                Reason::ObservedChange,
+                0,
+                "name disappeared after observation",
+            ));
             return Ok(o);
         }
         Err(e) => return Err(io_error("lstat final name", e, &o)),
     };
-    let name = CString::new(o.path.as_os_str().as_bytes()).map_err(|e| io_error("encode final name", io::Error::new(io::ErrorKind::InvalidInput, e), &o))?;
+    let name = CString::new(o.path.as_os_str().as_bytes()).map_err(|e| {
+        io_error(
+            "encode final name",
+            io::Error::new(io::ErrorKind::InvalidInput, e),
+            &o,
+        )
+    })?;
     let name_mount = match unique_mount(libc::AT_FDCWD, &name, libc::AT_SYMLINK_NOFOLLOW) {
         Ok(id) => id,
         Err(ProbeError::Capability(issue)) => {
@@ -356,7 +451,10 @@ pub(super) fn acquire(mut o: Observation) -> Result<Observation, AcquireError> {
         }
         Err(ProbeError::Io(op, e)) => return Err(io_error(op, e, &o)),
     };
-    if !stable_fd || !same_metadata(&final_name, o.before.as_ref().unwrap()) || name_mount != o.before.as_ref().unwrap().domain.unique_mount_id {
+    if !stable_fd
+        || !same_metadata(&final_name, o.before.as_ref().unwrap())
+        || name_mount != o.before.as_ref().unwrap().domain.unique_mount_id
+    {
         o.terminal = Some(Issue::unresolved(
             Reason::ObservedChange,
             0,
@@ -393,7 +491,11 @@ mod tests {
             }
             Err(e) => panic!("{e}"),
         };
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         let output = std::process::Command::new(executable).output().unwrap();
         assert!(output.status.success());
         let values: Vec<u64> = String::from_utf8(output.stdout)

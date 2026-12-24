@@ -52,8 +52,12 @@ fn apply_xattrs_nofollow_impl(
         None
     };
 
-    let c_path = CString::new(dst.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "destination path contains interior NUL byte"))?;
+    let c_path = CString::new(dst.as_os_str().as_bytes()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "destination path contains interior NUL byte",
+        )
+    })?;
 
     let mut set_count = 0usize;
     let mut removed_count = 0usize;
@@ -65,7 +69,10 @@ fn apply_xattrs_nofollow_impl(
                 continue;
             }
             if name.contains(&0) {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "xattr name contains interior NUL byte"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "xattr name contains interior NUL byte",
+                ));
             }
             name_buf.clear();
             name_buf.extend_from_slice(name);
@@ -103,7 +110,10 @@ fn apply_xattrs_nofollow_impl(
             continue;
         }
         if name.contains(&0) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "xattr name contains interior NUL byte"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "xattr name contains interior NUL byte",
+            ));
         }
         name_buf.clear();
         name_buf.extend_from_slice(name);
@@ -119,7 +129,16 @@ fn apply_xattrs_nofollow_impl(
         let rc = unsafe { libc::lsetxattr(c_path.as_ptr(), c_name, val_ptr, val.len(), 0) };
         #[cfg(target_os = "macos")]
         // SAFETY: `c_path` and `c_name` are NUL-terminated and `val_ptr` is valid for `val.len()` bytes.
-        let rc = unsafe { libc::setxattr(c_path.as_ptr(), c_name, val_ptr, val.len(), 0, libc::XATTR_NOFOLLOW) };
+        let rc = unsafe {
+            libc::setxattr(
+                c_path.as_ptr(),
+                c_name,
+                val_ptr,
+                val.len(),
+                0,
+                libc::XATTR_NOFOLLOW,
+            )
+        };
 
         if rc == 0 {
             set_count += 1;
@@ -241,19 +260,37 @@ fn classify_linux_noreplace_errno(errno: rustix::io::Errno) -> AtomicRenameError
 pub(crate) fn atomic_noreplace_rename(from: &Path, to: &Path) -> Result<(), AtomicRenameError> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
-    let c_from = CString::new(from.as_os_str().as_bytes())
-        .map_err(|_| AtomicRenameError::Io(io::Error::new(io::ErrorKind::InvalidInput, "interior NUL in source path")))?;
-    let c_to = CString::new(to.as_os_str().as_bytes())
-        .map_err(|_| AtomicRenameError::Io(io::Error::new(io::ErrorKind::InvalidInput, "interior NUL in destination path")))?;
+    let c_from = CString::new(from.as_os_str().as_bytes()).map_err(|_| {
+        AtomicRenameError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "interior NUL in source path",
+        ))
+    })?;
+    let c_to = CString::new(to.as_os_str().as_bytes()).map_err(|_| {
+        AtomicRenameError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "interior NUL in destination path",
+        ))
+    })?;
     // SAFETY: both pointers are NUL-terminated C strings valid for the duration of the syscall.
-    let rc = unsafe { libc::renameatx_np(libc::AT_FDCWD, c_from.as_ptr(), libc::AT_FDCWD, c_to.as_ptr(), libc::RENAME_EXCL) };
+    let rc = unsafe {
+        libc::renameatx_np(
+            libc::AT_FDCWD,
+            c_from.as_ptr(),
+            libc::AT_FDCWD,
+            c_to.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    };
     if rc == 0 {
         return Ok(());
     }
     let err = io::Error::last_os_error();
     match err.raw_os_error() {
         Some(libc::EEXIST) => Err(AtomicRenameError::AlreadyExists(err)),
-        Some(libc::ENOSYS | libc::EINVAL | libc::ENOTSUP | libc::EOPNOTSUPP) => Err(AtomicRenameError::Unsupported(err)),
+        Some(libc::ENOSYS | libc::EINVAL | libc::ENOTSUP | libc::EOPNOTSUPP) => {
+            Err(AtomicRenameError::Unsupported(err))
+        }
         _ => Err(AtomicRenameError::Io(err)),
     }
 }
@@ -299,7 +336,11 @@ pub(crate) fn symlink(link: &Path, to: &Path, _metadata: Option<&Metadata>) -> i
 #[cfg(windows)]
 pub(crate) fn symlink(link: &Path, to: &Path, metadata: Option<&Metadata>) -> io::Result<()> {
     use std::os::windows::fs::{FileTypeExt, symlink_dir, symlink_file};
-    if metadata.expect("platform execution inputs checked").file_type().is_symlink_dir() {
+    if metadata
+        .expect("platform execution inputs checked")
+        .file_type()
+        .is_symlink_dir()
+    {
         symlink_dir(link, to)
     } else {
         symlink_file(link, to)
@@ -308,14 +349,26 @@ pub(crate) fn symlink(link: &Path, to: &Path, metadata: Option<&Metadata>) -> io
 
 #[cfg(not(any(unix, windows)))]
 pub(crate) fn symlink(_link: &Path, _to: &Path, _metadata: Option<&Metadata>) -> io::Result<()> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "symlink creation unsupported on this platform"))
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "symlink creation unsupported on this platform",
+    ))
 }
 
-pub(crate) fn remove_leaf(path: &Path, kind: diff_dirs_tree_inspect::Kind, metadata: Option<&Metadata>) -> io::Result<()> {
+pub(crate) fn remove_leaf(
+    path: &Path,
+    kind: diff_dirs_tree_inspect::Kind,
+    metadata: Option<&Metadata>,
+) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::FileTypeExt;
-        if kind == diff_dirs_tree_inspect::Kind::Symlink && metadata.expect("platform execution inputs checked").file_type().is_symlink_dir() {
+        if kind == diff_dirs_tree_inspect::Kind::Symlink
+            && metadata
+                .expect("platform execution inputs checked")
+                .file_type()
+                .is_symlink_dir()
+        {
             return fs::remove_dir(path);
         }
     }
@@ -346,16 +399,37 @@ mod tests {
         fs::create_dir(&src2).unwrap();
         fs::write(src2.join("a.txt"), b"from-stage-2").unwrap();
         let err = atomic_noreplace_rename(&src2, &dst).unwrap_err();
-        assert!(matches!(err, AtomicRenameError::AlreadyExists(_)), "expected AlreadyExists, got {err:?}");
-        assert!(src2.exists(), "failed noreplace rename must leave source intact");
+        assert!(
+            matches!(err, AtomicRenameError::AlreadyExists(_)),
+            "expected AlreadyExists, got {err:?}"
+        );
+        assert!(
+            src2.exists(),
+            "failed noreplace rename must leave source intact"
+        );
         assert_eq!(fs::read(dst.join("a.txt")).unwrap(), b"from-stage");
 
         // Verify errno classification for unsupported kernel/filesystem codes.
-        assert!(matches!(classify_linux_noreplace_errno(rustix::io::Errno::EXIST), AtomicRenameError::AlreadyExists(_)));
-        assert!(matches!(classify_linux_noreplace_errno(rustix::io::Errno::NOSYS), AtomicRenameError::Unsupported(_)));
-        assert!(matches!(classify_linux_noreplace_errno(rustix::io::Errno::INVAL), AtomicRenameError::Unsupported(_)));
-        assert!(matches!(classify_linux_noreplace_errno(rustix::io::Errno::OPNOTSUPP), AtomicRenameError::Unsupported(_)));
-        assert!(matches!(classify_linux_noreplace_errno(rustix::io::Errno::ACCESS), AtomicRenameError::Io(_)));
+        assert!(matches!(
+            classify_linux_noreplace_errno(rustix::io::Errno::EXIST),
+            AtomicRenameError::AlreadyExists(_)
+        ));
+        assert!(matches!(
+            classify_linux_noreplace_errno(rustix::io::Errno::NOSYS),
+            AtomicRenameError::Unsupported(_)
+        ));
+        assert!(matches!(
+            classify_linux_noreplace_errno(rustix::io::Errno::INVAL),
+            AtomicRenameError::Unsupported(_)
+        ));
+        assert!(matches!(
+            classify_linux_noreplace_errno(rustix::io::Errno::OPNOTSUPP),
+            AtomicRenameError::Unsupported(_)
+        ));
+        assert!(matches!(
+            classify_linux_noreplace_errno(rustix::io::Errno::ACCESS),
+            AtomicRenameError::Io(_)
+        ));
     }
 
     #[cfg(target_os = "linux")]
@@ -364,7 +438,8 @@ mod tests {
         use std::os::unix::fs::symlink;
         use std::path::PathBuf;
 
-        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.test-agent/platform-xattr-test");
+        let base =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.test-agent/platform-xattr-test");
         fs::create_dir_all(&base).unwrap();
         let dir = tempfile::tempdir_in(fs::canonicalize(&base).unwrap()).unwrap();
 
@@ -403,7 +478,8 @@ mod tests {
         let link = dir.path().join("sym");
         symlink(&file, &link).unwrap();
         let sym_xattrs = XattrSet::new([(b"user.from_sym".as_slice(), b"nope".as_slice())]);
-        let sym_out = apply_xattrs_nofollow(&link, &sym_xattrs, XattrNamespace::UserOnly, false).unwrap();
+        let sym_out =
+            apply_xattrs_nofollow(&link, &sym_xattrs, XattrNamespace::UserOnly, false).unwrap();
         assert_eq!(sym_out, XattrApplyOutcome::Unsupported);
         assert_eq!(
             read_xattrs_nofollow(&file, XattrNamespace::UserOnly).unwrap(),

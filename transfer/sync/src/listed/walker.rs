@@ -13,14 +13,18 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use diff_dirs_tree_compare::{ChildChoice, CommitPlan, LaneCommit, LaneError, LaneOutcome, LaneSpec, Step, Walker, WalkerConfig};
+use diff_dirs_tree_compare::{
+    ChildChoice, CommitPlan, LaneCommit, LaneError, LaneOutcome, LaneSpec, Step, Walker,
+    WalkerConfig,
+};
 use diff_dirs_tree_inspect::observation::{
-    Assessment, Available, DeclaredDirectory, DeclaredEntry, DirectoryInput, EarlyHints, NameAdmission, ObservationPolicy, ObservedLane, PolicyError,
-    RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides, SourceObservation,
+    Assessment, Available, DeclaredDirectory, DeclaredEntry, DirectoryInput, EarlyHints,
+    NameAdmission, ObservationPolicy, ObservedLane, PolicyError, RootAdmission, RootBinding,
+    ShapeDecision, ShapeInput, SidePresence, Sides, SourceObservation,
 };
 use diff_dirs_tree_inspect::{
-    AdmittedRoute, Comparison, ComparisonRecipe, Demand, DesiredInput, Error as InspectError, Kind, LeafExpectation, LeafId, LeafKind, NodeId,
-    RouteValidator, Side, SourceSession,
+    AdmittedRoute, Comparison, ComparisonRecipe, Demand, DesiredInput, Error as InspectError, Kind,
+    LeafExpectation, LeafId, LeafKind, NodeId, RouteValidator, Side, SourceSession,
 };
 
 use crate::kernel;
@@ -30,8 +34,9 @@ use crate::{Failure, Progress, Report};
 
 use super::selection::{Context, ListedAction, ListedDestination, Mode, Selector};
 use super::{
-    ListedCandidate, ListedEntryCandidate, ListedError, ListedFacts, ListedGuard, ListedIntent, ListedMode, ListedObserved, ListedOutcome, ListedReport,
-    ListedRouteCandidate, ListedSideFacts, ListedTarget, ManifestCoverage, PreparedLeafList, RetainedAttributes,
+    ListedCandidate, ListedEntryCandidate, ListedError, ListedFacts, ListedGuard, ListedIntent,
+    ListedMode, ListedObserved, ListedOutcome, ListedReport, ListedRouteCandidate, ListedSideFacts,
+    ListedTarget, ManifestCoverage, PreparedLeafList, RetainedAttributes,
 };
 
 /// Context carried inside `Walker` for each listed lane frame.
@@ -63,7 +68,15 @@ impl<G: ListedGuard> LaneState<'_, G> {
     }
 
     fn retire_node(&mut self, node: NodeId) {
-        let range = self.selector.target.owned.index.node(node).unwrap().leaves.clone();
+        let range = self
+            .selector
+            .target
+            .owned
+            .index
+            .node(node)
+            .unwrap()
+            .leaves
+            .clone();
         for leaf in range {
             self.retire_leaf(LeafId(leaf as u64));
         }
@@ -154,7 +167,10 @@ impl ListedScope {
         {
             return Ok(());
         }
-        validator.validate_directory(&self.path).map(|_| ()).map_err(Failure::checked)
+        validator
+            .validate_directory(&self.path)
+            .map(|_| ())
+            .map_err(Failure::checked)
     }
 
     fn read_endpoint_metadata(&self, validator: &RouteValidator) -> Result<Metadata, Failure> {
@@ -163,7 +179,9 @@ impl ListedScope {
         {
             return route.read_endpoint_attributes().map_err(Failure::checked);
         }
-        validator.validate_directory(&self.path).map_err(Failure::checked)
+        validator
+            .validate_directory(&self.path)
+            .map_err(Failure::checked)
     }
 
     fn note_child_mutation(&self) {
@@ -178,7 +196,9 @@ impl ListedScope {
             let writable = platform::writable(original.clone(), true);
             let changed = !platform::same_permissions(&original, &writable);
             if changed {
-                fs::set_permissions(&self.path, writable).map_err(|e| Failure::io("relax target directory permissions", &self.path, e))?;
+                fs::set_permissions(&self.path, writable).map_err(|e| {
+                    Failure::io("relax target directory permissions", &self.path, e)
+                })?;
                 if let Some(route) = &self.route {
                     route.invalidate_attributes();
                 }
@@ -188,7 +208,12 @@ impl ListedScope {
         Ok(())
     }
 
-    fn stage_slot(&mut self, index: usize, to: &Path, validator: &RouteValidator) -> Result<ListedStageSlot, Failure> {
+    fn stage_slot(
+        &mut self,
+        index: usize,
+        to: &Path,
+        validator: &RouteValidator,
+    ) -> Result<ListedStageSlot, Failure> {
         self.ensure_writable(validator)?;
         if self.temporary.is_none() {
             let mut builder = tempfile::Builder::new();
@@ -204,12 +229,20 @@ impl ListedScope {
             self.note_child_mutation();
             let temp_path = dir.path().to_path_buf();
             self.temporary = Some(dir);
-            let actual = validator.validate_directory(&temp_path).map_err(Failure::checked)?.permissions();
+            let actual = validator
+                .validate_directory(&temp_path)
+                .map_err(Failure::checked)?
+                .permissions();
             fs::set_permissions(&temp_path, platform::writable(actual, true))
                 .map_err(|e| Failure::io("relax private staging directory", &temp_path, e))?;
         }
         Ok(ListedStageSlot {
-            path: self.temporary.as_ref().unwrap().path().join(index.to_string()),
+            path: self
+                .temporary
+                .as_ref()
+                .unwrap()
+                .path()
+                .join(index.to_string()),
             parent: self.path.clone(),
         })
     }
@@ -262,7 +295,13 @@ impl ListedScope {
                     let actual = match fs::symlink_metadata(destination) {
                         Ok(m) => Some(Kind::from_metadata(&m)),
                         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                        Err(e) => return Err(Failure::io("inspect publication destination", destination, e)),
+                        Err(e) => {
+                            return Err(Failure::io(
+                                "inspect publication destination",
+                                destination,
+                                e,
+                            ));
+                        }
                     };
                     if actual.is_some() {
                         return Err(Failure::invalid(
@@ -271,7 +310,8 @@ impl ListedScope {
                             "destination changed or exceeds selected grant",
                         ));
                     }
-                    fs::rename(slot.path(), destination).map_err(|e| Failure::io("install prepared node", destination, e))?;
+                    fs::rename(slot.path(), destination)
+                        .map_err(|e| Failure::io("install prepared node", destination, e))?;
                     self.note_child_mutation();
                     return Ok(());
                 }
@@ -286,7 +326,13 @@ impl ListedScope {
         let actual = match fs::symlink_metadata(destination) {
             Ok(m) => Some(Kind::from_metadata(&m)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(Failure::io("inspect publication destination", destination, e)),
+            Err(e) => {
+                return Err(Failure::io(
+                    "inspect publication destination",
+                    destination,
+                    e,
+                ));
+            }
         };
         if !(actual == expected && actual.is_some_and(Kind::is_leaf)) {
             return Err(Failure::invalid(
@@ -295,16 +341,22 @@ impl ListedScope {
                 "destination changed or exceeds selected grant",
             ));
         }
-        fs::rename(slot.path(), destination).map_err(|e| Failure::io("install prepared node", destination, e))?;
+        fs::rename(slot.path(), destination)
+            .map_err(|e| Failure::io("install prepared node", destination, e))?;
         self.note_child_mutation();
         Ok(())
     }
 
-    fn clean(&mut self, mut result: Result<Progress, Failure>, complete: bool) -> Result<Progress, Failure> {
+    fn clean(
+        &mut self,
+        mut result: Result<Progress, Failure>,
+        complete: bool,
+    ) -> Result<Progress, Failure> {
         if let Some(temporary) = self.temporary.take() {
             let path = temporary.keep();
             let cleaned = if complete {
-                fs::remove_dir(&path).map_err(|e| Failure::io("clean private staging directory", &path, e))
+                fs::remove_dir(&path)
+                    .map_err(|e| Failure::io("clean private staging directory", &path, e))
             } else {
                 kernel::remove_private_tree(&path, kernel::Phases::NONE)
             };
@@ -318,7 +370,12 @@ impl ListedScope {
         result
     }
 
-    fn finish(mut self, result: Result<Progress, Failure>, end: ListedDirEnd, complete: bool) -> Result<Progress, Failure> {
+    fn finish(
+        mut self,
+        result: Result<Progress, Failure>,
+        end: ListedDirEnd,
+        complete: bool,
+    ) -> Result<Progress, Failure> {
         let mut result = self.clean(result, complete);
         let lease = self.lease.take();
         let relaxed = lease.as_ref().is_some_and(|(_, changed)| *changed);
@@ -350,15 +407,26 @@ impl ListedScope {
                         },
                     );
                 }
-                Err(e) => result = merge([result, Err(Failure::io("finalize directory permissions", &self.path, e))]),
+                Err(e) => {
+                    result = merge([
+                        result,
+                        Err(Failure::io("finalize directory permissions", &self.path, e)),
+                    ])
+                }
             }
         }
         result
     }
 }
 
-fn remove_leaf_at(path: &Path, kind: Kind, attributes: Option<&Metadata>, parent: &ListedScope) -> Result<Progress, Failure> {
-    platform::remove_leaf(path, kind, attributes).map_err(|e| Failure::io("remove leaf", path, e))?;
+fn remove_leaf_at(
+    path: &Path,
+    kind: Kind,
+    attributes: Option<&Metadata>,
+    parent: &ListedScope,
+) -> Result<Progress, Failure> {
+    platform::remove_leaf(path, kind, attributes)
+        .map_err(|e| Failure::io("remove leaf", path, e))?;
     parent.note_child_mutation();
     Ok(if kind == Kind::Symlink {
         Progress {
@@ -417,7 +485,11 @@ struct ListedFrame {
 }
 
 impl ListedFrame {
-    fn add_local_progress(&mut self, lane: &mut LaneState<'_, impl ListedGuard>, res: Result<Progress, Failure>) {
+    fn add_local_progress(
+        &mut self,
+        lane: &mut LaneState<'_, impl ListedGuard>,
+        res: Result<Progress, Failure>,
+    ) {
         if self.inside_private {
             let prev = std::mem::replace(&mut self.local_progress, Ok(Progress::default()));
             self.local_progress = merge([prev, res]);
@@ -456,7 +528,10 @@ impl<G: ListedGuard> ListedObservationPolicy<'_, G> {
 impl<G: ListedGuard> ObservationPolicy for ListedObservationPolicy<'_, G> {
     type Context = ListedWalkerContext;
 
-    fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<Self::Context>, PolicyError> {
+    fn bind_root(
+        &self,
+        root: RootBinding<'_>,
+    ) -> Result<RootAdmission<Self::Context>, PolicyError> {
         let lane = root.lane;
         let selector = &self.selectors[lane];
         let need_source = !self.desired.is_empty();
@@ -479,24 +554,41 @@ impl<G: ListedGuard> ObservationPolicy for ListedObservationPolicy<'_, G> {
         })
     }
 
-    fn names(&self, ctx: &Self::Context, parent: &Path, name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+    fn names(
+        &self,
+        ctx: &Self::Context,
+        parent: &Path,
+        name: &OsStr,
+        _presence: SidePresence,
+        _early: EarlyHints,
+    ) -> NameAdmission {
         let selector = &self.selectors[ctx.lane];
         let rel = join_rel(parent, Path::new(name));
         let rel_info = selector.relation(&ctx.inner, &rel);
-        if rel_info.desired.is_some() || rel_info.owned_leaf.is_some() || rel_info.owned_directory.is_some() {
+        if rel_info.desired.is_some()
+            || rel_info.owned_leaf.is_some()
+            || rel_info.owned_directory.is_some()
+        {
             NameAdmission::Observe
         } else {
             NameAdmission::Prune
         }
     }
 
-    fn shape(&self, ctx: &Self::Context, input: ShapeInput<'_>) -> Result<ShapeDecision<Self::Context>, PolicyError> {
+    fn shape(
+        &self,
+        ctx: &Self::Context,
+        input: ShapeInput<'_>,
+    ) -> Result<ShapeDecision<Self::Context>, PolicyError> {
         let selector = &self.selectors[ctx.lane];
         let target = &self.targets[ctx.lane];
         let rel = join_rel(input.parent_rel, Path::new(input.name));
         let relation = selector.relation(&ctx.inner, &rel);
 
-        let src_kind = input.source_kind.observed().and_then(|avail| avail.present());
+        let src_kind = input
+            .source_kind
+            .observed()
+            .and_then(|avail| avail.present());
         let tgt_kind = input.target_kind.present();
 
         let candidate = ListedEntryCandidate {
@@ -520,7 +612,9 @@ impl<G: ListedGuard> ObservationPolicy for ListedObservationPolicy<'_, G> {
         });
 
         if relation.desired.is_none() && guard_demand.source != Demand::NONE {
-            return Err(PolicyError::new("source demand for NotRequested declared input"));
+            return Err(PolicyError::new(
+                "source demand for NotRequested declared input",
+            ));
         }
 
         let mut demands = guard_demand;
@@ -553,12 +647,20 @@ impl<G: ListedGuard> ObservationPolicy for ListedObservationPolicy<'_, G> {
         if let ListedIntent::RefreshOwned(checks) = ctx.inner.intent
             && matches!(relation.desired, Some(DesiredInput::Leaf { .. }))
             && relation.owned_leaf.is_some()
-            && matches!((src_kind, tgt_kind), (Some(Kind::File), Some(Kind::File)) | (Some(Kind::Symlink), Some(Kind::Symlink)))
+            && matches!(
+                (src_kind, tgt_kind),
+                (Some(Kind::File), Some(Kind::File)) | (Some(Kind::Symlink), Some(Kind::Symlink))
+            )
         {
-            if ctx.inner.retained_attributes == RetainedAttributes::ManifestExecutable && tgt_kind == Some(Kind::File) {
+            if ctx.inner.retained_attributes == RetainedAttributes::ManifestExecutable
+                && tgt_kind == Some(Kind::File)
+            {
                 demands.target.attributes = true;
             }
-            return Ok(ShapeDecision::compare(ComparisonRecipe::stat(checks), demands));
+            return Ok(ShapeDecision::compare(
+                ComparisonRecipe::stat(checks),
+                demands,
+            ));
         }
 
         Ok(ShapeDecision {
@@ -570,7 +672,10 @@ impl<G: ListedGuard> ObservationPolicy for ListedObservationPolicy<'_, G> {
 }
 
 /// Build the union `DirectoryInput::Manifest` map across `desired` and all lanes' `owned` sets.
-fn build_manifest<G: ListedGuard>(desired: &PreparedLeafList, targets: &[ListedTarget<'_, G>]) -> DirectoryInput {
+fn build_manifest<G: ListedGuard>(
+    desired: &PreparedLeafList,
+    targets: &[ListedTarget<'_, G>],
+) -> DirectoryInput {
     // Map directory relative path -> (name -> source_requested)
     let mut dirs: BTreeMap<PathBuf, BTreeMap<Vec<u8>, (OsString, bool)>> = BTreeMap::new();
     dirs.entry(PathBuf::new()).or_default();
@@ -632,19 +737,26 @@ pub(super) fn run<G: ListedGuard>(
     // Structural request errors refuse atomically before any route/guard/I/O.
     for (i, target) in targets.iter().enumerate() {
         if target.binding.source() != source.root() {
-            return Err(ListedError::InvalidState("listed source binding differs from source generation"));
+            return Err(ListedError::InvalidState(
+                "listed source binding differs from source generation",
+            ));
         }
         if target.id.0.is_empty() || targets[..i].iter().any(|t| t.id == target.id) {
-            return Err(ListedError::InvalidState("listed target IDs must be nonempty and distinct"));
+            return Err(ListedError::InvalidState(
+                "listed target IDs must be nonempty and distinct",
+            ));
         }
         for prior in &targets[..i] {
-            if prior.binding.target().starts_with(target.binding.target()) || target.binding.target().starts_with(prior.binding.target()) {
+            if prior.binding.target().starts_with(target.binding.target())
+                || target.binding.target().starts_with(prior.binding.target())
+            {
                 return Err(ListedError::InvalidState("listed target roots overlap"));
             }
         }
     }
 
-    let selectors: Vec<Selector<'_, G>> = targets.iter().map(|t| Selector::new(desired, t)).collect();
+    let selectors: Vec<Selector<'_, G>> =
+        targets.iter().map(|t| Selector::new(desired, t)).collect();
     let mut lane_states: Vec<LaneState<'_, G>> = targets
         .iter()
         .map(|target| LaneState {
@@ -699,12 +811,21 @@ pub(super) fn run<G: ListedGuard>(
             ..WalkerConfig::default()
         },
     )
-    .map_err(|e| ListedError::Binding(Box::new(Failure::io("bind listed walker", source.root(), io::Error::other(e)))))?;
+    .map_err(|e| {
+        ListedError::Binding(Box::new(Failure::io(
+            "bind listed walker",
+            source.root(),
+            io::Error::other(e),
+        )))
+    })?;
 
-    while let Some(step) = walker
-        .next_step()
-        .map_err(|e| ListedError::Binding(Box::new(Failure::io("step listed walker", source.root(), io::Error::other(e)))))?
-    {
+    while let Some(step) = walker.next_step().map_err(|e| {
+        ListedError::Binding(Box::new(Failure::io(
+            "step listed walker",
+            source.root(),
+            io::Error::other(e),
+        )))
+    })? {
         match step {
             Step::Group(mut visit) => {
                 let rel = visit.relative().to_path_buf();
@@ -741,20 +862,31 @@ pub(super) fn run<G: ListedGuard>(
                         Err(failure) => {
                             let msg = failure.to_string();
                             state.record_failure(failure);
-                            visit.fail_lane(lane_id, LaneError::new("validate_listed", &rel, msg), 0);
+                            visit.fail_lane(
+                                lane_id,
+                                LaneError::new("validate_listed", &rel, msg),
+                                0,
+                            );
                             continue;
                         }
                     };
-                    let frame = visit.lane_state_mut(lane_id).expect("lane state").as_mut().expect("frame");
+                    let frame = visit
+                        .lane_state_mut(lane_id)
+                        .expect("lane state")
+                        .as_mut()
+                        .expect("frame");
                     frame.scope.attach_route(target_route);
 
                     // Reserve observed entry names on the frame's `ListedScope`.
-                    frame.scope.reserve_names(validated.iter().map(|e| e.name.as_os_str()));
+                    frame
+                        .scope
+                        .reserve_names(validated.iter().map(|e| e.name.as_os_str()));
 
                     // Credit planned/policy counts & retire absent owned entries.
                     for v in &validated {
                         state.planned += u64::from(v.action.is_planned());
-                        if matches!(v.action, ListedAction::PreserveTree) && v.target_kind.is_some() {
+                        if matches!(v.action, ListedAction::PreserveTree) && v.target_kind.is_some()
+                        {
                             state.policy.retained += 1;
                         }
                         if v.target_kind.is_none() {
@@ -771,7 +903,12 @@ pub(super) fn run<G: ListedGuard>(
                     // (ONLY after whole root batch validation succeeded!).
                     let mut effect_err: Option<Failure> = None;
                     if rel.as_os_str().is_empty() && !desired.is_empty() && !sides.target {
-                        match create_absent_root(frame, source.root(), source_route.as_deref(), &validator) {
+                        match create_absent_root(
+                            frame,
+                            source.root(),
+                            source_route.as_deref(),
+                            &validator,
+                        ) {
                             Ok(progress) => {
                                 state.record_result(Ok(progress));
                             }
@@ -782,7 +919,9 @@ pub(super) fn run<G: ListedGuard>(
                     }
 
                     // Phase 2: Execute immediate leaf effects and open child frames.
-                    let mut child_descents: Vec<ChildChoice<ListedWalkerContext, Option<ListedFrame>, ()>> = Vec::new();
+                    let mut child_descents: Vec<
+                        ChildChoice<ListedWalkerContext, Option<ListedFrame>, ()>,
+                    > = Vec::new();
                     if effect_err.is_none() {
                         for (slot_idx, v) in validated.into_iter().enumerate() {
                             let entry_rel = join_rel(&rel, Path::new(&v.name));
@@ -791,11 +930,13 @@ pub(super) fn run<G: ListedGuard>(
 
                             let res: Result<(), Failure> = match v.action {
                                 ListedAction::KeepLeaf => {
-                                    if target.retained_attributes == RetainedAttributes::ManifestExecutable
+                                    if target.retained_attributes
+                                        == RetainedAttributes::ManifestExecutable
                                         && let Some(DesiredInput::Leaf {
                                             expected:
                                                 LeafExpectation::Exact {
-                                                    executable: Some(executable), ..
+                                                    executable: Some(executable),
+                                                    ..
                                                 },
                                             ..
                                         }) = v.relation.desired
@@ -813,19 +954,32 @@ pub(super) fn run<G: ListedGuard>(
                                             kernel::Phases::NONE,
                                         ) {
                                             Ok(changed) => {
-                                                state.retained_permissions_set += u64::from(changed);
+                                                state.retained_permissions_set +=
+                                                    u64::from(changed);
                                             }
                                             Err(err) => {
                                                 let failure = match err {
-                                                    kernel::ConformExecutableError::Refused(reason) => {
-                                                        Failure::refused("conform retained executable", &output, reason)
-                                                    }
+                                                    kernel::ConformExecutableError::Refused(
+                                                        reason,
+                                                    ) => Failure::refused(
+                                                        "conform retained executable",
+                                                        &output,
+                                                        reason,
+                                                    ),
                                                     kernel::ConformExecutableError::Io(e) => {
-                                                        Failure::io("conform retained executable", &output, e)
+                                                        Failure::io(
+                                                            "conform retained executable",
+                                                            &output,
+                                                            e,
+                                                        )
                                                     }
-                                                    kernel::ConformExecutableError::Unsupported(reason) => {
-                                                        Failure::invalid("conform retained executable", &output, reason)
-                                                    }
+                                                    kernel::ConformExecutableError::Unsupported(
+                                                        reason,
+                                                    ) => Failure::invalid(
+                                                        "conform retained executable",
+                                                        &output,
+                                                        reason,
+                                                    ),
                                                 };
                                                 effect_err = Some(failure);
                                                 break;
@@ -837,7 +991,8 @@ pub(super) fn run<G: ListedGuard>(
                                 }
                                 ListedAction::ConfirmAbsent | ListedAction::PreserveTree => Ok(()),
                                 ListedAction::InstallLeaf { destination } => (|| {
-                                    let staged = frame.scope.stage_slot(slot_idx, &output, &validator)?;
+                                    let staged =
+                                        frame.scope.stage_slot(slot_idx, &output, &validator)?;
                                     let leaf = kernel::prepare_leaf_direct(
                                         &from,
                                         v.source_kind.unwrap(),
@@ -849,18 +1004,32 @@ pub(super) fn run<G: ListedGuard>(
                                         target.binding.postcheck(),
                                         kernel::Phases::NONE,
                                     )?;
-                                    frame.scope.publish(&staged, &output, destination, v.target_kind, false, &validator)?;
+                                    frame.scope.publish(
+                                        &staged,
+                                        &output,
+                                        destination,
+                                        v.target_kind,
+                                        false,
+                                        &validator,
+                                    )?;
                                     frame.add_local_progress(state, Ok(leaf.progress));
                                     frame.add_local_installed(state, 1);
                                     Ok(())
-                                })(),
+                                })(
+                                ),
                                 ListedAction::RemoveLeaf { owned_leaf } => (|| {
                                     frame.scope.ensure_writable(&validator)?;
-                                    let progress = remove_leaf_at(&output, v.target_kind.unwrap(), v.target_meta.as_deref(), &frame.scope)?;
+                                    let progress = remove_leaf_at(
+                                        &output,
+                                        v.target_kind.unwrap(),
+                                        v.target_meta.as_deref(),
+                                        &frame.scope,
+                                    )?;
                                     frame.add_local_progress(state, Ok(progress));
                                     state.retire_leaf(owned_leaf);
                                     Ok(())
-                                })(),
+                                })(
+                                ),
                                 ListedAction::KeepDir { child: child_ctx } => {
                                     let child_sides = Sides {
                                         source: v.relation.desired.is_some(),
@@ -899,7 +1068,11 @@ pub(super) fn run<G: ListedGuard>(
                                         }),
                                     );
                                     if let Err(failure) = child_scope.ensure_writable(&validator) {
-                                        let finished = child_scope.finish(Err(failure), ListedDirEnd::Created { donor }, false);
+                                        let finished = child_scope.finish(
+                                            Err(failure),
+                                            ListedDirEnd::Created { donor },
+                                            false,
+                                        );
                                         state.record_result(finished);
                                         return Ok(());
                                     }
@@ -922,13 +1095,15 @@ pub(super) fn run<G: ListedGuard>(
                                         acc: (),
                                     });
                                     Ok(())
-                                })(),
+                                })(
+                                ),
                                 ListedAction::ExpandDir {
                                     owned_leaf,
                                     child: child_ctx,
                                 } => (|| {
                                     let donor = v.source_meta.as_deref().unwrap().permissions();
-                                    let staged = frame.scope.stage_slot(slot_idx, &output, &validator)?;
+                                    let staged =
+                                        frame.scope.stage_slot(slot_idx, &output, &validator)?;
                                     create_directory_at(staged.path(), &frame.scope)?;
                                     let mut child_scope = ListedScope::new(staged.path(), None);
                                     if let Err(failure) = child_scope.ensure_writable(&validator) {
@@ -950,7 +1125,11 @@ pub(super) fn run<G: ListedGuard>(
                                         kind: ListedFrameKind::Expand {
                                             slot: staged,
                                             old_kind: v.target_kind.unwrap(),
-                                            old_attributes: v.target_meta.as_deref().cloned().map(Box::new),
+                                            old_attributes: v
+                                                .target_meta
+                                                .as_deref()
+                                                .cloned()
+                                                .map(Box::new),
                                             old_leaf: owned_leaf,
                                             donor,
                                         },
@@ -978,7 +1157,8 @@ pub(super) fn run<G: ListedGuard>(
                                         &state.selector,
                                     )?;
                                     // 2. Stage replacement leaf in parent arena slot.
-                                    let staged = frame.scope.stage_slot(slot_idx, &output, &validator)?;
+                                    let staged =
+                                        frame.scope.stage_slot(slot_idx, &output, &validator)?;
                                     let leaf = kernel::prepare_leaf_direct(
                                         &from,
                                         v.source_kind.unwrap(),
@@ -1017,7 +1197,8 @@ pub(super) fn run<G: ListedGuard>(
                                     frame.add_local_progress(state, Ok(leaf.progress));
                                     state.installed += 1;
                                     Ok(())
-                                })(),
+                                })(
+                                ),
                                 ListedAction::RemoveDir { .. } => Err(Failure::invalid(
                                     "dispatch listed batch",
                                     &entry_rel,
@@ -1051,7 +1232,11 @@ pub(super) fn run<G: ListedGuard>(
                                 cleanup_listed_frame(cf, state);
                             }
                         }
-                        visit.fail_lane(lane_id, LaneError::new("apply_listed", &rel, "listed effect failed"), 0);
+                        visit.fail_lane(
+                            lane_id,
+                            LaneError::new("apply_listed", &rel, "listed effect failed"),
+                            0,
+                        );
                     } else {
                         plan.lanes.push(LaneCommit {
                             lane: lane_id,
@@ -1073,9 +1258,17 @@ pub(super) fn run<G: ListedGuard>(
                 };
 
                 match frame.kind {
-                    ListedFrameKind::Root { root_parent, root_donor } => {
-                        let end = root_donor.map_or(ListedDirEnd::Retained, |donor| ListedDirEnd::Created { donor });
-                        let mut res = frame.scope.finish(Ok(Progress::default()), end, !state.failed);
+                    ListedFrameKind::Root {
+                        root_parent,
+                        root_donor,
+                    } => {
+                        let end = root_donor.map_or(ListedDirEnd::Retained, |donor| {
+                            ListedDirEnd::Created { donor }
+                        });
+                        let mut res =
+                            frame
+                                .scope
+                                .finish(Ok(Progress::default()), end, !state.failed);
                         if let Some(parent) = root_parent {
                             let ok = res.is_ok();
                             res = parent.finish(res, ListedDirEnd::Retained, ok);
@@ -1083,18 +1276,32 @@ pub(super) fn run<G: ListedGuard>(
                         if let Err(f) = res {
                             let msg = f.to_string();
                             state.record_failure(f);
-                            finish.fail_finalization(LaneError::new("finish_listed_root", &rel, msg), 0);
+                            finish.fail_finalization(
+                                LaneError::new("finish_listed_root", &rel, msg),
+                                0,
+                            );
                         } else if let Ok(p) = res {
                             state.record_result(Ok(p));
                         }
                     }
                     ListedFrameKind::Keep => {
-                        let res = frame.scope.finish(frame.local_progress, ListedDirEnd::Retained, !state.failed);
+                        let res = frame.scope.finish(
+                            frame.local_progress,
+                            ListedDirEnd::Retained,
+                            !state.failed,
+                        );
                         if let Err(f) = res {
-                            let res = if frame.inside_private { kernel::discard_private(Err(f)) } else { Err(f) };
+                            let res = if frame.inside_private {
+                                kernel::discard_private(Err(f))
+                            } else {
+                                Err(f)
+                            };
                             let msg = res.as_ref().unwrap_err().to_string();
                             state.record_result(res);
-                            finish.fail_finalization(LaneError::new("finish_listed_dir", &rel, msg), 0);
+                            finish.fail_finalization(
+                                LaneError::new("finish_listed_dir", &rel, msg),
+                                0,
+                            );
                         } else if let Ok(p) = res {
                             if let Some(Some(parent)) = finish.parent_state.as_deref_mut() {
                                 parent.add_local_progress(state, Ok(p));
@@ -1106,14 +1313,23 @@ pub(super) fn run<G: ListedGuard>(
                         }
                     }
                     ListedFrameKind::Created { donor } => {
-                        let res = frame
-                            .scope
-                            .finish(frame.local_progress, ListedDirEnd::Created { donor }, !state.failed);
+                        let res = frame.scope.finish(
+                            frame.local_progress,
+                            ListedDirEnd::Created { donor },
+                            !state.failed,
+                        );
                         if let Err(f) = res {
-                            let res = if frame.inside_private { kernel::discard_private(Err(f)) } else { Err(f) };
+                            let res = if frame.inside_private {
+                                kernel::discard_private(Err(f))
+                            } else {
+                                Err(f)
+                            };
                             let msg = res.as_ref().unwrap_err().to_string();
                             state.record_result(res);
-                            finish.fail_finalization(LaneError::new("finish_listed_created", &rel, msg), 0);
+                            finish.fail_finalization(
+                                LaneError::new("finish_listed_created", &rel, msg),
+                                0,
+                            );
                         } else if let Ok(p) = res {
                             if let Some(Some(parent)) = finish.parent_state.as_deref_mut() {
                                 parent.add_local_progress(state, Ok(p));
@@ -1132,9 +1348,11 @@ pub(super) fn run<G: ListedGuard>(
                         donor,
                     } => {
                         let staged_installed = frame.local_installed;
-                        let fin = frame
-                            .scope
-                            .finish(frame.local_progress, ListedDirEnd::Created { donor }, !state.failed);
+                        let fin = frame.scope.finish(
+                            frame.local_progress,
+                            ListedDirEnd::Created { donor },
+                            !state.failed,
+                        );
                         match fin {
                             Ok(mut staged_done) => {
                                 let parent = finish
@@ -1145,14 +1363,25 @@ pub(super) fn run<G: ListedGuard>(
                                 let to = targets[lane_id].binding.target().join(&rel);
                                 let pub_res: Result<(), Failure> = (|| {
                                     parent.scope.ensure_writable(&validator)?;
-                                    let removed = remove_leaf_at(&to, old_kind, old_attributes.as_deref(), &parent.scope)?;
+                                    let removed = remove_leaf_at(
+                                        &to,
+                                        old_kind,
+                                        old_attributes.as_deref(),
+                                        &parent.scope,
+                                    )?;
                                     state.record_result(Ok(removed));
                                     state.retire_leaf(old_leaf);
-                                    parent
-                                        .scope
-                                        .publish(&slot, &to, ListedDestination::ReplaceLeaf, Some(old_kind), true, &validator)?;
+                                    parent.scope.publish(
+                                        &slot,
+                                        &to,
+                                        ListedDestination::ReplaceLeaf,
+                                        Some(old_kind),
+                                        true,
+                                        &validator,
+                                    )?;
                                     Ok(())
-                                })();
+                                })(
+                                );
                                 match pub_res {
                                     Ok(()) => {
                                         staged_done.directories_created += 1;
@@ -1162,7 +1391,10 @@ pub(super) fn run<G: ListedGuard>(
                                     Err(f) => {
                                         let msg = f.to_string();
                                         state.record_failure(f);
-                                        finish.fail_finalization(LaneError::new("publish_listed_expand", &rel, msg), 0);
+                                        finish.fail_finalization(
+                                            LaneError::new("publish_listed_expand", &rel, msg),
+                                            0,
+                                        );
                                     }
                                 }
                             }
@@ -1170,7 +1402,10 @@ pub(super) fn run<G: ListedGuard>(
                                 let discarded = kernel::discard_private(Err(f));
                                 let msg = discarded.as_ref().unwrap_err().to_string();
                                 state.record_result(discarded);
-                                finish.fail_finalization(LaneError::new("finish_listed_expand", &rel, msg), 0);
+                                finish.fail_finalization(
+                                    LaneError::new("finish_listed_expand", &rel, msg),
+                                    0,
+                                );
                             }
                         }
                     }
@@ -1181,7 +1416,10 @@ pub(super) fn run<G: ListedGuard>(
                 let lane_id = cleanup.lane;
                 let state = &mut lane_states[lane_id];
                 if !state.failed {
-                    let failure = lane_error_to_failure(targets[lane_id].binding.target(), &cleanup.primary_error);
+                    let failure = lane_error_to_failure(
+                        targets[lane_id].binding.target(),
+                        &cleanup.primary_error,
+                    );
                     state.record_failure(failure);
                 }
                 if let Some(frame) = cleanup.state.take() {
@@ -1215,7 +1453,12 @@ pub(super) fn run<G: ListedGuard>(
             let owned_obsolete = if lane.selector.target.intent == ListedIntent::CreateAbsent {
                 0
             } else {
-                lane.selector.target.owned.paths().filter(|p| desired.index.exact_leaf(p).is_none()).count() as u64
+                lane.selector
+                    .target
+                    .owned
+                    .paths()
+                    .filter(|p| desired.index.exact_leaf(p).is_none())
+                    .count() as u64
             };
             let mut coverage = ManifestCoverage {
                 desired: desired.len() as u64,
@@ -1283,7 +1526,11 @@ fn lane_error_to_failure(target_root: &Path, err: &LaneError) -> Failure {
 
 fn clone_inspect_error(err: &InspectError) -> InspectError {
     match err {
-        InspectError::Io { path, operation, source } => InspectError::Io {
+        InspectError::Io {
+            path,
+            operation,
+            source,
+        } => InspectError::Io {
             path: path.clone(),
             operation,
             source: source
@@ -1292,7 +1539,9 @@ fn clone_inspect_error(err: &InspectError) -> InspectError {
                 .unwrap_or_else(|| io::Error::new(source.kind(), source.to_string())),
         },
         InspectError::NotDirectory { path } => InspectError::NotDirectory { path: path.clone() },
-        InspectError::UnsupportedEntry { path } => InspectError::UnsupportedEntry { path: path.clone() },
+        InspectError::UnsupportedEntry { path } => {
+            InspectError::UnsupportedEntry { path: path.clone() }
+        }
         InspectError::Refused { path, source } => InspectError::Refused {
             path: path.clone(),
             source: source.to_string().into(),
@@ -1302,8 +1551,13 @@ fn clone_inspect_error(err: &InspectError) -> InspectError {
 
 fn cleanup_listed_frame<G: ListedGuard>(frame: ListedFrame, state: &mut LaneState<'_, G>) {
     match frame.kind {
-        ListedFrameKind::Root { root_parent, root_donor } => {
-            let end = root_donor.map_or(ListedDirEnd::Retained, |donor| ListedDirEnd::Created { donor });
+        ListedFrameKind::Root {
+            root_parent,
+            root_donor,
+        } => {
+            let end = root_donor.map_or(ListedDirEnd::Retained, |donor| ListedDirEnd::Created {
+                donor,
+            });
             let mut res = frame.scope.finish(Ok(Progress::default()), end, false);
             if let Some(parent) = root_parent {
                 let ok = res.is_ok();
@@ -1312,7 +1566,9 @@ fn cleanup_listed_frame<G: ListedGuard>(frame: ListedFrame, state: &mut LaneStat
             state.record_result(res);
         }
         ListedFrameKind::Keep => {
-            let res = frame.scope.finish(Ok(Progress::default()), ListedDirEnd::Retained, false);
+            let res = frame
+                .scope
+                .finish(Ok(Progress::default()), ListedDirEnd::Retained, false);
             if frame.inside_private {
                 let _ = kernel::discard_private(res);
             } else {
@@ -1320,7 +1576,11 @@ fn cleanup_listed_frame<G: ListedGuard>(frame: ListedFrame, state: &mut LaneStat
             }
         }
         ListedFrameKind::Created { donor } => {
-            let res = frame.scope.finish(Ok(Progress::default()), ListedDirEnd::Created { donor }, false);
+            let res = frame.scope.finish(
+                Ok(Progress::default()),
+                ListedDirEnd::Created { donor },
+                false,
+            );
             if frame.inside_private {
                 let _ = kernel::discard_private(res);
             } else {
@@ -1328,7 +1588,11 @@ fn cleanup_listed_frame<G: ListedGuard>(frame: ListedFrame, state: &mut LaneStat
             }
         }
         ListedFrameKind::Expand { donor, .. } => {
-            let res = kernel::discard_private(frame.scope.finish(Ok(Progress::default()), ListedDirEnd::Created { donor }, false));
+            let res = kernel::discard_private(frame.scope.finish(
+                Ok(Progress::default()),
+                ListedDirEnd::Created { donor },
+                false,
+            ));
             if let Err(f) = res {
                 state.record_failure(f);
             }
@@ -1343,17 +1607,30 @@ fn create_absent_root(
     validator: &RouteValidator,
 ) -> Result<Progress, Failure> {
     let donor = match source_route {
-        Some(route) if route.is_route_valid() => route.read_endpoint_attributes().map_err(Failure::checked)?.permissions(),
-        _ => validator.validate_directory(source_root).map_err(Failure::checked)?.permissions(),
+        Some(route) if route.is_route_valid() => route
+            .read_endpoint_attributes()
+            .map_err(Failure::checked)?
+            .permissions(),
+        _ => validator
+            .validate_directory(source_root)
+            .map_err(Failure::checked)?
+            .permissions(),
     };
-    let parent_dir = frame
-        .output
-        .parent()
-        .ok_or_else(|| Failure::invalid("create listed root", &frame.output, "target root has no parent"))?;
+    let parent_dir = frame.output.parent().ok_or_else(|| {
+        Failure::invalid(
+            "create listed root",
+            &frame.output,
+            "target root has no parent",
+        )
+    })?;
     let mut parent_scope = ListedScope::new(parent_dir, None);
     parent_scope.ensure_writable(validator)?;
     create_directory_at(frame.scope.path(), &parent_scope)?;
-    if let ListedFrameKind::Root { root_parent, root_donor } = &mut frame.kind {
+    if let ListedFrameKind::Root {
+        root_parent,
+        root_donor,
+    } = &mut frame.kind
+    {
         *root_parent = Some(parent_scope);
         *root_donor = Some(donor);
     }
@@ -1404,8 +1681,18 @@ fn validate_and_lower_group<G: ListedGuard>(
     // Route-level guard checks (for CheckedListedGuard / seed_leaves).
     let route_relation = selector.relation(ctx, rel);
     for (present, side, abs, admitted) in [
-        (sides.source, Side::Original, join_rel(source_root, rel), source_route),
-        (sides.target, Side::Target, join_rel(target.binding.target(), rel), target_route),
+        (
+            sides.source,
+            Side::Original,
+            join_rel(source_root, rel),
+            source_route,
+        ),
+        (
+            sides.target,
+            Side::Target,
+            join_rel(target.binding.target(), rel),
+            target_route,
+        ),
     ] {
         if !present {
             continue;
@@ -1431,8 +1718,12 @@ fn validate_and_lower_group<G: ListedGuard>(
         };
         let meta = if need_attr {
             Some(match admitted {
-                Some(route) if route.is_route_valid() => route.read_endpoint_attributes().map_err(Failure::checked)?,
-                _ => validator.validate_directory(&abs).map_err(Failure::checked)?,
+                Some(route) if route.is_route_valid() => {
+                    route.read_endpoint_attributes().map_err(Failure::checked)?
+                }
+                _ => validator
+                    .validate_directory(&abs)
+                    .map_err(Failure::checked)?,
             })
         } else {
             None
@@ -1447,10 +1738,9 @@ fn validate_and_lower_group<G: ListedGuard>(
             source: (side == Side::Original).then_some(side_facts).flatten(),
             target: (side == Side::Target).then_some(side_facts).flatten(),
         };
-        target
-            .guard
-            .check(listed_cand, facts)
-            .map_err(|source| Failure::checked(diff_dirs_tree_inspect::Error::Refused { path: abs, source }))?;
+        target.guard.check(listed_cand, facts).map_err(|source| {
+            Failure::checked(diff_dirs_tree_inspect::Error::Refused { path: abs, source })
+        })?;
     }
 
     let mut out = Vec::with_capacity(obs.len());
@@ -1469,22 +1759,34 @@ fn validate_and_lower_group<G: ListedGuard>(
         let tgt_kind = tgt_kind_obs.present();
 
         let source_meta = match entry.source {
-            SourceObservation::Observed(Some(s)) => s.attributes.present().map(|m| Arc::new(m.clone())),
+            SourceObservation::Observed(Some(s)) => {
+                s.attributes.present().map(|m| Arc::new(m.clone()))
+            }
             _ => None,
         };
-        let target_meta = entry.target.and_then(|t| t.attributes.present()).map(|m| Arc::new(m.clone()));
+        let target_meta = entry
+            .target
+            .and_then(|t| t.attributes.present())
+            .map(|m| Arc::new(m.clone()));
         let source_link = match entry.source {
             SourceObservation::Observed(Some(s)) => s.literal_link.present().map(Path::to_path_buf),
             _ => None,
         };
-        let target_link = entry.target.and_then(|t| t.literal_link.present()).map(Path::to_path_buf);
+        let target_link = entry
+            .target
+            .and_then(|t| t.literal_link.present())
+            .map(Path::to_path_buf);
 
         // Enforce exact desired-leaf / desired-directory expectations BEFORE any effect!
         let src_abs = source_root.join(&entry_rel);
         match relation.desired {
             Some(DesiredInput::Leaf { expected, .. }) => {
                 let Some(sk) = src_kind else {
-                    return Err(Failure::invalid("validate desired leaf", &src_abs, "desired source leaf is absent"));
+                    return Err(Failure::invalid(
+                        "validate desired leaf",
+                        &src_abs,
+                        "desired source leaf is absent",
+                    ));
                 };
                 if !sk.is_leaf() {
                     return Err(Failure::invalid(
@@ -1511,7 +1813,13 @@ fn validate_and_lower_group<G: ListedGuard>(
                             use std::os::unix::fs::PermissionsExt;
                             let actual_exec = source_meta
                                 .as_deref()
-                                .ok_or_else(|| Failure::invalid("validate desired leaf", &src_abs, "missing source attributes"))?
+                                .ok_or_else(|| {
+                                    Failure::invalid(
+                                        "validate desired leaf",
+                                        &src_abs,
+                                        "missing source attributes",
+                                    )
+                                })?
                                 .permissions()
                                 .mode()
                                 & 0o111
@@ -1564,7 +1872,11 @@ fn validate_and_lower_group<G: ListedGuard>(
             target_kind: tgt_kind_obs,
             source_early,
             target_early,
-            comparison: if entry.omitted { Comparison::NotAssessed } else { entry.comparison },
+            comparison: if entry.omitted {
+                Comparison::NotAssessed
+            } else {
+                entry.comparison
+            },
         };
 
         let listed_cand = ListedCandidate {
@@ -1576,29 +1888,45 @@ fn validate_and_lower_group<G: ListedGuard>(
         let guard_demand = target.guard.demand(listed_cand);
         let facts = ListedFacts {
             source: src_kind.map(|k| ListedSideFacts {
-                early: source_early.or_else(|| source_meta.as_deref().map(diff_dirs_tree_inspect::EarlyFacts::from_acquired_metadata)),
+                early: source_early.or_else(|| {
+                    source_meta
+                        .as_deref()
+                        .map(diff_dirs_tree_inspect::EarlyFacts::from_acquired_metadata)
+                }),
                 kind: k,
                 attributes: if guard_demand.source.attributes {
-                    source_meta.as_deref().map_or(Available::NotRequested, Available::Present)
+                    source_meta
+                        .as_deref()
+                        .map_or(Available::NotRequested, Available::Present)
                 } else {
                     Available::NotRequested
                 },
                 literal_link: if guard_demand.source.literal_link {
-                    source_link.as_deref().map_or(Available::NotRequested, Available::Present)
+                    source_link
+                        .as_deref()
+                        .map_or(Available::NotRequested, Available::Present)
                 } else {
                     Available::NotRequested
                 },
             }),
             target: tgt_kind.map(|k| ListedSideFacts {
-                early: target_early.or_else(|| target_meta.as_deref().map(diff_dirs_tree_inspect::EarlyFacts::from_acquired_metadata)),
+                early: target_early.or_else(|| {
+                    target_meta
+                        .as_deref()
+                        .map(diff_dirs_tree_inspect::EarlyFacts::from_acquired_metadata)
+                }),
                 kind: k,
                 attributes: if guard_demand.target.attributes {
-                    target_meta.as_deref().map_or(Available::NotRequested, Available::Present)
+                    target_meta
+                        .as_deref()
+                        .map_or(Available::NotRequested, Available::Present)
                 } else {
                     Available::NotRequested
                 },
                 literal_link: if guard_demand.target.literal_link {
-                    target_link.as_deref().map_or(Available::NotRequested, Available::Present)
+                    target_link
+                        .as_deref()
+                        .map_or(Available::NotRequested, Available::Present)
                 } else {
                     Available::NotRequested
                 },
@@ -1620,10 +1948,20 @@ fn validate_and_lower_group<G: ListedGuard>(
         })?;
 
         // Check required execution inputs before applying any effect in this directory.
-        if matches!(action, ListedAction::InstallLeaf { .. } | ListedAction::CollapseToLeaf { .. }) && src_kind == Some(Kind::File) {
+        if matches!(
+            action,
+            ListedAction::InstallLeaf { .. } | ListedAction::CollapseToLeaf { .. }
+        ) && src_kind == Some(Kind::File)
+        {
             source_meta
                 .as_deref()
-                .ok_or_else(|| Failure::invalid("require execution inputs", &entry_rel, "missing donor attributes"))?
+                .ok_or_else(|| {
+                    Failure::invalid(
+                        "require execution inputs",
+                        &entry_rel,
+                        "missing donor attributes",
+                    )
+                })?
                 .modified()
                 .map_err(|e| Failure::io("read source mtime", &source_root.join(&entry_rel), e))?;
         }
@@ -1655,7 +1993,10 @@ struct ListedCensusPolicy<'a, G: ListedGuard> {
 impl<G: ListedGuard> ObservationPolicy for ListedCensusPolicy<'_, G> {
     type Context = Context;
 
-    fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<Self::Context>, PolicyError> {
+    fn bind_root(
+        &self,
+        root: RootBinding<'_>,
+    ) -> Result<RootAdmission<Self::Context>, PolicyError> {
         if root.target_kind != Some(Kind::Directory) {
             return Err(PolicyError::new("coupled removal root is not a directory"));
         }
@@ -1665,7 +2006,11 @@ impl<G: ListedGuard> ObservationPolicy for ListedCensusPolicy<'_, G> {
         })
     }
 
-    fn shape(&self, ctx: &Self::Context, input: ShapeInput<'_>) -> Result<ShapeDecision<Self::Context>, PolicyError> {
+    fn shape(
+        &self,
+        ctx: &Self::Context,
+        input: ShapeInput<'_>,
+    ) -> Result<ShapeDecision<Self::Context>, PolicyError> {
         let full_parent = join_rel(&self.base_rel, input.parent_rel);
         let full_rel = join_rel(&full_parent, Path::new(input.name));
         let relation = self.selector.relation(ctx, &full_rel);
@@ -1692,7 +2037,9 @@ impl<G: ListedGuard> ObservationPolicy for ListedCensusPolicy<'_, G> {
         };
         let mut demands = self.target.guard.demand(listed_cand);
         if demands.source != Demand::NONE {
-            return Err(PolicyError::new("source demand for NotRequested census entry"));
+            return Err(PolicyError::new(
+                "source demand for NotRequested census entry",
+            ));
         }
         if cfg!(windows) && tgt_kind == Some(Kind::Symlink) {
             demands.target.attributes = true;
@@ -1753,7 +2100,14 @@ fn listed_collapse_preflight_on_walker<G: ListedGuard>(
                 if let Some(obs) = visit.lane(0) {
                     let full_parent = join_rel(base_rel, obs.relative());
                     let ctx = obs.context();
-                    run_census_guard_checks(&obs, ctx, &full_parent, source_root, target, selector)?;
+                    run_census_guard_checks(
+                        &obs,
+                        ctx,
+                        &full_parent,
+                        source_root,
+                        target,
+                        selector,
+                    )?;
                 }
                 visit.commit_default();
             }
@@ -1810,16 +2164,17 @@ fn listed_collapse_remove_on_walker<G: ListedGuard>(
         owned_node: initial_ctx.owned_node.unwrap(),
         removed: false,
     };
-    let mut walker: Walker<ListedCensusPolicy<'_, G>, Option<RemoveFrame>, ()> = Walker::bind_roots_with_config(
-        policy,
-        target_dir,
-        vec![LaneSpec::with_state(target_dir, Some(root_frame), ())],
-        WalkerConfig {
-            input: DirectoryInput::TargetCensus,
-            ..WalkerConfig::default()
-        },
-    )
-    .map_err(|e| Failure::io("remove collapse tree", target_dir, io::Error::other(e)))?;
+    let mut walker: Walker<ListedCensusPolicy<'_, G>, Option<RemoveFrame>, ()> =
+        Walker::bind_roots_with_config(
+            policy,
+            target_dir,
+            vec![LaneSpec::with_state(target_dir, Some(root_frame), ())],
+            WalkerConfig {
+                input: DirectoryInput::TargetCensus,
+                ..WalkerConfig::default()
+            },
+        )
+        .map_err(|e| Failure::io("remove collapse tree", target_dir, io::Error::other(e)))?;
 
     let mut total: Result<Progress, Failure> = Ok(Progress::default());
     let mut retired_leaves: Vec<LeafId> = Vec::new();
@@ -1840,7 +2195,14 @@ fn listed_collapse_remove_on_walker<G: ListedGuard>(
 
                 if let Some(obs) = visit.lane(0) {
                     let ctx = obs.context();
-                    if let Err(f) = run_census_guard_checks(&obs, ctx, &full_parent, source_root, target, &state.selector) {
+                    if let Err(f) = run_census_guard_checks(
+                        &obs,
+                        ctx,
+                        &full_parent,
+                        source_root,
+                        target,
+                        &state.selector,
+                    ) {
                         check_err = Some(f);
                     } else {
                         for idx in 0..obs.len() {
@@ -1848,10 +2210,16 @@ fn listed_collapse_remove_on_walker<G: ListedGuard>(
                             let full_rel = join_rel(&full_parent, Path::new(entry.name));
                             let relation = state.selector.relation(ctx, &full_rel);
                             let tgt_kind = entry.target_kind().present().unwrap();
-                            let tgt_meta = entry.target.and_then(|t| t.attributes.present()).cloned();
+                            let tgt_meta =
+                                entry.target.and_then(|t| t.attributes.present()).cloned();
                             if tgt_kind == Kind::Directory {
-                                let child_ctx = obs.default_descent(idx).expect("census dir descent").context.clone();
-                                let child_abs = target_dir.join(join_rel(&sub_rel, Path::new(entry.name)));
+                                let child_ctx = obs
+                                    .default_descent(idx)
+                                    .expect("census dir descent")
+                                    .context
+                                    .clone();
+                                let child_abs =
+                                    target_dir.join(join_rel(&sub_rel, Path::new(entry.name)));
                                 child_descents.push(ChildChoice {
                                     name: entry.name.to_os_string(),
                                     sides: Sides::TARGET_ONLY,
@@ -1880,7 +2248,11 @@ fn listed_collapse_remove_on_walker<G: ListedGuard>(
                     total = merge([total, Err(f)]);
                     visit.fail_lane(0, LaneError::new("collapse_remove", &full_parent, msg), 0);
                 } else {
-                    let frame = visit.lane_state_mut(0).expect("state").as_mut().expect("frame");
+                    let frame = visit
+                        .lane_state_mut(0)
+                        .expect("state")
+                        .as_mut()
+                        .expect("frame");
                     frame.scope.attach_route(target_route);
                     let mut leaf_err: Option<Failure> = None;
                     for (leaf_abs, kind, meta, owned_leaf) in leaves_to_remove {
@@ -1902,7 +2274,11 @@ fn listed_collapse_remove_on_walker<G: ListedGuard>(
                     if let Some(f) = leaf_err {
                         let msg = f.to_string();
                         total = merge([total, Err(f)]);
-                        visit.fail_lane(0, LaneError::new("collapse_remove_leaf", &full_parent, msg), 0);
+                        visit.fail_lane(
+                            0,
+                            LaneError::new("collapse_remove_leaf", &full_parent, msg),
+                            0,
+                        );
                     } else {
                         visit.commit(CommitPlan {
                             lanes: vec![LaneCommit {
@@ -1938,7 +2314,10 @@ fn listed_collapse_remove_on_walker<G: ListedGuard>(
                     Err(f) => {
                         let msg = f.to_string();
                         total = merge([total, Err(f)]);
-                        finish.fail_finalization(LaneError::new("collapse_rmdir", &finish.relative, msg), 0);
+                        finish.fail_finalization(
+                            LaneError::new("collapse_rmdir", &finish.relative, msg),
+                            0,
+                        );
                     }
                 }
                 let end = if frame.removed {
@@ -2008,7 +2387,9 @@ fn run_census_guard_checks<G: ListedGuard>(
         let facts = ListedFacts {
             source: None,
             target: tgt_kind.map(|k| ListedSideFacts {
-                early: target_early.or_else(|| tgt_meta.map(diff_dirs_tree_inspect::EarlyFacts::from_acquired_metadata)),
+                early: target_early.or_else(|| {
+                    tgt_meta.map(diff_dirs_tree_inspect::EarlyFacts::from_acquired_metadata)
+                }),
                 kind: k,
                 attributes: if demand.target.attributes {
                     tgt_meta.map_or(Available::NotRequested, Available::Present)

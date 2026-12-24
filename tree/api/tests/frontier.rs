@@ -17,7 +17,13 @@ fn limits(j: usize, k: usize) -> ParallelLimits {
 }
 
 fn gather(f: &Fixture, pool: &rayon::ThreadPool, k: usize) -> (Vec<DirDiff>, Summary) {
-    let mut walk = walk_in_pool(&f.original, &f.target, pool, limits(pool.current_num_threads(), k)).unwrap();
+    let mut walk = walk_in_pool(
+        &f.original,
+        &f.target,
+        pool,
+        limits(pool.current_num_threads(), k),
+    )
+    .unwrap();
     let diffs = walk.by_ref().collect::<Result<Vec<_>, _>>().unwrap();
     (diffs, walk.into_summary())
 }
@@ -31,25 +37,36 @@ fn explicit_pool_outside_inside_nested_and_concurrent_walks_progress() {
         file(&f.original.join(dir).join("new"), b"new");
     }
     let mut serial = walk(&f.original, &f.target).unwrap();
-    let expected = (serial.by_ref().collect::<Result<Vec<_>, _>>().unwrap(), serial.into_summary());
+    let expected = (
+        serial.by_ref().collect::<Result<Vec<_>, _>>().unwrap(),
+        serial.into_summary(),
+    );
     for p in [1, 2, 4] {
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(p).build().unwrap();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(p)
+            .build()
+            .unwrap();
         for k in [0, 1, 4 * p] {
             assert_eq!(gather(&f, &pool, k), expected);
             assert_eq!(pool.install(|| gather(&f, &pool, k)), expected);
-            let (a, b) = pool.install(|| rayon::join(|| gather(&f, &pool, k), || gather(&f, &pool, k)));
+            let (a, b) =
+                pool.install(|| rayon::join(|| gather(&f, &pool, k), || gather(&f, &pool, k)));
             assert_eq!(a, expected);
             assert_eq!(b, expected);
         }
         // Queued work may exceed available workers; in particular P=1/J=3
         // must not turn admission into a worker waiting on a producer/token.
         let queued = pool.install(|| {
-            let mut walk = walk_in_pool(&f.original, &f.target, &pool, limits(2 * p + 1, 4 * p)).unwrap();
+            let mut walk =
+                walk_in_pool(&f.original, &f.target, &pool, limits(2 * p + 1, 4 * p)).unwrap();
             let records = walk.by_ref().collect::<Result<Vec<_>, _>>().unwrap();
             (records, walk.into_summary())
         });
         assert_eq!(queued, expected);
-        let outer = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let outer = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
         assert_eq!(outer.install(|| gather(&f, &pool, 4 * p)), expected);
     }
 }
@@ -61,12 +78,18 @@ fn summaries_after_each_early_stop_equal_the_serial_prefix_not_lookahead() {
         f.both_dir(dir);
         file(&f.original.join(dir).join("new"), b"");
     }
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
     for stop_after in 0..=4 {
         let mut serial = walk(&f.original, &f.target).unwrap();
         let mut parallel = walk_in_pool(&f.original, &f.target, &pool, limits(4, 16)).unwrap();
         for _ in 0..stop_after {
-            assert_eq!(serial.next().unwrap().unwrap(), parallel.next().unwrap().unwrap());
+            assert_eq!(
+                serial.next().unwrap().unwrap(),
+                parallel.next().unwrap().unwrap()
+            );
         }
         assert_eq!(serial.into_summary(), parallel.into_summary());
     }
@@ -79,11 +102,17 @@ fn component_dfs_order_is_not_flat_encoded_full_path_sorting() {
         f.both_dir(dir);
         file(&f.original.join(dir).join("new"), b"");
     }
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
     for k in [0, 1, 16] {
         let (records, _) = gather(&f, &pool, k);
         assert_eq!(
-            records.iter().map(|record| record.dir.as_path()).collect::<Vec<_>>(),
+            records
+                .iter()
+                .map(|record| record.dir.as_path())
+                .collect::<Vec<_>>(),
             [Path::new("a/z"), Path::new("a-b"), Path::new("a0")]
         );
     }
@@ -99,7 +128,10 @@ fn earlier_dfs_error_wins_and_later_speculative_errors_do_not_leak_into_prefix()
     }
     let _first = UnixListener::bind(f.original.join("a/deep/socket")).unwrap();
     let _later = UnixListener::bind(f.target.join("z/socket")).unwrap();
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
     let mut serial = walk(&f.original, &f.target).unwrap();
     let mut parallel = walk_in_pool(&f.original, &f.target, &pool, limits(4, 16)).unwrap();
     let a = serial.next().unwrap().unwrap_err();
@@ -126,11 +158,20 @@ fn opaque_subtrees_and_symlink_directories_do_not_expose_special_descendants() {
     for root in [&f.original, &f.target] {
         symlink("../outside", root.join("directory-link")).unwrap();
     }
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
     let (records, summary) = gather(&f, &pool, 16);
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0].dirs.added, [std::ffi::OsString::from("source-tree")]);
-    assert_eq!(records[0].dirs.removed, [std::ffi::OsString::from("target-tree")]);
+    assert_eq!(
+        records[0].dirs.added,
+        [std::ffi::OsString::from("source-tree")]
+    );
+    assert_eq!(
+        records[0].dirs.removed,
+        [std::ffi::OsString::from("target-tree")]
+    );
     assert_eq!(summary.examined_directories, 1);
     assert!(f.root.join("outside/socket").exists());
 }
@@ -164,7 +205,10 @@ fn test_side_apply_converges_with_native_names_links_and_all_type_transitions() 
         f.both_dir("paired/deep");
         f.both_file("paired/deep/changed", b"old");
         file(&f.original.join("paired/deep/changed"), b"new and longer");
-        file(&f.original.join(OsString::from_vec(vec![b'n', 0xff])), b"native");
+        file(
+            &f.original.join(OsString::from_vec(vec![b'n', 0xff])),
+            b"native",
+        );
         file(&f.target.join("stale"), b"");
         for (name, a, b) in [
             ("file-dir", 0, 2),
@@ -182,8 +226,17 @@ fn test_side_apply_converges_with_native_names_links_and_all_type_transitions() 
                 }
             }
         }
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(p).build().unwrap();
-        let mut walk = walk_in_pool(&f.original, &f.target, &pool, ParallelLimits::for_pool(&pool)).unwrap();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(p)
+            .build()
+            .unwrap();
+        let mut walk = walk_in_pool(
+            &f.original,
+            &f.target,
+            &pool,
+            ParallelLimits::for_pool(&pool),
+        )
+        .unwrap();
         for item in walk.by_ref() {
             let diff = item.unwrap();
             let original = f.original.join(&diff.dir);
@@ -194,7 +247,13 @@ fn test_side_apply_converges_with_native_names_links_and_all_type_transitions() 
             for name in diff.files.removed.iter().chain(&diff.files.changed) {
                 fs::remove_file(target.join(name)).unwrap();
             }
-            for name in diff.files.added.iter().chain(&diff.files.changed).chain(&diff.dirs.added) {
+            for name in diff
+                .files
+                .added
+                .iter()
+                .chain(&diff.files.changed)
+                .chain(&diff.dirs.added)
+            {
                 copy_entry(&original.join(name), &target.join(name));
             }
         }

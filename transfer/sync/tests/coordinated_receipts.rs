@@ -9,13 +9,13 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 use std::process::Command;
 
-#[cfg(feature = "experimental-continuation")]
-use diff_dirs_transfer_sync::{EffectErrorKind, FailPolicy, PartsV7, PauseStatus, QuiescentSync};
 use diff_dirs_transfer_sync::{
     CopyPolicy, Failure, FailureDisposition, FailureSide, Issue, MirrorEffectPolicy, Progress,
-    PublicationPolicy, ScopeOptions, StreamFaults, StreamLaneSpec, SyncStream, SyncStreamConfig, XattrNamespace, XattrSyncPolicy,
-    mirror, project_lane_failure, project_lane_failure_receipt,
+    PublicationPolicy, ScopeOptions, StreamFaults, StreamLaneSpec, SyncStream, SyncStreamConfig,
+    XattrNamespace, XattrSyncPolicy, mirror, project_lane_failure, project_lane_failure_receipt,
 };
+#[cfg(feature = "experimental-continuation")]
+use diff_dirs_transfer_sync::{EffectErrorKind, FailPolicy, PartsV7, PauseStatus, QuiescentSync};
 #[cfg(target_os = "linux")]
 use diff_dirs_transfer_sync::{ReplaceMode, SharingPolicy, UnknownSharingAction};
 #[cfg(feature = "experimental-continuation")]
@@ -29,9 +29,13 @@ struct Scratch {
 
 impl Scratch {
     fn new(tag: &str) -> Self {
-        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.test-agent/coordinated-receipts");
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.test-agent/coordinated-receipts");
         fs::create_dir_all(&base).unwrap();
-        let dir = tempfile::Builder::new().prefix(&format!("{tag}-")).tempdir_in(&base).unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("{tag}-"))
+            .tempdir_in(&base)
+            .unwrap();
         Self { dir }
     }
 
@@ -57,7 +61,15 @@ fn try_set_user_xattr(path: &Path, name: &[u8], value: &[u8]) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
     let c_name = CString::new(name).unwrap();
-    let rc = unsafe { libc::lsetxattr(c_path.as_ptr(), c_name.as_ptr(), value.as_ptr().cast(), value.len(), 0) };
+    let rc = unsafe {
+        libc::lsetxattr(
+            c_path.as_ptr(),
+            c_name.as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+        )
+    };
     if rc == 0 {
         true
     } else {
@@ -75,12 +87,22 @@ fn generic_issue_without_provider_cause_never_fabricates_pre_retirement() {
     let issue = Issue {
         operation: "custom_check",
         path: PathBuf::from("/some/target/file"),
-        cause: Box::new(io::Error::new(io::ErrorKind::PermissionDenied, "generic io")),
+        cause: Box::new(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "generic io",
+        )),
     };
-    assert_eq!(issue.disposition(), None, "missing disposition evidence must return None, never PreRetirement");
+    assert_eq!(
+        issue.disposition(),
+        None,
+        "missing disposition evidence must return None, never PreRetirement"
+    );
     assert_eq!(issue.side(), None);
     assert_eq!(issue.effect_kind(), None);
-    assert_eq!(issue.io_error().map(io::Error::kind), Some(io::ErrorKind::PermissionDenied));
+    assert_eq!(
+        issue.io_error().map(io::Error::kind),
+        Some(io::ErrorKind::PermissionDenied)
+    );
 
     let failure = Failure {
         planned: 0,
@@ -117,11 +139,14 @@ fn unreadable_donor_projects_identically_across_stream_receipt_and_facade() {
     .run_to_completion()
     .unwrap();
     let lane = &stream_report.lanes[0];
-    let projected = project_lane_failure(lane, &donor, &target).expect("failed lane projects Failure");
-    let receipt = project_lane_failure_receipt(lane, &donor, &target).expect("failed lane projects Receipt");
+    let projected =
+        project_lane_failure(lane, &donor, &target).expect("failed lane projects Failure");
+    let receipt =
+        project_lane_failure_receipt(lane, &donor, &target).expect("failed lane projects Receipt");
 
     // 2. facade::mirror consuming the exact same provider conversion
-    let facade_fail = mirror(&donor, &target, CopyPolicy::Copy).expect_err("unreadable donor must fail");
+    let facade_fail =
+        mirror(&donor, &target, CopyPolicy::Copy).expect_err("unreadable donor must fail");
     set_mode(donor.join("a"), 0o644);
 
     // Both agree on donor side, donor path, PreRetirement, planned=1, completed=0, EACCES, and disk survival.
@@ -129,9 +154,17 @@ fn unreadable_donor_projects_identically_across_stream_receipt_and_facade() {
         assert_eq!(fail.primary.operation, "open_donor", "{label}");
         assert_eq!(fail.primary.path, donor.join("a"), "{label}");
         assert_eq!(fail.side(), Some(FailureSide::Donor), "{label}");
-        assert_eq!(fail.disposition(), Some(FailureDisposition::PreRetirement), "{label}");
+        assert_eq!(
+            fail.disposition(),
+            Some(FailureDisposition::PreRetirement),
+            "{label}"
+        );
         assert_eq!(fail.raw_os_error(), Some(libc::EACCES), "{label}");
-        assert_eq!(fail.primary.io_error().map(io::Error::kind), Some(io::ErrorKind::PermissionDenied), "{label}");
+        assert_eq!(
+            fail.primary.io_error().map(io::Error::kind),
+            Some(io::ErrorKind::PermissionDenied),
+            "{label}"
+        );
         assert_eq!(fail.planned, 1, "{label}");
         assert_eq!(fail.completed, Progress::default(), "{label}");
     }
@@ -140,7 +173,10 @@ fn unreadable_donor_projects_identically_across_stream_receipt_and_facade() {
     assert_eq!(receipt.primary.path, donor.join("a"));
     assert_eq!(receipt.primary.relative, PathBuf::from("a"));
     assert_eq!(receipt.primary.side, Some(FailureSide::Donor));
-    assert_eq!(receipt.primary.disposition, Some(FailureDisposition::PreRetirement));
+    assert_eq!(
+        receipt.primary.disposition,
+        Some(FailureDisposition::PreRetirement)
+    );
     assert_eq!(receipt.primary.category, "io");
     assert_eq!(receipt.primary.raw_os_error, Some(libc::EACCES));
     assert_eq!(receipt.planned, 1);
@@ -148,7 +184,10 @@ fn unreadable_donor_projects_identically_across_stream_receipt_and_facade() {
     assert_eq!(receipt.completed, Progress::default());
 
     // Actual disk state: old target survived intact.
-    assert_eq!(fs::symlink_metadata(target.join("a")).unwrap().ino(), orig_ino);
+    assert_eq!(
+        fs::symlink_metadata(target.join("a")).unwrap().ino(),
+        orig_ino
+    );
     assert_eq!(fs::read(target.join("a")).unwrap(), b"old-target-bytes");
 }
 
@@ -171,7 +210,9 @@ fn real_btrfs_nocow_direct_replace_reports_retired_unfilled_and_einval() {
         return;
     }
 
-    let donor_bytes: Vec<u8> = (0..(64 * 1024)).map(|i| ((i * 73 + 19) & 0xff) as u8).collect();
+    let donor_bytes: Vec<u8> = (0..(64 * 1024))
+        .map(|i| ((i * 73 + 19) & 0xff) as u8)
+        .collect();
     write_file(donor.join("a"), &donor_bytes);
 
     let probe = target.join("probe.tmp");
@@ -211,22 +252,34 @@ fn real_btrfs_nocow_direct_replace_reports_retired_unfilled_and_einval() {
     .unwrap()
     .run_to_completion()
     .unwrap();
-    assert!(!target.join("a").exists(), "DirectReplace retired target before EINVAL");
+    assert!(
+        !target.join("a").exists(),
+        "DirectReplace retired target before EINVAL"
+    );
 
     let lane = &stream_report.lanes[0];
-    let projected = lane.project_failure_with_roots(&donor, &target).expect("failed lane projects Failure");
-    let receipt = lane.project_failure_receipt_with_roots(&donor, &target).expect("failed lane projects Receipt");
+    let projected = lane
+        .project_failure_with_roots(&donor, &target)
+        .expect("failed lane projects Failure");
+    let receipt = lane
+        .project_failure_receipt_with_roots(&donor, &target)
+        .expect("failed lane projects Receipt");
 
     // 2. facade::mirror on freshly restored target
     write_file(target.join("a"), b"old-target-bytes");
-    let facade_fail = mirror(&donor, &target, CopyPolicy::ReflinkRequired).expect_err("ReflinkRequired into +C must fail");
+    let facade_fail = mirror(&donor, &target, CopyPolicy::ReflinkRequired)
+        .expect_err("ReflinkRequired into +C must fail");
     assert!(!target.join("a").exists());
 
     for (label, fail) in [("stream", &projected), ("facade", &facade_fail)] {
         assert_eq!(fail.primary.operation, "reflink_file", "{label}");
         assert_eq!(fail.primary.path, target.join("a"), "{label}");
         assert_eq!(fail.side(), Some(FailureSide::Target), "{label}");
-        assert_eq!(fail.disposition(), Some(FailureDisposition::RetiredUnfilled), "{label}");
+        assert_eq!(
+            fail.disposition(),
+            Some(FailureDisposition::RetiredUnfilled),
+            "{label}"
+        );
         assert_eq!(fail.raw_os_error(), Some(libc::EINVAL), "{label}");
         assert_eq!(fail.planned, 1, "{label}");
         assert_eq!(fail.completed.files_reflinked, 0, "{label}");
@@ -243,7 +296,10 @@ fn real_btrfs_nocow_direct_replace_reports_retired_unfilled_and_einval() {
     assert_eq!(receipt.primary.stage, "reflink_file");
     assert_eq!(receipt.primary.path, target.join("a"));
     assert_eq!(receipt.primary.side, Some(FailureSide::Target));
-    assert_eq!(receipt.primary.disposition, Some(FailureDisposition::RetiredUnfilled));
+    assert_eq!(
+        receipt.primary.disposition,
+        Some(FailureDisposition::RetiredUnfilled)
+    );
     assert_eq!(receipt.primary.category, "io");
     assert_eq!(receipt.primary.raw_os_error, Some(libc::EINVAL));
     assert_eq!(receipt.planned, 1);
@@ -265,9 +321,18 @@ fn direct_replace_ensure_shared_unmet_preserves_install_credit_and_disposition()
     write_file(donor.join("tiny.bin"), b"inline-small-payload");
     mirror(&donor, &target, CopyPolicy::Copy).unwrap();
 
-    let probe = diff_dirs_transfer_sync::probe_pair_sharing_fresh(&donor.join("tiny.bin"), &target.join("tiny.bin")).unwrap();
-    if !matches!(probe.map(|p| p.verdict), Some(diff_dirs_transfer_sync::SharingVerdict::Unknown(_))) {
-        eprintln!("SKIPPED: scratch fs does not produce Unknown sharing verdict on tiny inline file ({probe:?})");
+    let probe = diff_dirs_transfer_sync::probe_pair_sharing_fresh(
+        &donor.join("tiny.bin"),
+        &target.join("tiny.bin"),
+    )
+    .unwrap();
+    if !matches!(
+        probe.map(|p| p.verdict),
+        Some(diff_dirs_transfer_sync::SharingVerdict::Unknown(_))
+    ) {
+        eprintln!(
+            "SKIPPED: scratch fs does not produce Unknown sharing verdict on tiny inline file ({probe:?})"
+        );
         return;
     }
 
@@ -296,18 +361,34 @@ fn direct_replace_ensure_shared_unmet_preserves_install_credit_and_disposition()
     .unwrap();
 
     let lane = &report.lanes[0];
-    let fail = lane.project_failure_with_roots(&donor, &target).expect("EnsureShared must fail on unmet verification");
-    let receipt = lane.project_failure_receipt_with_roots(&donor, &target).expect("receipt expected");
+    let fail = lane
+        .project_failure_with_roots(&donor, &target)
+        .expect("EnsureShared must fail on unmet verification");
+    let receipt = lane
+        .project_failure_receipt_with_roots(&donor, &target)
+        .expect("receipt expected");
 
     assert_eq!(fail.side(), Some(FailureSide::Target));
-    assert_eq!(fail.disposition(), Some(FailureDisposition::InstalledVerificationUnmet));
+    assert_eq!(
+        fail.disposition(),
+        Some(FailureDisposition::InstalledVerificationUnmet)
+    );
     assert_eq!(fail.primary.path, target.join("tiny.bin"));
     assert_eq!(fail.planned, 1);
-    assert_eq!(fail.completed.files_reflinked, 1, "install credit must be preserved");
-    assert_eq!(receipt.primary.disposition, Some(FailureDisposition::InstalledVerificationUnmet));
+    assert_eq!(
+        fail.completed.files_reflinked, 1,
+        "install credit must be preserved"
+    );
+    assert_eq!(
+        receipt.primary.disposition,
+        Some(FailureDisposition::InstalledVerificationUnmet)
+    );
     assert_eq!(receipt.visible_completed, 1);
     assert_eq!(receipt.completed.files_reflinked, 1);
-    assert_eq!(fs::read(target.join("tiny.bin")).unwrap(), b"inline-small-payload");
+    assert_eq!(
+        fs::read(target.join("tiny.bin")).unwrap(),
+        b"inline-small-payload"
+    );
 }
 
 #[test]
@@ -342,24 +423,44 @@ fn published_wrapper_cleanup_failed_preserves_published_root_credit_and_secondar
     .unwrap();
 
     let lane = &report.lanes[0];
-    let fail = lane.project_failure_with_roots(&donor, &target).expect("wrapper cleanup fault fails lane");
-    let receipt = lane.project_failure_receipt_with_roots(&donor, &target).expect("receipt expected");
+    let fail = lane
+        .project_failure_with_roots(&donor, &target)
+        .expect("wrapper cleanup fault fails lane");
+    let receipt = lane
+        .project_failure_receipt_with_roots(&donor, &target)
+        .expect("receipt expected");
 
     assert_eq!(fail.side(), Some(FailureSide::Target));
-    assert_eq!(fail.disposition(), Some(FailureDisposition::PublishedCleanupFailed));
+    assert_eq!(
+        fail.disposition(),
+        Some(FailureDisposition::PublishedCleanupFailed)
+    );
     assert_eq!(fail.primary.operation, "remove_private_wrapper");
     assert_eq!(fail.primary.path, target);
     assert_eq!(fail.completed.files_copied, 1);
     assert_eq!(fail.completed.directories_created, 1);
     assert_eq!(receipt.published_roots, 1);
     assert_eq!(receipt.visible_completed, 2);
-    assert_eq!(receipt.primary.disposition, Some(FailureDisposition::PublishedCleanupFailed));
-    assert_eq!(fail.secondary.len(), 1, "ordered secondary cleanup error must survive");
+    assert_eq!(
+        receipt.primary.disposition,
+        Some(FailureDisposition::PublishedCleanupFailed)
+    );
+    assert_eq!(
+        fail.secondary.len(),
+        1,
+        "ordered secondary cleanup error must survive"
+    );
     assert_eq!(fail.secondary.len(), receipt.secondary.len());
     assert_eq!(receipt.secondary[0].stage, "cleanup");
     assert_eq!(receipt.secondary[0].side, Some(FailureSide::Target));
-    assert_eq!(receipt.secondary[0].disposition, Some(FailureDisposition::PublishedCleanupFailed));
-    assert_eq!(fs::read(target.join("file.txt")).unwrap(), b"published-payload");
+    assert_eq!(
+        receipt.secondary[0].disposition,
+        Some(FailureDisposition::PublishedCleanupFailed)
+    );
+    assert_eq!(
+        fs::read(target.join("file.txt")).unwrap(),
+        b"published-payload"
+    );
 }
 
 #[test]
@@ -395,15 +496,22 @@ fn failure_after_successful_sibling_preserves_earlier_work_and_ordered_secondary
     set_mode(donor.join("b_fail"), 0o644);
 
     let lane = &report.lanes[0];
-    let fail = lane.project_failure_with_roots(&donor, &target).expect("must fail on b_fail");
-    let receipt = lane.project_failure_receipt_with_roots(&donor, &target).expect("receipt expected");
+    let fail = lane
+        .project_failure_with_roots(&donor, &target)
+        .expect("must fail on b_fail");
+    let receipt = lane
+        .project_failure_receipt_with_roots(&donor, &target)
+        .expect("receipt expected");
 
     assert_eq!(fail.primary.operation, "open_donor");
     assert_eq!(fail.primary.path, donor.join("b_fail"));
     assert_eq!(fail.side(), Some(FailureSide::Donor));
     assert_eq!(fail.disposition(), Some(FailureDisposition::PreRetirement));
     assert_eq!(fail.planned, 2);
-    assert_eq!(fail.completed.files_copied, 1, "earlier sibling copy must remain credited");
+    assert_eq!(
+        fail.completed.files_copied, 1,
+        "earlier sibling copy must remain credited"
+    );
     assert_eq!(fail.secondary.len(), 1);
     assert_eq!(fail.secondary[0].operation, "cleanup");
     assert_eq!(fail.secondary[0].side(), Some(FailureSide::Target));
@@ -463,8 +571,10 @@ fn resumed_failed_lane_preserves_structured_receipt_and_missing_checkpoint_evide
             break;
         }
         let snap = q.report_snapshot();
-        if matches!(snap.lanes[0].outcome, diff_dirs_tree_compare::LaneOutcome::Failed { .. })
-            && let PauseStatus::Paused(parts) = q.pause().unwrap()
+        if matches!(
+            snap.lanes[0].outcome,
+            diff_dirs_tree_compare::LaneOutcome::Failed { .. }
+        ) && let PauseStatus::Paused(parts) = q.pause().unwrap()
         {
             paused = Some(parts);
             break;
@@ -487,7 +597,9 @@ fn resumed_failed_lane_preserves_structured_receipt_and_missing_checkpoint_evide
     .unwrap();
 
     let lane0 = &resumed.lanes[0];
-    let fail = lane0.project_failure_with_roots(&donor, &target_a).expect("resumed failed lane projects Failure");
+    let fail = lane0
+        .project_failure_with_roots(&donor, &target_a)
+        .expect("resumed failed lane projects Failure");
     let receipt = lane0
         .project_failure_receipt_with_roots(&donor, &target_a)
         .expect("resumed failed lane projects Receipt");
@@ -499,13 +611,19 @@ fn resumed_failed_lane_preserves_structured_receipt_and_missing_checkpoint_evide
     assert_eq!(fail.planned, 2); // CreateDir(d2) at root + ReplaceLeaf(d1/bad) in d1
     assert_eq!(receipt.primary.stage, "write");
     assert_eq!(receipt.primary.side, Some(FailureSide::Target));
-    assert_eq!(receipt.primary.disposition, Some(FailureDisposition::PreRetirement));
+    assert_eq!(
+        receipt.primary.disposition,
+        Some(FailureDisposition::PreRetirement)
+    );
     assert_eq!(receipt.primary.category, "injected_fault");
     assert_eq!(fs::read(target_b.join("d2/good")).unwrap(), b"good-payload");
 
     // 2. Simulate an older PartsV7 lacking `primary_effect_error`: disposition and side MUST be None!
     let mut legacy_val: serde_json::Value = serde_json::from_str(&json).unwrap();
-    legacy_val["lanes"][0].as_object_mut().unwrap().remove("primary_effect_error");
+    legacy_val["lanes"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("primary_effect_error");
     let mut legacy_parts: PartsV7<()> = serde_json::from_value(legacy_val).unwrap();
     let target_b2 = s.path("target-b2");
     fs::create_dir_all(&target_b2).unwrap();
@@ -527,7 +645,11 @@ fn resumed_failed_lane_preserves_structured_receipt_and_missing_checkpoint_evide
     let legacy_receipt = legacy_resumed.lanes[0]
         .project_failure_receipt_with_roots(&donor, &target_a)
         .expect("legacy failed lane projects Receipt");
-    assert_eq!(legacy_fail.disposition(), None, "missing checkpoint evidence must NOT fabricate PreRetirement");
+    assert_eq!(
+        legacy_fail.disposition(),
+        None,
+        "missing checkpoint evidence must NOT fabricate PreRetirement"
+    );
     assert_eq!(legacy_fail.side(), None);
     assert_eq!(legacy_receipt.primary.disposition, None);
     assert_eq!(legacy_receipt.primary.side, None);
@@ -562,8 +684,15 @@ fn tag_only_directory_xattr_change_is_counted_and_quiet_repeat_is_zero() {
     .unwrap();
 
     let acc1 = &first.lanes[0].accounting;
-    assert_eq!(acc1.xattrs_conformed, 1, "tag-only directory xattr change must count 1");
-    assert_eq!(acc1.progress, Progress::default(), "namespace copy/create counts remain zero");
+    assert_eq!(
+        acc1.xattrs_conformed, 1,
+        "tag-only directory xattr change must count 1"
+    );
+    assert_eq!(
+        acc1.progress,
+        Progress::default(),
+        "namespace copy/create counts remain zero"
+    );
     assert_eq!(
         read_xattrs_nofollow(&target.join("cache"), XattrNamespace::UserOnly).unwrap(),
         XattrObservation::Supported(
@@ -589,6 +718,9 @@ fn tag_only_directory_xattr_change_is_counted_and_quiet_repeat_is_zero() {
     .unwrap()
     .run_to_completion()
     .unwrap();
-    assert_eq!(repeat.lanes[0].accounting.xattrs_conformed, 0, "quiet repeat must report 0");
+    assert_eq!(
+        repeat.lanes[0].accounting.xattrs_conformed, 0,
+        "quiet repeat must report 0"
+    );
     assert_eq!(repeat.lanes[0].accounting.progress, Progress::default());
 }

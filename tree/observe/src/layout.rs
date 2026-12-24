@@ -3,7 +3,10 @@
 use crate::file::ADDRESS_DOMAIN;
 use crate::{
     Error,
-    file::{BACKEND_UNAVAILABLE, OBSERVATION_LIMIT, Observed, RegularFile, UNRESOLVED_MAPPING, UNSUPPORTED_MAPPING},
+    file::{
+        BACKEND_UNAVAILABLE, OBSERVATION_LIMIT, Observed, RegularFile, UNRESOLVED_MAPPING,
+        UNSUPPORTED_MAPPING,
+    },
 };
 
 pub const PAGE_EXTENTS: usize = 256;
@@ -79,7 +82,10 @@ impl LayoutBindingCache {
         self.misses = 0;
     }
 
-    #[cfg_attr(not(any(test, all(target_os = "linux", feature = "file-comparison"))), allow(dead_code))]
+    #[cfg_attr(
+        not(any(test, all(target_os = "linux", feature = "file-comparison"))),
+        allow(dead_code)
+    )]
     pub(crate) fn lookup_device(&mut self, dev: u64) -> Option<Observed<CachedBtrfsDevice>> {
         if let Some((_, obs)) = self.entries.iter().find(|(d, _)| *d == dev) {
             self.hits += 1;
@@ -89,7 +95,10 @@ impl LayoutBindingCache {
         }
     }
 
-    #[cfg_attr(not(any(test, all(target_os = "linux", feature = "file-comparison"))), allow(dead_code))]
+    #[cfg_attr(
+        not(any(test, all(target_os = "linux", feature = "file-comparison"))),
+        allow(dead_code)
+    )]
     pub(crate) fn record_device(&mut self, dev: u64, obs: Observed<CachedBtrfsDevice>) {
         self.misses += 1;
         if let Some((_, slot)) = self.entries.iter_mut().find(|(d, _)| *d == dev) {
@@ -146,7 +155,10 @@ impl RegularFile {
 
     /// Observe Btrfs [`LayoutBinding`] while caching device-scoped (`st_dev`) filesystem
     /// and subvolume identity in `cache` and still probing per-FD `STATX_MNT_ID_UNIQUE`.
-    pub fn layout_binding_cached(&self, cache: &mut LayoutBindingCache) -> Result<Observed<LayoutBinding>, Error> {
+    pub fn layout_binding_cached(
+        &self,
+        cache: &mut LayoutBindingCache,
+    ) -> Result<Observed<LayoutBinding>, Error> {
         #[cfg(all(target_os = "linux", feature = "file-comparison"))]
         {
             linux::binding_cached(self, cache)
@@ -160,7 +172,10 @@ impl RegularFile {
 
     /// Observe Btrfs [`LayoutBinding`] using the per-walk device cache owned by `resources`
     /// without holding any lock across syscalls.
-    pub fn layout_binding_with_resources(&self, resources: &crate::ObservationResources) -> Result<Observed<LayoutBinding>, Error> {
+    pub fn layout_binding_with_resources(
+        &self,
+        resources: &crate::ObservationResources,
+    ) -> Result<Observed<LayoutBinding>, Error> {
         #[cfg(all(target_os = "linux", feature = "file-comparison"))]
         {
             linux::binding_with_resources(self, resources)
@@ -174,7 +189,9 @@ impl RegularFile {
     /// One bounded FIEMAP_FLAG_SYNC query. This can initiate writeback.
     pub fn fiemap_page(&self, start: u64, end: u64) -> Result<Observed<LayoutPage>, Error> {
         if start >= end {
-            return Ok(Observed::Ready(LayoutPage { extents: Vec::new() }));
+            return Ok(Observed::Ready(LayoutPage {
+                extents: Vec::new(),
+            }));
         }
         #[cfg(all(target_os = "linux", feature = "file-comparison"))]
         {
@@ -211,7 +228,11 @@ impl LayoutCursor {
     pub fn rejected_flags(&self) -> u32 {
         self.rejected_flags
     }
-    pub fn next<E>(&mut self, end: u64, mut read: impl FnMut(u64, u64) -> Result<Observed<LayoutPage>, E>) -> Result<Observed<Option<LayoutRun>>, E> {
+    pub fn next<E>(
+        &mut self,
+        end: u64,
+        mut read: impl FnMut(u64, u64) -> Result<Observed<LayoutPage>, E>,
+    ) -> Result<Observed<Option<LayoutRun>>, E> {
         self.rejected_flags = 0;
         if self.offset >= end {
             return Ok(Observed::Ready(None));
@@ -325,7 +346,9 @@ impl LayoutEncoder {
         if run.length == 0
             || run.logical != self.offset
             || run.length > self.eof.saturating_sub(self.offset)
-            || run.physical.is_some_and(|p| p.checked_add(run.length).is_none())
+            || run
+                .physical
+                .is_some_and(|p| p.checked_add(run.length).is_none())
         {
             return false;
         }
@@ -413,9 +436,17 @@ mod linux {
     // Absence is not permission failure. EINVAL is accepted only for the known
     // statx unique-mask capability probe, never blanket-classified for ioctls.
     fn absent(e: &std::io::Error) -> bool {
-        matches!(e.raw_os_error(), Some(libc::ENOTTY | libc::EOPNOTSUPP | libc::ENOSYS))
+        matches!(
+            e.raw_os_error(),
+            Some(libc::ENOTTY | libc::EOPNOTSUPP | libc::ENOSYS)
+        )
     }
-    fn ioctl<T>(file: &RegularFile, op: libc::c_ulong, arg: &mut T, name: &'static str) -> Result<Observed<()>, Error> {
+    fn ioctl<T>(
+        file: &RegularFile,
+        op: libc::c_ulong,
+        arg: &mut T,
+        name: &'static str,
+    ) -> Result<Observed<()>, Error> {
         // SAFETY: requests below encode the exact repr(C) argument size; all
         // buffers are zero-initialized, writable, aligned and live for the call.
         if unsafe { libc::ioctl(file.file.as_raw_fd(), op, arg as *mut T) } == -1 {
@@ -453,7 +484,11 @@ mod linux {
             if absent(&e) || e.raw_os_error() == Some(libc::EINVAL) {
                 return Ok(Observed::Unsupported(ADDRESS_DOMAIN));
             }
-            return Err(Error::io(file.path().to_owned(), "inspect comparison mount", e));
+            return Err(Error::io(
+                file.path().to_owned(),
+                "inspect comparison mount",
+                e,
+            ));
         }
         if sx.stx_mask & UNIQUE == 0 {
             return Ok(Observed::Unsupported(ADDRESS_DOMAIN));
@@ -526,7 +561,10 @@ mod linux {
         })
     }
 
-    fn finish_from_cached(file: &RegularFile, cached: Observed<CachedBtrfsDevice>) -> Result<Observed<LayoutBinding>, Error> {
+    fn finish_from_cached(
+        file: &RegularFile,
+        cached: Observed<CachedBtrfsDevice>,
+    ) -> Result<Observed<LayoutBinding>, Error> {
         match cached {
             Observed::Ready(dev) => match unique_mount(file)? {
                 Observed::Ready(unique_mount) => Ok(Observed::Ready(LayoutBinding {
@@ -545,10 +583,16 @@ mod linux {
         }
     }
 
-    fn finish_from_probe(file: &RegularFile, outcome: DeviceProbeOutcome) -> Observed<LayoutBinding> {
+    fn finish_from_probe(
+        file: &RegularFile,
+        outcome: DeviceProbeOutcome,
+    ) -> Observed<LayoutBinding> {
         match outcome {
             DeviceProbeOutcome::MountUnsupported(c) => Observed::Unsupported(c),
-            DeviceProbeOutcome::Device { cached, unique_mount } => match cached {
+            DeviceProbeOutcome::Device {
+                cached,
+                unique_mount,
+            } => match cached {
                 Observed::Ready(dev) => Observed::Ready(LayoutBinding {
                     domain: LayoutDomain {
                         unique_mount: unique_mount.expect("unique_mount probed for Ready device"),
@@ -568,7 +612,10 @@ mod linux {
         Ok(finish_from_probe(file, outcome))
     }
 
-    pub(super) fn binding_cached(file: &RegularFile, cache: &mut LayoutBindingCache) -> Result<Observed<LayoutBinding>, Error> {
+    pub(super) fn binding_cached(
+        file: &RegularFile,
+        cache: &mut LayoutBindingCache,
+    ) -> Result<Observed<LayoutBinding>, Error> {
         let dev = file.stamp().device;
         if let Some(cached) = cache.lookup_device(dev) {
             return finish_from_cached(file, cached);
@@ -594,7 +641,11 @@ mod linux {
         }
         Ok(finish_from_probe(file, outcome))
     }
-    pub(super) fn page(file: &RegularFile, start: u64, end: u64) -> Result<Observed<LayoutPage>, Error> {
+    pub(super) fn page(
+        file: &RegularFile,
+        start: u64,
+        end: u64,
+    ) -> Result<Observed<LayoutPage>, Error> {
         let mut buffer = Buffer {
             header: Header {
                 start,
@@ -685,7 +736,13 @@ mod tests {
         assert_eq!(bytes(100, &whole), bytes(100, &split));
         assert_eq!(bytes(0, &[]).len(), 38);
         assert_eq!(bytes(100, &whole).len(), 63);
-        let Observed::Ready(runs) = collect(vec![vec![RawExtent::new(10, 100, 20, 0)], vec![RawExtent::new(30, 120, 1000, 1)]], 100) else {
+        let Observed::Ready(runs) = collect(
+            vec![
+                vec![RawExtent::new(10, 100, 20, 0)],
+                vec![RawExtent::new(30, 120, 1000, 1)],
+            ],
+            100,
+        ) else {
             panic!()
         };
         assert_eq!(
@@ -753,7 +810,10 @@ mod tests {
             RawExtent::new(u64::MAX - 1, 0, 5, 0),
             RawExtent::new(0, u64::MAX, 10, 0),
         ] {
-            assert!(matches!(collect(vec![vec![raw]], 100), Observed::Unresolved(_)));
+            assert!(matches!(
+                collect(vec![vec![raw]], 100),
+                Observed::Unresolved(_)
+            ));
         }
         for flag in [8, 0x80, 0x100, 0x200, 0x800, 0x1000, 0x4000, 0x80000000] {
             assert_eq!(
@@ -768,31 +828,56 @@ mod tests {
             );
         }
         assert!(matches!(
-            collect(vec![vec![RawExtent::new(0, 10, 60, 0), RawExtent::new(50, 70, 50, 1)]], 100),
+            collect(
+                vec![vec![
+                    RawExtent::new(0, 10, 60, 0),
+                    RawExtent::new(50, 70, 50, 1)
+                ]],
+                100
+            ),
             Observed::Unresolved(_)
         ));
         assert!(matches!(
-            collect(vec![vec![RawExtent::new(0, 10, 50, 0)], vec![RawExtent::new(0, 10, 50, 0)]], 100),
+            collect(
+                vec![
+                    vec![RawExtent::new(0, 10, 50, 0)],
+                    vec![RawExtent::new(0, 10, 50, 0)]
+                ],
+                100
+            ),
             Observed::Unresolved(_)
         ));
         assert!(matches!(
-            collect(vec![vec![RawExtent::new(0, 10, 50, 1), RawExtent::new(50, 70, 50, 0)]], 100),
+            collect(
+                vec![vec![
+                    RawExtent::new(0, 10, 50, 1),
+                    RawExtent::new(50, 70, 50, 0)
+                ]],
+                100
+            ),
             Observed::Unresolved(_)
         ));
         let mut cursor = LayoutCursor::default();
         for offset in 0..MAX_PAGES as u64 {
             assert!(matches!(
                 cursor
-                    .next(u64::MAX, |a, _| Ok::<_, Infallible>(Observed::Ready(LayoutPage {
-                        extents: vec![RawExtent::new(a, offset, 1, 0)]
-                    })))
+                    .next(u64::MAX, |a, _| Ok::<_, Infallible>(Observed::Ready(
+                        LayoutPage {
+                            extents: vec![RawExtent::new(a, offset, 1, 0)]
+                        }
+                    )))
                     .unwrap(),
                 Observed::Ready(Some(_))
             ));
         }
         assert_eq!(
             cursor
-                .next(u64::MAX, |_, _| -> Result<Observed<LayoutPage>, Infallible> { panic!("limit prevents query") })
+                .next(
+                    u64::MAX,
+                    |_, _| -> Result<Observed<LayoutPage>, Infallible> {
+                        panic!("limit prevents query")
+                    }
+                )
                 .unwrap(),
             Observed::Unresolved(OBSERVATION_LIMIT)
         );
@@ -805,7 +890,11 @@ mod tests {
         assert_eq!(cache.len(), 0);
         assert_eq!(cache.hits(), 0);
         assert_eq!(cache.misses(), 0);
-        assert_eq!(cache.entries.capacity(), 0, "empty cache must perform zero heap allocation");
+        assert_eq!(
+            cache.entries.capacity(),
+            0,
+            "empty cache must perform zero heap allocation"
+        );
 
         let dev_a = CachedBtrfsDevice {
             filesystem: [0x11; 16],
@@ -872,14 +961,19 @@ mod tests {
         assert_eq!(resources.layout_binding_cache_stats(), (0, 0, 0));
 
         let files: Vec<RegularFile> = paths.iter().map(|p| open(p)).collect();
-        let expected: Vec<Observed<LayoutBinding>> = files.iter().map(|f| f.layout_binding().unwrap()).collect();
+        let expected: Vec<Observed<LayoutBinding>> =
+            files.iter().map(|f| f.layout_binding().unwrap()).collect();
 
         for (rf, exp) in files.iter().zip(expected.iter()) {
             assert_eq!(&rf.layout_binding_cached(&mut cache).unwrap(), exp);
             assert_eq!(&resources.layout_binding(rf).unwrap(), exp);
         }
         assert_eq!(cache.len(), 1, "all three files share one st_dev");
-        assert_eq!(cache.misses(), 1, "device-scoped probe runs once per st_dev");
+        assert_eq!(
+            cache.misses(),
+            1,
+            "device-scoped probe runs once per st_dev"
+        );
         assert_eq!(cache.hits(), 2, "remaining files hit st_dev cache");
         assert_eq!(resources.layout_binding_cache_stats(), (1, 2, 1));
 
@@ -902,7 +996,10 @@ mod tests {
             assert_eq!(cache.hits(), 3);
 
             // Re-probing the primary device still returns its exact isolated binding as a cache hit.
-            assert_eq!(files[0].layout_binding_cached(&mut cache).unwrap(), expected[0]);
+            assert_eq!(
+                files[0].layout_binding_cached(&mut cache).unwrap(),
+                expected[0]
+            );
             assert_eq!(cache.misses(), 2);
             assert_eq!(cache.hits(), 4);
 

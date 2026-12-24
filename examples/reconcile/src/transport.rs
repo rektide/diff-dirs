@@ -53,7 +53,11 @@ impl From<&Progress> for Work {
 }
 
 /// Ensure cursor publication path lies strictly outside the source and every target root.
-pub fn publication_path(cursor: &Path, source_root: &Path, target_roots: &[PathBuf]) -> Result<PathBuf> {
+pub fn publication_path(
+    cursor: &Path,
+    source_root: &Path,
+    target_roots: &[PathBuf],
+) -> Result<PathBuf> {
     let parent = cursor
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -67,7 +71,9 @@ pub fn publication_path(cursor: &Path, source_root: &Path, target_roots: &[PathB
             if root.is_absolute() {
                 root.to_path_buf()
             } else {
-                std::env::current_dir().map(|cwd| cwd.join(root)).unwrap_or_else(|_| root.to_path_buf())
+                std::env::current_dir()
+                    .map(|cwd| cwd.join(root))
+                    .unwrap_or_else(|_| root.to_path_buf())
             }
         });
         if resolved.starts_with(&canon_root) || canon_root.starts_with(&resolved) {
@@ -82,7 +88,11 @@ pub fn publication_path(cursor: &Path, source_root: &Path, target_roots: &[PathB
     Ok(resolved)
 }
 
-pub fn write<C: Serialize + Clone + Eq>(cursor: &Path, parts: &PartsV7<C>, policies: Vec<PolicyConfig>) -> Result<()> {
+pub fn write<C: Serialize + Clone + Eq>(
+    cursor: &Path,
+    parts: &PartsV7<C>,
+    policies: Vec<PolicyConfig>,
+) -> Result<()> {
     validate_config(parts, &policies)?;
     let envelope = Snapshot {
         schema: SCHEMA.to_owned(),
@@ -95,7 +105,9 @@ pub fn write<C: Serialize + Clone + Eq>(cursor: &Path, parts: &PartsV7<C>, polic
         return Err("cursor file exceeds maximum transport size".into());
     }
     let parent = cursor.parent().ok_or("cursor path has no parent")?;
-    let mut temp = tempfile::Builder::new().prefix(".reconcile-cursor-").tempfile_in(parent)?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(".reconcile-cursor-")
+        .tempfile_in(parent)?;
     temp.write_all(&encoded)?;
     temp.as_file_mut().flush()?;
     temp.persist(cursor).map_err(|e| e.error)?;
@@ -115,7 +127,11 @@ pub fn read(cursor: &Path) -> Result<(PartsV7<LaneContext>, Vec<PolicyConfig>)> 
         return Err(format!("unsupported cursor schema {:?}", snapshot.schema).into());
     }
     if snapshot.version != PARTS_V7_VERSION {
-        return Err(format!("unsupported cursor version {} (expected {})", snapshot.version, PARTS_V7_VERSION).into());
+        return Err(format!(
+            "unsupported cursor version {} (expected {})",
+            snapshot.version, PARTS_V7_VERSION
+        )
+        .into());
     }
     validate_config(&snapshot.parts, &snapshot.policies)?;
     Ok((snapshot.parts, snapshot.policies))

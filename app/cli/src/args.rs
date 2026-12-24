@@ -17,7 +17,11 @@ pub enum Format {
 pub enum Command {
     Help,
     Version,
-    Compare { original: PathBuf, target: PathBuf, format: Format },
+    Compare {
+        original: PathBuf,
+        target: PathBuf,
+        format: Format,
+    },
 }
 
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
@@ -56,7 +60,11 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
     }
     let target = paths.pop().unwrap();
     let original = paths.pop().unwrap();
-    Ok(Command::Compare { original, target, format })
+    Ok(Command::Compare {
+        original,
+        target,
+        format,
+    })
 }
 
 fn parse_format(value: Option<&str>) -> Result<Format, String> {

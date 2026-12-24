@@ -9,19 +9,44 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Operation {
-    Xor { offset: u64, mask: u8 },
-    Resize { new_size: u64, append_byte: u8 },
-    Mtime { seconds: i64 },
-    Mode { mode: u32 },
-    Add { entry: Entry },
+    Xor {
+        offset: u64,
+        mask: u8,
+    },
+    Resize {
+        new_size: u64,
+        append_byte: u8,
+    },
+    Mtime {
+        seconds: i64,
+    },
+    Mode {
+        mode: u32,
+    },
+    Add {
+        entry: Entry,
+    },
     Remove,
-    Rename { to: String },
-    TypeToLink { target: String },
+    Rename {
+        to: String,
+    },
+    TypeToLink {
+        target: String,
+    },
     EqualIndependent,
-    Cow { range: Range, xor: Option<(u64, u8)> },
-    HolePunch { range: Range },
-    HoleFill { range: Range },
-    LinkTarget { target: String },
+    Cow {
+        range: Range,
+        xor: Option<(u64, u8)>,
+    },
+    HolePunch {
+        range: Range,
+    },
+    HoleFill {
+        range: Range,
+    },
+    LinkTarget {
+        target: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -60,18 +85,39 @@ pub struct DestinationPlan {
 pub fn resolve(spec: &FixtureSpec, d: &DestinationSpec) -> Result<ResolvedQuotas> {
     let (basis_points, numerator, denominator, counts) = match &d.quotas {
         Quotas::Exact { counts } => {
-            let total = counts.values().try_fold(0u64, |n, c| n.checked_add(*c).ok_or("quota overflow"))?;
+            let total = counts
+                .values()
+                .try_fold(0u64, |n, c| n.checked_add(*c).ok_or("quota overflow"))?;
             (None, total, 1, counts.clone())
         }
-        Quotas::Rate { basis_points, weights } => {
+        Quotas::Rate {
+            basis_points,
+            weights,
+        } => {
             let numerator = spec.shape.files * u64::from(*basis_points);
             let count = numerator / 10000;
-            let shares = apportion(count, &MutationClass::ALL.iter().map(|c| *weights.get(c).unwrap_or(&0)).collect::<Vec<_>>())?;
-            (Some(*basis_points), numerator, 10000, MutationClass::ALL.into_iter().zip(shares).collect())
+            let shares = apportion(
+                count,
+                &MutationClass::ALL
+                    .iter()
+                    .map(|c| *weights.get(c).unwrap_or(&0))
+                    .collect::<Vec<_>>(),
+            )?;
+            (
+                Some(*basis_points),
+                numerator,
+                10000,
+                MutationClass::ALL.into_iter().zip(shares).collect(),
+            )
         }
     };
-    let counts: BTreeMap<_, _> = MutationClass::ALL.into_iter().map(|c| (c, *counts.get(&c).unwrap_or(&0))).collect();
-    let requested = counts.values().try_fold(0u64, |n, c| n.checked_add(*c).ok_or("quota overflow"))?;
+    let counts: BTreeMap<_, _> = MutationClass::ALL
+        .into_iter()
+        .map(|c| (c, *counts.get(&c).unwrap_or(&0)))
+        .collect();
+    let requested = counts
+        .values()
+        .try_fold(0u64, |n, c| n.checked_add(*c).ok_or("quota overflow"))?;
     if requested > spec.budgets.max_entries {
         return Err("mutation root quota exceeds entry budget".into());
     }
@@ -97,7 +143,10 @@ fn overlaps(reserved: &BTreeSet<String>, path: &str) -> bool {
         at = parent(at);
     }
     let prefix = format!("{path}/");
-    reserved.range(prefix.clone()..).next().is_some_and(|s| s.starts_with(&prefix))
+    reserved
+        .range(prefix.clone()..)
+        .next()
+        .is_some_and(|s| s.starts_with(&prefix))
 }
 
 fn eligible(entry: &Entry, class: MutationClass, subtree: bool) -> bool {
@@ -107,20 +156,31 @@ fn eligible(entry: &Entry, class: MutationClass, subtree: bool) -> bool {
         MutationClass::BytesBetweenPrefixes => size.is_some_and(|n| n > 16384),
         MutationClass::BytesLate => size.is_some_and(|n| {
             n > 32769
-                && entry
-                    .payload()
-                    .is_some_and(|p| p.kind != ContentKind::CommonHeader || n > p.common_header_bytes)
+                && entry.payload().is_some_and(|p| {
+                    p.kind != ContentKind::CommonHeader || n > p.common_header_bytes
+                })
         }),
         MutationClass::CowEqual | MutationClass::CowChanged => size.is_some_and(|n| n >= 12288),
-        MutationClass::HolePunch => size.is_some_and(|n| n >= 12288) && entry.payload().is_some_and(|p| p.kind == ContentKind::ZeroAllocated),
-        MutationClass::HoleFill => {
+        MutationClass::HolePunch => {
             size.is_some_and(|n| n >= 12288)
                 && entry
                     .payload()
-                    .is_some_and(|p| p.kind == ContentKind::Sparse && !p.written.iter().any(|r| r.offset < 8192 && r.offset + r.length > 4096))
+                    .is_some_and(|p| p.kind == ContentKind::ZeroAllocated)
+        }
+        MutationClass::HoleFill => {
+            size.is_some_and(|n| n >= 12288)
+                && entry.payload().is_some_and(|p| {
+                    p.kind == ContentKind::Sparse
+                        && !p
+                            .written
+                            .iter()
+                            .any(|r| r.offset < 8192 && r.offset + r.length > 4096)
+                })
         }
         MutationClass::LinkTarget => matches!(entry.entry, EntryKind::Link { .. }),
-        MutationClass::Remove | MutationClass::Rename if subtree => !entry.path.is_empty() && matches!(entry.entry, EntryKind::Directory),
+        MutationClass::Remove | MutationClass::Rename if subtree => {
+            !entry.path.is_empty() && matches!(entry.entry, EntryKind::Directory)
+        }
         MutationClass::Add => matches!(entry.entry, EntryKind::Directory),
         _ => size.is_some(),
     }
@@ -138,17 +198,32 @@ fn mutation_mtime(entry: &Entry, spec: &FixtureSpec) -> Result<i64> {
     entry
         .mtime_seconds
         .checked_add(spec.metadata.mtime_delta_seconds)
-        .ok_or_else(|| format!("invalid mtime-only timestamp at {}: source mtime plus delta overflows i64", entry.path).into())
+        .ok_or_else(|| {
+            format!(
+                "invalid mtime-only timestamp at {}: source mtime plus delta overflows i64",
+                entry.path
+            )
+            .into()
+        })
 }
 
-pub fn plan_destination(spec: &FixtureSpec, entries: &[Entry], d: &DestinationSpec) -> Result<DestinationPlan> {
-    let seed = d.seed.unwrap_or_else(|| derive(spec.seed, &["destination", &d.id]));
+pub fn plan_destination(
+    spec: &FixtureSpec,
+    entries: &[Entry],
+    d: &DestinationSpec,
+) -> Result<DestinationPlan> {
+    let seed = d
+        .seed
+        .unwrap_or_else(|| derive(spec.seed, &["destination", &d.id]));
     let quotas = resolve(spec, d)?;
     let mut reserved = BTreeSet::new();
     let mut mutations = Vec::new();
     let mut fresh = 0;
     let mut leaf_counts = BTreeMap::<String, u32>::new();
-    for e in entries.iter().filter(|e| !matches!(e.entry, EntryKind::Directory)) {
+    for e in entries
+        .iter()
+        .filter(|e| !matches!(e.entry, EntryKind::Directory))
+    {
         *leaf_counts.entry(parent(&e.path).into()).or_default() += 1;
     }
     // Structural roots first, scarce representation classes next, then long-file
@@ -174,7 +249,10 @@ pub fn plan_destination(spec: &FixtureSpec, entries: &[Entry], d: &DestinationSp
     for class in order {
         let count = quotas.counts[&class];
         let mut rng = SplitMix64(derive(seed, &["mutation", class.name()]));
-        let mut candidates: Vec<_> = entries.iter().filter(|e| eligible(e, class, d.structural_subtrees)).collect();
+        let mut candidates: Vec<_> = entries
+            .iter()
+            .filter(|e| eligible(e, class, d.structural_subtrees))
+            .collect();
         rng.shuffle(&mut candidates);
         let mut selected = 0;
         let mut candidate_index = 0;
@@ -240,7 +318,9 @@ pub fn plan_destination(spec: &FixtureSpec, entries: &[Entry], d: &DestinationSp
                     }
                 }
                 MutationClass::BytesResize => Operation::Resize {
-                    new_size: if size > 0 && (rng.below(2) == 0 || size + 17 > spec.budgets.max_file_bytes) {
+                    new_size: if size > 0
+                        && (rng.below(2) == 0 || size + 17 > spec.budgets.max_file_bytes)
+                    {
                         size - 1
                     } else {
                         size + 17
@@ -250,7 +330,9 @@ pub fn plan_destination(spec: &FixtureSpec, entries: &[Entry], d: &DestinationSp
                 MutationClass::MtimeOnly => Operation::Mtime {
                     seconds: mutation_mtime(entry, spec)?,
                 },
-                MutationClass::ModeOnly => Operation::Mode { mode: entry.mode ^ 0o100 },
+                MutationClass::ModeOnly => Operation::Mode {
+                    mode: entry.mode ^ 0o100,
+                },
                 MutationClass::Remove => Operation::Remove,
                 MutationClass::Rename => Operation::Rename {
                     to: join(parent(&entry.path), &fresh_name(fresh, spec)),
@@ -262,7 +344,10 @@ pub fn plan_destination(spec: &FixtureSpec, entries: &[Entry], d: &DestinationSp
                 MutationClass::CowEqual | MutationClass::CowChanged => {
                     let offset = ((size - 4097) / 4096) * 4096;
                     Operation::Cow {
-                        range: Range { offset, length: 4096 },
+                        range: Range {
+                            offset,
+                            length: 4096,
+                        },
                         xor: if class == MutationClass::CowChanged {
                             Some((offset + 71, 0xa5))
                         } else {
@@ -271,13 +356,21 @@ pub fn plan_destination(spec: &FixtureSpec, entries: &[Entry], d: &DestinationSp
                     }
                 }
                 MutationClass::HolePunch => Operation::HolePunch {
-                    range: Range { offset: 4096, length: 4096 },
+                    range: Range {
+                        offset: 4096,
+                        length: 4096,
+                    },
                 },
                 MutationClass::HoleFill => Operation::HoleFill {
-                    range: Range { offset: 4096, length: 4096 },
+                    range: Range {
+                        offset: 4096,
+                        length: 4096,
+                    },
                 },
                 MutationClass::LinkTarget => {
-                    let EntryKind::Link { target } = &entry.entry else { unreachable!() };
+                    let EntryKind::Link { target } = &entry.entry else {
+                        unreachable!()
+                    };
                     let mut bytes = target.as_bytes().to_vec();
                     let last = bytes.last_mut().unwrap();
                     *last = if *last == b'a' { b'b' } else { b'a' };
@@ -293,7 +386,12 @@ pub fn plan_destination(spec: &FixtureSpec, entries: &[Entry], d: &DestinationSp
                         mtime_seconds: spec.metadata.epoch_seconds,
                         entry: EntryKind::File {
                             size: 4096,
-                            payload: Payload::new(ContentKind::Random, derive(seed, &["mutation", "add", &fresh.to_string()]), 4096, 4096),
+                            payload: Payload::new(
+                                ContentKind::Random,
+                                derive(seed, &["mutation", "add", &fresh.to_string()]),
+                                4096,
+                                4096,
+                            ),
                         },
                     },
                 },
@@ -331,9 +429,9 @@ pub fn plan_destination(spec: &FixtureSpec, entries: &[Entry], d: &DestinationSp
             .into());
         }
     }
-    let write_bytes = mutations
-        .iter()
-        .try_fold(0u64, |n, m| n.checked_add(m.write_bytes).ok_or("mutation byte overflow"))?;
+    let write_bytes = mutations.iter().try_fold(0u64, |n, m| {
+        n.checked_add(m.write_bytes).ok_or("mutation byte overflow")
+    })?;
     let out = DestinationPlan {
         id: d.id.clone(),
         profile: d.profile.clone(),
@@ -357,14 +455,26 @@ pub fn writes(op: &Operation, size: u64) -> Result<u64> {
             .ok_or("add must be a regular file")?
             .written
             .iter()
-            .try_fold(0u64, |n, r| n.checked_add(r.length).ok_or("add write overflow"))?,
+            .try_fold(0u64, |n, r| {
+                n.checked_add(r.length).ok_or("add write overflow")
+            })?,
         _ => 0,
     })
 }
 
 impl DestinationPlan {
-    pub fn validate(&self, spec: &FixtureSpec, entries: &[Entry], d: &DestinationSpec) -> Result<()> {
-        if self.profile != d.profile || self.quotas != resolve(spec, d)? || self.seed != d.seed.unwrap_or_else(|| derive(spec.seed, &["destination", &d.id])) {
+    pub fn validate(
+        &self,
+        spec: &FixtureSpec,
+        entries: &[Entry],
+        d: &DestinationSpec,
+    ) -> Result<()> {
+        if self.profile != d.profile
+            || self.quotas != resolve(spec, d)?
+            || self.seed
+                != d.seed
+                    .unwrap_or_else(|| derive(spec.seed, &["destination", &d.id]))
+        {
             return Err("destination descriptor mismatch".into());
         }
         let by_path: BTreeMap<_, _> = entries.iter().map(|e| (e.path.as_str(), e)).collect();
@@ -373,58 +483,95 @@ impl DestinationPlan {
         let mut counts: BTreeMap<_, u64> = MutationClass::ALL.into_iter().map(|c| (c, 0)).collect();
         let mut total_writes = 0u64;
         for m in &self.mutations {
-            if !ids.insert(&m.id) || !crate::spec::valid_component(&m.id) || m.id.len() > 128 || overlaps(&reserved, &m.path) {
+            if !ids.insert(&m.id)
+                || !crate::spec::valid_component(&m.id)
+                || m.id.len() > 128
+                || overlaps(&reserved, &m.path)
+            {
                 return Err("mutation collision/duplicate/unsafe ID".into());
             }
             let entry = by_path.get(m.path.as_str()).copied();
             let size = entry.and_then(Entry::size).unwrap_or(0);
-            if m.class != MutationClass::Add && entry.is_none_or(|e| !eligible(e, m.class, d.structural_subtrees)) {
+            if m.class != MutationClass::Add
+                && entry.is_none_or(|e| !eligible(e, m.class, d.structural_subtrees))
+            {
                 return Err("ineligible mutation coordinate".into());
             }
             let valid = match (&m.class, &m.op) {
-                (MutationClass::BytesEarly, Operation::Xor { offset, mask }) => *mask != 0 && *offset < size.min(16384),
-                (MutationClass::BytesBetweenPrefixes, Operation::Xor { offset, mask }) => *mask != 0 && *offset >= 16384 && *offset < size.min(32768),
+                (MutationClass::BytesEarly, Operation::Xor { offset, mask }) => {
+                    *mask != 0 && *offset < size.min(16384)
+                }
+                (MutationClass::BytesBetweenPrefixes, Operation::Xor { offset, mask }) => {
+                    *mask != 0 && *offset >= 16384 && *offset < size.min(32768)
+                }
                 (MutationClass::BytesLate, Operation::Xor { offset, mask }) => {
                     *mask != 0
                         && *offset > 32768
                         && *offset < size
-                        && entry
-                            .unwrap()
-                            .payload()
-                            .is_some_and(|p| p.kind != ContentKind::CommonHeader || *offset >= p.common_header_bytes)
+                        && entry.unwrap().payload().is_some_and(|p| {
+                            p.kind != ContentKind::CommonHeader || *offset >= p.common_header_bytes
+                        })
                 }
-                (MutationClass::BytesResize, Operation::Resize { new_size, .. }) => *new_size != size && *new_size <= spec.budgets.max_file_bytes,
-                (MutationClass::MtimeOnly, Operation::Mtime { seconds }) => *seconds == mutation_mtime(entry.unwrap(), spec)?,
-                (MutationClass::ModeOnly, Operation::Mode { mode }) => *mode == entry.unwrap().mode ^ 0o100,
+                (MutationClass::BytesResize, Operation::Resize { new_size, .. }) => {
+                    *new_size != size && *new_size <= spec.budgets.max_file_bytes
+                }
+                (MutationClass::MtimeOnly, Operation::Mtime { seconds }) => {
+                    *seconds == mutation_mtime(entry.unwrap(), spec)?
+                }
+                (MutationClass::ModeOnly, Operation::Mode { mode }) => {
+                    *mode == entry.unwrap().mode ^ 0o100
+                }
                 (MutationClass::Remove, Operation::Remove) => true,
                 (MutationClass::Rename, Operation::Rename { to }) => {
-                    if by_path.contains_key(to.as_str()) || overlaps(&reserved, to) || beneath(to, &m.path) || parent(to) != parent(&m.path) {
+                    if by_path.contains_key(to.as_str())
+                        || overlaps(&reserved, to)
+                        || beneath(to, &m.path)
+                        || parent(to) != parent(&m.path)
+                    {
                         return Err("rename destination collision".into());
                     }
                     reserved.insert(to.clone());
                     true
                 }
-                (MutationClass::TypeChange, Operation::TypeToLink { target }) => !target.is_empty() && !target.contains('\0'),
+                (MutationClass::TypeChange, Operation::TypeToLink { target }) => {
+                    !target.is_empty() && !target.contains('\0')
+                }
                 (MutationClass::EqualIndependent, Operation::EqualIndependent) => true,
-                (MutationClass::CowEqual, Operation::Cow { range, xor: None }) => valid_range(*range, size),
+                (MutationClass::CowEqual, Operation::Cow { range, xor: None }) => {
+                    valid_range(*range, size)
+                }
                 (
                     MutationClass::CowChanged,
                     Operation::Cow {
                         range,
                         xor: Some((offset, mask)),
                     },
-                ) => valid_range(*range, size) && *mask != 0 && *offset >= range.offset && *offset < range.offset + range.length,
-                (MutationClass::HolePunch, Operation::HolePunch { range }) | (MutationClass::HoleFill, Operation::HoleFill { range }) => {
-                    *range == Range { offset: 4096, length: 4096 }
+                ) => {
+                    valid_range(*range, size)
+                        && *mask != 0
+                        && *offset >= range.offset
+                        && *offset < range.offset + range.length
                 }
-                (MutationClass::LinkTarget, Operation::LinkTarget { target }) => {
-                    !target.is_empty() && !target.contains('\0') && entry.is_some_and(|e| matches!(&e.entry, EntryKind::Link { target: old } if old != target))
+                (MutationClass::HolePunch, Operation::HolePunch { range })
+                | (MutationClass::HoleFill, Operation::HoleFill { range }) => {
+                    *range
+                        == Range {
+                            offset: 4096,
+                            length: 4096,
+                        }
                 }
+                (MutationClass::LinkTarget, Operation::LinkTarget { target }) => !target.is_empty()
+                    && !target.contains('\0')
+                    && entry.is_some_and(
+                        |e| matches!(&e.entry, EntryKind::Link { target: old } if old != target),
+                    ),
                 (MutationClass::Add, Operation::Add { entry: new }) => {
                     new.path == m.path
                         && !by_path.contains_key(m.path.as_str())
                         && matches!(new.entry, EntryKind::File { .. })
-                        && by_path.get(parent(&m.path)).is_some_and(|e| matches!(e.entry, EntryKind::Directory))
+                        && by_path
+                            .get(parent(&m.path))
+                            .is_some_and(|e| matches!(e.entry, EntryKind::Directory))
                 }
                 _ => false,
             };
@@ -438,18 +585,30 @@ impl DestinationPlan {
             }
             *counts.get_mut(&m.class).unwrap() += 1;
             reserved.insert(m.path.clone());
-            total_writes = total_writes.checked_add(m.write_bytes).ok_or("mutation byte overflow")?;
+            total_writes = total_writes
+                .checked_add(m.write_bytes)
+                .ok_or("mutation byte overflow")?;
         }
         if total_writes != self.write_bytes || counts != self.quotas.counts {
             return Err("mutation count/write mismatch".into());
         }
         // Validate final shape/path safety without touching the filesystem.
         let expected = crate::oracle::expected_entries(entries, self, &BTreeSet::new())?;
-        crate::plan::validate_entries(&expected.values().map(|e| e.entry.clone()).collect::<Vec<_>>(), spec)?;
+        crate::plan::validate_entries(
+            &expected
+                .values()
+                .map(|e| e.entry.clone())
+                .collect::<Vec<_>>(),
+            spec,
+        )?;
         Ok(())
     }
 }
 
 fn valid_range(range: Range, size: u64) -> bool {
-    range.length > 0 && range.offset.is_multiple_of(4096) && range.length.is_multiple_of(4096) && range.offset > 0 && range.end().is_some_and(|end| end < size)
+    range.length > 0
+        && range.offset.is_multiple_of(4096)
+        && range.length.is_multiple_of(4096)
+        && range.offset > 0
+        && range.end().is_some_and(|end| end < size)
 }

@@ -67,11 +67,19 @@ impl RunSpec {
     pub fn validate(&self) -> Result<()> {
         self.recipe.core()?;
         let ids: BTreeSet<_> = self.destination_ids.iter().collect();
-        if ids.is_empty() || ids.len() != self.destination_ids.len() || ids.iter().any(|id| !valid_component(id)) {
+        if ids.is_empty()
+            || ids.len() != self.destination_ids.len()
+            || ids.iter().any(|id| !valid_component(id))
+        {
             return Err("destination IDs must be nonempty, distinct, safe stable IDs".into());
         }
-        if !relative(&self.directory) || self.inspection != Inspection::Immediate && !self.directory.is_empty() {
-            return Err("directory must be a safe relative path and is only valid for immediate inspection".into());
+        if !relative(&self.directory)
+            || self.inspection != Inspection::Immediate && !self.directory.is_empty()
+        {
+            return Err(
+                "directory must be a safe relative path and is only valid for immediate inspection"
+                    .into(),
+            );
         }
         if self.threads > 256
             || self.max_outcomes == 0
@@ -82,10 +90,19 @@ impl RunSpec {
             return Err("invalid thread/outcome resource bounds".into());
         }
         match &self.coverage {
-            Coverage::Paths { paths } if paths.is_empty() || paths.iter().any(|p| p.is_empty() || !relative(p)) || paths.windows(2).any(|w| w[0] >= w[1]) => {
-                return Err("sparse paths must be nonempty sorted distinct safe relative coordinates".into());
+            Coverage::Paths { paths }
+                if paths.is_empty()
+                    || paths.iter().any(|p| p.is_empty() || !relative(p))
+                    || paths.windows(2).any(|w| w[0] >= w[1]) =>
+            {
+                return Err(
+                    "sparse paths must be nonempty sorted distinct safe relative coordinates"
+                        .into(),
+                );
             }
-            Coverage::SupportedLayout if self.recipe.layout.is_none() => return Err("supported-layout coverage requires a layout recipe".into()),
+            Coverage::SupportedLayout if self.recipe.layout.is_none() => {
+                return Err("supported-layout coverage requires a layout recipe".into());
+            }
             _ => (),
         }
         Ok(())
@@ -162,10 +179,16 @@ impl Matrix {
                 spec.validate()?;
                 controls.push((control.id.clone(), spec));
             }
-            let baseline = controls.iter().position(|(id, _)| *id == c.baseline).ok_or("missing baseline control")?;
+            let baseline = controls
+                .iter()
+                .position(|(id, _)| *id == c.baseline)
+                .ok_or("missing baseline control")?;
             controls.swap(0, baseline);
             // Weaker stat predicates are intentionally isolated cells, not fast content controls.
-            if controls.iter().any(|(_, s)| s.recipe.predicate() != controls[0].1.recipe.predicate()) {
+            if controls
+                .iter()
+                .any(|(_, s)| s.recipe.predicate() != controls[0].1.recipe.predicate())
+            {
                 return Err("cell controls must select the same predicate (stat baselines need separate cells)".into());
             }
             out.push(ResolvedCell {

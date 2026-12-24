@@ -17,11 +17,13 @@ use diff_dirs_perf_fixture::{
 };
 use diff_dirs_tree_compare::{LaneOutcome, LaneSpec, Step, Walker, WalkerConfig};
 use diff_dirs_tree_inspect::observation::{
-    Available, DeclaredEntry, DirectoryInput, EarlyHints, NameAdmission, ObservationPolicy, ObservedLane, PolicyError, RootAdmission, RootBinding,
-    ShapeDecision, ShapeInput, SidePresence, Sides, SourceObservation,
+    Available, DeclaredEntry, DirectoryInput, EarlyHints, NameAdmission, ObservationPolicy,
+    ObservedLane, PolicyError, RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence,
+    Sides, SourceObservation,
 };
 use diff_dirs_tree_inspect::{
-    Comparison, ComparisonRecipe, Execution, Kind, ManifestId, NativePlatform, SideDemands, SourceDiagnostics, SourceWorkDiagnostics,
+    Comparison, ComparisonRecipe, Execution, Kind, ManifestId, NativePlatform, SideDemands,
+    SourceDiagnostics, SourceWorkDiagnostics,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -101,7 +103,12 @@ struct OwnedName {
     source_requested: bool,
 }
 impl Prepared {
-    pub fn new(root: &Path, ready: &Ready, spec: &RunSpec, maps: Option<&Inventory>) -> Result<Self> {
+    pub fn new(
+        root: &Path,
+        ready: &Ready,
+        spec: &RunSpec,
+        maps: Option<&Inventory>,
+    ) -> Result<Self> {
         spec.validate()?;
         let root = std::fs::canonicalize(root)?;
         if root != ready.root {
@@ -115,7 +122,10 @@ impl Prepared {
             }
             for line in std::fs::read_to_string(root.join(format!("oracle/{id}.jsonl")))?.lines() {
                 let row: ReferenceRow = serde_json::from_str(line)?;
-                if reference.insert((id.clone(), row.path.clone()), row).is_some() {
+                if reference
+                    .insert((id.clone(), row.path.clone()), row)
+                    .is_some()
+                {
                     return Err("duplicate oracle coordinate".into());
                 }
             }
@@ -125,29 +135,51 @@ impl Prepared {
     /// Reconstruct untimed declaration/coverage identities from retained logical
     /// coordinates. This performs no filesystem access, allowing historical
     /// reports to use their bound realization instead of the current fixture.
-    pub fn from_reference(ready: &Ready, spec: &RunSpec, reference: BTreeMap<(String, String), ReferenceRow>, maps: Option<&Inventory>) -> Result<Self> {
+    pub fn from_reference(
+        ready: &Ready,
+        spec: &RunSpec,
+        reference: BTreeMap<(String, String), ReferenceRow>,
+        maps: Option<&Inventory>,
+    ) -> Result<Self> {
         spec.validate()?;
         let root = ready.root.clone();
         let selected = match &spec.coverage {
             Coverage::Union => None,
             Coverage::Paths { paths } => {
-                if paths.iter().any(|p| !reference.keys().any(|(_, path)| path == p)) {
+                if paths
+                    .iter()
+                    .any(|p| !reference.keys().any(|(_, path)| path == p))
+                {
                     return Err("unknown sparse coordinate".into());
                 }
                 Some(paths.iter().cloned().collect())
             }
             Coverage::SupportedLayout => {
-                let maps = maps.ok_or("supported cohort requires independent full layout evidence")?;
+                let maps =
+                    maps.ok_or("supported cohort requires independent full layout evidence")?;
                 let mut paths = BTreeSet::new();
-                for row in reference.values().filter(|r| r.source_kind.as_deref() == Some("file")) {
+                for row in reference
+                    .values()
+                    .filter(|r| r.source_kind.as_deref() == Some("file"))
+                {
                     if spec.destination_ids.iter().all(|id| {
                         let pair = reference.get(&(id.clone(), row.path.clone()));
                         pair.is_some_and(|r| r.target_kind.as_deref() == Some("file"))
-                            && [format!("source/{}", row.path), format!("destinations/{id}/{}", row.path)].iter().all(|key| {
+                            && [
+                                format!("source/{}", row.path),
+                                format!("destinations/{id}/{}", row.path),
+                            ]
+                            .iter()
+                            .all(|key| {
                                 maps.files
                                     .get(key)
                                     .and_then(FileEvidence::observation)
-                                    .is_some_and(|o| matches!(layout::relation(o, o, layout::Scope::Full), layout::Relation::Equal))
+                                    .is_some_and(|o| {
+                                        matches!(
+                                            layout::relation(o, o, layout::Scope::Full),
+                                            layout::Relation::Equal
+                                        )
+                                    })
                             })
                     }) {
                         paths.insert(row.path.clone());
@@ -171,7 +203,10 @@ impl Prepared {
             .collect::<BTreeMap<_, _>>();
         let mut declared = BTreeMap::<String, Vec<Vec<OwnedName>>>::new();
         for (lane, id) in spec.destination_ids.iter().enumerate() {
-            for row in reference.values().filter(|r| r.destination == *id && !r.path.is_empty()) {
+            for row in reference
+                .values()
+                .filter(|r| r.destination == *id && !r.path.is_empty())
+            {
                 if !visible(&reference, id, &row.path, spec) {
                     continue;
                 }
@@ -179,7 +214,9 @@ impl Prepared {
                     && !paths.contains(&row.path)
                     && !(row.source_kind.as_deref() == Some("directory")
                         && row.target_kind.as_deref() == Some("directory")
-                        && paths.iter().any(|p| p.starts_with(&format!("{}/", row.path))))
+                        && paths
+                            .iter()
+                            .any(|p| p.starts_with(&format!("{}/", row.path))))
                 {
                     continue;
                 }
@@ -205,10 +242,24 @@ impl Prepared {
         }
         let declaration = reference
             .iter()
-            .map(|((id, path), row)| (id, path, &row.source_kind, &row.target_kind, reference_ids[path]))
+            .map(|((id, path), row)| {
+                (
+                    id,
+                    path,
+                    &row.source_kind,
+                    &row.target_kind,
+                    reference_ids[path],
+                )
+            })
             .collect::<Vec<_>>();
         let manifest = |role: &str, binding: &str| -> Result<ManifestId> {
-            let hash = sha256(&canonical(&("diff-dirs.perf.declarations/v1", role, binding, spec.identity()?, &declaration))?);
+            let hash = sha256(&canonical(&(
+                "diff-dirs.perf.declarations/v1",
+                role,
+                binding,
+                spec.identity()?,
+                &declaration,
+            ))?);
             let mut digest = [0; 32];
             for (i, byte) in digest.iter_mut().enumerate() {
                 *byte = u8::from_str_radix(&hash[i * 2..i * 2 + 2], 16)?;
@@ -229,12 +280,19 @@ impl Prepared {
                     + lanes.capacity() * std::mem::size_of::<Vec<OwnedName>>()
                     + lanes
                         .iter()
-                        .map(|names| names.capacity() * std::mem::size_of::<OwnedName>() + names.iter().map(|n| n.name.capacity()).sum::<usize>())
+                        .map(|names| {
+                            names.capacity() * std::mem::size_of::<OwnedName>()
+                                + names.iter().map(|n| n.name.capacity()).sum::<usize>()
+                        })
                         .sum::<usize>()
             })
             .sum();
         let outcome_capacity = if spec.inspection == Inspection::Declared {
-            declared.values().flat_map(|lanes| lanes.iter()).map(Vec::len).sum::<usize>()
+            declared
+                .values()
+                .flat_map(|lanes| lanes.iter())
+                .map(Vec::len)
+                .sum::<usize>()
         } else {
             reference
                 .iter()
@@ -244,7 +302,11 @@ impl Prepared {
         .min(spec.max_outcomes);
         Ok(Self {
             source: root.join("source"),
-            targets: spec.destination_ids.iter().map(|id| root.join("destinations").join(id)).collect(),
+            targets: spec
+                .destination_ids
+                .iter()
+                .map(|id| root.join("destinations").join(id))
+                .collect(),
             root,
             spec: spec.clone(),
             selected,
@@ -262,7 +324,12 @@ impl Prepared {
         self.selected.as_ref().is_none_or(|s| s.contains(path))
     }
     pub fn declaration_identities(&self) -> (String, String) {
-        let hex = |id: ManifestId| id.digest.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let hex = |id: ManifestId| {
+            id.digest
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
         (hex(self.desired_manifest), hex(self.owned_manifest))
     }
     pub fn declared_contains(&self, id: &str, path: &str) -> bool {
@@ -271,7 +338,11 @@ impl Prepared {
         };
         self.declared
             .get(diff_dirs_perf_fixture::plan::parent(path))
-            .is_some_and(|lanes| lanes[lane].iter().any(|n| Some(n.name.as_os_str()) == Path::new(path).file_name()))
+            .is_some_and(|lanes| {
+                lanes[lane]
+                    .iter()
+                    .any(|n| Some(n.name.as_os_str()) == Path::new(path).file_name())
+            })
     }
     pub fn run(&self, recorder: &Recorder, pool: &rayon::ThreadPool) -> Result<Measured> {
         let inputs = self.inputs()?;
@@ -286,17 +357,30 @@ impl Prepared {
             setup_ns: start.elapsed().as_nanos(),
         })
     }
-    pub fn run_with_inputs(&self, recorder: &Recorder, pool: &rayon::ThreadPool, inputs: &Inputs<'_>) -> Result<Measured> {
+    pub fn run_with_inputs(
+        &self,
+        recorder: &Recorder,
+        pool: &rayon::ThreadPool,
+        inputs: &Inputs<'_>,
+    ) -> Result<Measured> {
         if !std::ptr::eq(self, inputs.owner) {
             return Err("foreign prepared comparison inputs".into());
         }
         let start = Instant::now();
         let operation = || self.run_inner(recorder, inputs).map_err(|e| e.to_string());
-        let result = if self.spec.threads == 0 { operation() } else { pool.install(operation) };
+        let result = if self.spec.threads == 0 {
+            operation()
+        } else {
+            pool.install(operation)
+        };
         let mut result = result.map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
         result.api_ns = start.elapsed().as_nanos();
         result.declaration_setup_ns = self.declaration_setup_ns + inputs.setup_ns;
-        result.source_diagnostics = result.raw_source_diagnostics.iter().map(source_stats).collect();
+        result.source_diagnostics = result
+            .raw_source_diagnostics
+            .iter()
+            .map(source_stats)
+            .collect();
         Ok(result)
     }
     fn run_inner(&self, recorder: &Recorder, inputs: &Inputs<'_>) -> Result<Measured> {
@@ -331,99 +415,141 @@ impl Prepared {
                         recipe: inputs.recipe,
                         descend_paired: true,
                     };
-                    let specs: Vec<LaneSpec<(), ()>> = lanes.iter().map(|&i| LaneSpec::new(&self.targets[i])).collect();
-                    let mut walker: Walker<PerfObservePolicy<'_>, (), ()> = Walker::bind_roots_with_config(
-                        policy,
-                        &self.source,
-                        specs,
-                        WalkerConfig {
-                            execution: execution(self.spec.threads),
-                            input: DirectoryInput::Physical,
-                            resources: Some(Arc::new(session.resources().clone())),
-                            #[cfg(feature = "phase-diagnostics")]
-                            phases: session.phases().cloned(),
-                            ..WalkerConfig::default()
-                        },
-                    )?;
+                    let specs: Vec<LaneSpec<(), ()>> = lanes
+                        .iter()
+                        .map(|&i| LaneSpec::new(&self.targets[i]))
+                        .collect();
+                    let mut walker: Walker<PerfObservePolicy<'_>, (), ()> =
+                        Walker::bind_roots_with_config(
+                            policy,
+                            &self.source,
+                            specs,
+                            WalkerConfig {
+                                execution: execution(self.spec.threads),
+                                input: DirectoryInput::Physical,
+                                resources: Some(Arc::new(session.resources().clone())),
+                                #[cfg(feature = "phase-diagnostics")]
+                                phases: session.phases().cloned(),
+                                ..WalkerConfig::default()
+                            },
+                        )?;
                     while let Some(step) = walker.next_step()? {
                         match step {
                             Step::Group(visit) => {
                                 result.groups += 1;
                                 for slot in visit.participating_lanes() {
                                     let obs = visit.lane(slot).expect("participating lane");
-                                    let rows = compact_lane(&self.spec.destination_ids[lanes[slot]], Path::new(""), &obs, self)?;
+                                    let rows = compact_lane(
+                                        &self.spec.destination_ids[lanes[slot]],
+                                        Path::new(""),
+                                        &obs,
+                                        self,
+                                    )?;
                                     result.extend(rows, self)?;
                                 }
                                 visit.commit_default();
                             }
                             Step::Finish(_) => {}
                             Step::Cleanup(cleanup) => {
-                                return Err(format!("walker cleanup error: {}", cleanup.primary_error).into());
+                                return Err(format!(
+                                    "walker cleanup error: {}",
+                                    cleanup.primary_error
+                                )
+                                .into());
                             }
                         }
                     }
                     for slot in 0..lanes.len() {
-                        if !matches!(walker.outcomes().get(slot), Some(LaneOutcome::Completed | LaneOutcome::PrunedAtRoot)) {
+                        if !matches!(
+                            walker.outcomes().get(slot),
+                            Some(LaneOutcome::Completed | LaneOutcome::PrunedAtRoot)
+                        ) {
                             return Err("walker traversal did not complete".into());
                         }
                     }
                     let obs = walker.metrics().observation;
-                    session.record_paired_metrics(obs.donor_listings, obs.donor_metadata_acquisitions, obs.donor_link_acquisitions);
+                    session.record_paired_metrics(
+                        obs.donor_listings,
+                        obs.donor_metadata_acquisitions,
+                        obs.donor_link_acquisitions,
+                    );
                     result.route_metadata_checks += walker.metrics().route_checks;
                 }
                 Inspection::Immediate => {
                     let relative = Path::new(&self.spec.directory);
                     let source = self.source.join(relative);
-                    let specs: Vec<LaneSpec<(), ()>> = lanes.iter().map(|&i| LaneSpec::new(self.targets[i].join(relative))).collect();
+                    let specs: Vec<LaneSpec<(), ()>> = lanes
+                        .iter()
+                        .map(|&i| LaneSpec::new(self.targets[i].join(relative)))
+                        .collect();
                     let policy = PerfObservePolicy {
                         base_rel: relative.to_path_buf(),
                         selected: self.selected.as_ref(),
                         recipe: inputs.recipe,
                         descend_paired: false,
                     };
-                    let mut walker: Walker<PerfObservePolicy<'_>, (), ()> = Walker::bind_roots_with_config(
-                        policy,
-                        source,
-                        specs,
-                        WalkerConfig {
-                            execution: execution(self.spec.threads),
-                            input: DirectoryInput::Physical,
-                            resources: Some(Arc::new(session.resources().clone())),
-                            #[cfg(feature = "phase-diagnostics")]
-                            phases: session.phases().cloned(),
-                            ..WalkerConfig::default()
-                        },
-                    )?;
+                    let mut walker: Walker<PerfObservePolicy<'_>, (), ()> =
+                        Walker::bind_roots_with_config(
+                            policy,
+                            source,
+                            specs,
+                            WalkerConfig {
+                                execution: execution(self.spec.threads),
+                                input: DirectoryInput::Physical,
+                                resources: Some(Arc::new(session.resources().clone())),
+                                #[cfg(feature = "phase-diagnostics")]
+                                phases: session.phases().cloned(),
+                                ..WalkerConfig::default()
+                            },
+                        )?;
                     while let Some(step) = walker.next_step()? {
                         match step {
                             Step::Group(visit) => {
                                 result.groups += 1;
                                 for slot in visit.participating_lanes() {
                                     let obs = visit.lane(slot).expect("participating lane");
-                                    let rows = compact_lane(&self.spec.destination_ids[lanes[slot]], relative, &obs, self)?;
+                                    let rows = compact_lane(
+                                        &self.spec.destination_ids[lanes[slot]],
+                                        relative,
+                                        &obs,
+                                        self,
+                                    )?;
                                     result.extend(rows, self)?;
                                 }
                                 visit.commit_default();
                             }
                             Step::Finish(_) => {}
                             Step::Cleanup(cleanup) => {
-                                return Err(format!("immediate walker error: {}", cleanup.primary_error).into());
+                                return Err(format!(
+                                    "immediate walker error: {}",
+                                    cleanup.primary_error
+                                )
+                                .into());
                             }
                         }
                     }
                     let obs = walker.metrics().observation;
-                    session.record_paired_metrics(obs.donor_listings, obs.donor_metadata_acquisitions, obs.donor_link_acquisitions);
+                    session.record_paired_metrics(
+                        obs.donor_listings,
+                        obs.donor_metadata_acquisitions,
+                        obs.donor_link_acquisitions,
+                    );
                     result.route_metadata_checks += walker.metrics().route_checks;
                 }
                 Inspection::Declared => {
                     for (relative_str, lane_names) in &self.declared {
                         let relative = Path::new(relative_str);
-                        let active: Vec<usize> = lanes.iter().copied().filter(|&i| !lane_names[i].is_empty()).collect();
+                        let active: Vec<usize> = lanes
+                            .iter()
+                            .copied()
+                            .filter(|&i| !lane_names[i].is_empty())
+                            .collect();
                         if active.is_empty() {
                             continue;
                         }
                         let mut union: BTreeMap<Vec<u8>, (OsString, bool)> = BTreeMap::new();
-                        let mut per_lane_sets: Vec<BTreeSet<OsString>> = Vec::with_capacity(active.len());
+                        let mut per_lane_sets: Vec<BTreeSet<OsString>> =
+                            Vec::with_capacity(active.len());
                         for &i in &active {
                             let mut set = BTreeSet::new();
                             for item in &lane_names[i] {
@@ -444,49 +570,69 @@ impl Prepared {
                             })
                             .collect();
                         let source = self.source.join(relative);
-                        let specs: Vec<LaneSpec<(), ()>> = active.iter().map(|&i| LaneSpec::new(self.targets[i].join(relative))).collect();
+                        let specs: Vec<LaneSpec<(), ()>> = active
+                            .iter()
+                            .map(|&i| LaneSpec::new(self.targets[i].join(relative)))
+                            .collect();
                         let policy = PerfDeclaredPolicy {
                             base_rel: relative.to_path_buf(),
                             selected: self.selected.as_ref(),
                             lane_names: per_lane_sets,
                             recipe: inputs.recipe,
                         };
-                        let mut walker: Walker<PerfDeclaredPolicy<'_>, usize, ()> = Walker::bind_roots_with_config(
-                            policy,
-                            source,
-                            specs
-                                .into_iter()
-                                .enumerate()
-                                .map(|(slot, s)| LaneSpec::with_state(s.target_root, slot, ()))
-                                .collect(),
-                            WalkerConfig {
-                                execution: execution(self.spec.threads),
-                                input: DirectoryInput::DeclaredExact(BTreeMap::from([(PathBuf::new(), entries)])),
-                                resources: Some(Arc::new(session.resources().clone())),
-                                #[cfg(feature = "phase-diagnostics")]
-                                phases: session.phases().cloned(),
-                                ..WalkerConfig::default()
-                            },
-                        )?;
+                        let mut walker: Walker<PerfDeclaredPolicy<'_>, usize, ()> =
+                            Walker::bind_roots_with_config(
+                                policy,
+                                source,
+                                specs
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(slot, s)| LaneSpec::with_state(s.target_root, slot, ()))
+                                    .collect(),
+                                WalkerConfig {
+                                    execution: execution(self.spec.threads),
+                                    input: DirectoryInput::DeclaredExact(BTreeMap::from([(
+                                        PathBuf::new(),
+                                        entries,
+                                    )])),
+                                    resources: Some(Arc::new(session.resources().clone())),
+                                    #[cfg(feature = "phase-diagnostics")]
+                                    phases: session.phases().cloned(),
+                                    ..WalkerConfig::default()
+                                },
+                            )?;
                         while let Some(step) = walker.next_step()? {
                             match step {
                                 Step::Group(visit) => {
                                     result.groups += 1;
                                     for slot in visit.participating_lanes() {
                                         let obs = visit.lane(slot).expect("participating lane");
-                                        let rows = compact_lane(&self.spec.destination_ids[active[slot]], relative, &obs, self)?;
+                                        let rows = compact_lane(
+                                            &self.spec.destination_ids[active[slot]],
+                                            relative,
+                                            &obs,
+                                            self,
+                                        )?;
                                         result.extend(rows, self)?;
                                     }
                                     visit.commit_default();
                                 }
                                 Step::Finish(_) => {}
                                 Step::Cleanup(cleanup) => {
-                                    return Err(format!("declared walker error: {}", cleanup.primary_error).into());
+                                    return Err(format!(
+                                        "declared walker error: {}",
+                                        cleanup.primary_error
+                                    )
+                                    .into());
                                 }
                             }
                         }
                         let obs = walker.metrics().observation;
-                        session.record_declared_metrics(obs.donor_listings, obs.donor_metadata_acquisitions, obs.donor_link_acquisitions);
+                        session.record_declared_metrics(
+                            obs.donor_listings,
+                            obs.donor_metadata_acquisitions,
+                            obs.donor_link_acquisitions,
+                        );
                         result.route_metadata_checks += walker.metrics().route_checks;
                     }
                 }
@@ -498,7 +644,11 @@ impl Prepared {
     }
 }
 pub fn execution(threads: usize) -> Execution {
-    if threads == 0 { Execution::Sequential } else { Execution::Parallel }
+    if threads == 0 {
+        Execution::Sequential
+    } else {
+        Execution::Parallel
+    }
 }
 #[derive(Debug, Serialize)]
 pub struct Measured {
@@ -515,13 +665,23 @@ pub struct Measured {
 impl Measured {
     fn extend(&mut self, rows: Vec<Outcome>, p: &Prepared) -> Result<()> {
         for row in rows {
-            let charge = row.destination.capacity() + row.path.capacity() + row.source.capacity() + row.target.as_ref().map_or(0, String::capacity);
-            self.outcome_charged_bytes = self.outcome_charged_bytes.checked_add(charge).ok_or("outcome charge overflow")?;
-            if self.outcomes.len() >= p.spec.max_outcomes || self.outcome_charged_bytes > p.spec.max_outcome_bytes {
+            let charge = row.destination.capacity()
+                + row.path.capacity()
+                + row.source.capacity()
+                + row.target.as_ref().map_or(0, String::capacity);
+            self.outcome_charged_bytes = self
+                .outcome_charged_bytes
+                .checked_add(charge)
+                .ok_or("outcome charge overflow")?;
+            if self.outcomes.len() >= p.spec.max_outcomes
+                || self.outcome_charged_bytes > p.spec.max_outcome_bytes
+            {
                 return Err("compact outcome buffer limit exceeded".into());
             }
             if self.outcomes.len() == self.outcomes.capacity() {
-                return Err("unexpected extra coordinates would exceed prepared outcome capacity".into());
+                return Err(
+                    "unexpected extra coordinates would exceed prepared outcome capacity".into(),
+                );
             }
             self.outcomes.push(row);
         }
@@ -537,9 +697,16 @@ fn source_stats(d: &SourceDiagnostics) -> Value {
         "retained_charged_capacity":d.retained_charged_capacity,"active_batches":d.active_batches,"evictions":d.evictions})
 }
 
-fn compact_lane<C>(id: &str, base_rel: &Path, obs: &ObservedLane<'_, C>, run: &Prepared) -> Result<Vec<Outcome>> {
+fn compact_lane<C>(
+    id: &str,
+    base_rel: &Path,
+    obs: &ObservedLane<'_, C>,
+    run: &Prepared,
+) -> Result<Vec<Outcome>> {
     let count = obs.len();
-    if count > run.spec.max_outcomes || count.saturating_mul(std::mem::size_of::<Outcome>()) > run.spec.max_outcome_bytes {
+    if count > run.spec.max_outcomes
+        || count.saturating_mul(std::mem::size_of::<Outcome>()) > run.spec.max_outcome_bytes
+    {
         return Err("immediate outcome count exceeds bound".into());
     }
     let mut out = Vec::with_capacity(count);
@@ -553,7 +720,10 @@ fn compact_lane<C>(id: &str, base_rel: &Path, obs: &ObservedLane<'_, C>, run: &P
         } else {
             base_rel.join(e.rel)
         };
-        let path = rel_path.to_str().ok_or("non-UTF8 generated coordinate")?.to_string();
+        let path = rel_path
+            .to_str()
+            .ok_or("non-UTF8 generated coordinate")?
+            .to_string();
         let src_kind = e.source_kind().observed().and_then(|a| a.present());
         let tgt_kind = e.target_kind().present();
         let source = match e.source_kind() {
@@ -561,7 +731,11 @@ fn compact_lane<C>(id: &str, base_rel: &Path, obs: &ObservedLane<'_, C>, run: &P
             SourceObservation::Observed(_) => "absent".into(),
             SourceObservation::NotRequested => "not-requested".into(),
         };
-        let comparison = if e.omitted { Comparison::NotAssessed } else { e.comparison };
+        let comparison = if e.omitted {
+            Comparison::NotAssessed
+        } else {
+            e.comparison
+        };
         let row = Outcome {
             destination: id.into(),
             selected: run.selected(&path),
@@ -576,8 +750,12 @@ fn compact_lane<C>(id: &str, base_rel: &Path, obs: &ObservedLane<'_, C>, run: &P
             opaque: (src_kind == Some(Kind::Directory) || tgt_kind == Some(Kind::Directory))
                 && !(src_kind == Some(Kind::Directory) && tgt_kind == Some(Kind::Directory)),
         };
-        charged =
-            charged.saturating_add(row.destination.capacity() + row.path.capacity() + row.source.capacity() + row.target.as_ref().map_or(0, String::capacity));
+        charged = charged.saturating_add(
+            row.destination.capacity()
+                + row.path.capacity()
+                + row.source.capacity()
+                + row.target.as_ref().map_or(0, String::capacity),
+        );
         if charged > run.spec.max_outcome_bytes {
             return Err("immediate compact outcome payload exceeds byte bound".into());
         }
@@ -596,7 +774,10 @@ struct PerfObservePolicy<'a> {
 impl ObservationPolicy for PerfObservePolicy<'_> {
     type Context = ();
 
-    fn bind_root(&self, root: RootBinding<'_>) -> std::result::Result<RootAdmission<()>, PolicyError> {
+    fn bind_root(
+        &self,
+        root: RootBinding<'_>,
+    ) -> std::result::Result<RootAdmission<()>, PolicyError> {
         let sides = Sides {
             source: root.source_kind == Some(Kind::Directory),
             target: root.target_kind == Some(Kind::Directory),
@@ -608,7 +789,11 @@ impl ObservationPolicy for PerfObservePolicy<'_> {
         }
     }
 
-    fn shape(&self, _: &(), input: ShapeInput<'_>) -> std::result::Result<ShapeDecision<()>, PolicyError> {
+    fn shape(
+        &self,
+        _: &(),
+        input: ShapeInput<'_>,
+    ) -> std::result::Result<ShapeDecision<()>, PolicyError> {
         let src_kind = input.source_kind.observed().and_then(|a| a.present());
         let tgt_kind = input.target_kind.present();
         let paired_dirs = src_kind == Some(Kind::Directory) && tgt_kind == Some(Kind::Directory);
@@ -625,7 +810,11 @@ impl ObservationPolicy for PerfObservePolicy<'_> {
         } else {
             full_parent.join(input.name)
         };
-        if self.selected.is_some_and(|s| !s.contains(full_rel.to_str().unwrap_or(""))) && !paired_dirs {
+        if self
+            .selected
+            .is_some_and(|s| !s.contains(full_rel.to_str().unwrap_or("")))
+            && !paired_dirs
+        {
             return Ok(ShapeDecision::omit());
         }
         let mut decision = ShapeDecision::compare(self.recipe, SideDemands::default());
@@ -646,15 +835,28 @@ struct PerfDeclaredPolicy<'a> {
 impl ObservationPolicy for PerfDeclaredPolicy<'_> {
     type Context = usize;
 
-    fn bind_root(&self, root: RootBinding<'_>) -> std::result::Result<RootAdmission<usize>, PolicyError> {
+    fn bind_root(
+        &self,
+        root: RootBinding<'_>,
+    ) -> std::result::Result<RootAdmission<usize>, PolicyError> {
         let sides = Sides {
             source: root.source_kind == Some(Kind::Directory),
             target: root.target_kind == Some(Kind::Directory),
         };
-        Ok(RootAdmission::Enter { context: root.lane, sides })
+        Ok(RootAdmission::Enter {
+            context: root.lane,
+            sides,
+        })
     }
 
-    fn names(&self, lane: &usize, _parent: &Path, name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+    fn names(
+        &self,
+        lane: &usize,
+        _parent: &Path,
+        name: &OsStr,
+        _presence: SidePresence,
+        _early: EarlyHints,
+    ) -> NameAdmission {
         if self.lane_names[*lane].contains(name) {
             NameAdmission::Observe
         } else {
@@ -662,10 +864,15 @@ impl ObservationPolicy for PerfDeclaredPolicy<'_> {
         }
     }
 
-    fn shape(&self, _: &usize, input: ShapeInput<'_>) -> std::result::Result<ShapeDecision<usize>, PolicyError> {
+    fn shape(
+        &self,
+        _: &usize,
+        input: ShapeInput<'_>,
+    ) -> std::result::Result<ShapeDecision<usize>, PolicyError> {
         let src_kind = input.source_kind.observed().and_then(|a| a.present());
         let tgt_kind = input.target_kind.present();
-        let compatible = src_kind == tgt_kind && matches!(src_kind, Some(Kind::File | Kind::Symlink));
+        let compatible =
+            src_kind == tgt_kind && matches!(src_kind, Some(Kind::File | Kind::Symlink));
         if !compatible {
             return Ok(ShapeDecision::omit());
         }
@@ -681,23 +888,31 @@ impl ObservationPolicy for PerfDeclaredPolicy<'_> {
         } else {
             full_parent.join(input.name)
         };
-        if self.selected.is_some_and(|s| !s.contains(full_rel.to_str().unwrap_or(""))) {
+        if self
+            .selected
+            .is_some_and(|s| !s.contains(full_rel.to_str().unwrap_or("")))
+        {
             return Ok(ShapeDecision::omit());
         }
         Ok(ShapeDecision::compare(self.recipe, SideDemands::default()))
     }
 }
 
-pub fn visible(rows: &BTreeMap<(String, String), ReferenceRow>, id: &str, path: &str, spec: &RunSpec) -> bool {
+pub fn visible(
+    rows: &BTreeMap<(String, String), ReferenceRow>,
+    id: &str,
+    path: &str,
+    spec: &RunSpec,
+) -> bool {
     if spec.inspection == Inspection::Immediate {
         return diff_dirs_perf_fixture::plan::parent(path) == spec.directory;
     }
     let mut parent = diff_dirs_perf_fixture::plan::parent(path);
     while !parent.is_empty() {
-        if !rows
-            .get(&(id.into(), parent.into()))
-            .is_some_and(|r| r.source_kind.as_deref() == Some("directory") && r.target_kind.as_deref() == Some("directory"))
-        {
+        if !rows.get(&(id.into(), parent.into())).is_some_and(|r| {
+            r.source_kind.as_deref() == Some("directory")
+                && r.target_kind.as_deref() == Some("directory")
+        }) {
             return false;
         }
         parent = diff_dirs_perf_fixture::plan::parent(parent);

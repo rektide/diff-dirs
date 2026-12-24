@@ -19,28 +19,35 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use diff_dirs_tree_compare::{
-    ChildChoice, CommitPlan, Coverage, LaneCommit, LaneError, LaneOutcome, LaneSpec, ScanState, Step, Summary, Walker, WalkerConfig, WalkerError,
-    WalkerMetrics,
+    ChildChoice, CommitPlan, Coverage, LaneCommit, LaneError, LaneOutcome, LaneSpec, ScanState,
+    Step, Summary, Walker, WalkerConfig, WalkerError, WalkerMetrics,
 };
 use diff_dirs_tree_inspect::observation::{
-    Available, ObservationPolicy, ObservedLane, ObservedRecipe, PolicyError, Sides, SourceObservation,
+    Available, ObservationPolicy, ObservedLane, ObservedRecipe, PolicyError, Sides,
+    SourceObservation,
 };
-use diff_dirs_tree_inspect::{Comparison, ComparisonRecipe, DonorSharingCacheStats, Error as InspectError, Kind, RouteValidation};
+use diff_dirs_tree_inspect::{
+    Comparison, ComparisonRecipe, DonorSharingCacheStats, Error as InspectError, Kind,
+    RouteValidation,
+};
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "experimental-continuation")]
 pub use checkpoint::{CheckpointError, PartsV7, PauseStatus, QuiescentSync};
 pub use policy::{
-    CreateMode, DesiredXattrs, EffectError, EffectErrorKind, EffectPolicy, EqualFileSharingDecision, FailPolicy, FailureDisposition, FailureSide,
-    LanePreview, MirrorEffectPolicy, PlannedAction, PlannedDescent, PublicationPolicy, ReplaceMode, SelectionBuilder, SharingAccounting,
-    SharingPolicy, SharingRenewalTrigger, SharingSlotAction, SharingUnknownBreakdown, SharingUnknownCount, SharingValidation, UnknownSharingAction,
-    XattrSyncPolicy, decide_equal_file_sharing, evaluate_inode_privacy, evaluate_pair_sharing, validate_sharing_policy,
-};
-pub use scope::{
-    ChildOpenIntent, ExpandStageState, LaneFrame, LazyAncestor, PrivateStageLayout, PrivateStageState, ScopeAccounting, ScopeKind, ScopeOptions,
-    StreamFaults, StreamScope,
+    CreateMode, DesiredXattrs, EffectError, EffectErrorKind, EffectPolicy,
+    EqualFileSharingDecision, FailPolicy, FailureDisposition, FailureSide, LanePreview,
+    MirrorEffectPolicy, PlannedAction, PlannedDescent, PublicationPolicy, ReplaceMode,
+    SelectionBuilder, SharingAccounting, SharingPolicy, SharingRenewalTrigger, SharingSlotAction,
+    SharingUnknownBreakdown, SharingUnknownCount, SharingValidation, UnknownSharingAction,
+    XattrSyncPolicy, decide_equal_file_sharing, evaluate_inode_privacy, evaluate_pair_sharing,
+    validate_sharing_policy,
 };
 use scope::ObsTrack;
+pub use scope::{
+    ChildOpenIntent, ExpandStageState, LaneFrame, LazyAncestor, PrivateStageLayout,
+    PrivateStageState, ScopeAccounting, ScopeKind, ScopeOptions, StreamFaults, StreamScope,
+};
 
 use policy::{BoundAction, SelectionReceipt};
 use scope::ObservedLeafMeta;
@@ -307,7 +314,11 @@ impl StreamLaneReport {
     /// explicit bound `(source_root, target_root)`.
     ///
     /// Returns `None` if this lane did not fail.
-    pub fn project_failure_with_roots(&self, source_root: &Path, target_root: &Path) -> Option<crate::Failure> {
+    pub fn project_failure_with_roots(
+        &self,
+        source_root: &Path,
+        target_root: &Path,
+    ) -> Option<crate::Failure> {
         crate::project_lane_failure(self, source_root, target_root)
     }
 
@@ -412,7 +423,11 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         // 1. Validate donor root whenever any writer lane reads from the donor (and
         //    resolve top-level donor symlink once when `follow_root_symlinks == true`).
         let any_donor_writer = lanes.iter().any(|spec| {
-            matches!(spec.mode, LaneMode::Writer(_)) && matches!(spec.operation, WriteOperation::Mirror | WriteOperation::CreateOnly)
+            matches!(spec.mode, LaneMode::Writer(_))
+                && matches!(
+                    spec.operation,
+                    WriteOperation::Mirror | WriteOperation::CreateOnly
+                )
         });
         let canonical_source = if any_donor_writer {
             let (canon, _exists) = bind_dir_root(&source_root, false, follow_root_symlinks)?;
@@ -453,9 +468,12 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                 }
                 LaneMode::Writer(opts) => {
                     let (canon, root_exists) = match spec.operation {
-                        WriteOperation::Mirror => bind_dir_root(&spec.target_root, true, follow_root_symlinks)?,
+                        WriteOperation::Mirror => {
+                            bind_dir_root(&spec.target_root, true, follow_root_symlinks)?
+                        }
                         WriteOperation::CreateOnly => {
-                            let (canon, exists) = bind_dir_root(&spec.target_root, true, follow_root_symlinks)?;
+                            let (canon, exists) =
+                                bind_dir_root(&spec.target_root, true, follow_root_symlinks)?;
                             if exists {
                                 return Err(WalkerError::Policy(PolicyError::new(format!(
                                     "create-only target root already exists: {:?}",
@@ -464,7 +482,9 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                             }
                             (canon, false)
                         }
-                        WriteOperation::Clear => bind_dir_root(&spec.target_root, false, follow_root_symlinks)?,
+                        WriteOperation::Clear => {
+                            bind_dir_root(&spec.target_root, false, follow_root_symlinks)?
+                        }
                     };
                     let resolved = if follow_root_symlinks {
                         canon.clone()
@@ -473,7 +493,10 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                     };
                     bound_writers.push((idx, canon, spec.operation, root_exists));
                     let root_xattrs = if let Some(ns) = opts.xattr_policy.namespace()
-                        && matches!(spec.operation, WriteOperation::Mirror | WriteOperation::CreateOnly)
+                        && matches!(
+                            spec.operation,
+                            WriteOperation::Mirror | WriteOperation::CreateOnly
+                        )
                         && (!root_exists || opts.conform_existing_root_xattrs)
                     {
                         match diff_dirs_tree_inspect::read_xattrs_nofollow(&source_root, ns) {
@@ -488,8 +511,14 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                         }))
                                     }
                                 } else {
-                                    match diff_dirs_tree_inspect::read_xattrs_nofollow(&resolved, ns) {
-                                        Ok(diff_dirs_tree_inspect::XattrObservation::Supported(target_set)) => {
+                                    match diff_dirs_tree_inspect::read_xattrs_nofollow(
+                                        &resolved, ns,
+                                    ) {
+                                        Ok(
+                                            diff_dirs_tree_inspect::XattrObservation::Supported(
+                                                target_set,
+                                            ),
+                                        ) => {
                                             if donor_set == target_set {
                                                 None
                                             } else {
@@ -499,7 +528,9 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                                 }))
                                             }
                                         }
-                                        Ok(diff_dirs_tree_inspect::XattrObservation::Unsupported) => {
+                                        Ok(
+                                            diff_dirs_tree_inspect::XattrObservation::Unsupported,
+                                        ) => {
                                             if opts.xattr_policy.is_required() {
                                                 return Err(WalkerError::Policy(PolicyError::new(
                                                     "extended attributes are unsupported on target root",
@@ -507,7 +538,11 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                             }
                                             None
                                         }
-                                        Err(err) => return Err(WalkerError::Observe(InspectError::from(err))),
+                                        Err(err) => {
+                                            return Err(WalkerError::Observe(InspectError::from(
+                                                err,
+                                            )));
+                                        }
                                     }
                                 }
                             }
@@ -546,7 +581,11 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                     (resolved, frame)
                 }
             };
-            walker_specs.push(LaneSpec::with_state(bound_target_root.clone(), frame, ReadOnlyCounts::default()));
+            walker_specs.push(LaneSpec::with_state(
+                bound_target_root.clone(),
+                frame,
+                ReadOnlyCounts::default(),
+            ));
             lane_states.push(StreamLaneState {
                 #[cfg(feature = "experimental-continuation")]
                 mode: spec.mode,
@@ -607,13 +646,18 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             // target-side prefetch stays strictly sealed.
             walker_config.seal_target_prefetch = true;
         }
-        let walker = Walker::bind_roots_with_config(obs_policy, source_root, walker_specs, walker_config)?;
+        let walker =
+            Walker::bind_roots_with_config(obs_policy, source_root, walker_specs, walker_config)?;
 
         // 3b. Active donor-read set overlap check: even if every writer is `WriteOperation::Clear`,
         //     if ANY admitted lane (including a `ReadOnly` lane) reads `source_root` (`sides.source`),
         //     reject every writer whose target overlaps `source_root` unless opted in.
         if !config.allow_overlapping_roots && !any_donor_writer && !bound_writers.is_empty() {
-            let any_lane_reads_source = (0..lane_count).any(|idx| walker.root_lane_sides(idx).is_some_and(|sides| sides.source));
+            let any_lane_reads_source = (0..lane_count).any(|idx| {
+                walker
+                    .root_lane_sides(idx)
+                    .is_some_and(|sides| sides.source)
+            });
             if any_lane_reads_source && let Some(src_canon) = &canonical_source {
                 for (w_idx, w_canon, _, _) in &bound_writers {
                     if paths_overlap(src_canon, w_canon) {
@@ -688,7 +732,11 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                 let pool = rayon::ThreadPoolBuilder::new()
                     .num_threads(n.get())
                     .build()
-                    .map_err(|e| WalkerError::Policy(PolicyError::new(format!("failed to build leaf worker pool: {e}"))))?;
+                    .map_err(|e| {
+                        WalkerError::Policy(PolicyError::new(format!(
+                            "failed to build leaf worker pool: {e}"
+                        )))
+                    })?;
                 Some(std::sync::Arc::new(pool))
             }
         };
@@ -779,12 +827,18 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
 
     /// Abort all active lanes without admitting any fresh work, unwind all started scopes
     /// through `Step::Cleanup`, and return any secondary cleanup errors encountered.
-    pub fn abort_and_drain(&mut self, reason: impl Into<String>) -> Result<Vec<LaneError>, WalkerError> {
+    pub fn abort_and_drain(
+        &mut self,
+        reason: impl Into<String>,
+    ) -> Result<Vec<LaneError>, WalkerError> {
         self.walker.abort_all(reason);
         while self.step_once()? {}
         let mut cleanup_errors = Vec::new();
         for outcome in self.walker.outcomes() {
-            if let LaneOutcome::Failed { secondary_cleanup, .. } = outcome {
+            if let LaneOutcome::Failed {
+                secondary_cleanup, ..
+            } = outcome
+            {
                 cleanup_errors.extend(secondary_cleanup.iter().cloned());
             }
         }
@@ -816,7 +870,10 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
     /// Drive the stream to completion using a caller-borrowed Rayon thread pool for disjoint
     /// sibling `CreateLeaf` batches inside absent/private scopes.
     #[cfg(feature = "parallel")]
-    pub fn run_to_completion_in_pool(mut self, pool: &rayon::ThreadPool) -> Result<StreamSyncReport, WalkerError> {
+    pub fn run_to_completion_in_pool(
+        mut self,
+        pool: &rayon::ThreadPool,
+    ) -> Result<StreamSyncReport, WalkerError> {
         while self.step_once_in_pool(pool)? {}
         Ok(self.into_report())
     }
@@ -831,666 +888,850 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             };
 
             match step {
-            Step::Group(mut visit) => {
-                // Unified `SoftFailFast`: if a peer lane failed during observation or route
-                // admission on this step, stop BEFORE mutating or committing any peer lane!
-                if self.fail_policy == FailPolicy::SoftFailFast && visit.has_unwinding_lanes() {
-                    let reason = visit
-                        .first_unwinding_error_message()
-                        .unwrap_or_else(|| "observation or route failure".to_owned());
-                    drop(visit);
-                    trigger_soft_abort = Some(reason);
-                } else {
-                let participating = visit.participating_lanes();
-                let mut plan = CommitPlan::default();
+                Step::Group(mut visit) => {
+                    // Unified `SoftFailFast`: if a peer lane failed during observation or route
+                    // admission on this step, stop BEFORE mutating or committing any peer lane!
+                    if self.fail_policy == FailPolicy::SoftFailFast && visit.has_unwinding_lanes() {
+                        let reason = visit
+                            .first_unwinding_error_message()
+                            .unwrap_or_else(|| "observation or route failure".to_owned());
+                        drop(visit);
+                        trigger_soft_abort = Some(reason);
+                    } else {
+                        let participating = visit.participating_lanes();
+                        let mut plan = CommitPlan::default();
 
-                for lane_id in participating {
-                    let is_writer = visit.lane_state(lane_id).is_some_and(LaneFrame::is_writer);
-                    if !is_writer {
-                        // Pure read-only lane: fold local counts & accept default descents.
-                        let mut child_descents = Vec::new();
-                        let mut local_counts = ReadOnlyCounts::default();
-                        let mut obs_track = visit.lane_state(lane_id).map_or_else(ObsTrack::new, LaneFrame::obs_track);
-                        if let Some(obs) = visit.lane(lane_id) {
-                            let lane_state = &mut self.lanes[lane_id];
-                            if let Some(summary) = &mut lane_state.observed
-                                && obs.sides() == Sides::BOTH
-                            {
-                                lane_state.observed_recipe.merge(obs.observed_recipe());
-                                fold_observed_group(summary, &obs, None, &mut obs_track);
-                            }
-                            let child_obs = ObsTrack::child_of(obs_track);
-                            let mut stopped_paired = 0u64;
-                            let is_paired_dir_visit = obs.sides() == Sides::BOTH;
-                            for idx in 0..obs.len() {
-                                let entry = obs.entry(idx);
-                                if !entry.omitted {
-                                    local_counts.entries_observed += 1;
-                                    match (entry.source_kind(), entry.target_kind()) {
-                                        (SourceObservation::Observed(Available::Present(_)), Available::Absent) => {
-                                            local_counts.source_only += 1;
+                        for lane_id in participating {
+                            let is_writer =
+                                visit.lane_state(lane_id).is_some_and(LaneFrame::is_writer);
+                            if !is_writer {
+                                // Pure read-only lane: fold local counts & accept default descents.
+                                let mut child_descents = Vec::new();
+                                let mut local_counts = ReadOnlyCounts::default();
+                                let mut obs_track = visit
+                                    .lane_state(lane_id)
+                                    .map_or_else(ObsTrack::new, LaneFrame::obs_track);
+                                if let Some(obs) = visit.lane(lane_id) {
+                                    let lane_state = &mut self.lanes[lane_id];
+                                    if let Some(summary) = &mut lane_state.observed
+                                        && obs.sides() == Sides::BOTH
+                                    {
+                                        lane_state.observed_recipe.merge(obs.observed_recipe());
+                                        fold_observed_group(summary, &obs, None, &mut obs_track);
+                                    }
+                                    let child_obs = ObsTrack::child_of(obs_track);
+                                    let mut stopped_paired = 0u64;
+                                    let is_paired_dir_visit = obs.sides() == Sides::BOTH;
+                                    for idx in 0..obs.len() {
+                                        let entry = obs.entry(idx);
+                                        if !entry.omitted {
+                                            local_counts.entries_observed += 1;
+                                            match (entry.source_kind(), entry.target_kind()) {
+                                                (
+                                                    SourceObservation::Observed(
+                                                        Available::Present(_),
+                                                    ),
+                                                    Available::Absent,
+                                                ) => {
+                                                    local_counts.source_only += 1;
+                                                }
+                                                (
+                                                    SourceObservation::Observed(Available::Absent),
+                                                    Available::Present(_),
+                                                ) => {
+                                                    local_counts.target_only += 1;
+                                                }
+                                                _ => match entry.comparison {
+                                                    Comparison::Equal => local_counts.equal += 1,
+                                                    Comparison::Different => {
+                                                        local_counts.different += 1
+                                                    }
+                                                    _ => {}
+                                                },
+                                            }
                                         }
-                                        (SourceObservation::Observed(Available::Absent), Available::Present(_)) => {
-                                            local_counts.target_only += 1;
+                                        let descent_opt = obs.default_descent(idx);
+                                        if let Some(descent) = descent_opt {
+                                            child_descents.push(ChildChoice {
+                                                name: entry.name.to_os_string(),
+                                                sides: descent.sides,
+                                                context: descent.context.clone(),
+                                                state: LaneFrame::read_only_with_obs(child_obs),
+                                                acc: ReadOnlyCounts::default(),
+                                            });
                                         }
-                                        _ => match entry.comparison {
-                                            Comparison::Equal => local_counts.equal += 1,
-                                            Comparison::Different => local_counts.different += 1,
-                                            _ => {}
-                                        },
+                                        if is_paired_dir_visit
+                                            && obs.entry_summary(idx).is_paired_directory()
+                                            && !descent_opt.is_some_and(|d| d.sides == Sides::BOTH)
+                                        {
+                                            stopped_paired += 1;
+                                        }
+                                    }
+                                    if stopped_paired > 0
+                                        && let Some(summary) = &mut self.lanes[lane_id].observed
+                                    {
+                                        summary.stopped_paired += stopped_paired;
+                                        summary.scoped = true;
                                     }
                                 }
-                                let descent_opt = obs.default_descent(idx);
-                                if let Some(descent) = descent_opt {
-                                    child_descents.push(ChildChoice {
-                                        name: entry.name.to_os_string(),
-                                        sides: descent.sides,
-                                        context: descent.context.clone(),
-                                        state: LaneFrame::read_only_with_obs(child_obs),
-                                        acc: ReadOnlyCounts::default(),
-                                    });
-                                }
-                                if is_paired_dir_visit
-                                    && obs.entry_summary(idx).is_paired_directory()
-                                    && !descent_opt.is_some_and(|d| d.sides == Sides::BOTH)
+                                if let Some(slot_obs) = visit
+                                    .lane_state_mut(lane_id)
+                                    .and_then(LaneFrame::obs_track_mut)
                                 {
-                                    stopped_paired += 1;
+                                    *slot_obs = obs_track;
                                 }
+                                if let Some(acc) = visit.lane_acc_mut(lane_id) {
+                                    acc.merge_from(&local_counts);
+                                }
+                                plan.lanes.push(LaneCommit {
+                                    lane: lane_id,
+                                    child_descents,
+                                    extra_pruned_children: 0,
+                                });
+                                continue;
                             }
-                            if stopped_paired > 0
-                                && let Some(summary) = &mut self.lanes[lane_id].observed
-                            {
-                                summary.stopped_paired += stopped_paired;
-                                summary.scoped = true;
-                            }
-                        }
-                        if let Some(slot_obs) = visit.lane_state_mut(lane_id).and_then(LaneFrame::obs_track_mut) {
-                            *slot_obs = obs_track;
-                        }
-                        if let Some(acc) = visit.lane_acc_mut(lane_id) {
-                            acc.merge_from(&local_counts);
-                        }
-                        plan.lanes.push(LaneCommit {
-                            lane: lane_id,
-                            child_descents,
-                            extra_pruned_children: 0,
-                        });
-                        continue;
-                    }
 
-                    // Lazy child scope materialization: if this writer frame was queued as an
-                    // inert `PendingWriter(ChildOpenIntent)`, materialize its physical scope
-                    // NOW on entry (keeping active stages strictly `O(depth)`!).
-                    let pending_intent = visit
-                        .lane_state(lane_id)
-                        .and_then(LaneFrame::as_pending_intent)
-                        .cloned();
-                    if let Some(intent) = pending_intent {
-                        let rel = visit.relative().to_path_buf();
-                        let name = rel
-                            .file_name()
-                            .expect("non-root pending child frame must have a basename")
-                            .to_os_string();
-                        let open_res = {
-                            let (cur_state, parent_state) = visit
-                                .lane_and_parent_state_mut(lane_id)
-                                .expect("participating child lane");
-                            let parent_scope = parent_state
+                            // Lazy child scope materialization: if this writer frame was queued as an
+                            // inert `PendingWriter(ChildOpenIntent)`, materialize its physical scope
+                            // NOW on entry (keeping active stages strictly `O(depth)`!).
+                            let pending_intent = visit
+                                .lane_state(lane_id)
+                                .and_then(LaneFrame::as_pending_intent)
+                                .cloned();
+                            if let Some(intent) = pending_intent {
+                                let rel = visit.relative().to_path_buf();
+                                let name = rel
+                                    .file_name()
+                                    .expect("non-root pending child frame must have a basename")
+                                    .to_os_string();
+                                let open_res = {
+                                    let (cur_state, parent_state) = visit
+                                        .lane_and_parent_state_mut(lane_id)
+                                        .expect("participating child lane");
+                                    let parent_scope = parent_state
                                 .and_then(LaneFrame::as_writer_mut)
                                 .expect("pending writer child must have materialized writer parent");
-                            match parent_scope.open_child_from_intent(&name, rel, intent) {
-                                Ok(child_scope) => {
-                                    *cur_state = LaneFrame::writer(child_scope);
-                                    Ok(())
-                                }
-                                Err(err) => Err(err),
-                            }
-                        };
-                        if let Err(err) = open_res {
-                            let msg = err.to_string();
-                            let sec_errs: Vec<LaneError> = err.secondary.iter().cloned().map(EffectError::into_lane_error).collect();
-                            self.lanes[lane_id].primary_effect_error.get_or_insert(err.clone());
-                            if sec_errs.is_empty() {
-                                visit.fail_lane(lane_id, err.into_lane_error(), 0);
-                            } else {
-                                visit.fail_lane_with_secondary(lane_id, err.into_lane_error(), sec_errs, 0);
-                            }
-                            if self.fail_policy == FailPolicy::SoftFailFast {
-                                trigger_soft_abort.get_or_insert(msg);
-                                break;
-                            }
-                            continue;
-                        }
-                    }
-
-                    // Writer lane: attach live active-ancestry `AdmittedRoute` to scope.
-                    let target_route = visit.target_route(lane_id).cloned();
-                    let (lane_xattr_policy, lane_copy_policy) = if let Some(LaneFrame::Writer(scope)) = visit.lane_state_mut(lane_id) {
-                        scope.attach_target_route(target_route);
-                        (scope.options.xattr_policy, scope.options.copy_policy)
-                    } else {
-                        (XattrSyncPolicy::Disabled, crate::CopyPolicy::Copy)
-                    };
-
-                    // Slot-bound lowering: policy selects legal choices by `slot_idx` through
-                    // `SelectionBuilder` (zero allocs for settled `Keep` leaves!), and we seal
-                    // and validate the entire immediate batch BEFORE the first filesystem write!
-                    let sealed = {
-                        let enrichable = visit.lane_mut(lane_id).expect("participating lane");
-                        let mut builder = SelectionBuilder::new_with_options(enrichable, lane_xattr_policy, lane_copy_policy);
-                        self.effect_policy.select(&mut builder).and_then(|()| builder.seal())
-                    };
-
-                    let mut sealed = match sealed {
-                        Ok(batch) => batch,
-                        Err(err) => {
-                            let msg = err.to_string();
-                            let sec_errs: Vec<LaneError> = err.secondary.iter().cloned().map(EffectError::into_lane_error).collect();
-                            self.lanes[lane_id].primary_effect_error.get_or_insert(err.clone());
-                            if sec_errs.is_empty() {
-                                visit.fail_lane(lane_id, err.into_lane_error(), 0);
-                            } else {
-                                visit.fail_lane_with_secondary(lane_id, err.into_lane_error(), sec_errs, 0);
-                            }
-                            if self.fail_policy == FailPolicy::SoftFailFast {
-                                trigger_soft_abort.get_or_insert(msg);
-                                break;
-                            }
-                            continue;
-                        }
-                    };
-
-                    // Ensure absent root directory exists before applying entries (if any).
-                    let mut child_descents: Vec<ChildChoice<P::Context, LaneFrame, ReadOnlyCounts>> = Vec::new();
-                    let mut lane_error: Option<EffectError> = None;
-
-                    // Temporarily extract the writer scope so execution can borrow the live
-                    // `ObservedLane` (`visit.lane(lane_id)`) and `&P` (`visit.policy()`) with
-                    // ZERO basename/relative-path clones on leaf effects!
-                    let mut scope = match visit.lane_state_mut(lane_id).expect("writer state") {
-                        LaneFrame::Writer(s) => std::mem::replace(s.as_mut(), StreamScope::empty_placeholder()),
-                        LaneFrame::ReadOnly(_) | LaneFrame::PendingWriter(_) => unreachable!(),
-                    };
-
-                    // Fold the sealed selection receipt (lending `sealed.planned_actions()` with
-                    // ZERO extra `Vec` allocation!) and optional pre-application paired `Summary`
-                    // BEFORE any filesystem write executes so mid-batch failures preserve truthful
-                    // `planned`, `policy`, and `observed` totals!
-                    {
-                        let obs = visit.lane(lane_id).expect("participating lane");
-                        let receipt = SelectionReceipt::from_sealed(&obs, &sealed);
-                        scope.record_selection_receipt(receipt);
-                        scope.record_sharing_accounting(sealed.sharing_accounting.take());
-                        let lane_state = &mut self.lanes[lane_id];
-                        if let Some(summary) = &mut lane_state.observed
-                            && obs.sides() == Sides::BOTH
-                        {
-                            lane_state.observed_recipe.merge(obs.observed_recipe());
-                            fold_observed_group(summary, &obs, Some(receipt), scope.obs_track_mut());
-                            let stopped_paired = count_writer_stopped_paired(&obs, &sealed);
-                            if stopped_paired > 0 {
-                                summary.stopped_paired += stopped_paired;
-                                summary.scoped = true;
-                            }
-                        }
-                    }
-
-                    // Refuse any `Collapse` whose directory coordinate does not have unrestricted
-                    // recursive physical subtree authority under the active `DirectoryInput`
-                    // BEFORE touching disk (before `ensure_root_exists`, preflight, `chmod`, or `unlink`).
-                    {
-                        let obs = visit.lane(lane_id).expect("participating lane");
-                        for op in &sealed.ops {
-                            if matches!(op.action, BoundAction::Collapse { .. }) {
-                                let collapse_rel = obs.entry(op.slot_idx).rel;
-                                if !visit.config().input.allows_unrestricted_subtree_collapse(collapse_rel) {
-                                    lane_error = Some(EffectError::refused(
-                                        "collapse",
-                                        collapse_rel,
-                                        "refusing directory-to-leaf collapse under narrowed manifest focus",
-                                    ));
-                                    break;
-                                }
-                            }
-                        }
-                    }
-
-                    if lane_error.is_none()
-                        && let Err(err) = scope.ensure_root_exists()
-                    {
-                        lane_error = Some(err);
-                    }
-
-                    if lane_error.is_none() {
-                        let mut donor_sharing = visit.take_donor_sharing();
-                        {
-                        let obs = visit.lane(lane_id).expect("participating lane");
-                        let avoid_stage_names: Option<std::sync::Arc<[std::ffi::OsString]>> =
-                            if !scope.inside_private
-                                && sealed
-                                    .ops
-                                    .iter()
-                                    .any(|op| matches!(op.action, BoundAction::CreateDir { .. }))
-                            {
-                                let colliding: Vec<std::ffi::OsString> = obs
-                                    .entries()
-                                    .filter(|e| e.name.as_encoded_bytes().starts_with(b".diff-dirs-stage-"))
-                                    .map(|e| e.name.to_os_string())
-                                    .collect();
-                                if colliding.is_empty() {
-                                    None
-                                } else {
-                                    Some(colliding.into())
-                                }
-                            } else {
-                                None
-                            };
-                        #[cfg(feature = "parallel")]
-                        let run_parallel_leaves = if active_pool.is_some() && scope.allows_parallel_create_leaves() {
-                            let mut create_leaf_count = 0usize;
-                            let mut has_other_leaf_op = false;
-                            for op in &sealed.ops {
-                                match &op.action {
-                                    BoundAction::CreateLeaf { .. } => create_leaf_count += 1,
-                                    BoundAction::TraverseDir { .. }
-                                    | BoundAction::KeepDir { .. }
-                                    | BoundAction::CreateDir { .. }
-                                    | BoundAction::CreateRouteIfNeeded { .. }
-                                    | BoundAction::CreateIfNeeded { .. }
-                                    | BoundAction::RemoveDir { .. }
-                                    | BoundAction::Expand { .. } => {}
-                                    _ => {
-                                        has_other_leaf_op = true;
+                                    match parent_scope.open_child_from_intent(&name, rel, intent) {
+                                        Ok(child_scope) => {
+                                            *cur_state = LaneFrame::writer(child_scope);
+                                            Ok(())
+                                        }
+                                        Err(err) => Err(err),
+                                    }
+                                };
+                                if let Err(err) = open_res {
+                                    let msg = err.to_string();
+                                    let sec_errs: Vec<LaneError> = err
+                                        .secondary
+                                        .iter()
+                                        .cloned()
+                                        .map(EffectError::into_lane_error)
+                                        .collect();
+                                    self.lanes[lane_id]
+                                        .primary_effect_error
+                                        .get_or_insert(err.clone());
+                                    if sec_errs.is_empty() {
+                                        visit.fail_lane(lane_id, err.into_lane_error(), 0);
+                                    } else {
+                                        visit.fail_lane_with_secondary(
+                                            lane_id,
+                                            err.into_lane_error(),
+                                            sec_errs,
+                                            0,
+                                        );
+                                    }
+                                    if self.fail_policy == FailPolicy::SoftFailFast {
+                                        trigger_soft_abort.get_or_insert(msg);
                                         break;
+                                    }
+                                    continue;
+                                }
+                            }
+
+                            // Writer lane: attach live active-ancestry `AdmittedRoute` to scope.
+                            let target_route = visit.target_route(lane_id).cloned();
+                            let (lane_xattr_policy, lane_copy_policy) =
+                                if let Some(LaneFrame::Writer(scope)) =
+                                    visit.lane_state_mut(lane_id)
+                                {
+                                    scope.attach_target_route(target_route);
+                                    (scope.options.xattr_policy, scope.options.copy_policy)
+                                } else {
+                                    (XattrSyncPolicy::Disabled, crate::CopyPolicy::Copy)
+                                };
+
+                            // Slot-bound lowering: policy selects legal choices by `slot_idx` through
+                            // `SelectionBuilder` (zero allocs for settled `Keep` leaves!), and we seal
+                            // and validate the entire immediate batch BEFORE the first filesystem write!
+                            let sealed = {
+                                let enrichable =
+                                    visit.lane_mut(lane_id).expect("participating lane");
+                                let mut builder = SelectionBuilder::new_with_options(
+                                    enrichable,
+                                    lane_xattr_policy,
+                                    lane_copy_policy,
+                                );
+                                self.effect_policy
+                                    .select(&mut builder)
+                                    .and_then(|()| builder.seal())
+                            };
+
+                            let mut sealed = match sealed {
+                                Ok(batch) => batch,
+                                Err(err) => {
+                                    let msg = err.to_string();
+                                    let sec_errs: Vec<LaneError> = err
+                                        .secondary
+                                        .iter()
+                                        .cloned()
+                                        .map(EffectError::into_lane_error)
+                                        .collect();
+                                    self.lanes[lane_id]
+                                        .primary_effect_error
+                                        .get_or_insert(err.clone());
+                                    if sec_errs.is_empty() {
+                                        visit.fail_lane(lane_id, err.into_lane_error(), 0);
+                                    } else {
+                                        visit.fail_lane_with_secondary(
+                                            lane_id,
+                                            err.into_lane_error(),
+                                            sec_errs,
+                                            0,
+                                        );
+                                    }
+                                    if self.fail_policy == FailPolicy::SoftFailFast {
+                                        trigger_soft_abort.get_or_insert(msg);
+                                        break;
+                                    }
+                                    continue;
+                                }
+                            };
+
+                            // Ensure absent root directory exists before applying entries (if any).
+                            let mut child_descents: Vec<
+                                ChildChoice<P::Context, LaneFrame, ReadOnlyCounts>,
+                            > = Vec::new();
+                            let mut lane_error: Option<EffectError> = None;
+
+                            // Temporarily extract the writer scope so execution can borrow the live
+                            // `ObservedLane` (`visit.lane(lane_id)`) and `&P` (`visit.policy()`) with
+                            // ZERO basename/relative-path clones on leaf effects!
+                            let mut scope =
+                                match visit.lane_state_mut(lane_id).expect("writer state") {
+                                    LaneFrame::Writer(s) => std::mem::replace(
+                                        s.as_mut(),
+                                        StreamScope::empty_placeholder(),
+                                    ),
+                                    LaneFrame::ReadOnly(_) | LaneFrame::PendingWriter(_) => {
+                                        unreachable!()
+                                    }
+                                };
+
+                            // Fold the sealed selection receipt (lending `sealed.planned_actions()` with
+                            // ZERO extra `Vec` allocation!) and optional pre-application paired `Summary`
+                            // BEFORE any filesystem write executes so mid-batch failures preserve truthful
+                            // `planned`, `policy`, and `observed` totals!
+                            {
+                                let obs = visit.lane(lane_id).expect("participating lane");
+                                let receipt = SelectionReceipt::from_sealed(&obs, &sealed);
+                                scope.record_selection_receipt(receipt);
+                                scope.record_sharing_accounting(sealed.sharing_accounting.take());
+                                let lane_state = &mut self.lanes[lane_id];
+                                if let Some(summary) = &mut lane_state.observed
+                                    && obs.sides() == Sides::BOTH
+                                {
+                                    lane_state.observed_recipe.merge(obs.observed_recipe());
+                                    fold_observed_group(
+                                        summary,
+                                        &obs,
+                                        Some(receipt),
+                                        scope.obs_track_mut(),
+                                    );
+                                    let stopped_paired = count_writer_stopped_paired(&obs, &sealed);
+                                    if stopped_paired > 0 {
+                                        summary.stopped_paired += stopped_paired;
+                                        summary.scoped = true;
                                     }
                                 }
                             }
-                            !has_other_leaf_op && create_leaf_count >= 2
-                        } else {
-                            false
-                        };
-                        #[cfg(feature = "parallel")]
+
+                            // Refuse any `Collapse` whose directory coordinate does not have unrestricted
+                            // recursive physical subtree authority under the active `DirectoryInput`
+                            // BEFORE touching disk (before `ensure_root_exists`, preflight, `chmod`, or `unlink`).
+                            {
+                                let obs = visit.lane(lane_id).expect("participating lane");
+                                for op in &sealed.ops {
+                                    if matches!(op.action, BoundAction::Collapse { .. }) {
+                                        let collapse_rel = obs.entry(op.slot_idx).rel;
+                                        if !visit
+                                            .config()
+                                            .input
+                                            .allows_unrestricted_subtree_collapse(collapse_rel)
+                                        {
+                                            lane_error = Some(EffectError::refused(
+                                                "collapse",
+                                                collapse_rel,
+                                                "refusing directory-to-leaf collapse under narrowed manifest focus",
+                                            ));
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if lane_error.is_none()
+                                && let Err(err) = scope.ensure_root_exists()
+                            {
+                                lane_error = Some(err);
+                            }
+
+                            if lane_error.is_none() {
+                                let mut donor_sharing = visit.take_donor_sharing();
+                                {
+                                    let obs = visit.lane(lane_id).expect("participating lane");
+                                    let avoid_stage_names: Option<
+                                        std::sync::Arc<[std::ffi::OsString]>,
+                                    > = if !scope.inside_private
+                                        && sealed.ops.iter().any(|op| {
+                                            matches!(op.action, BoundAction::CreateDir { .. })
+                                        }) {
+                                        let colliding: Vec<std::ffi::OsString> = obs
+                                            .entries()
+                                            .filter(|e| {
+                                                e.name
+                                                    .as_encoded_bytes()
+                                                    .starts_with(b".diff-dirs-stage-")
+                                            })
+                                            .map(|e| e.name.to_os_string())
+                                            .collect();
+                                        if colliding.is_empty() {
+                                            None
+                                        } else {
+                                            Some(colliding.into())
+                                        }
+                                    } else {
+                                        None
+                                    };
+                                    #[cfg(feature = "parallel")]
+                                    let run_parallel_leaves = if active_pool.is_some()
+                                        && scope.allows_parallel_create_leaves()
+                                    {
+                                        let mut create_leaf_count = 0usize;
+                                        let mut has_other_leaf_op = false;
+                                        for op in &sealed.ops {
+                                            match &op.action {
+                                                BoundAction::CreateLeaf { .. } => {
+                                                    create_leaf_count += 1
+                                                }
+                                                BoundAction::TraverseDir { .. }
+                                                | BoundAction::KeepDir { .. }
+                                                | BoundAction::CreateDir { .. }
+                                                | BoundAction::CreateRouteIfNeeded { .. }
+                                                | BoundAction::CreateIfNeeded { .. }
+                                                | BoundAction::RemoveDir { .. }
+                                                | BoundAction::Expand { .. } => {}
+                                                _ => {
+                                                    has_other_leaf_op = true;
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        !has_other_leaf_op && create_leaf_count >= 2
+                                    } else {
+                                        false
+                                    };
+                                    #[cfg(feature = "parallel")]
                         let mut parallel_leaves: Vec<(&std::ffi::OsStr, &Path, &policy::LeafPayload)> =
                             if run_parallel_leaves { Vec::with_capacity(sealed.ops.len()) } else { Vec::new() };
 
-                        if sealed.kept_leaves > 0 && matches!(scope.kind, ScopeKind::RemoveDir) {
-                            scope.note_retained_descendant();
-                        }
-                        for op in &sealed.ops {
-                            let view = obs.entry(op.slot_idx);
-                            match &op.action {
-                                BoundAction::TraverseDir { sides, child_context } => {
-                                    child_descents.push(ChildChoice {
-                                        name: view.name.to_os_string(),
-                                        sides: *sides,
-                                        context: child_context.clone(),
-                                        state: LaneFrame::pending_writer(ChildOpenIntent::Visible {
-                                            desired_mode: None,
-                                            desired_xattrs: None,
-                                        }),
-                                        acc: ReadOnlyCounts::default(),
-                                    });
-                                }
-                                BoundAction::KeepDir {
-                                    sides,
-                                    child_context,
-                                    desired_mode,
-                                    desired_xattrs,
-                                } => {
-                                    child_descents.push(ChildChoice {
-                                        name: view.name.to_os_string(),
-                                        sides: *sides,
-                                        context: child_context.clone(),
-                                        state: LaneFrame::pending_writer(ChildOpenIntent::Visible {
-                                            desired_mode: *desired_mode,
-                                            desired_xattrs: desired_xattrs.clone(),
-                                        }),
-                                        acc: ReadOnlyCounts::default(),
-                                    });
-                                }
-                                BoundAction::CreateDir {
-                                    mode,
-                                    desired_mode,
-                                    desired_xattrs,
-                                    sides,
-                                    child_context,
-                                } => {
-                                    child_descents.push(ChildChoice {
-                                        name: view.name.to_os_string(),
-                                        sides: *sides,
-                                        context: child_context.clone(),
-                                        state: LaneFrame::pending_writer(ChildOpenIntent::CreateDir {
-                                            create_mode: *mode,
-                                            desired_mode: *desired_mode,
-                                            desired_xattrs: desired_xattrs.clone(),
-                                            avoid_stage_names: avoid_stage_names.clone(),
-                                        }),
-                                        acc: ReadOnlyCounts::default(),
-                                    });
-                                }
-                                BoundAction::CreateRouteIfNeeded { sides, child_context } => {
-                                    child_descents.push(ChildChoice {
-                                        name: view.name.to_os_string(),
-                                        sides: *sides,
-                                        context: child_context.clone(),
-                                        state: LaneFrame::pending_writer(ChildOpenIntent::CreateIfNeeded {
-                                            desired_mode: None,
-                                            desired_xattrs: None,
-                                        }),
-                                        acc: ReadOnlyCounts::default(),
-                                    });
-                                }
-                                BoundAction::CreateIfNeeded {
-                                    desired_mode,
-                                    desired_xattrs,
-                                    sides,
-                                    child_context,
-                                } => {
-                                    child_descents.push(ChildChoice {
-                                        name: view.name.to_os_string(),
-                                        sides: *sides,
-                                        context: child_context.clone(),
-                                        state: LaneFrame::pending_writer(ChildOpenIntent::CreateIfNeeded {
-                                            desired_mode: Some(*desired_mode),
-                                            desired_xattrs: desired_xattrs.clone(),
-                                        }),
-                                        acc: ReadOnlyCounts::default(),
-                                    });
-                                }
-                                BoundAction::RemoveDir { sides, child_context } => {
-                                    child_descents.push(ChildChoice {
-                                        name: view.name.to_os_string(),
-                                        sides: *sides,
-                                        context: child_context.clone(),
-                                        state: LaneFrame::pending_writer(ChildOpenIntent::RemoveDir),
-                                        acc: ReadOnlyCounts::default(),
-                                    });
-                                }
-                                BoundAction::Expand {
-                                    desired_mode,
-                                    desired_xattrs,
-                                    sides,
-                                    child_context,
-                                    old_kind,
-                                } => {
-                                    child_descents.push(ChildChoice {
-                                        name: view.name.to_os_string(),
-                                        sides: *sides,
-                                        context: child_context.clone(),
-                                        state: LaneFrame::pending_writer(ChildOpenIntent::Expand {
-                                            desired_mode: *desired_mode,
-                                            desired_xattrs: desired_xattrs.clone(),
-                                            old_kind: *old_kind,
-                                        }),
-                                        acc: ReadOnlyCounts::default(),
-                                    });
-                                }
-                                #[cfg(feature = "parallel")]
-                                BoundAction::CreateLeaf { payload } if run_parallel_leaves => {
-                                    parallel_leaves.push((view.name, view.rel, payload));
-                                }
-                                _ => {
-                                    let (donor_abs, donor_meta) = match view.source {
-                                        SourceObservation::Observed(Some(s)) => (Some(s.abs), s.attributes.present()),
-                                        _ => (None, None),
-                                    };
-                                    let target_meta = view.target.and_then(|t| t.attributes.present());
-                                    let observed_leaf = ObservedLeafMeta {
-                                        donor_abs,
-                                        donor_meta,
-                                        target_meta,
-                                    };
-                                    let res = scope.apply_bound_leaf_action(
-                                        lane_id,
-                                        obs.group_slot_index(op.slot_idx),
-                                        view.name,
-                                        view.rel,
-                                        observed_leaf,
-                                        &op.action,
-                                        visit.policy(),
-                                        &self.effect_policy,
-                                        self.route_validation,
-                                        visit.resources(),
-                                        &mut donor_sharing,
-                                        &mut self.leaf_scratch,
-                                    );
-                                    if let Err(err) = res {
-                                        lane_error = Some(err);
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-
-                        #[cfg(feature = "parallel")]
-                        if lane_error.is_none()
-                            && run_parallel_leaves
-                            && let Some(pool) = active_pool
-                            && let Err(err) = scope.apply_parallel_create_leaves(pool, &parallel_leaves)
-                        {
-                            lane_error = Some(err);
-                        }
-                        }
-                        visit.restore_donor_sharing(donor_sharing);
-                    }
-
-                    // All queued `child_descents` are inert `PendingWriter` intents (0 disk resources),
-                    // so failure mid-group has zero unentered sibling stages to clean up!
-                    if let Some(err) = lane_error {
-                        *visit.lane_state_mut(lane_id).expect("writer state") = LaneFrame::writer(scope);
-                        let msg = err.to_string();
-                        let sec_errs: Vec<LaneError> = err.secondary.iter().cloned().map(EffectError::into_lane_error).collect();
-                        self.lanes[lane_id].primary_effect_error.get_or_insert(err.clone());
-                        if sec_errs.is_empty() {
-                            visit.fail_lane(lane_id, err.into_lane_error(), 0);
-                        } else {
-                            visit.fail_lane_with_secondary(lane_id, err.into_lane_error(), sec_errs, 0);
-                        }
-                        if self.fail_policy == FailPolicy::SoftFailFast {
-                            trigger_soft_abort.get_or_insert(msg);
-                            break;
-                        }
-                    } else {
-                        *visit.lane_state_mut(lane_id).expect("writer state") = LaneFrame::writer(scope);
-                        plan.lanes.push(LaneCommit {
-                            lane: lane_id,
-                            child_descents,
-                            extra_pruned_children: 0,
-                        });
-                    }
-                    // `sealed` drops right here — 0 queued future prepared batches!
-                }
-
-                // Fold per-directory donor extent-sharing cache stats before dropping live group.
-                self.sharing_donor_cache_stats.merge_from(visit.donor_sharing_stats());
-
-                // Commit drops the live observation slab immediately (`active_live_batches -> 0`).
-                visit.commit(plan);
-                }
-            }
-
-            Step::Finish(mut finish) => {
-                let lane_id = finish.lane;
-                let coverage = finish.coverage;
-                let caller_pruned = finish.caller_pruned_children();
-                let stopped_paired = finish.stopped_paired_children();
-                let focused_scope = finish.is_focused_scope();
-                let is_root = finish.parent_state.is_none();
-
-                match &mut finish.state {
-                    LaneFrame::ReadOnly(obs_track) => {
-                        let mut acc = finish.acc;
-                        acc.dirs_finished += 1;
-                        if let Some(parent_acc) = finish.parent_acc {
-                            parent_acc.merge_from(&acc);
-                        } else {
-                            self.lanes[lane_id].ro_counts.merge_from(&acc);
-                        }
-                        if let Some(summary) = &mut self.lanes[lane_id].observed {
-                            if obs_track.both_sides() && obs_track.subtree_changed() {
-                                summary.changed_dirs.push(finish.relative.clone());
-                                if let Some(parent_obs) = finish.parent_state.as_deref_mut().and_then(LaneFrame::obs_track_mut) {
-                                    parent_obs.mark_subtree_changed();
-                                }
-                            }
-                            if focused_scope
-                                || stopped_paired > 0
-                                || (coverage != Coverage::Complete && summary.pruned.is_empty() && summary.excluded == 0)
-                            {
-                                summary.scoped = true;
-                            }
-                        }
-                        self.lanes[lane_id].finished_dirs += 1;
-                        if is_root {
-                            self.lanes[lane_id].caller_pruned_children += caller_pruned;
-                        }
-                        if self.retain_finished_paths {
-                            self.lanes[lane_id].finishes.push(finish.relative);
-                        }
-                        self.lanes[lane_id].last_coverage = Some(coverage);
-                    }
-                    LaneFrame::PendingWriter(_) => {
-                        // Inert unmaterialized frame cannot legitimately reach `Step::Finish`.
-                    }
-                    LaneFrame::Writer(scope) => {
-                        let parent_writer = finish.parent_state.as_deref_mut().and_then(LaneFrame::as_writer_mut);
-                        match scope.finalize_with_coverage_and_pruning(parent_writer, coverage == Coverage::Complete, caller_pruned) {
-                            Ok(()) => {
-                                if scope.did_materialize_lazy_self() {
-                                    self.lanes[lane_id]
-                                        .materialized_lazy_ancestors
-                                        .push(finish.relative.clone());
-                                }
-                                if let Some(summary) = &mut self.lanes[lane_id].observed {
-                                    if scope.obs_both_sides() && scope.obs_subtree_changed() {
-                                        summary.changed_dirs.push(finish.relative.clone());
-                                        if let Some(p) = finish.parent_state.as_deref_mut().and_then(LaneFrame::as_writer_mut) {
-                                            p.mark_obs_subtree_changed();
-                                        }
-                                    }
-                                    if focused_scope
-                                        || stopped_paired > 0
-                                        || (coverage != Coverage::Complete && summary.pruned.is_empty() && summary.excluded == 0)
+                                    if sealed.kept_leaves > 0
+                                        && matches!(scope.kind, ScopeKind::RemoveDir)
                                     {
-                                        summary.scoped = true;
+                                        scope.note_retained_descendant();
                                     }
-                                }
-                                if is_root {
-                                    self.lanes[lane_id].accounting.merge_from(&scope.accounting);
-                                    self.lanes[lane_id].caller_pruned_children += caller_pruned;
-                                }
-                                self.lanes[lane_id].finished_dirs += 1;
-                                if self.retain_finished_paths {
-                                    self.lanes[lane_id].finishes.push(finish.relative);
-                                }
-                                self.lanes[lane_id].last_coverage = Some(coverage);
-                            }
-                            Err(err) => {
-                                let msg = err.to_string();
-                                let mut sec_errs: Vec<LaneError> = err.secondary.iter().cloned().map(EffectError::into_lane_error).collect();
-                                self.lanes[lane_id].primary_effect_error.get_or_insert(err.clone());
-                                // Best-effort cleanup of this scope's stage if finalize failed on a private/expand stage!
-                                let parent_for_cleanup = finish.parent_state.as_deref_mut().and_then(LaneFrame::as_writer_mut);
-                                if let Err(ce) = scope.cleanup_on_failure_effect(parent_for_cleanup) {
-                                    self.lanes[lane_id].secondary_cleanup_errors.push(ce.clone());
-                                    sec_errs.push(ce.into_lane_error());
-                                }
-                                if scope.did_materialize_lazy_self() {
-                                    self.lanes[lane_id]
-                                        .materialized_lazy_ancestors
-                                        .push(finish.relative.clone());
-                                }
-                                if let Some(summary) = &mut self.lanes[lane_id].observed {
-                                    if scope.obs_both_sides() && scope.obs_subtree_changed() {
-                                        summary.changed_dirs.push(finish.relative.clone());
-                                        if let Some(p) = finish.parent_state.as_deref_mut().and_then(LaneFrame::as_writer_mut) {
-                                            p.mark_obs_subtree_changed();
+                                    for op in &sealed.ops {
+                                        let view = obs.entry(op.slot_idx);
+                                        match &op.action {
+                                            BoundAction::TraverseDir {
+                                                sides,
+                                                child_context,
+                                            } => {
+                                                child_descents.push(ChildChoice {
+                                                    name: view.name.to_os_string(),
+                                                    sides: *sides,
+                                                    context: child_context.clone(),
+                                                    state: LaneFrame::pending_writer(
+                                                        ChildOpenIntent::Visible {
+                                                            desired_mode: None,
+                                                            desired_xattrs: None,
+                                                        },
+                                                    ),
+                                                    acc: ReadOnlyCounts::default(),
+                                                });
+                                            }
+                                            BoundAction::KeepDir {
+                                                sides,
+                                                child_context,
+                                                desired_mode,
+                                                desired_xattrs,
+                                            } => {
+                                                child_descents.push(ChildChoice {
+                                                    name: view.name.to_os_string(),
+                                                    sides: *sides,
+                                                    context: child_context.clone(),
+                                                    state: LaneFrame::pending_writer(
+                                                        ChildOpenIntent::Visible {
+                                                            desired_mode: *desired_mode,
+                                                            desired_xattrs: desired_xattrs.clone(),
+                                                        },
+                                                    ),
+                                                    acc: ReadOnlyCounts::default(),
+                                                });
+                                            }
+                                            BoundAction::CreateDir {
+                                                mode,
+                                                desired_mode,
+                                                desired_xattrs,
+                                                sides,
+                                                child_context,
+                                            } => {
+                                                child_descents.push(ChildChoice {
+                                                    name: view.name.to_os_string(),
+                                                    sides: *sides,
+                                                    context: child_context.clone(),
+                                                    state: LaneFrame::pending_writer(
+                                                        ChildOpenIntent::CreateDir {
+                                                            create_mode: *mode,
+                                                            desired_mode: *desired_mode,
+                                                            desired_xattrs: desired_xattrs.clone(),
+                                                            avoid_stage_names: avoid_stage_names
+                                                                .clone(),
+                                                        },
+                                                    ),
+                                                    acc: ReadOnlyCounts::default(),
+                                                });
+                                            }
+                                            BoundAction::CreateRouteIfNeeded {
+                                                sides,
+                                                child_context,
+                                            } => {
+                                                child_descents.push(ChildChoice {
+                                                    name: view.name.to_os_string(),
+                                                    sides: *sides,
+                                                    context: child_context.clone(),
+                                                    state: LaneFrame::pending_writer(
+                                                        ChildOpenIntent::CreateIfNeeded {
+                                                            desired_mode: None,
+                                                            desired_xattrs: None,
+                                                        },
+                                                    ),
+                                                    acc: ReadOnlyCounts::default(),
+                                                });
+                                            }
+                                            BoundAction::CreateIfNeeded {
+                                                desired_mode,
+                                                desired_xattrs,
+                                                sides,
+                                                child_context,
+                                            } => {
+                                                child_descents.push(ChildChoice {
+                                                    name: view.name.to_os_string(),
+                                                    sides: *sides,
+                                                    context: child_context.clone(),
+                                                    state: LaneFrame::pending_writer(
+                                                        ChildOpenIntent::CreateIfNeeded {
+                                                            desired_mode: Some(*desired_mode),
+                                                            desired_xattrs: desired_xattrs.clone(),
+                                                        },
+                                                    ),
+                                                    acc: ReadOnlyCounts::default(),
+                                                });
+                                            }
+                                            BoundAction::RemoveDir {
+                                                sides,
+                                                child_context,
+                                            } => {
+                                                child_descents.push(ChildChoice {
+                                                    name: view.name.to_os_string(),
+                                                    sides: *sides,
+                                                    context: child_context.clone(),
+                                                    state: LaneFrame::pending_writer(
+                                                        ChildOpenIntent::RemoveDir,
+                                                    ),
+                                                    acc: ReadOnlyCounts::default(),
+                                                });
+                                            }
+                                            BoundAction::Expand {
+                                                desired_mode,
+                                                desired_xattrs,
+                                                sides,
+                                                child_context,
+                                                old_kind,
+                                            } => {
+                                                child_descents.push(ChildChoice {
+                                                    name: view.name.to_os_string(),
+                                                    sides: *sides,
+                                                    context: child_context.clone(),
+                                                    state: LaneFrame::pending_writer(
+                                                        ChildOpenIntent::Expand {
+                                                            desired_mode: *desired_mode,
+                                                            desired_xattrs: desired_xattrs.clone(),
+                                                            old_kind: *old_kind,
+                                                        },
+                                                    ),
+                                                    acc: ReadOnlyCounts::default(),
+                                                });
+                                            }
+                                            #[cfg(feature = "parallel")]
+                                            BoundAction::CreateLeaf { payload }
+                                                if run_parallel_leaves =>
+                                            {
+                                                parallel_leaves
+                                                    .push((view.name, view.rel, payload));
+                                            }
+                                            _ => {
+                                                let (donor_abs, donor_meta) = match view.source {
+                                                    SourceObservation::Observed(Some(s)) => {
+                                                        (Some(s.abs), s.attributes.present())
+                                                    }
+                                                    _ => (None, None),
+                                                };
+                                                let target_meta = view
+                                                    .target
+                                                    .and_then(|t| t.attributes.present());
+                                                let observed_leaf = ObservedLeafMeta {
+                                                    donor_abs,
+                                                    donor_meta,
+                                                    target_meta,
+                                                };
+                                                let res = scope.apply_bound_leaf_action(
+                                                    lane_id,
+                                                    obs.group_slot_index(op.slot_idx),
+                                                    view.name,
+                                                    view.rel,
+                                                    observed_leaf,
+                                                    &op.action,
+                                                    visit.policy(),
+                                                    &self.effect_policy,
+                                                    self.route_validation,
+                                                    visit.resources(),
+                                                    &mut donor_sharing,
+                                                    &mut self.leaf_scratch,
+                                                );
+                                                if let Err(err) = res {
+                                                    lane_error = Some(err);
+                                                    break;
+                                                }
+                                            }
                                         }
                                     }
-                                    if focused_scope || stopped_paired > 0 {
-                                        summary.scoped = true;
+
+                                    #[cfg(feature = "parallel")]
+                                    if lane_error.is_none()
+                                        && run_parallel_leaves
+                                        && let Some(pool) = active_pool
+                                        && let Err(err) = scope
+                                            .apply_parallel_create_leaves(pool, &parallel_leaves)
+                                    {
+                                        lane_error = Some(err);
                                     }
                                 }
-                                if is_root {
-                                    self.lanes[lane_id].accounting.merge_from(&scope.accounting);
-                                    self.lanes[lane_id].caller_pruned_children += caller_pruned;
+                                visit.restore_donor_sharing(donor_sharing);
+                            }
+
+                            // All queued `child_descents` are inert `PendingWriter` intents (0 disk resources),
+                            // so failure mid-group has zero unentered sibling stages to clean up!
+                            if let Some(err) = lane_error {
+                                *visit.lane_state_mut(lane_id).expect("writer state") =
+                                    LaneFrame::writer(scope);
+                                let msg = err.to_string();
+                                let sec_errs: Vec<LaneError> = err
+                                    .secondary
+                                    .iter()
+                                    .cloned()
+                                    .map(EffectError::into_lane_error)
+                                    .collect();
+                                self.lanes[lane_id]
+                                    .primary_effect_error
+                                    .get_or_insert(err.clone());
+                                if sec_errs.is_empty() {
+                                    visit.fail_lane(lane_id, err.into_lane_error(), 0);
+                                } else {
+                                    visit.fail_lane_with_secondary(
+                                        lane_id,
+                                        err.into_lane_error(),
+                                        sec_errs,
+                                        0,
+                                    );
                                 }
-                                let visible = self.lanes[lane_id].accounting.visible_completed;
-                                finish.fail_finalization_with_secondary(err.into_lane_error(), sec_errs, visible);
                                 if self.fail_policy == FailPolicy::SoftFailFast {
                                     trigger_soft_abort.get_or_insert(msg);
+                                    break;
+                                }
+                            } else {
+                                *visit.lane_state_mut(lane_id).expect("writer state") =
+                                    LaneFrame::writer(scope);
+                                plan.lanes.push(LaneCommit {
+                                    lane: lane_id,
+                                    child_descents,
+                                    extra_pruned_children: 0,
+                                });
+                            }
+                            // `sealed` drops right here — 0 queued future prepared batches!
+                        }
+
+                        // Fold per-directory donor extent-sharing cache stats before dropping live group.
+                        self.sharing_donor_cache_stats
+                            .merge_from(visit.donor_sharing_stats());
+
+                        // Commit drops the live observation slab immediately (`active_live_batches -> 0`).
+                        visit.commit(plan);
+                    }
+                }
+
+                Step::Finish(mut finish) => {
+                    let lane_id = finish.lane;
+                    let coverage = finish.coverage;
+                    let caller_pruned = finish.caller_pruned_children();
+                    let stopped_paired = finish.stopped_paired_children();
+                    let focused_scope = finish.is_focused_scope();
+                    let is_root = finish.parent_state.is_none();
+
+                    match &mut finish.state {
+                        LaneFrame::ReadOnly(obs_track) => {
+                            let mut acc = finish.acc;
+                            acc.dirs_finished += 1;
+                            if let Some(parent_acc) = finish.parent_acc {
+                                parent_acc.merge_from(&acc);
+                            } else {
+                                self.lanes[lane_id].ro_counts.merge_from(&acc);
+                            }
+                            if let Some(summary) = &mut self.lanes[lane_id].observed {
+                                if obs_track.both_sides() && obs_track.subtree_changed() {
+                                    summary.changed_dirs.push(finish.relative.clone());
+                                    if let Some(parent_obs) = finish
+                                        .parent_state
+                                        .as_deref_mut()
+                                        .and_then(LaneFrame::obs_track_mut)
+                                    {
+                                        parent_obs.mark_subtree_changed();
+                                    }
+                                }
+                                if focused_scope
+                                    || stopped_paired > 0
+                                    || (coverage != Coverage::Complete
+                                        && summary.pruned.is_empty()
+                                        && summary.excluded == 0)
+                                {
+                                    summary.scoped = true;
+                                }
+                            }
+                            self.lanes[lane_id].finished_dirs += 1;
+                            if is_root {
+                                self.lanes[lane_id].caller_pruned_children += caller_pruned;
+                            }
+                            if self.retain_finished_paths {
+                                self.lanes[lane_id].finishes.push(finish.relative);
+                            }
+                            self.lanes[lane_id].last_coverage = Some(coverage);
+                        }
+                        LaneFrame::PendingWriter(_) => {
+                            // Inert unmaterialized frame cannot legitimately reach `Step::Finish`.
+                        }
+                        LaneFrame::Writer(scope) => {
+                            let parent_writer = finish
+                                .parent_state
+                                .as_deref_mut()
+                                .and_then(LaneFrame::as_writer_mut);
+                            match scope.finalize_with_coverage_and_pruning(
+                                parent_writer,
+                                coverage == Coverage::Complete,
+                                caller_pruned,
+                            ) {
+                                Ok(()) => {
+                                    if scope.did_materialize_lazy_self() {
+                                        self.lanes[lane_id]
+                                            .materialized_lazy_ancestors
+                                            .push(finish.relative.clone());
+                                    }
+                                    if let Some(summary) = &mut self.lanes[lane_id].observed {
+                                        if scope.obs_both_sides() && scope.obs_subtree_changed() {
+                                            summary.changed_dirs.push(finish.relative.clone());
+                                            if let Some(p) = finish
+                                                .parent_state
+                                                .as_deref_mut()
+                                                .and_then(LaneFrame::as_writer_mut)
+                                            {
+                                                p.mark_obs_subtree_changed();
+                                            }
+                                        }
+                                        if focused_scope
+                                            || stopped_paired > 0
+                                            || (coverage != Coverage::Complete
+                                                && summary.pruned.is_empty()
+                                                && summary.excluded == 0)
+                                        {
+                                            summary.scoped = true;
+                                        }
+                                    }
+                                    if is_root {
+                                        self.lanes[lane_id]
+                                            .accounting
+                                            .merge_from(&scope.accounting);
+                                        self.lanes[lane_id].caller_pruned_children += caller_pruned;
+                                    }
+                                    self.lanes[lane_id].finished_dirs += 1;
+                                    if self.retain_finished_paths {
+                                        self.lanes[lane_id].finishes.push(finish.relative);
+                                    }
+                                    self.lanes[lane_id].last_coverage = Some(coverage);
+                                }
+                                Err(err) => {
+                                    let msg = err.to_string();
+                                    let mut sec_errs: Vec<LaneError> = err
+                                        .secondary
+                                        .iter()
+                                        .cloned()
+                                        .map(EffectError::into_lane_error)
+                                        .collect();
+                                    self.lanes[lane_id]
+                                        .primary_effect_error
+                                        .get_or_insert(err.clone());
+                                    // Best-effort cleanup of this scope's stage if finalize failed on a private/expand stage!
+                                    let parent_for_cleanup = finish
+                                        .parent_state
+                                        .as_deref_mut()
+                                        .and_then(LaneFrame::as_writer_mut);
+                                    if let Err(ce) =
+                                        scope.cleanup_on_failure_effect(parent_for_cleanup)
+                                    {
+                                        self.lanes[lane_id]
+                                            .secondary_cleanup_errors
+                                            .push(ce.clone());
+                                        sec_errs.push(ce.into_lane_error());
+                                    }
+                                    if scope.did_materialize_lazy_self() {
+                                        self.lanes[lane_id]
+                                            .materialized_lazy_ancestors
+                                            .push(finish.relative.clone());
+                                    }
+                                    if let Some(summary) = &mut self.lanes[lane_id].observed {
+                                        if scope.obs_both_sides() && scope.obs_subtree_changed() {
+                                            summary.changed_dirs.push(finish.relative.clone());
+                                            if let Some(p) = finish
+                                                .parent_state
+                                                .as_deref_mut()
+                                                .and_then(LaneFrame::as_writer_mut)
+                                            {
+                                                p.mark_obs_subtree_changed();
+                                            }
+                                        }
+                                        if focused_scope || stopped_paired > 0 {
+                                            summary.scoped = true;
+                                        }
+                                    }
+                                    if is_root {
+                                        self.lanes[lane_id]
+                                            .accounting
+                                            .merge_from(&scope.accounting);
+                                        self.lanes[lane_id].caller_pruned_children += caller_pruned;
+                                    }
+                                    let visible = self.lanes[lane_id].accounting.visible_completed;
+                                    finish.fail_finalization_with_secondary(
+                                        err.into_lane_error(),
+                                        sec_errs,
+                                        visible,
+                                    );
+                                    if self.fail_policy == FailPolicy::SoftFailFast {
+                                        trigger_soft_abort.get_or_insert(msg);
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            Step::Cleanup(mut cleanup) => {
-                let lane_id = cleanup.lane;
-                let rel = cleanup.relative.clone();
-                let was_visited = cleanup.was_visited;
-                let focused_scope = cleanup.is_focused_scope();
-                let stopped_paired = cleanup.stopped_paired_children();
-                let is_root = cleanup.parent_state.is_none();
-                let primary_msg = cleanup.primary_error.to_string();
-                self.lanes[lane_id].caller_pruned_children += cleanup.caller_pruned_children();
-                self.lanes[lane_id].cleanups.push(CleanupEvent {
-                    relative: rel.clone(),
-                    was_visited,
-                });
+                Step::Cleanup(mut cleanup) => {
+                    let lane_id = cleanup.lane;
+                    let rel = cleanup.relative.clone();
+                    let was_visited = cleanup.was_visited;
+                    let focused_scope = cleanup.is_focused_scope();
+                    let stopped_paired = cleanup.stopped_paired_children();
+                    let is_root = cleanup.parent_state.is_none();
+                    let primary_msg = cleanup.primary_error.to_string();
+                    self.lanes[lane_id].caller_pruned_children += cleanup.caller_pruned_children();
+                    self.lanes[lane_id].cleanups.push(CleanupEvent {
+                        relative: rel.clone(),
+                        was_visited,
+                    });
 
-                let mut secondary: Option<LaneError> = None;
-                let mut visible_override: Option<usize> = None;
+                    let mut secondary: Option<LaneError> = None;
+                    let mut visible_override: Option<usize> = None;
 
-                if (focused_scope || stopped_paired > 0)
-                    && let Some(summary) = &mut self.lanes[lane_id].observed
-                {
-                    summary.scoped = true;
-                }
-
-                if let LaneFrame::Writer(scope) = &mut cleanup.state {
-                    let parent_writer = cleanup.parent_state.as_deref_mut().and_then(LaneFrame::as_writer_mut);
-                    if let Err(sec) = scope.cleanup_on_failure_effect(parent_writer) {
-                        self.lanes[lane_id].secondary_cleanup_errors.push(sec.clone());
-                        secondary = Some(sec.into_lane_error());
+                    if (focused_scope || stopped_paired > 0)
+                        && let Some(summary) = &mut self.lanes[lane_id].observed
+                    {
+                        summary.scoped = true;
                     }
-                    if scope.did_materialize_lazy_self() {
-                        self.lanes[lane_id].materialized_lazy_ancestors.push(rel.clone());
-                    }
-                    if let Some(summary) = &mut self.lanes[lane_id].observed
-                        && scope.obs_both_sides()
-                        && scope.obs_subtree_changed()
+
+                    if let LaneFrame::Writer(scope) = &mut cleanup.state {
+                        let parent_writer = cleanup
+                            .parent_state
+                            .as_deref_mut()
+                            .and_then(LaneFrame::as_writer_mut);
+                        if let Err(sec) = scope.cleanup_on_failure_effect(parent_writer) {
+                            self.lanes[lane_id]
+                                .secondary_cleanup_errors
+                                .push(sec.clone());
+                            secondary = Some(sec.into_lane_error());
+                        }
+                        if scope.did_materialize_lazy_self() {
+                            self.lanes[lane_id]
+                                .materialized_lazy_ancestors
+                                .push(rel.clone());
+                        }
+                        if let Some(summary) = &mut self.lanes[lane_id].observed
+                            && scope.obs_both_sides()
+                            && scope.obs_subtree_changed()
+                        {
+                            summary.changed_dirs.push(rel);
+                            if let Some(p) = cleanup
+                                .parent_state
+                                .as_deref_mut()
+                                .and_then(LaneFrame::as_writer_mut)
+                            {
+                                p.mark_obs_subtree_changed();
+                            }
+                        }
+                        if is_root {
+                            self.lanes[lane_id].accounting.merge_from(&scope.accounting);
+                            visible_override =
+                                Some(self.lanes[lane_id].accounting.visible_completed);
+                        }
+                    } else if let LaneFrame::ReadOnly(obs_track) = &cleanup.state
+                        && let Some(summary) = &mut self.lanes[lane_id].observed
+                        && obs_track.both_sides()
+                        && obs_track.subtree_changed()
                     {
                         summary.changed_dirs.push(rel);
-                        if let Some(p) = cleanup.parent_state.as_deref_mut().and_then(LaneFrame::as_writer_mut) {
-                            p.mark_obs_subtree_changed();
+                        if let Some(parent_obs) = cleanup
+                            .parent_state
+                            .as_deref_mut()
+                            .and_then(LaneFrame::obs_track_mut)
+                        {
+                            parent_obs.mark_subtree_changed();
                         }
                     }
-                    if is_root {
-                        self.lanes[lane_id].accounting.merge_from(&scope.accounting);
-                        visible_override = Some(self.lanes[lane_id].accounting.visible_completed);
-                    }
-                } else if let LaneFrame::ReadOnly(obs_track) = &cleanup.state
-                    && let Some(summary) = &mut self.lanes[lane_id].observed
-                    && obs_track.both_sides()
-                    && obs_track.subtree_changed()
-                {
-                    summary.changed_dirs.push(rel);
-                    if let Some(parent_obs) = cleanup.parent_state.as_deref_mut().and_then(LaneFrame::obs_track_mut) {
-                        parent_obs.mark_subtree_changed();
-                    }
-                }
-                cleanup.finish(secondary, visible_override);
+                    cleanup.finish(secondary, visible_override);
 
-                // Unified `SoftFailFast`: also catch observation/route failures that went
-                // directly to `Step::Cleanup` while peer lanes remain active elsewhere.
-                if self.fail_policy == FailPolicy::SoftFailFast {
-                    trigger_soft_abort.get_or_insert(primary_msg);
+                    // Unified `SoftFailFast`: also catch observation/route failures that went
+                    // directly to `Step::Cleanup` while peer lanes remain active elsewhere.
+                    if self.fail_policy == FailPolicy::SoftFailFast {
+                        trigger_soft_abort.get_or_insert(primary_msg);
+                    }
                 }
             }
-        }
-        true
+            true
         };
 
         if let Some(reason) = trigger_soft_abort
@@ -1529,10 +1770,12 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         }
                     }
                 }
-                let total_caller_pruned = state.caller_pruned_children + self.walker.open_caller_pruned_children(lane);
+                let total_caller_pruned =
+                    state.caller_pruned_children + self.walker.open_caller_pruned_children(lane);
                 accounting.caller_pruned_children = total_caller_pruned;
                 accounting.policy.satisfied =
-                    matches!(outcome, LaneOutcome::Completed | LaneOutcome::PrunedAtRoot) && total_caller_pruned == 0;
+                    matches!(outcome, LaneOutcome::Completed | LaneOutcome::PrunedAtRoot)
+                        && total_caller_pruned == 0;
                 if *outcome == LaneOutcome::PrunedAtRoot {
                     accounting.policy.excluded += 1;
                 }
@@ -1548,9 +1791,11 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                 let open_partial = open_pruned > 0 || open_stopped_paired > 0 || open_focused;
 
                 let last_coverage = match (state.last_coverage, open_partial) {
-                    (Some(Coverage::Partial { pruned_children }), true) => Some(Coverage::Partial {
-                        pruned_children: pruned_children.max(open_pruned),
-                    }),
+                    (Some(Coverage::Partial { pruned_children }), true) => {
+                        Some(Coverage::Partial {
+                            pruned_children: pruned_children.max(open_pruned),
+                        })
+                    }
                     (Some(Coverage::Complete) | None, true) => Some(Coverage::Partial {
                         pruned_children: open_pruned,
                     }),
@@ -1569,7 +1814,10 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                     if open_focused || open_stopped_paired > 0 || summary.stopped_paired > 0 {
                         summary.scoped = true;
                     }
-                    summary.comparator = state.observed_recipe.single().map(ComparisonRecipe::identity);
+                    summary.comparator = state
+                        .observed_recipe
+                        .single()
+                        .map(ComparisonRecipe::identity);
                     summary.state = match outcome {
                         LaneOutcome::Completed | LaneOutcome::PrunedAtRoot => ScanState::Complete,
                         LaneOutcome::Failed { .. } => ScanState::Failed,
@@ -1612,7 +1860,9 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
 
     #[cfg(feature = "experimental-continuation")]
     pub(crate) fn source_root(&self) -> &Path {
-        self.walker.source_root().expect("SyncStream walker always binds a donor source_root")
+        self.walker
+            .source_root()
+            .expect("SyncStream walker always binds a donor source_root")
     }
 
     #[cfg(feature = "experimental-continuation")]
@@ -1664,7 +1914,10 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
 
 /// Count admitted paired directories in `obs` that lack an actual paired (`Sides::BOTH`)
 /// continuation in the sealed writer batch (independent of observation `default_descent`).
-fn count_writer_stopped_paired<C>(obs: &ObservedLane<'_, C>, sealed: &policy::SealedLaneSelection<C>) -> u64 {
+fn count_writer_stopped_paired<C>(
+    obs: &ObservedLane<'_, C>,
+    sealed: &policy::SealedLaneSelection<C>,
+) -> u64 {
     let total_paired_dirs = (0..obs.len())
         .filter(|&i| obs.entry_summary(i).is_paired_directory())
         .count();
@@ -1677,7 +1930,13 @@ fn count_writer_stopped_paired<C>(obs: &ObservedLane<'_, C>, sealed: &policy::Se
         .filter(|op| {
             matches!(
                 op.action,
-                BoundAction::TraverseDir { sides: Sides::BOTH, .. } | BoundAction::KeepDir { sides: Sides::BOTH, .. }
+                BoundAction::TraverseDir {
+                    sides: Sides::BOTH,
+                    ..
+                } | BoundAction::KeepDir {
+                    sides: Sides::BOTH,
+                    ..
+                }
             ) && obs.entry_summary(op.slot_idx).is_paired_directory()
         })
         .count();
@@ -1771,7 +2030,11 @@ fn absolutize_root_lexical(path: PathBuf) -> Result<PathBuf, WalkerError> {
     Ok(cwd.join(path))
 }
 
-fn bind_dir_root(path: &Path, allow_missing: bool, follow_root_symlinks: bool) -> Result<(PathBuf, bool), WalkerError> {
+fn bind_dir_root(
+    path: &Path,
+    allow_missing: bool,
+    follow_root_symlinks: bool,
+) -> Result<(PathBuf, bool), WalkerError> {
     if follow_root_symlinks {
         bind_dir_root_following_symlinks(path, allow_missing)
     } else {
@@ -1785,7 +2048,10 @@ fn bind_dir_root(path: &Path, allow_missing: bool, follow_root_symlinks: bool) -
 ///
 /// Still strictly refuses broken symlinks, symlinks to non-directories, non-directory
 /// roots/ancestors, and missing roots when `allow_missing == false`.
-fn bind_dir_root_following_symlinks(path: &Path, allow_missing: bool) -> Result<(PathBuf, bool), WalkerError> {
+fn bind_dir_root_following_symlinks(
+    path: &Path,
+    allow_missing: bool,
+) -> Result<(PathBuf, bool), WalkerError> {
     let absolute = std::path::absolute(path).map_err(|source| {
         WalkerError::Observe(InspectError::Io {
             path: path.to_owned(),
@@ -1811,11 +2077,15 @@ fn bind_dir_root_following_symlinks(path: &Path, allow_missing: bool) -> Result<
                 })
             })?;
             if !resolved_meta.is_dir() {
-                return Err(WalkerError::Observe(InspectError::NotDirectory { path: canonical }));
+                return Err(WalkerError::Observe(InspectError::NotDirectory {
+                    path: canonical,
+                }));
             }
             Ok((canonical, true))
         }
-        Ok(_) => Err(WalkerError::Observe(InspectError::NotDirectory { path: absolute })),
+        Ok(_) => Err(WalkerError::Observe(InspectError::NotDirectory {
+            path: absolute,
+        })),
         Err(source) if allow_missing && source.kind() == io::ErrorKind::NotFound => {
             let mut existing = absolute.as_path();
             let mut suffix = Vec::new();
@@ -1830,13 +2100,13 @@ fn bind_dir_root_following_symlinks(path: &Path, allow_missing: bool) -> Result<
                         break;
                     }
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                        let name = existing
-                            .file_name()
-                            .ok_or_else(|| WalkerError::Policy(PolicyError::new("root has no existing ancestor")))?;
+                        let name = existing.file_name().ok_or_else(|| {
+                            WalkerError::Policy(PolicyError::new("root has no existing ancestor"))
+                        })?;
                         suffix.push(name.to_os_string());
-                        existing = existing
-                            .parent()
-                            .ok_or_else(|| WalkerError::Policy(PolicyError::new("root has no existing ancestor")))?;
+                        existing = existing.parent().ok_or_else(|| {
+                            WalkerError::Policy(PolicyError::new("root has no existing ancestor"))
+                        })?;
                     }
                     Err(err) => {
                         return Err(WalkerError::Observe(InspectError::Io {
@@ -1863,7 +2133,9 @@ fn bind_dir_root_following_symlinks(path: &Path, allow_missing: bool) -> Result<
                 })
             })?;
             if !resolved_meta.is_dir() {
-                return Err(WalkerError::Observe(InspectError::NotDirectory { path: canonical }));
+                return Err(WalkerError::Observe(InspectError::NotDirectory {
+                    path: canonical,
+                }));
             }
             for name in suffix.into_iter().rev() {
                 canonical.push(name);
@@ -1871,7 +2143,9 @@ fn bind_dir_root_following_symlinks(path: &Path, allow_missing: bool) -> Result<
             match fs::symlink_metadata(&canonical) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((canonical, false)),
                 Ok(meta) if meta.is_dir() => Ok((canonical, true)),
-                Ok(_) => Err(WalkerError::Observe(InspectError::NotDirectory { path: canonical })),
+                Ok(_) => Err(WalkerError::Observe(InspectError::NotDirectory {
+                    path: canonical,
+                })),
                 Err(err) => Err(WalkerError::Observe(InspectError::Io {
                     path: canonical,
                     operation: "bind root",
@@ -1913,7 +2187,9 @@ fn bind_real_dir_root(path: &Path, allow_missing: bool) -> Result<(PathBuf, bool
                 root_exists = true;
             }
             Ok(_) => {
-                return Err(WalkerError::Observe(InspectError::NotDirectory { path: bound }));
+                return Err(WalkerError::Observe(InspectError::NotDirectory {
+                    path: bound,
+                }));
             }
             Err(source) if allow_missing && source.kind() == io::ErrorKind::NotFound => {
                 root_exists = false;
@@ -1934,13 +2210,13 @@ fn bind_real_dir_root(path: &Path, allow_missing: bool) -> Result<(PathBuf, bool
         match fs::symlink_metadata(existing) {
             Ok(_) => break,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let name = existing
-                    .file_name()
-                    .ok_or_else(|| WalkerError::Policy(PolicyError::new("root has no existing ancestor")))?;
+                let name = existing.file_name().ok_or_else(|| {
+                    WalkerError::Policy(PolicyError::new("root has no existing ancestor"))
+                })?;
                 suffix.push(name.to_os_string());
-                existing = existing
-                    .parent()
-                    .ok_or_else(|| WalkerError::Policy(PolicyError::new("root has no existing ancestor")))?;
+                existing = existing.parent().ok_or_else(|| {
+                    WalkerError::Policy(PolicyError::new("root has no existing ancestor"))
+                })?;
             }
             Err(source) => {
                 return Err(WalkerError::Observe(InspectError::Io {

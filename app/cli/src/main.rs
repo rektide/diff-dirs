@@ -18,12 +18,17 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<u8, Box<dyn Error>> {
-    let command = args::parse(std::env::args_os().skip(1)).map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
+    let command = args::parse(std::env::args_os().skip(1))
+        .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
     let mut out = BufWriter::new(io::stdout().lock());
     match command {
         Command::Help => writeln!(out, "{}", args::HELP)?,
         Command::Version => writeln!(out, "diff-dirs {}", env!("CARGO_PKG_VERSION"))?,
-        Command::Compare { original, target, format } => {
+        Command::Compare {
+            original,
+            target,
+            format,
+        } => {
             let mut walk = diff_dirs_tree_api::walk(original, target)?;
             while let Some(item) = walk.next() {
                 match item {

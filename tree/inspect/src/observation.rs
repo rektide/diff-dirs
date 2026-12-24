@@ -16,12 +16,15 @@ use std::sync::{
 
 use diff_dirs_tree_observe as observe;
 
-use crate::acquire::{Acquire, AcquisitionCell, EntryRuntime, LiveFacts, Physical, union_xattr_namespace};
+use crate::acquire::{
+    Acquire, AcquisitionCell, EntryRuntime, LiveFacts, Physical, union_xattr_namespace,
+};
 use crate::epoch::AdmittedRoute;
 use crate::selection::{native_name, normal_relative};
 use crate::{
-    Comparison, ComparisonRecipe, Demand, EarlyFacts, Error, Execution, FactOrigin, FileComparisonFacts, Kind, ObservationResources, PairComparisonFacts,
-    RecipeTerminal, Shape, SideDemands,
+    Comparison, ComparisonRecipe, Demand, EarlyFacts, Error, Execution, FactOrigin,
+    FileComparisonFacts, Kind, ObservationResources, PairComparisonFacts, RecipeTerminal, Shape,
+    SideDemands,
 };
 
 /// Four-state availability distinguishes present value, known absence,
@@ -90,9 +93,18 @@ pub struct Sides {
 }
 
 impl Sides {
-    pub const BOTH: Self = Self { source: true, target: true };
-    pub const SOURCE_ONLY: Self = Self { source: true, target: false };
-    pub const TARGET_ONLY: Self = Self { source: false, target: true };
+    pub const BOTH: Self = Self {
+        source: true,
+        target: true,
+    };
+    pub const SOURCE_ONLY: Self = Self {
+        source: true,
+        target: false,
+    };
+    pub const TARGET_ONLY: Self = Self {
+        source: false,
+        target: true,
+    };
     pub const NONE: Self = Self {
         source: false,
         target: false,
@@ -300,17 +312,29 @@ pub trait ObservationPolicy: Sync {
     type Context: Clone + Eq + Debug + Send + Sync;
 
     /// Explicit root binding per lane before the first directory listing.
-    fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<Self::Context>, PolicyError>;
+    fn bind_root(&self, root: RootBinding<'_>)
+    -> Result<RootAdmission<Self::Context>, PolicyError>;
 
     /// Stage 1: pre-stat name admission on strictly borrowed `&Path` and `&OsStr`
     /// (zero allocations on pruned subtrees).
-    fn names(&self, _ctx: &Self::Context, _parent: &Path, _name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+    fn names(
+        &self,
+        _ctx: &Self::Context,
+        _parent: &Path,
+        _name: &OsStr,
+        _presence: SidePresence,
+        _early: EarlyHints,
+    ) -> NameAdmission {
         NameAdmission::Observe
     }
 
     /// Stage 2: post-kind comparison recipe, fact demands, and optional default descent
     /// before demanded metadata/comparison I/O.
-    fn shape(&self, ctx: &Self::Context, input: ShapeInput<'_>) -> Result<ShapeDecision<Self::Context>, PolicyError>;
+    fn shape(
+        &self,
+        ctx: &Self::Context,
+        input: ShapeInput<'_>,
+    ) -> Result<ShapeDecision<Self::Context>, PolicyError>;
 
     /// Optional post-observation per-lane validation hook executed inside `observe_group`
     /// (allowing parallel prefetch workers to run read-only entry checks outside the prefetch lock).
@@ -335,15 +359,29 @@ pub trait ObservationPolicy: Sync {
 impl<P: ObservationPolicy + ?Sized> ObservationPolicy for &P {
     type Context = P::Context;
 
-    fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<Self::Context>, PolicyError> {
+    fn bind_root(
+        &self,
+        root: RootBinding<'_>,
+    ) -> Result<RootAdmission<Self::Context>, PolicyError> {
         (**self).bind_root(root)
     }
 
-    fn names(&self, ctx: &Self::Context, parent: &Path, name: &OsStr, presence: SidePresence, early: EarlyHints) -> NameAdmission {
+    fn names(
+        &self,
+        ctx: &Self::Context,
+        parent: &Path,
+        name: &OsStr,
+        presence: SidePresence,
+        early: EarlyHints,
+    ) -> NameAdmission {
         (**self).names(ctx, parent, name, presence, early)
     }
 
-    fn shape(&self, ctx: &Self::Context, input: ShapeInput<'_>) -> Result<ShapeDecision<Self::Context>, PolicyError> {
+    fn shape(
+        &self,
+        ctx: &Self::Context,
+        input: ShapeInput<'_>,
+    ) -> Result<ShapeDecision<Self::Context>, PolicyError> {
         (**self).shape(ctx, input)
     }
 
@@ -420,9 +458,15 @@ impl ObservationPolicy for ObserveAll {
     }
 
     fn shape(&self, _ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
-        let src_dir = matches!(input.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory)));
+        let src_dir = matches!(
+            input.source_kind,
+            SourceObservation::Observed(Available::Present(Kind::Directory))
+        );
         let tgt_dir = input.target_kind == Available::Present(Kind::Directory);
-        let src_present = matches!(input.source_kind, SourceObservation::Observed(Available::Present(_)));
+        let src_present = matches!(
+            input.source_kind,
+            SourceObservation::Observed(Available::Present(_))
+        );
         let tgt_present = matches!(input.target_kind, Available::Present(_));
 
         let demands = SideDemands {
@@ -499,7 +543,11 @@ pub struct FocusedEntry {
 }
 
 impl FocusedEntry {
-    pub fn endpoint(name: impl Into<OsString>, source_requested: bool, target_requested: bool) -> Self {
+    pub fn endpoint(
+        name: impl Into<OsString>,
+        source_requested: bool,
+        target_requested: bool,
+    ) -> Self {
         Self {
             entry: DeclaredEntry {
                 name: name.into(),
@@ -510,7 +558,11 @@ impl FocusedEntry {
         }
     }
 
-    pub fn route_only(name: impl Into<OsString>, source_requested: bool, target_requested: bool) -> Self {
+    pub fn route_only(
+        name: impl Into<OsString>,
+        source_requested: bool,
+        target_requested: bool,
+    ) -> Self {
         Self {
             entry: DeclaredEntry {
                 name: name.into(),
@@ -580,7 +632,11 @@ impl DirectoryManifestError {
 
 impl fmt::Display for DirectoryManifestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "invalid directory manifest key {:?}: {}", self.path, self.reason)
+        write!(
+            f,
+            "invalid directory manifest key {:?}: {}",
+            self.path, self.reason
+        )
     }
 }
 
@@ -645,7 +701,9 @@ impl DirectoryManifest {
 
     /// Validate every key in `entries` and wrap the map in an immutable shared handle
     /// without reallocating the map.
-    pub fn try_new(entries: BTreeMap<PathBuf, DeclaredDirectory>) -> Result<Self, DirectoryManifestError> {
+    pub fn try_new(
+        entries: BTreeMap<PathBuf, DeclaredDirectory>,
+    ) -> Result<Self, DirectoryManifestError> {
         for key in entries.keys() {
             validate_manifest_key(key)?;
         }
@@ -654,7 +712,9 @@ impl DirectoryManifest {
 
     /// Validate keys and construct a manifest from `(path, mode)` entries, rejecting
     /// non-canonical keys and conflicting duplicate keys.
-    pub fn from_entries(entries: impl IntoIterator<Item = (PathBuf, DeclaredDirectory)>) -> Result<Self, DirectoryManifestError> {
+    pub fn from_entries(
+        entries: impl IntoIterator<Item = (PathBuf, DeclaredDirectory)>,
+    ) -> Result<Self, DirectoryManifestError> {
         let mut map = BTreeMap::new();
         for (key, dir) in entries {
             validate_manifest_key(&key)?;
@@ -720,7 +780,10 @@ fn declared_dir_asks(dir: &DeclaredDirectory) -> bool {
     }
 }
 
-fn manifest_parent_inherits_physical_subtree(map: &BTreeMap<PathBuf, DeclaredDirectory>, rel: &Path) -> bool {
+fn manifest_parent_inherits_physical_subtree(
+    map: &BTreeMap<PathBuf, DeclaredDirectory>,
+    rel: &Path,
+) -> bool {
     let mut ancestor = rel.parent();
     while let Some(anc) = ancestor {
         if let Some(dir) = map.get(anc) {
@@ -823,7 +886,9 @@ pub enum DirectoryInput {
 
 impl DirectoryInput {
     /// Fallible constructor wrapping a validated [`DirectoryManifest`] in [`Self::Manifest`].
-    pub fn try_manifest(entries: BTreeMap<PathBuf, DeclaredDirectory>) -> Result<Self, DirectoryManifestError> {
+    pub fn try_manifest(
+        entries: BTreeMap<PathBuf, DeclaredDirectory>,
+    ) -> Result<Self, DirectoryManifestError> {
         Ok(Self::Manifest(DirectoryManifest::try_new(entries)?))
     }
 
@@ -858,11 +923,16 @@ impl DirectoryInput {
             Self::Physical => true,
             Self::TargetCensus | Self::DeclaredExact(_) => false,
             Self::Manifest(manifest) => {
-                if !dir_rel.components().all(|c| matches!(c, Component::Normal(_))) {
+                if !dir_rel
+                    .components()
+                    .all(|c| matches!(c, Component::Normal(_)))
+                {
                     return false;
                 }
                 let map = manifest.entries();
-                manifest_allows_collapse_with_parent(map, dir_rel, || manifest_parent_inherits_physical_subtree(map, dir_rel))
+                manifest_allows_collapse_with_parent(map, dir_rel, || {
+                    manifest_parent_inherits_physical_subtree(map, dir_rel)
+                })
             }
         }
     }
@@ -881,7 +951,9 @@ impl DirectoryInput {
                 .any(|(_, entries)| !entries.is_empty()),
             Self::Manifest(manifest) => {
                 let map = manifest.entries();
-                manifest_has_requested_descendants_with_parent(map, dir_rel, || manifest_parent_inherits_physical_subtree(map, dir_rel))
+                manifest_has_requested_descendants_with_parent(map, dir_rel, || {
+                    manifest_parent_inherits_physical_subtree(map, dir_rel)
+                })
             }
         }
     }
@@ -890,23 +962,42 @@ impl DirectoryInput {
         self.for_directory_with_authority(rel).0
     }
 
-    fn for_directory_with_authority<'a>(&'a self, rel: &Path) -> (ResolvedDirectoryInput<'a>, ManifestAuthority) {
+    fn for_directory_with_authority<'a>(
+        &'a self,
+        rel: &Path,
+    ) -> (ResolvedDirectoryInput<'a>, ManifestAuthority) {
         match self {
-            Self::Physical => (ResolvedDirectoryInput::Physical, ManifestAuthority::Unrestricted),
+            Self::Physical => (
+                ResolvedDirectoryInput::Physical,
+                ManifestAuthority::Unrestricted,
+            ),
             Self::DeclaredExact(map) => (
                 ResolvedDirectoryInput::Exact(map.get(rel).map(Vec::as_slice).unwrap_or(&[])),
                 ManifestAuthority::Restricted,
             ),
-            Self::TargetCensus => (ResolvedDirectoryInput::TargetCensus, ManifestAuthority::Restricted),
+            Self::TargetCensus => (
+                ResolvedDirectoryInput::TargetCensus,
+                ManifestAuthority::Restricted,
+            ),
             Self::Manifest(manifest) => {
                 let map = manifest.entries();
                 let (resolved, parent_inherits_physical_subtree) = if let Some(dir) = map.get(rel) {
                     match dir {
-                        DeclaredDirectory::Exact(entries) => (ResolvedDirectoryInput::Exact(entries.as_slice()), false),
-                        DeclaredDirectory::TargetCensus => (ResolvedDirectoryInput::TargetCensus, false),
-                        DeclaredDirectory::Focused(entries) => (ResolvedDirectoryInput::Focused(entries.as_slice()), false),
-                        DeclaredDirectory::PhysicalShallow => (ResolvedDirectoryInput::Physical, false),
-                        DeclaredDirectory::PhysicalSubtree => (ResolvedDirectoryInput::Physical, true),
+                        DeclaredDirectory::Exact(entries) => {
+                            (ResolvedDirectoryInput::Exact(entries.as_slice()), false)
+                        }
+                        DeclaredDirectory::TargetCensus => {
+                            (ResolvedDirectoryInput::TargetCensus, false)
+                        }
+                        DeclaredDirectory::Focused(entries) => {
+                            (ResolvedDirectoryInput::Focused(entries.as_slice()), false)
+                        }
+                        DeclaredDirectory::PhysicalShallow => {
+                            (ResolvedDirectoryInput::Physical, false)
+                        }
+                        DeclaredDirectory::PhysicalSubtree => {
+                            (ResolvedDirectoryInput::Physical, true)
+                        }
                     }
                 } else {
                     let inherited_subtree = manifest_parent_inherits_physical_subtree(map, rel);
@@ -1125,23 +1216,43 @@ struct CountingAcquire<'a, A: Acquire> {
 
 impl<A: Acquire> Acquire for CountingAcquire<'_, A> {
     #[cfg(feature = "file-comparison")]
-    fn open_regular(&self, path: &Path, expected: &Metadata) -> Result<observe::file::Observed<observe::file::RegularFile>, Error> {
+    fn open_regular(
+        &self,
+        path: &Path,
+        expected: &Metadata,
+    ) -> Result<observe::file::Observed<observe::file::RegularFile>, Error> {
         self.inner.open_regular(path, expected)
     }
     #[cfg(feature = "file-comparison")]
-    fn verify_regular(&self, file: &observe::file::RegularFile) -> Result<observe::file::Observed<()>, Error> {
+    fn verify_regular(
+        &self,
+        file: &observe::file::RegularFile,
+    ) -> Result<observe::file::Observed<()>, Error> {
         self.inner.verify_regular(file)
     }
     #[cfg(feature = "file-comparison")]
-    fn read_at(&self, file: &observe::file::RegularFile, buffer: &mut [u8], offset: u64) -> Result<usize, Error> {
+    fn read_at(
+        &self,
+        file: &observe::file::RegularFile,
+        buffer: &mut [u8],
+        offset: u64,
+    ) -> Result<usize, Error> {
         self.inner.read_at(file, buffer, offset)
     }
     #[cfg(feature = "file-comparison")]
-    fn layout_binding(&self, file: &observe::file::RegularFile) -> Result<observe::file::Observed<observe::layout::LayoutBinding>, Error> {
+    fn layout_binding(
+        &self,
+        file: &observe::file::RegularFile,
+    ) -> Result<observe::file::Observed<observe::layout::LayoutBinding>, Error> {
         self.inner.layout_binding(file)
     }
     #[cfg(feature = "file-comparison")]
-    fn fiemap_page(&self, file: &observe::file::RegularFile, start: u64, end: u64) -> Result<observe::file::Observed<observe::layout::LayoutPage>, Error> {
+    fn fiemap_page(
+        &self,
+        file: &observe::file::RegularFile,
+        start: u64,
+        end: u64,
+    ) -> Result<observe::file::Observed<observe::layout::LayoutPage>, Error> {
         self.inner.fiemap_page(file, start, end)
     }
     #[cfg(feature = "phase-diagnostics")]
@@ -1168,7 +1279,11 @@ impl<A: Acquire> Acquire for CountingAcquire<'_, A> {
         self.counters.record_link(self.side);
         self.inner.link(path)
     }
-    fn xattrs(&self, path: &Path, ns: observe::XattrNamespace) -> Result<observe::XattrObservation, Error> {
+    fn xattrs(
+        &self,
+        path: &Path,
+        ns: observe::XattrNamespace,
+    ) -> Result<observe::XattrObservation, Error> {
         self.counters.record_xattrs(self.side);
         self.inner.xattrs(path, ns)
     }
@@ -1209,7 +1324,8 @@ impl<'a> EntryView<'a> {
             self.source,
             SourceObservation::Observed(Some(s)) if s.kind == Available::Present(Kind::Directory)
         );
-        let target = matches!(self.target, Some(t) if t.kind == Available::Present(Kind::Directory));
+        let target =
+            matches!(self.target, Some(t) if t.kind == Available::Present(Kind::Directory));
         Sides { source, target }
     }
 
@@ -1267,7 +1383,10 @@ pub struct EntrySummary {
 impl EntrySummary {
     pub fn directory_sides(self) -> Sides {
         Sides {
-            source: matches!(self.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory))),
+            source: matches!(
+                self.source_kind,
+                SourceObservation::Observed(Available::Present(Kind::Directory))
+            ),
             target: self.target_kind == Available::Present(Kind::Directory),
         }
     }
@@ -1342,7 +1461,9 @@ impl TargetSlots {
     fn get_mut(&mut self, lane: usize) -> Option<&mut TargetSlot> {
         match self {
             Self::Empty | Self::OneCell(_, _) => None,
-            Self::Many(vec) => vec.iter_mut().find_map(|(id, slot)| (*id == lane).then_some(slot)),
+            Self::Many(vec) => vec
+                .iter_mut()
+                .find_map(|(id, slot)| (*id == lane).then_some(slot)),
         }
     }
 }
@@ -1521,7 +1642,10 @@ impl<C> ObservedGroup<C> {
 
     pub fn lane_mut(&mut self, lane: usize) -> Option<EnrichableLane<'_, C>> {
         let pos = self.lanes.iter().position(|l| l.lane == lane)?;
-        Some(EnrichableLane { group: self, lane_pos: pos })
+        Some(EnrichableLane {
+            group: self,
+            lane_pos: pos,
+        })
     }
 
     pub fn pruned_names_by_lane(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
@@ -1556,8 +1680,15 @@ impl<C> ObservedGroup<C> {
     /// for small lane counts or one-off directory visits. Prefer [`Self::correspondences_with`]
     /// inside traversal loops to reuse scratch buffers across directories with zero per-directory
     /// allocations after warm-up.
-    pub fn correspondences<'g>(&'g self, participants: &[usize]) -> Correspondences<'g, 'static, C> {
-        Correspondences::new(self, participants, ScratchRef::Owned(CorrespondenceScratch::new()))
+    pub fn correspondences<'g>(
+        &'g self,
+        participants: &[usize],
+    ) -> Correspondences<'g, 'static, C> {
+        Correspondences::new(
+            self,
+            participants,
+            ScratchRef::Owned(CorrespondenceScratch::new()),
+        )
     }
 
     #[cfg(test)]
@@ -1567,7 +1698,10 @@ impl<C> ObservedGroup<C> {
 
     #[cfg(test)]
     pub(crate) fn slot_has_target_cell(&self, slot_idx: usize, lane: usize) -> bool {
-        self.slots.get(slot_idx).and_then(|s| s.target_cell(lane)).is_some()
+        self.slots
+            .get(slot_idx)
+            .and_then(|s| s.target_cell(lane))
+            .is_some()
     }
 
     #[cfg(test)]
@@ -1674,7 +1808,11 @@ pub struct Correspondences<'g, 's, C> {
 }
 
 impl<'g, 's, C> Correspondences<'g, 's, C> {
-    fn new(group: &'g ObservedGroup<C>, participants: &[usize], mut scratch: ScratchRef<'s>) -> Self {
+    fn new(
+        group: &'g ObservedGroup<C>,
+        participants: &[usize],
+        mut scratch: ScratchRef<'s>,
+    ) -> Self {
         let s = scratch.as_mut();
         s.cursors.clear();
         s.heap.clear();
@@ -1711,17 +1849,22 @@ impl<'g, 's, C> Correspondences<'g, 's, C> {
                 if s.cursors[1..].iter().all(|c| c.cur_slot == first) {
                     MergeMode::Aligned(first)
                 } else {
-                    s.heap.extend(s.cursors.iter().enumerate().map(|(part_idx, c)| HeapNode {
-                        slot_idx: c.cur_slot,
-                        part_idx,
-                    }));
+                    s.heap
+                        .extend(s.cursors.iter().enumerate().map(|(part_idx, c)| HeapNode {
+                            slot_idx: c.cur_slot,
+                            part_idx,
+                        }));
                     build_heap(&mut s.heap, &mut s.slot_probes);
                     MergeMode::Heap
                 }
             }
         };
 
-        Self { group, scratch, mode }
+        Self {
+            group,
+            scratch,
+            mode,
+        }
     }
 
     /// Cumulative slot probes recorded on the underlying [`CorrespondenceScratch`].
@@ -1913,7 +2056,8 @@ impl<'g, 's, C> Correspondences<'g, 's, C> {
                         }
                     }
 
-                    s.row_members.sort_unstable_by_key(|&(part_idx, _)| part_idx);
+                    s.row_members
+                        .sort_unstable_by_key(|&(part_idx, _)| part_idx);
 
                     if any_exhausted {
                         s.heap.retain(|n| n.slot_idx != usize::MAX);
@@ -1927,7 +2071,8 @@ impl<'g, 's, C> Correspondences<'g, 's, C> {
                         }
                     } else if s.match_indices.len() == len {
                         let first = s.heap[0].slot_idx;
-                        if len == s.cursors.len() && s.heap[1..].iter().all(|n| n.slot_idx == first) {
+                        if len == s.cursors.len() && s.heap[1..].iter().all(|n| n.slot_idx == first)
+                        {
                             self.mode = MergeMode::Aligned(first);
                             s.heap.clear();
                         } else {
@@ -2164,11 +2309,13 @@ pub struct ObservedLane<'a, C> {
 
 impl<'a, C> ObservedLane<'a, C> {
     pub fn lane(&self) -> usize {
-        self.rebase.map_or(self.group.lanes[self.lane_pos].lane, |r| r.lane)
+        self.rebase
+            .map_or(self.group.lanes[self.lane_pos].lane, |r| r.lane)
     }
 
     pub fn relative(&self) -> &'a Path {
-        self.rebase.map_or(self.group.relative.as_path(), |r| r.relative.as_path())
+        self.rebase
+            .map_or(self.group.relative.as_path(), |r| r.relative.as_path())
     }
 
     /// Build a coordinate-rebasing view mapping this lane to `lane` and prefixing
@@ -2179,11 +2326,12 @@ impl<'a, C> ObservedLane<'a, C> {
         let lane_data = &self.group.lanes[self.lane_pos];
         let entry_rels = (0..lane_data.entries.len())
             .map(|idx| {
-                let entry_rel = self
-                    .rebase
-                    .map_or(self.group.slots[lane_data.entries[idx].slot_idx].rel.as_path(), |r| {
-                        r.entry_rels[idx].as_path()
-                    });
+                let entry_rel = self.rebase.map_or(
+                    self.group.slots[lane_data.entries[idx].slot_idx]
+                        .rel
+                        .as_path(),
+                    |r| r.entry_rels[idx].as_path(),
+                );
                 join_rel(base_rel, entry_rel)
             })
             .collect();
@@ -2263,7 +2411,9 @@ impl<'a, C> ObservedLane<'a, C> {
         let source = match le.source_kind {
             SourceObservation::NotRequested => SourceObservation::NotRequested,
             SourceObservation::Observed(Available::Absent) => SourceObservation::Observed(None),
-            SourceObservation::Observed(_) if !lane_data.sides.source => SourceObservation::Observed(None),
+            SourceObservation::Observed(_) if !lane_data.sides.source => {
+                SourceObservation::Observed(None)
+            }
             SourceObservation::Observed(kind) => {
                 let cell = match &slot.donor {
                     DonorSlot::Cell(c) => Some(c),
@@ -2368,7 +2518,9 @@ impl<'a, C> ObservedLane<'a, C> {
             }
         };
 
-        let rel = self.rebase.map_or(slot.rel.as_path(), |r| r.entry_rels[idx].as_path());
+        let rel = self
+            .rebase
+            .map_or(slot.rel.as_path(), |r| r.entry_rels[idx].as_path());
         EntryView {
             index: idx,
             name: &slot.name,
@@ -2395,7 +2547,9 @@ impl<'a, C> ObservedLane<'a, C> {
     }
 
     pub fn default_descent(&self, idx: usize) -> Option<&'a ChildDescent<C>> {
-        self.group.lanes[self.lane_pos].entries[idx].default_descent.as_ref()
+        self.group.lanes[self.lane_pos].entries[idx]
+            .default_descent
+            .as_ref()
     }
 
     /// Returns `true` when slot `idx` is a `DeclaredRole::RouteOnly` prefix whose active
@@ -2438,11 +2592,9 @@ impl<'a, C> ObservedLane<'a, C> {
             ManifestAuthority::Bound {
                 manifest,
                 parent_inherits_physical_subtree,
-            } => manifest_allows_collapse_with_parent(
-                manifest.entries(),
-                &slot.rel,
-                || *parent_inherits_physical_subtree,
-            ),
+            } => manifest_allows_collapse_with_parent(manifest.entries(), &slot.rel, || {
+                *parent_inherits_physical_subtree
+            }),
         }
     }
 
@@ -2566,7 +2718,9 @@ impl<C> EnrichableLane<'_, C> {
     }
 
     pub fn default_descent(&self, idx: usize) -> Option<&ChildDescent<C>> {
-        self.group.lanes[self.lane_pos].entries[idx].default_descent.as_ref()
+        self.group.lanes[self.lane_pos].entries[idx]
+            .default_descent
+            .as_ref()
     }
 
     /// Returns `true` when slot `idx` is a `DeclaredRole::RouteOnly` prefix whose active
@@ -2579,7 +2733,8 @@ impl<C> EnrichableLane<'_, C> {
     /// physical subtree authority at and below slot `idx`, permitting directory-to-leaf
     /// `Collapse`.
     pub fn slot_allows_unrestricted_subtree_collapse(&self, idx: usize) -> bool {
-        self.as_observed().slot_allows_unrestricted_subtree_collapse(idx)
+        self.as_observed()
+            .slot_allows_unrestricted_subtree_collapse(idx)
     }
 
     /// Enrich `literal_link` on the shared donor `AcquisitionCell` strictly for this lane.
@@ -2610,7 +2765,11 @@ impl<C> EnrichableLane<'_, C> {
         self.enrich_donor_link_using(entry_idx, &counting)
     }
 
-    pub(crate) fn enrich_donor_link_using(&mut self, entry_idx: usize, acquire: &impl Acquire) -> Result<PathBuf, Arc<Error>> {
+    pub(crate) fn enrich_donor_link_using(
+        &mut self,
+        entry_idx: usize,
+        acquire: &impl Acquire,
+    ) -> Result<PathBuf, Arc<Error>> {
         let lane_data = &mut self.group.lanes[self.lane_pos];
         let sides = lane_data.sides;
         let entry = &mut lane_data.entries[entry_idx];
@@ -2621,7 +2780,10 @@ impl<C> EnrichableLane<'_, C> {
                 return Err(Arc::new(Error::Io {
                     path: slot.rel.clone(),
                     operation: "read symlink",
-                    source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "donor observation was NotRequested"),
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "donor observation was NotRequested",
+                    ),
                 }));
             }
             SideEnrichmentAccess::Absent => {
@@ -2651,7 +2813,10 @@ impl<C> EnrichableLane<'_, C> {
     ///   returns `Ok(None)`; performs zero syscalls and leaves demand untouched.
     /// - `SourceObservation::Observed(Available::Present(_))` with `self.sides().source`:
     ///   updates ONLY this lane's demand mask and metadata outcome slot and returns `Ok(Some(_))`.
-    pub fn enrich_donor_attributes(&mut self, entry_idx: usize) -> Result<Option<Arc<Metadata>>, Arc<Error>> {
+    pub fn enrich_donor_attributes(
+        &mut self,
+        entry_idx: usize,
+    ) -> Result<Option<Arc<Metadata>>, Arc<Error>> {
         let resources = Arc::clone(&self.group.resources);
         let physical = Physical::new(&resources);
         let counters = Arc::clone(&self.group.counters);
@@ -2663,7 +2828,11 @@ impl<C> EnrichableLane<'_, C> {
         self.enrich_donor_attributes_using(entry_idx, &counting)
     }
 
-    pub(crate) fn enrich_donor_attributes_using(&mut self, entry_idx: usize, acquire: &impl Acquire) -> Result<Option<Arc<Metadata>>, Arc<Error>> {
+    pub(crate) fn enrich_donor_attributes_using(
+        &mut self,
+        entry_idx: usize,
+        acquire: &impl Acquire,
+    ) -> Result<Option<Arc<Metadata>>, Arc<Error>> {
         let lane_data = &mut self.group.lanes[self.lane_pos];
         let sides = lane_data.sides;
         let entry = &mut lane_data.entries[entry_idx];
@@ -2674,7 +2843,10 @@ impl<C> EnrichableLane<'_, C> {
                 return Err(Arc::new(Error::Io {
                     path: slot.rel.clone(),
                     operation: "lstat",
-                    source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "donor observation was NotRequested"),
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "donor observation was NotRequested",
+                    ),
                 }));
             }
             SideEnrichmentAccess::Absent => return Ok(None),
@@ -2704,7 +2876,11 @@ impl<C> EnrichableLane<'_, C> {
         self.enrich_target_link_using(entry_idx, &counting)
     }
 
-    pub(crate) fn enrich_target_link_using(&mut self, entry_idx: usize, acquire: &impl Acquire) -> Result<PathBuf, Arc<Error>> {
+    pub(crate) fn enrich_target_link_using(
+        &mut self,
+        entry_idx: usize,
+        acquire: &impl Acquire,
+    ) -> Result<PathBuf, Arc<Error>> {
         let lane_data = &mut self.group.lanes[self.lane_pos];
         let lane_id = lane_data.lane;
         let sides = lane_data.sides;
@@ -2716,14 +2892,20 @@ impl<C> EnrichableLane<'_, C> {
                 return Err(Arc::new(Error::Io {
                     path: slot.rel.clone(),
                     operation: "read symlink",
-                    source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "target observation was NotRequested"),
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "target observation was NotRequested",
+                    ),
                 }));
             }
             SideEnrichmentAccess::Absent => {
                 return Err(Arc::new(Error::Io {
                     path: slot.rel.clone(),
                     operation: "read symlink",
-                    source: std::io::Error::new(std::io::ErrorKind::NotFound, "target entry absent"),
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "target entry absent",
+                    ),
                 }));
             }
         };
@@ -2738,7 +2920,10 @@ impl<C> EnrichableLane<'_, C> {
     /// - `Available::NotRequested`: returns `Err(Error::Io)` with
     ///   [`std::io::ErrorKind::InvalidInput`] without mutating demand.
     /// - `Available::Absent` (or `!self.sides().target`): returns `Ok(None)` without mutating demand.
-    pub fn enrich_target_attributes(&mut self, entry_idx: usize) -> Result<Option<Arc<Metadata>>, Arc<Error>> {
+    pub fn enrich_target_attributes(
+        &mut self,
+        entry_idx: usize,
+    ) -> Result<Option<Arc<Metadata>>, Arc<Error>> {
         let lane_id = self.group.lanes[self.lane_pos].lane;
         let resources = Arc::clone(&self.group.resources);
         let physical = Physical::new(&resources);
@@ -2751,7 +2936,11 @@ impl<C> EnrichableLane<'_, C> {
         self.enrich_target_attributes_using(entry_idx, &counting)
     }
 
-    pub(crate) fn enrich_target_attributes_using(&mut self, entry_idx: usize, acquire: &impl Acquire) -> Result<Option<Arc<Metadata>>, Arc<Error>> {
+    pub(crate) fn enrich_target_attributes_using(
+        &mut self,
+        entry_idx: usize,
+        acquire: &impl Acquire,
+    ) -> Result<Option<Arc<Metadata>>, Arc<Error>> {
         let lane_data = &mut self.group.lanes[self.lane_pos];
         let lane_id = lane_data.lane;
         let sides = lane_data.sides;
@@ -2763,7 +2952,10 @@ impl<C> EnrichableLane<'_, C> {
                 return Err(Arc::new(Error::Io {
                     path: slot.rel.clone(),
                     operation: "lstat",
-                    source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "target observation was NotRequested"),
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "target observation was NotRequested",
+                    ),
                 }));
             }
             SideEnrichmentAccess::Absent => return Ok(None),
@@ -2821,7 +3013,10 @@ impl<C> EnrichableLane<'_, C> {
                 return Err(Arc::new(Error::Io {
                     path: slot.rel.clone(),
                     operation: "read xattrs",
-                    source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "donor observation was NotRequested"),
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "donor observation was NotRequested",
+                    ),
                 }));
             }
             SideEnrichmentAccess::Absent => return Ok(None),
@@ -2830,7 +3025,8 @@ impl<C> EnrichableLane<'_, C> {
         entry.demand.source.xattrs = union_xattr_namespace(prev_demand, Some(ns));
         let outcome = cell.acquire_xattrs(ns, acquire);
         // Preserve a stronger `All` cached view on this lane if caller only requested `UserOnly`.
-        let keep_existing_all = prev_demand == Some(observe::XattrNamespace::All) && ns == observe::XattrNamespace::UserOnly;
+        let keep_existing_all = prev_demand == Some(observe::XattrNamespace::All)
+            && ns == observe::XattrNamespace::UserOnly;
         if !keep_existing_all {
             lane_data.xattrs.entry(entry_idx).or_default().source = Some(outcome.clone());
         }
@@ -2876,7 +3072,10 @@ impl<C> EnrichableLane<'_, C> {
                 return Err(Arc::new(Error::Io {
                     path: slot.rel.clone(),
                     operation: "read xattrs",
-                    source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "target observation was NotRequested"),
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "target observation was NotRequested",
+                    ),
                 }));
             }
             SideEnrichmentAccess::Absent => return Ok(None),
@@ -2884,7 +3083,8 @@ impl<C> EnrichableLane<'_, C> {
         let prev_demand = entry.demand.target.xattrs;
         entry.demand.target.xattrs = union_xattr_namespace(prev_demand, Some(ns));
         let outcome = cell.acquire_xattrs(ns, acquire);
-        let keep_existing_all = prev_demand == Some(observe::XattrNamespace::All) && ns == observe::XattrNamespace::UserOnly;
+        let keep_existing_all = prev_demand == Some(observe::XattrNamespace::All)
+            && ns == observe::XattrNamespace::UserOnly;
         if !keep_existing_all {
             lane_data.xattrs.entry(entry_idx).or_default().target = Some(outcome.clone());
         }
@@ -2901,7 +3101,10 @@ impl<C> EnrichableLane<'_, C> {
     /// - Returns `Ok(None)` when the slot is not a paired regular file (`Kind::File` on both
     ///   donor and target) or when either side is absent / not requested for this lane.
     /// - Never mutates `Comparison::Equal` or peer lanes' demand masks.
-    pub fn classify_pair_inode_relation(&mut self, entry_idx: usize) -> Result<Option<crate::InodeRelation>, Arc<Error>> {
+    pub fn classify_pair_inode_relation(
+        &mut self,
+        entry_idx: usize,
+    ) -> Result<Option<crate::InodeRelation>, Arc<Error>> {
         let (slot_idx, lane_id, is_paired_file) = {
             let lane_data = &self.group.lanes[self.lane_pos];
             let entry = &lane_data.entries[entry_idx];
@@ -2954,7 +3157,10 @@ impl<C> EnrichableLane<'_, C> {
             return Ok(None);
         }
 
-        Ok(Some(crate::sharing::classify_inode_relation_metadata(&donor_meta, &target_meta)))
+        Ok(Some(crate::sharing::classify_inode_relation_metadata(
+            &donor_meta,
+            &target_meta,
+        )))
     }
 
     /// Lazily probe pairwise Btrfs extent sharing and inode-privacy relation for a paired
@@ -2966,7 +3172,10 @@ impl<C> EnrichableLane<'_, C> {
     /// - Reuses cached donor layout bindings and extent runs on this directory group when
     ///   multiple target lanes probe the same donor file.
     /// - Never mutates `Comparison::Equal` or peer lanes' demand masks.
-    pub fn probe_pair_sharing(&mut self, entry_idx: usize) -> Result<Option<crate::PairSharing>, Arc<Error>> {
+    pub fn probe_pair_sharing(
+        &mut self,
+        entry_idx: usize,
+    ) -> Result<Option<crate::PairSharing>, Arc<Error>> {
         let (slot_idx, lane_id, is_paired_file) = {
             let lane_data = &self.group.lanes[self.lane_pos];
             let entry = &lane_data.entries[entry_idx];
@@ -3015,7 +3224,8 @@ impl<C> EnrichableLane<'_, C> {
 
         let donor_meta = donor_cell.acquire_metadata(&donor_acquire)?;
         let target_meta = target_cell.acquire_metadata(&target_acquire)?;
-        if !donor_meta.is_file() || !target_meta.is_file() || donor_meta.len() != target_meta.len() {
+        if !donor_meta.is_file() || !target_meta.is_file() || donor_meta.len() != target_meta.len()
+        {
             return Ok(None);
         }
 
@@ -3037,7 +3247,9 @@ impl<C> EnrichableLane<'_, C> {
         {
             let inode = crate::sharing::classify_inode_relation_metadata(&donor_meta, &target_meta);
             Ok(Some(crate::PairSharing {
-                verdict: crate::SharingVerdict::Unknown(crate::SharingUnknownReason::BackendUnavailable),
+                verdict: crate::SharingVerdict::Unknown(
+                    crate::SharingUnknownReason::BackendUnavailable,
+                ),
                 inode,
             }))
         }
@@ -3225,7 +3437,10 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
         let err = Arc::new(Error::Io {
             path: relative.to_owned(),
             operation: "validate directory",
-            source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid relative directory path"),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid relative directory path",
+            ),
         });
         for lane in lanes {
             failed_lanes.push(GroupLaneFailure {
@@ -3338,7 +3553,14 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                                 source: Some(entry.hints()),
                                 target: None,
                             };
-                            if policy.names(&h_lane.req.context, relative, entry.name(), presence, early) == NameAdmission::Prune {
+                            if policy.names(
+                                &h_lane.req.context,
+                                relative,
+                                entry.name(),
+                                presence,
+                                early,
+                            ) == NameAdmission::Prune
+                            {
                                 h_lane.pruned += 1;
                                 continue;
                             }
@@ -3378,7 +3600,14 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                                 source: Some(hints),
                                 target: None,
                             };
-                            if policy.names(&h_lane.req.context, relative, name_ref, presence, early) == NameAdmission::Prune {
+                            if policy.names(
+                                &h_lane.req.context,
+                                relative,
+                                name_ref,
+                                presence,
+                                early,
+                            ) == NameAdmission::Prune
+                            {
                                 h_lane.pruned += 1;
                             } else {
                                 admitting_lanes.push(h_idx);
@@ -3473,8 +3702,13 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                         Vec::new().into_iter()
                     };
                     loop {
-                        let cmp = match (donor_iter.as_slice().first(), target_iter.as_slice().first()) {
-                            (Some(d), Some(t)) => d.name().as_encoded_bytes().cmp(t.name().as_encoded_bytes()),
+                        let cmp = match (
+                            donor_iter.as_slice().first(),
+                            target_iter.as_slice().first(),
+                        ) {
+                            (Some(d), Some(t)) => {
+                                d.name().as_encoded_bytes().cmp(t.name().as_encoded_bytes())
+                            }
                             (Some(_), None) => std::cmp::Ordering::Less,
                             (None, Some(_)) => std::cmp::Ordering::Greater,
                             (None, None) => break,
@@ -3537,7 +3771,13 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                                     EarlySidePresence::Absent
                                 },
                             };
-                            let ok = policy.names(&h_lane.req.context, relative, name_ref, presence, early) == NameAdmission::Observe;
+                            let ok = policy.names(
+                                &h_lane.req.context,
+                                relative,
+                                name_ref,
+                                presence,
+                                early,
+                            ) == NameAdmission::Observe;
                             (src_present, tgt_present, ok)
                         };
                         if !admitted {
@@ -3567,7 +3807,10 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                             }
                         };
                         let targets = match t_entry {
-                            Some(e) => TargetSlots::OneCell(h_lane.req.lane, Arc::new(AcquisitionCell::listed(e))),
+                            Some(e) => TargetSlots::OneCell(
+                                h_lane.req.lane,
+                                Arc::new(AcquisitionCell::listed(e)),
+                            ),
                             None => TargetSlots::Empty,
                         };
                         let slot_idx = slots.len();
@@ -3598,7 +3841,8 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                     }
                 }
 
-                let mut healthy_target_iters: Vec<Option<std::vec::IntoIter<observe::Entry>>> = Vec::with_capacity(lanes.len());
+                let mut healthy_target_iters: Vec<Option<std::vec::IntoIter<observe::Entry>>> =
+                    Vec::with_capacity(lanes.len());
                 for lane in lanes {
                     if lane.sides.source
                         && let Some(err) = &donor_err
@@ -3682,7 +3926,10 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                     let err = Arc::new(Error::Io {
                         path: join_rel(relative, Path::new(&decl.name)),
                         operation: "validate declared entry",
-                        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "declared name must be a single normal basename"),
+                        source: std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "declared name must be a single normal basename",
+                        ),
                     });
                     for lane in lanes {
                         failed_lanes.push(GroupLaneFailure {
@@ -3707,7 +3954,11 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                         failed_lanes,
                     };
                 }
-                let entry_val = (decl.source_requested, decl.target_requested, DeclaredRole::Endpoint);
+                let entry_val = (
+                    decl.source_requested,
+                    decl.target_requested,
+                    DeclaredRole::Endpoint,
+                );
                 match union_map.entry(NativeName(decl.name.clone())) {
                     std::collections::btree_map::Entry::Vacant(v) => {
                         v.insert(entry_val);
@@ -3757,7 +4008,9 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                 policy,
                 relative,
                 &mut healthy_lanes,
-                union_map.into_iter().map(|(NativeName(n), (s, t, r))| (n, s, t, r)),
+                union_map
+                    .into_iter()
+                    .map(|(NativeName(n), (s, t, r))| (n, s, t, r)),
                 peer_only,
                 &mut slots,
             );
@@ -3771,7 +4024,10 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                     let err = Arc::new(Error::Io {
                         path: join_rel(relative, Path::new(&decl.name)),
                         operation: "validate declared entry",
-                        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "declared name must be a single normal basename"),
+                        source: std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "declared name must be a single normal basename",
+                        ),
                     });
                     for lane in lanes {
                         failed_lanes.push(GroupLaneFailure {
@@ -3846,7 +4102,9 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                 policy,
                 relative,
                 &mut healthy_lanes,
-                union_map.into_iter().map(|(NativeName(n), (s, t, r))| (n, s, t, r)),
+                union_map
+                    .into_iter()
+                    .map(|(NativeName(n), (s, t, r))| (n, s, t, r)),
                 peer_only,
                 &mut slots,
             );
@@ -3885,7 +4143,14 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                                 source: None,
                                 target: Some(entry.hints()),
                             };
-                            if policy.names(&h_lane.req.context, relative, entry.name(), presence, early) == NameAdmission::Prune {
+                            if policy.names(
+                                &h_lane.req.context,
+                                relative,
+                                entry.name(),
+                                presence,
+                                early,
+                            ) == NameAdmission::Prune
+                            {
                                 h_lane.pruned += 1;
                                 continue;
                             }
@@ -3896,7 +4161,10 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                                 name,
                                 rel,
                                 donor: DonorSlot::NotRequested,
-                                targets: TargetSlots::OneCell(lane_id, Arc::new(AcquisitionCell::listed(entry))),
+                                targets: TargetSlots::OneCell(
+                                    lane_id,
+                                    Arc::new(AcquisitionCell::listed(entry)),
+                                ),
                                 target_not_requested: false,
                                 declared_role: None,
                             });
@@ -3913,7 +4181,8 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                     }
                 }
             } else {
-                let mut healthy_target_iters: Vec<Option<std::vec::IntoIter<observe::Entry>>> = Vec::with_capacity(lanes.len());
+                let mut healthy_target_iters: Vec<Option<std::vec::IntoIter<observe::Entry>>> =
+                    Vec::with_capacity(lanes.len());
                 for lane in lanes {
                     if !lane.sides.target {
                         failed_lanes.push(GroupLaneFailure {
@@ -3923,7 +4192,10 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                             error: Arc::new(Error::Io {
                                 path: join_rel(lane.target_root, relative),
                                 operation: "target census",
-                                source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "target census requires a real target route"),
+                                source: std::io::Error::new(
+                                    std::io::ErrorKind::InvalidInput,
+                                    "target census requires a real target route",
+                                ),
                             }),
                         });
                         continue;
@@ -3998,7 +4270,9 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                 if sides.source
                     && let DonorSlot::Deferred(resolved) = &mut slot.donor
                 {
-                    let res = resolved.get_or_insert_with(|| lookup_optional(&join_rel(source_root, &slot.rel), &donor_acq));
+                    let res = resolved.get_or_insert_with(|| {
+                        lookup_optional(&join_rel(source_root, &slot.rel), &donor_acq)
+                    });
                     if let Err(err) = res {
                         deferred_failure = Some(GroupLaneFailure {
                             lane,
@@ -4012,7 +4286,9 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                 if sides.target {
                     let rel_ref = &slot.rel;
                     if let Some(TargetSlot::Deferred(resolved)) = slot.targets.get_mut(lane) {
-                        let res = resolved.get_or_insert_with(|| lookup_optional(&join_rel(target_root, rel_ref), &target_acq));
+                        let res = resolved.get_or_insert_with(|| {
+                            lookup_optional(&join_rel(target_root, rel_ref), &target_acq)
+                        });
                         if let Err(err) = res {
                             deferred_failure = Some(GroupLaneFailure {
                                 lane,
@@ -4035,26 +4311,30 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
         // Because `ObservationPolicy` is `Sync` and `AcquisitionCell` is thread-safe,
         // within-group evaluation can run in parallel when `execution == Execution::Parallel`.
         let lane_xattrs: Mutex<BTreeMap<usize, EntryXattrSlot>> = Mutex::new(BTreeMap::new());
-        match evaluate_lane_slots(&admitted_slots, execution, |entry_idx, &slot_idx, observed_recipe| {
-            let slot = &slots[slot_idx];
-            evaluate_lane_slot(
-                policy,
-                &ctx,
-                lane,
-                sides,
-                relative,
-                entry_idx,
-                slot_idx,
-                slot,
-                slot.target_not_requested,
-                &donor_acq,
-                &target_acq,
-                &counters,
-                &scratch,
-                &lane_xattrs,
-                observed_recipe,
-            )
-        }) {
+        match evaluate_lane_slots(
+            &admitted_slots,
+            execution,
+            |entry_idx, &slot_idx, observed_recipe| {
+                let slot = &slots[slot_idx];
+                evaluate_lane_slot(
+                    policy,
+                    &ctx,
+                    lane,
+                    sides,
+                    relative,
+                    entry_idx,
+                    slot_idx,
+                    slot,
+                    slot.target_not_requested,
+                    &donor_acq,
+                    &target_acq,
+                    &counters,
+                    &scratch,
+                    &lane_xattrs,
+                    observed_recipe,
+                )
+            },
+        ) {
             Ok((lane_entries, observed_recipe)) => {
                 live_lanes.push(LiveLaneData {
                     lane,
@@ -4062,7 +4342,9 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                     context: ctx,
                     target_route: lane_req.target_route,
                     entries: lane_entries,
-                    xattrs: lane_xattrs.into_inner().expect("lane xattrs mutex poisoned"),
+                    xattrs: lane_xattrs
+                        .into_inner()
+                        .expect("lane xattrs mutex poisoned"),
                     pruned_names,
                     observed_recipe,
                 });
@@ -4104,7 +4386,10 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
         }
     }
 
-    GroupObservation { group, failed_lanes }
+    GroupObservation {
+        group,
+        failed_lanes,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4135,7 +4420,11 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
         None
     };
 
-    let target_cell: Option<&Arc<AcquisitionCell>> = if sides.target { slot.target_cell(lane) } else { None };
+    let target_cell: Option<&Arc<AcquisitionCell>> = if sides.target {
+        slot.target_cell(lane)
+    } else {
+        None
+    };
 
     let early = EarlyHints {
         source: donor_cell.map(|c| c.hints()),
@@ -4150,7 +4439,9 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
     } else {
         match &slot.donor {
             DonorSlot::NotRequested => SourceObservation::NotRequested,
-            DonorSlot::Absent | DonorSlot::Deferred(Some(Ok(None))) => SourceObservation::Observed(Available::Absent),
+            DonorSlot::Absent | DonorSlot::Deferred(Some(Ok(None))) => {
+                SourceObservation::Observed(Available::Absent)
+            }
             _ => match donor_cell {
                 Some(cell) => match cell.kind(donor_acq) {
                     Ok((k, _)) => SourceObservation::Observed(Available::Present(k)),
@@ -4226,7 +4517,10 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
 
     // Determine whether a compatible leaf comparison is required.
     let compatible_leaves = recipe_opt.is_some()
-        && matches!((src_k, tgt_k), (Some(Kind::File), Some(Kind::File)) | (Some(Kind::Symlink), Some(Kind::Symlink)));
+        && matches!(
+            (src_k, tgt_k),
+            (Some(Kind::File), Some(Kind::File)) | (Some(Kind::Symlink), Some(Kind::Symlink))
+        );
 
     let mut effective_demand = demand;
     if let Some(recipe) = recipe_opt
@@ -4253,24 +4547,28 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
     if effective_demand.source.attributes
         && let Some(cell) = donor_cell
     {
-        let meta = cell.acquire_metadata(donor_acq).map_err(|e| GroupLaneFailure {
-            lane,
-            stage: "lstat(donor)",
-            relative: slot.rel.clone(),
-            error: e,
-        })?;
+        let meta = cell
+            .acquire_metadata(donor_acq)
+            .map_err(|e| GroupLaneFailure {
+                lane,
+                stage: "lstat(donor)",
+                relative: slot.rel.clone(),
+                error: e,
+            })?;
         source_meta = Some(Ok(meta));
     }
 
     if effective_demand.target.attributes
         && let Some(cell) = target_cell
     {
-        let meta = cell.acquire_metadata(target_acq).map_err(|e| GroupLaneFailure {
-            lane,
-            stage: "lstat(target)",
-            relative: slot.rel.clone(),
-            error: e,
-        })?;
+        let meta = cell
+            .acquire_metadata(target_acq)
+            .map_err(|e| GroupLaneFailure {
+                lane,
+                stage: "lstat(target)",
+                relative: slot.rel.clone(),
+                error: e,
+            })?;
         target_meta = Some(Ok(meta));
     }
 
@@ -4291,12 +4589,14 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
         && tgt_k == Some(Kind::Symlink)
         && let Some(cell) = target_cell
     {
-        let link = cell.acquire_link(target_acq).map_err(|e| GroupLaneFailure {
-            lane,
-            stage: "read_link(target)",
-            relative: slot.rel.clone(),
-            error: e,
-        })?;
+        let link = cell
+            .acquire_link(target_acq)
+            .map_err(|e| GroupLaneFailure {
+                lane,
+                stage: "read_link(target)",
+                relative: slot.rel.clone(),
+                error: e,
+            })?;
         target_link = Some(Ok(link));
     }
 
@@ -4306,23 +4606,27 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
     if let Some(ns) = effective_demand.source.xattrs
         && let Some(cell) = donor_cell
     {
-        let obs = cell.acquire_xattrs(ns, donor_acq).map_err(|e| GroupLaneFailure {
-            lane,
-            stage: "read_xattrs(donor)",
-            relative: slot.rel.clone(),
-            error: e,
-        })?;
+        let obs = cell
+            .acquire_xattrs(ns, donor_acq)
+            .map_err(|e| GroupLaneFailure {
+                lane,
+                stage: "read_xattrs(donor)",
+                relative: slot.rel.clone(),
+                error: e,
+            })?;
         source_xattrs = Some(Ok(obs));
     }
     if let Some(ns) = effective_demand.target.xattrs
         && let Some(cell) = target_cell
     {
-        let obs = cell.acquire_xattrs(ns, target_acq).map_err(|e| GroupLaneFailure {
-            lane,
-            stage: "read_xattrs(target)",
-            relative: slot.rel.clone(),
-            error: e,
-        })?;
+        let obs = cell
+            .acquire_xattrs(ns, target_acq)
+            .map_err(|e| GroupLaneFailure {
+                lane,
+                stage: "read_xattrs(target)",
+                relative: slot.rel.clone(),
+                error: e,
+            })?;
         target_xattrs = Some(Ok(obs));
     }
     if source_xattrs.is_some() || target_xattrs.is_some() {
@@ -4345,7 +4649,9 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
     let (omitted, comparison) = match recipe_opt {
         None => (true, Comparison::NotAssessed),
         Some(recipe) => {
-            if matches!(source_kind, SourceObservation::NotRequested) || matches!(target_kind, Available::NotRequested) {
+            if matches!(source_kind, SourceObservation::NotRequested)
+                || matches!(target_kind, Available::NotRequested)
+            {
                 (false, Comparison::NotAssessed)
             } else if src_k == Some(Kind::Other) || tgt_k == Some(Kind::Other) {
                 (
@@ -4361,7 +4667,9 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
                 let scell = donor_cell.expect("compatible leaf has donor cell");
                 let tcell = target_cell.expect("compatible leaf has target cell");
                 let prod_shape = Shape {
-                    source: SourceObservation::Observed(Available::Present(src_k.expect("present"))),
+                    source: SourceObservation::Observed(Available::Present(
+                        src_k.expect("present"),
+                    )),
                     target: tgt_k,
                 };
                 let mut runtime = EntryRuntime {
@@ -4414,9 +4722,7 @@ fn evaluate_lane_slot<P: ObservationPolicy, A: Acquire>(
         }
     };
 
-    if compatible_leaves
-        && let Some(recipe) = recipe_opt
-    {
+    if compatible_leaves && let Some(recipe) = recipe_opt {
         observed_recipe.record(recipe);
     }
 
@@ -4468,7 +4774,11 @@ fn merge_k_way_early_admission<P: ObservationPolicy>(
     let mut active_targets: Vec<usize> = target_iters
         .iter()
         .enumerate()
-        .filter_map(|(i, it)| it.as_ref().is_some_and(|v| !v.as_slice().is_empty()).then_some(i))
+        .filter_map(|(i, it)| {
+            it.as_ref()
+                .is_some_and(|v| !v.as_slice().is_empty())
+                .then_some(i)
+        })
         .collect();
     let mut matched_targets: Vec<usize> = Vec::with_capacity(active_targets.len());
     let mut admitting_lanes: Vec<usize> = Vec::with_capacity(healthy_lanes.len());
@@ -4484,7 +4794,10 @@ fn merge_k_way_early_admission<P: ObservationPolicy>(
             donor_matches = true;
         }
         for &h_idx in &active_targets {
-            if let Some(t) = target_iters[h_idx].as_ref().and_then(|it| it.as_slice().first()) {
+            if let Some(t) = target_iters[h_idx]
+                .as_ref()
+                .and_then(|it| it.as_slice().first())
+            {
                 let t_name = t.name();
                 match min_name {
                     None => {
@@ -4521,12 +4834,13 @@ fn merge_k_way_early_admission<P: ObservationPolicy>(
             let donor_hints = donor_iter.as_slice().first().expect("donor head").hints();
             let mut m_pos = 0usize;
             for (h_idx, h_lane) in healthy_lanes.iter_mut().enumerate() {
-                let tgt_present = if m_pos < matched_targets.len() && matched_targets[m_pos] == h_idx {
-                    m_pos += 1;
-                    true
-                } else {
-                    false
-                };
+                let tgt_present =
+                    if m_pos < matched_targets.len() && matched_targets[m_pos] == h_idx {
+                        m_pos += 1;
+                        true
+                    } else {
+                        false
+                    };
                 let src_present = h_lane.req.sides.source;
                 if !src_present && !tgt_present {
                     continue;
@@ -4559,7 +4873,9 @@ fn merge_k_way_early_admission<P: ObservationPolicy>(
                     source: if src_present { Some(donor_hints) } else { None },
                     target: target_hints,
                 };
-                if policy.names(&h_lane.req.context, relative, name_ref, presence, early) == NameAdmission::Prune {
+                if policy.names(&h_lane.req.context, relative, name_ref, presence, early)
+                    == NameAdmission::Prune
+                {
                     h_lane.pruned += 1;
                 } else {
                     admitting_lanes.push(h_idx);
@@ -4595,7 +4911,9 @@ fn merge_k_way_early_admission<P: ObservationPolicy>(
                     source: None,
                     target: target_hints,
                 };
-                if policy.names(&h_lane.req.context, relative, name_ref, presence, early) == NameAdmission::Prune {
+                if policy.names(&h_lane.req.context, relative, name_ref, presence, early)
+                    == NameAdmission::Prune
+                {
                     h_lane.pruned += 1;
                 } else {
                     admitting_lanes.push(h_idx);
@@ -4647,7 +4965,9 @@ fn merge_k_way_early_admission<P: ObservationPolicy>(
                 if it.as_slice().is_empty() {
                     any_exhausted = true;
                 }
-                let lane_admitted_this = if adm_pos < admitting_matched_targets.len() && admitting_matched_targets[adm_pos] == h_idx {
+                let lane_admitted_this = if adm_pos < admitting_matched_targets.len()
+                    && admitting_matched_targets[adm_pos] == h_idx
+                {
                     adm_pos += 1;
                     true
                 } else {
@@ -4661,7 +4981,9 @@ fn merge_k_way_early_admission<P: ObservationPolicy>(
                     let cell = Arc::new(AcquisitionCell::listed(t_entry));
                     match &mut targets {
                         TargetSlots::Empty => targets = TargetSlots::OneCell(lane_id, cell),
-                        TargetSlots::OneCell(_, _) => unreachable!("target_count <= 1 already handled"),
+                        TargetSlots::OneCell(_, _) => {
+                            unreachable!("target_count <= 1 already handled")
+                        }
                         TargetSlots::Many(vec) => vec.push((lane_id, TargetSlot::Cell(cell))),
                     }
                 }
@@ -4685,7 +5007,11 @@ fn merge_k_way_early_admission<P: ObservationPolicy>(
         }
 
         if any_exhausted {
-            active_targets.retain(|&h_idx| target_iters[h_idx].as_ref().is_some_and(|it| !it.as_slice().is_empty()));
+            active_targets.retain(|&h_idx| {
+                target_iters[h_idx]
+                    .as_ref()
+                    .is_some_and(|it| !it.as_slice().is_empty())
+            });
         }
     }
 }
@@ -4724,7 +5050,14 @@ fn admit_declared_entries<P: ObservationPolicy>(
                     EarlySidePresence::NotRequested
                 },
             };
-            if policy.names(&h_lane.req.context, relative, &name, presence, EarlyHints::default()) == NameAdmission::Prune {
+            if policy.names(
+                &h_lane.req.context,
+                relative,
+                &name,
+                presence,
+                EarlyHints::default(),
+            ) == NameAdmission::Prune
+            {
                 h_lane.pruned += 1;
             } else {
                 admitting_lanes.push(h_idx);
@@ -4780,7 +5113,10 @@ fn listed_entries(path: &Path, acquire: &impl Acquire) -> Result<Vec<observe::En
         return Err(Error::io(
             path.to_owned(),
             "read directory entry",
-            std::io::Error::new(std::io::ErrorKind::InvalidData, "duplicate physical listing name"),
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "duplicate physical listing name",
+            ),
         ));
     }
     Ok(entries)
@@ -4794,9 +5130,15 @@ fn join_rel_name(relative: &Path, name: &OsStr) -> PathBuf {
     }
 }
 
-fn lookup_optional(path: &Path, acquire: &impl Acquire) -> Result<Option<Arc<AcquisitionCell>>, Arc<Error>> {
+fn lookup_optional(
+    path: &Path,
+    acquire: &impl Acquire,
+) -> Result<Option<Arc<AcquisitionCell>>, Arc<Error>> {
     match acquire.path_metadata(path) {
-        Ok(metadata) => Ok(Some(Arc::new(AcquisitionCell::lookup(path.to_owned(), Arc::new(metadata))))),
+        Ok(metadata) => Ok(Some(Arc::new(AcquisitionCell::lookup(
+            path.to_owned(),
+            Arc::new(metadata),
+        )))),
         Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(Arc::new(err)),
     }
@@ -4845,7 +5187,9 @@ fn evaluate_lane_slots<T: Sync, E: Send, Err: Send>(
                 |folder, (i, item)| f(i, item, &mut folder.local),
             )
             .collect();
-        let observed_recipe = shared_recipe.into_inner().expect("lane observed recipe mutex poisoned");
+        let observed_recipe = shared_recipe
+            .into_inner()
+            .expect("lane observed recipe mutex poisoned");
         let mut entries = Vec::with_capacity(results.len());
         for res in results {
             entries.push(res?);

@@ -8,15 +8,17 @@ use std::path::{Path, PathBuf};
 
 use diff_dirs_tree_compare::{LaneOutcome, WalkerError};
 use diff_dirs_tree_inspect::observation::{
-    Available, EarlyHints, EntryView, NameAdmission, ObservationPolicy, ObserveAll, PolicyError, RootAdmission, RootBinding, ShapeDecision, ShapeInput,
-    SidePresence, Sides, SourceObservation,
+    Available, EarlyHints, EntryView, NameAdmission, ObservationPolicy, ObserveAll, PolicyError,
+    RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides, SourceObservation,
 };
 use diff_dirs_tree_inspect::{
-    Check, Comparison, ComparisonRecipe, Demand, Entry, Error as InspectError, Kind, NoScope, Purpose, Scope, Side, SideDemands, Visit,
+    Check, Comparison, ComparisonRecipe, Demand, Entry, Error as InspectError, Kind, NoScope,
+    Purpose, Scope, Side, SideDemands, Visit,
 };
 
 use crate::stream::{
-    EffectError, EffectPolicy, MirrorEffectPolicy, ScopeOptions, SelectionBuilder, StreamLaneSpec, StreamSyncReport, SyncStream, SyncStreamConfig,
+    EffectError, EffectPolicy, MirrorEffectPolicy, ScopeOptions, SelectionBuilder, StreamLaneSpec,
+    StreamSyncReport, SyncStream, SyncStreamConfig,
 };
 use crate::{CopyPolicy, Failure, Report};
 
@@ -24,7 +26,9 @@ fn donor_root_mode(path: &Path) -> u32 {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::symlink_metadata(path).map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o755)
+        fs::symlink_metadata(path)
+            .map(|m| m.permissions().mode() & 0o7777)
+            .unwrap_or(0o755)
     }
     #[cfg(not(unix))]
     {
@@ -45,7 +49,11 @@ fn check_entry<C: Check>(
     if !C::ENABLED {
         return Ok(());
     }
-    let path = if rel.as_os_str().is_empty() { root.to_path_buf() } else { root.join(rel) };
+    let path = if rel.as_os_str().is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(rel)
+    };
     let name = path.file_name().unwrap_or(path.as_os_str());
     checker
         .check(Entry {
@@ -72,16 +80,29 @@ struct FacadeObservePolicy<C, S> {
 impl<C: Check, S: Scope> ObservationPolicy for FacadeObservePolicy<C, S> {
     type Context = ();
 
-    fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<Self::Context>, PolicyError> {
+    fn bind_root(
+        &self,
+        root: RootBinding<'_>,
+    ) -> Result<RootAdmission<Self::Context>, PolicyError> {
         if self.clear_mode {
             if root.target_kind != Some(Kind::Directory) {
-                return Err(PolicyError::new("clear target root is not a real directory"));
+                return Err(PolicyError::new(
+                    "clear target root is not a real directory",
+                ));
             }
             if C::ENABLED
                 && let Some(meta) = root.target_metadata
             {
-                check_entry(&self.checker, root.target_root, Path::new(""), Side::Target, Purpose::Remove, meta, None)
-                    .map_err(PolicyError::new)?;
+                check_entry(
+                    &self.checker,
+                    root.target_root,
+                    Path::new(""),
+                    Side::Target,
+                    Purpose::Remove,
+                    meta,
+                    None,
+                )
+                .map_err(PolicyError::new)?;
             }
             if S::ENABLED && self.scope.at(Path::new("")) == Visit::PreserveTree {
                 return Ok(RootAdmission::Prune);
@@ -103,14 +124,30 @@ impl<C: Check, S: Scope> ObservationPolicy for FacadeObservePolicy<C, S> {
             if sides.source
                 && let Some(meta) = root.source_metadata
             {
-                check_entry(&self.checker, root.source_root, Path::new(""), Side::Original, Purpose::Copy, meta, None)
-                    .map_err(PolicyError::new)?;
+                check_entry(
+                    &self.checker,
+                    root.source_root,
+                    Path::new(""),
+                    Side::Original,
+                    Purpose::Copy,
+                    meta,
+                    None,
+                )
+                .map_err(PolicyError::new)?;
             }
             if sides.target
                 && let Some(meta) = root.target_metadata
             {
-                check_entry(&self.checker, root.target_root, Path::new(""), Side::Target, Purpose::Compare, meta, None)
-                    .map_err(PolicyError::new)?;
+                check_entry(
+                    &self.checker,
+                    root.target_root,
+                    Path::new(""),
+                    Side::Target,
+                    Purpose::Compare,
+                    meta,
+                    None,
+                )
+                .map_err(PolicyError::new)?;
             }
         }
         if S::ENABLED && self.scope.at(Path::new("")) == Visit::PreserveTree {
@@ -119,7 +156,14 @@ impl<C: Check, S: Scope> ObservationPolicy for FacadeObservePolicy<C, S> {
         Ok(RootAdmission::Enter { context: (), sides })
     }
 
-    fn names(&self, _ctx: &(), parent_rel: &Path, name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+    fn names(
+        &self,
+        _ctx: &(),
+        parent_rel: &Path,
+        name: &OsStr,
+        _presence: SidePresence,
+        _early: EarlyHints,
+    ) -> NameAdmission {
         if !S::ENABLED {
             return NameAdmission::Observe;
         }
@@ -213,29 +257,46 @@ impl<C: Check, S: Scope> EffectPolicy<()> for FacadeEffectPolicy<C, S> {
                 let (rel, src_kind, tgt_kind) = {
                     let s = builder.entry_summary(slot);
                     let rel = builder.entry(slot).rel.to_path_buf();
-                    (rel, s.source_kind.observed().and_then(|a| a.present()), s.target_kind.present())
+                    (
+                        rel,
+                        s.source_kind.observed().and_then(|a| a.present()),
+                        s.target_kind.present(),
+                    )
                 };
 
                 if let Some(sk) = src_kind
                     && !self.clear_mode
                 {
-                    let meta = builder
-                        .enrich_donor_attributes(slot)?
-                        .ok_or_else(|| EffectError::refused("check_source", &rel, "missing source attributes").on_donor())?;
+                    let meta = builder.enrich_donor_attributes(slot)?.ok_or_else(|| {
+                        EffectError::refused("check_source", &rel, "missing source attributes")
+                            .on_donor()
+                    })?;
                     let link = if sk == Kind::Symlink {
                         Some(builder.enrich_donor_link(slot)?)
                     } else {
                         None
                     };
-                    let purpose = if tgt_kind.is_some() { Purpose::Compare } else { Purpose::Copy };
-                    check_entry(&self.checker, &self.source_root, &rel, Side::Original, purpose, &meta, link.as_deref())
-                        .map_err(|msg| EffectError::refused("check_source", &rel, msg).on_donor())?;
+                    let purpose = if tgt_kind.is_some() {
+                        Purpose::Compare
+                    } else {
+                        Purpose::Copy
+                    };
+                    check_entry(
+                        &self.checker,
+                        &self.source_root,
+                        &rel,
+                        Side::Original,
+                        purpose,
+                        &meta,
+                        link.as_deref(),
+                    )
+                    .map_err(|msg| EffectError::refused("check_source", &rel, msg).on_donor())?;
                 }
 
                 if let Some(tk) = tgt_kind {
-                    let meta = builder
-                        .enrich_target_attributes(slot)?
-                        .ok_or_else(|| EffectError::refused("check_target", &rel, "missing target attributes"))?;
+                    let meta = builder.enrich_target_attributes(slot)?.ok_or_else(|| {
+                        EffectError::refused("check_target", &rel, "missing target attributes")
+                    })?;
                     let link = if tk == Kind::Symlink {
                         Some(builder.enrich_target_link(slot)?)
                     } else {
@@ -246,8 +307,16 @@ impl<C: Check, S: Scope> EffectPolicy<()> for FacadeEffectPolicy<C, S> {
                     } else {
                         Purpose::Compare
                     };
-                    check_entry(&self.checker, &self.target_root, &rel, Side::Target, purpose, &meta, link.as_deref())
-                        .map_err(|msg| EffectError::refused("check_target", &rel, msg))?;
+                    check_entry(
+                        &self.checker,
+                        &self.target_root,
+                        &rel,
+                        Side::Target,
+                        purpose,
+                        &meta,
+                        link.as_deref(),
+                    )
+                    .map_err(|msg| EffectError::refused("check_target", &rel, msg))?;
                 }
             }
         }
@@ -262,7 +331,11 @@ impl<C: Check, S: Scope> EffectPolicy<()> for FacadeEffectPolicy<C, S> {
                     Available::Absent => builder.keep(slot)?,
                     _ => {
                         let rel = builder.entry(slot).rel.to_path_buf();
-                        return Err(EffectError::unsupported("clear", rel, "unsupported target kind"));
+                        return Err(EffectError::unsupported(
+                            "clear",
+                            rel,
+                            "unsupported target kind",
+                        ));
                     }
                 }
             }
@@ -289,10 +362,18 @@ impl<C: Check, S: Scope> EffectPolicy<()> for FacadeEffectPolicy<C, S> {
                 Visit::Reconcile => {
                     if self.clear_mode {
                         match summary.target_kind {
-                            Available::Present(Kind::File | Kind::Symlink) => builder.remove_leaf(slot)?,
+                            Available::Present(Kind::File | Kind::Symlink) => {
+                                builder.remove_leaf(slot)?
+                            }
                             Available::Present(Kind::Directory) => builder.remove_dir(slot, ())?,
                             Available::Absent => builder.keep(slot)?,
-                            _ => return Err(EffectError::unsupported("clear", rel, "unsupported target kind")),
+                            _ => {
+                                return Err(EffectError::unsupported(
+                                    "clear",
+                                    rel,
+                                    "unsupported target kind",
+                                ));
+                            }
                         }
                     } else {
                         select_mirror_slot(&self.inner, builder, slot, summary, &rel)?;
@@ -349,7 +430,8 @@ impl<C: Check, S: Scope> EffectPolicy<()> for FacadeEffectPolicy<C, S> {
             )
             .map_err(|msg| EffectError::refused("collapse_preflight", logical_rel, msg))?;
         }
-        self.inner.check_collapse_descendant(lane, ctx, logical_rel, entry)
+        self.inner
+            .check_collapse_descendant(lane, ctx, logical_rel, entry)
     }
 }
 
@@ -363,11 +445,22 @@ fn select_mirror_slot(
     if summary.omitted {
         return builder.keep(slot);
     }
-    if matches!(summary.source_kind, SourceObservation::Observed(Available::Present(Kind::Other))) {
-        return Err(EffectError::unsupported("select", rel, "unsupported source kind"));
+    if matches!(
+        summary.source_kind,
+        SourceObservation::Observed(Available::Present(Kind::Other))
+    ) {
+        return Err(EffectError::unsupported(
+            "select",
+            rel,
+            "unsupported source kind",
+        ));
     }
     if summary.target_kind == Available::Present(Kind::Other) {
-        return Err(EffectError::unsupported("select", rel, "unsupported target kind"));
+        return Err(EffectError::unsupported(
+            "select",
+            rel,
+            "unsupported target kind",
+        ));
     }
     match summary.source_kind {
         SourceObservation::NotRequested => builder.keep(slot),
@@ -379,29 +472,49 @@ fn select_mirror_slot(
                     Available::Present(Kind::File | Kind::Symlink) => builder.remove_leaf(slot),
                     Available::Present(Kind::Directory) => builder.remove_dir(slot, ()),
                     Available::Absent => builder.keep(slot),
-                    _ => Err(EffectError::unsupported("select", rel, "unsupported target kind")),
+                    _ => Err(EffectError::unsupported(
+                        "select",
+                        rel,
+                        "unsupported target kind",
+                    )),
                 }
             }
         }
-        SourceObservation::Observed(Available::Present(Kind::Directory)) => match summary.target_kind {
-            Available::Present(Kind::Directory) => builder.keep_dir(slot, (), None),
-            Available::Absent => builder.create_dir(slot, policy.create_mode, ()),
-            Available::Present(Kind::File | Kind::Symlink) => builder.expand(slot, ()),
-            _ => Err(EffectError::unsupported("select", rel, "unsupported target kind")),
-        },
-        SourceObservation::Observed(Available::Present(sk @ (Kind::File | Kind::Symlink))) => match summary.target_kind {
-            Available::Absent => builder.create_leaf(slot),
-            Available::Present(tk @ (Kind::File | Kind::Symlink)) => {
-                if sk == tk && summary.comparison == Comparison::Equal {
-                    builder.keep(slot)
-                } else {
-                    builder.replace_leaf(slot, policy.replace_mode)
-                }
+        SourceObservation::Observed(Available::Present(Kind::Directory)) => {
+            match summary.target_kind {
+                Available::Present(Kind::Directory) => builder.keep_dir(slot, (), None),
+                Available::Absent => builder.create_dir(slot, policy.create_mode, ()),
+                Available::Present(Kind::File | Kind::Symlink) => builder.expand(slot, ()),
+                _ => Err(EffectError::unsupported(
+                    "select",
+                    rel,
+                    "unsupported target kind",
+                )),
             }
-            Available::Present(Kind::Directory) => builder.collapse(slot, ()),
-            _ => Err(EffectError::unsupported("select", rel, "unsupported target kind")),
-        },
-        _ => Err(EffectError::unsupported("select", rel, "unsupported source kind")),
+        }
+        SourceObservation::Observed(Available::Present(sk @ (Kind::File | Kind::Symlink))) => {
+            match summary.target_kind {
+                Available::Absent => builder.create_leaf(slot),
+                Available::Present(tk @ (Kind::File | Kind::Symlink)) => {
+                    if sk == tk && summary.comparison == Comparison::Equal {
+                        builder.keep(slot)
+                    } else {
+                        builder.replace_leaf(slot, policy.replace_mode)
+                    }
+                }
+                Available::Present(Kind::Directory) => builder.collapse(slot, ()),
+                _ => Err(EffectError::unsupported(
+                    "select",
+                    rel,
+                    "unsupported target kind",
+                )),
+            }
+        }
+        _ => Err(EffectError::unsupported(
+            "select",
+            rel,
+            "unsupported source kind",
+        )),
     }
 }
 
@@ -416,7 +529,11 @@ fn walker_err_to_failure(operation: &'static str, path: &Path, err: WalkerError)
     }
 }
 
-fn single_lane_report(source_root: &Path, target_root: &Path, report: StreamSyncReport) -> Result<Report, Failure> {
+fn single_lane_report(
+    source_root: &Path,
+    target_root: &Path,
+    report: StreamSyncReport,
+) -> Result<Report, Failure> {
     let lane = report
         .lanes
         .into_iter()
@@ -429,7 +546,11 @@ fn single_lane_report(source_root: &Path, target_root: &Path, report: StreamSync
             policy: lane.accounting.policy,
             observed: lane.observed,
         }),
-        LaneOutcome::Active => Err(Failure::invalid("sync", target_root, "stream lane remained active")),
+        LaneOutcome::Active => Err(Failure::invalid(
+            "sync",
+            target_root,
+            "stream lane remained active",
+        )),
         LaneOutcome::Failed { .. } => Err(lane
             .project_failure_with_roots(source_root, target_root)
             .expect("failed lane always projects to Failure")),
@@ -437,7 +558,11 @@ fn single_lane_report(source_root: &Path, target_root: &Path, report: StreamSync
 }
 
 /// Mirror `original` onto `target` using the unified streaming [`SyncStream`] engine.
-pub fn mirror(original: impl AsRef<Path>, target: impl AsRef<Path>, policy: CopyPolicy) -> Result<Report, Failure> {
+pub fn mirror(
+    original: impl AsRef<Path>,
+    target: impl AsRef<Path>,
+    policy: CopyPolicy,
+) -> Result<Report, Failure> {
     mirror_impl(
         original.as_ref(),
         target.as_ref(),
@@ -456,7 +581,12 @@ pub fn mirror_diagnosed(
     policy: CopyPolicy,
     recorder: &crate::PhaseRunRecorder,
 ) -> Result<Report, Failure> {
-    mirror_impl(original.as_ref(), target.as_ref(), policy, Some(recorder.context()))
+    mirror_impl(
+        original.as_ref(),
+        target.as_ref(),
+        policy,
+        Some(recorder.context()),
+    )
 }
 
 fn mirror_impl(
@@ -479,8 +609,14 @@ fn mirror_impl(
         Some(ctx) => config.with_phases(ctx),
         None => config,
     };
-    let stream = SyncStream::bind(ObserveAll::paired_only(), MirrorEffectPolicy::default(), original, vec![spec], config)
-        .map_err(|e| walker_err_to_failure("bind mirror", target, e))?;
+    let stream = SyncStream::bind(
+        ObserveAll::paired_only(),
+        MirrorEffectPolicy::default(),
+        original,
+        vec![spec],
+        config,
+    )
+    .map_err(|e| walker_err_to_failure("bind mirror", target, e))?;
     let report = stream
         .run_to_completion()
         .map_err(|e| walker_err_to_failure("run mirror", target, e))?;
@@ -488,7 +624,12 @@ fn mirror_impl(
 }
 
 /// Mirror `original` onto `target` with a pre-effect [`Check`] guard on [`SyncStream`].
-pub fn mirror_checked<C: Check>(original: impl AsRef<Path>, target: impl AsRef<Path>, policy: CopyPolicy, check: C) -> Result<Report, Failure> {
+pub fn mirror_checked<C: Check>(
+    original: impl AsRef<Path>,
+    target: impl AsRef<Path>,
+    policy: CopyPolicy,
+    check: C,
+) -> Result<Report, Failure> {
     mirror_checked_impl(
         original.as_ref(),
         target.as_ref(),
@@ -509,7 +650,13 @@ pub fn mirror_checked_diagnosed<C: Check>(
     check: C,
     recorder: &crate::PhaseRunRecorder,
 ) -> Result<Report, Failure> {
-    mirror_checked_impl(original.as_ref(), target.as_ref(), policy, check, Some(recorder.context()))
+    mirror_checked_impl(
+        original.as_ref(),
+        target.as_ref(),
+        policy,
+        check,
+        Some(recorder.context()),
+    )
 }
 
 fn mirror_checked_impl<C: Check>(
@@ -565,7 +712,11 @@ fn mirror_checked_impl<C: Check>(
 }
 
 /// Update `target` from `original` without removing target-only entries (`SyncStream`).
-pub fn update(original: impl AsRef<Path>, target: impl AsRef<Path>, policy: CopyPolicy) -> Result<Report, Failure> {
+pub fn update(
+    original: impl AsRef<Path>,
+    target: impl AsRef<Path>,
+    policy: CopyPolicy,
+) -> Result<Report, Failure> {
     let original = original.as_ref();
     let target = target.as_ref();
     let mut spec = StreamLaneSpec::writer(
@@ -661,8 +812,14 @@ fn mirror_in_pool_impl(
         Some(ctx) => config.with_phases(ctx),
         None => config,
     };
-    let stream = SyncStream::bind(ObserveAll::paired_only(), MirrorEffectPolicy::default(), original, vec![spec], config)
-        .map_err(|e| walker_err_to_failure("bind mirror_in_pool", target, e))?;
+    let stream = SyncStream::bind(
+        ObserveAll::paired_only(),
+        MirrorEffectPolicy::default(),
+        original,
+        vec![spec],
+        config,
+    )
+    .map_err(|e| walker_err_to_failure("bind mirror_in_pool", target, e))?;
     let report = pool
         .install(|| stream.run_to_completion_in_pool(pool))
         .map_err(|e| walker_err_to_failure("run mirror_in_pool", target, e))?;
@@ -779,7 +936,11 @@ fn mirror_checked_in_pool_impl<C: Check>(
 }
 
 /// Explicit selected removal of an existing real directory's contents on [`SyncStream`].
-pub fn clear<S: Scope, C: Check>(target: impl AsRef<Path>, scope: S, check: C) -> Result<Report, Failure> {
+pub fn clear<S: Scope, C: Check>(
+    target: impl AsRef<Path>,
+    scope: S,
+    check: C,
+) -> Result<Report, Failure> {
     let target = target.as_ref();
     let obs = FacadeObservePolicy {
         checker: check.borrowed(),
@@ -800,15 +961,25 @@ pub fn clear<S: Scope, C: Check>(target: impl AsRef<Path>, scope: S, check: C) -
 
 /// Explicit removal of an existing real directory's contents driven by caller-supplied
 /// [`ObservationPolicy`] and [`EffectPolicy`] on [`SyncStream`].
-pub fn clear_with_policy<P, E>(target: impl AsRef<Path>, obs_policy: P, effect_policy: E) -> Result<Report, Failure>
+pub fn clear_with_policy<P, E>(
+    target: impl AsRef<Path>,
+    obs_policy: P,
+    effect_policy: E,
+) -> Result<Report, Failure>
 where
     P: ObservationPolicy,
     E: EffectPolicy<P::Context>,
 {
     let target = target.as_ref();
     let spec = StreamLaneSpec::clear(target, ScopeOptions::default());
-    let stream = SyncStream::bind(obs_policy, effect_policy, target, vec![spec], SyncStreamConfig::default())
-        .map_err(|e| walker_err_to_failure("bind clear", target, e))?;
+    let stream = SyncStream::bind(
+        obs_policy,
+        effect_policy,
+        target,
+        vec![spec],
+        SyncStreamConfig::default(),
+    )
+    .map_err(|e| walker_err_to_failure("bind clear", target, e))?;
     let report = stream
         .run_to_completion()
         .map_err(|e| walker_err_to_failure("run clear", target, e))?;

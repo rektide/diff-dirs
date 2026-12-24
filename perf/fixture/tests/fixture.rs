@@ -36,7 +36,10 @@ fn specified_rng_vectors_and_domain_framing() {
 #[test]
 fn canonical_seed_replay_stream_independence_and_exact_depth() {
     let a = generate(FixtureSpec::preset(Preset::Tiny, 1701, 4)).unwrap();
-    assert_eq!(a.identity().unwrap(), "d6db4828f8dd0733e4a936413eb9b2feae764a3b46705339bd90132c8963816e");
+    assert_eq!(
+        a.identity().unwrap(),
+        "d6db4828f8dd0733e4a936413eb9b2feae764a3b46705339bd90132c8963816e"
+    );
     let b = generate(FixtureSpec::preset(Preset::Tiny, 1701, 8)).unwrap();
     assert_eq!(a.entries, b.entries);
     assert_eq!(a.destinations, b.destinations[..4]);
@@ -47,7 +50,12 @@ fn canonical_seed_replay_stream_independence_and_exact_depth() {
     assert_eq!(a.totals.links, 4);
     assert_eq!(a.totals.max_depth, 6);
     assert!(a.entries.iter().any(|e| depth(&e.path) == 6));
-    assert_ne!(a.entries, generate(FixtureSpec::preset(Preset::Tiny, 1702, 4)).unwrap().entries);
+    assert_ne!(
+        a.entries,
+        generate(FixtureSpec::preset(Preset::Tiny, 1702, 4))
+            .unwrap()
+            .entries
+    );
     for d in &a.destinations {
         assert_eq!(d.mutations.len() as u64, d.quotas.requested);
         let paths: BTreeSet<_> = d.mutations.iter().map(|m| &m.path).collect();
@@ -83,10 +91,18 @@ fn canonical_seed_replay_stream_independence_and_exact_depth() {
 
 #[test]
 fn presets_are_substantial_valid_and_budgeted() {
-    for (preset, files, dirs, links, deepest) in [(Preset::Mixed, 20_000, 2_000, 200, 12), (Preset::DeepWide, 100_000, 8_000, 1_000, 32)] {
+    for (preset, files, dirs, links, deepest) in [
+        (Preset::Mixed, 20_000, 2_000, 200, 12),
+        (Preset::DeepWide, 100_000, 8_000, 1_000, 32),
+    ] {
         let plan = generate(FixtureSpec::preset(preset, 1701, 4)).unwrap();
         assert_eq!(
-            (plan.totals.files, plan.totals.directories, plan.totals.links, plan.totals.max_depth),
+            (
+                plan.totals.files,
+                plan.totals.directories,
+                plan.totals.links,
+                plan.totals.max_depth
+            ),
             (files, dirs + 1, links, deepest)
         );
         assert!(plan.totals.logical_bytes > 128 << 20);
@@ -123,7 +139,12 @@ fn rejects_impossible_quotas_collisions_budgets_and_unsafe_replays() {
     spec.destinations[0].quotas = Quotas::Exact {
         counts: [(MutationClass::BytesLate, 97)].into(),
     };
-    assert!(generate(spec).unwrap_err().to_string().contains("quota shortage"));
+    assert!(
+        generate(spec)
+            .unwrap_err()
+            .to_string()
+            .contains("quota shortage")
+    );
     let mut plan = generate(base.clone()).unwrap();
     plan.destinations[1].mutations[1].path = plan.destinations[1].mutations[0].path.clone();
     assert!(plan.validate().is_err());
@@ -167,7 +188,10 @@ fn explicit_profiles_seed_overrides_flooring_and_subtrees() {
     spec.destinations[1].seed = Some(42);
     let changed = generate(spec).unwrap();
     assert_eq!(base.entries, changed.entries);
-    assert_ne!(base.destinations[1].mutations, changed.destinations[1].mutations);
+    assert_ne!(
+        base.destinations[1].mutations,
+        changed.destinations[1].mutations
+    );
     assert_eq!(base.destinations[2], changed.destinations[2]);
     let mut spec = base.spec.clone();
     spec.destinations[0].quotas = Quotas::Rate {
@@ -185,8 +209,15 @@ fn explicit_profiles_seed_overrides_flooring_and_subtrees() {
         counts: [(MutationClass::Remove, 1), (MutationClass::Rename, 1)].into(),
     };
     let subtree = generate(spec).unwrap();
-    assert!(subtree.destinations[0].mutations.iter().any(|m| m.affected_entries > 1));
-    let expected = oracle::expected_entries(&subtree.entries, &subtree.destinations[0], &BTreeSet::new()).unwrap();
+    assert!(
+        subtree.destinations[0]
+            .mutations
+            .iter()
+            .any(|m| m.affected_entries > 1)
+    );
+    let expected =
+        oracle::expected_entries(&subtree.entries, &subtree.destinations[0], &BTreeSet::new())
+            .unwrap();
     assert!(expected.len() < subtree.entries.len());
     let mut spec = FixtureSpec::preset(Preset::Tiny, 1701, 1);
     spec.shape.name_min = 20;
@@ -197,10 +228,13 @@ fn explicit_profiles_seed_overrides_flooring_and_subtrees() {
     let many_adds = generate(spec).unwrap();
     assert_eq!(many_adds.destinations[0].mutations.len(), 40);
     assert!(
-        many_adds.destinations[0]
-            .mutations
-            .iter()
-            .all(|m| m.path.rsplit('/').next().unwrap().len() == 20)
+        many_adds.destinations[0].mutations.iter().all(|m| m
+            .path
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .len()
+            == 20)
     );
 }
 
@@ -216,11 +250,19 @@ fn canonical_replay_rejects_mtime_overflow_without_panicking() {
     let scratch = tempfile::tempdir_in("/tmp/opencode").unwrap();
     let replay_path = scratch.path().join("plan.json");
     fs::write(&replay_path, plan.bytes().unwrap()).unwrap();
-    assert_eq!(diff_dirs_perf_fixture::Plan::read(&replay_path).unwrap(), plan);
+    assert_eq!(
+        diff_dirs_perf_fixture::Plan::read(&replay_path).unwrap(),
+        plan
+    );
 
     for source_seconds in [i64::MAX, i64::MAX - 1] {
         let mut replay = plan.clone();
-        replay.entries.iter_mut().find(|e| e.path == mutated_path).unwrap().mtime_seconds = source_seconds;
+        replay
+            .entries
+            .iter_mut()
+            .find(|e| e.path == mutated_path)
+            .unwrap()
+            .mtime_seconds = source_seconds;
         // The malformed input explicitly requests the wrapped result. Replay must
         // reject the arithmetic, not panic in debug or accept wrapping in release.
         replay.destinations[0].mutations[0].op = Operation::Mtime {
@@ -230,21 +272,40 @@ fn canonical_replay_rejects_mtime_overflow_without_panicking() {
         let error = std::panic::catch_unwind(|| diff_dirs_perf_fixture::Plan::read(&replay_path))
             .expect("canonical replay must return a validation error, not unwind")
             .unwrap_err();
-        assert!(error.to_string().contains("invalid mtime-only timestamp"), "{error}");
+        assert!(
+            error.to_string().contains("invalid mtime-only timestamp"),
+            "{error}"
+        );
         // The public destination planner has the neighboring addition too; unlike
         // generate(), callers can supply entries not derived from the bounded epoch.
-        let error = diff_dirs_perf_fixture::mutation::plan_destination(&replay.spec, &replay.entries, &replay.spec.destinations[0]).unwrap_err();
-        assert!(error.to_string().contains("invalid mtime-only timestamp"), "{error}");
+        let error = diff_dirs_perf_fixture::mutation::plan_destination(
+            &replay.spec,
+            &replay.entries,
+            &replay.spec.destinations[0],
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("invalid mtime-only timestamp"),
+            "{error}"
+        );
     }
 
     // Keep the existing replay schema: a representable result need not use the
     // generator's bounded epoch. This is a pure read/validation test, not an OS
     // timestamp representability claim or a physical fixture materialization.
     let mut boundary = plan;
-    boundary.entries.iter_mut().find(|e| e.path == mutated_path).unwrap().mtime_seconds = i64::MAX - delta;
+    boundary
+        .entries
+        .iter_mut()
+        .find(|e| e.path == mutated_path)
+        .unwrap()
+        .mtime_seconds = i64::MAX - delta;
     boundary.destinations[0].mutations[0].op = Operation::Mtime { seconds: i64::MAX };
     fs::write(&replay_path, boundary.bytes().unwrap()).unwrap();
-    assert_eq!(diff_dirs_perf_fixture::Plan::read(&replay_path).unwrap(), boundary);
+    assert_eq!(
+        diff_dirs_perf_fixture::Plan::read(&replay_path).unwrap(),
+        boundary
+    );
 }
 
 #[test]
@@ -257,15 +318,28 @@ fn cli_spec_plan_canonical_replay_and_plan_only_are_not_ready() {
             .unwrap()
     };
     let spec = scratch.path().join("spec.json");
-    assert!(run(&["spec".as_ref(), "--output".as_ref(), spec.as_os_str()]).status.success());
-    let plan_path = scratch.path().join("plan.json");
     assert!(
-        run(&["plan".as_ref(), "--spec".as_ref(), spec.as_os_str(), "--output".as_ref(), plan_path.as_os_str()])
+        run(&["spec".as_ref(), "--output".as_ref(), spec.as_os_str()])
             .status
             .success()
     );
+    let plan_path = scratch.path().join("plan.json");
+    assert!(
+        run(&[
+            "plan".as_ref(),
+            "--spec".as_ref(),
+            spec.as_os_str(),
+            "--output".as_ref(),
+            plan_path.as_os_str()
+        ])
+        .status
+        .success()
+    );
     let plan = diff_dirs_perf_fixture::Plan::read(&plan_path).unwrap();
-    assert_eq!(plan.identity().unwrap(), "d6db4828f8dd0733e4a936413eb9b2feae764a3b46705339bd90132c8963816e");
+    assert_eq!(
+        plan.identity().unwrap(),
+        "d6db4828f8dd0733e4a936413eb9b2feae764a3b46705339bd90132c8963816e"
+    );
     let root = scratch.path().join("plan-only");
     assert!(
         run(&[
@@ -302,19 +376,24 @@ fn cli_spec_plan_canonical_replay_and_plan_only_are_not_ready() {
 
 #[test]
 fn real_required_reflinks_exact_oracle_and_retained_failures() {
-    let parent = std::env::var_os("DIFF_DIRS_FIXTURE_TEST_ROOT").map(PathBuf::from).unwrap_or_else(|| {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .find(|p| p.join("perf/fixture/src/lib.rs").is_file())
-            .expect("fixture source checkout")
-            .join(".test-agent/comparison-fixture/real-tests")
-    });
+    let parent = std::env::var_os("DIFF_DIRS_FIXTURE_TEST_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .ancestors()
+                .find(|p| p.join("perf/fixture/src/lib.rs").is_file())
+                .expect("fixture source checkout")
+                .join(".test-agent/comparison-fixture/real-tests")
+        });
     fs::create_dir_all(&parent).unwrap();
     // Keep failed/partial generated roots. This test never prunes an existing fixture.
     let root = parent.join(format!(
         "tiny-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     let mut spec = FixtureSpec::preset(Preset::Tiny, 1701, 4);
     spec.optional_policy = OptionalPolicy::AllowUnsupported;
@@ -344,13 +423,20 @@ fn real_required_reflinks_exact_oracle_and_retained_failures() {
         for mutation in &destination.mutations {
             if matches!(
                 mutation.class,
-                MutationClass::BytesEarly | MutationClass::BytesBetweenPrefixes | MutationClass::BytesLate
+                MutationClass::BytesEarly
+                    | MutationClass::BytesBetweenPrefixes
+                    | MutationClass::BytesLate
             ) {
                 let row = by_path[mutation.path.as_str()];
-                assert_eq!((row.size_equal, row.mtime_equal, row.bytes_equal), (Some(true), Some(true), Some(false)));
+                assert_eq!(
+                    (row.size_equal, row.mtime_equal, row.bytes_equal),
+                    (Some(true), Some(true), Some(false))
+                );
                 let a = fs::File::open(source.join(&mutation.path)).unwrap();
                 let b = fs::File::open(target.join(&mutation.path)).unwrap();
-                let Operation::Xor { offset, mask } = mutation.op else { unreachable!() };
+                let Operation::Xor { offset, mask } = mutation.op else {
+                    unreachable!()
+                };
                 let prefix = if mutation.class == MutationClass::BytesLate {
                     32768
                 } else if mutation.class == MutationClass::BytesBetweenPrefixes {
@@ -371,7 +457,10 @@ fn real_required_reflinks_exact_oracle_and_retained_failures() {
             }
             if matches!(
                 mutation.class,
-                MutationClass::EqualIndependent | MutationClass::CowEqual | MutationClass::HolePunch | MutationClass::HoleFill
+                MutationClass::EqualIndependent
+                    | MutationClass::CowEqual
+                    | MutationClass::HolePunch
+                    | MutationClass::HoleFill
             ) {
                 assert_eq!(by_path[mutation.path.as_str()].bytes_equal, Some(true));
             }
@@ -383,28 +472,43 @@ fn real_required_reflinks_exact_oracle_and_retained_failures() {
             }
             if mutation.class == MutationClass::MtimeOnly {
                 assert_eq!(
-                    (by_path[mutation.path.as_str()].bytes_equal, by_path[mutation.path.as_str()].mtime_equal),
+                    (
+                        by_path[mutation.path.as_str()].bytes_equal,
+                        by_path[mutation.path.as_str()].mtime_equal
+                    ),
                     (Some(true), Some(false))
                 );
             }
             if mutation.class == MutationClass::ModeOnly {
                 assert_eq!(
-                    (by_path[mutation.path.as_str()].bytes_equal, by_path[mutation.path.as_str()].mode_equal),
+                    (
+                        by_path[mutation.path.as_str()].bytes_equal,
+                        by_path[mutation.path.as_str()].mode_equal
+                    ),
                     (Some(true), Some(false))
                 );
             }
         }
     }
     // Preserved-stat tampering must still be caught by exact recipe reads.
-    let e = plan.entries.iter().find(|e| e.size().is_some_and(|n| n > 0)).unwrap();
+    let e = plan
+        .entries
+        .iter()
+        .find(|e| e.size().is_some_and(|n| n > 0))
+        .unwrap();
     let path = root.join("destinations/d0").join(&e.path);
-    let file = fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
     let old = file.metadata().unwrap();
     let mut b = [0];
     file.read_exact_at(&mut b, 0).unwrap();
     b[0] ^= 1;
     file.write_all_at(&b, 0).unwrap();
-    file.set_times(fs::FileTimes::new().set_modified(old.modified().unwrap())).unwrap();
+    file.set_times(fs::FileTimes::new().set_modified(old.modified().unwrap()))
+        .unwrap();
     assert!(verify(&root).is_err());
     oracle::verify_tree(&source, &oracle::source_entries(&plan.entries), false).unwrap();
     eprintln!(
@@ -418,15 +522,26 @@ fn real_required_reflinks_exact_oracle_and_retained_failures() {
     let refused = PathBuf::from("/tmp/opencode").join(format!(
         "fixture-refusal-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     let result = materialize(&plan, &refused);
     if let Err(error) = result {
-        assert!(error.to_string().contains("required reflink failed"), "{error}");
+        assert!(
+            error.to_string().contains("required reflink failed"),
+            "{error}"
+        );
         assert!(refused.join("failure.json").is_file());
         assert!(!refused.join("fixture.json").exists());
-        eprintln!("EXECUTED: required reflink refusal on /tmp/opencode; retained {}", refused.display());
+        eprintln!(
+            "EXECUTED: required reflink refusal on /tmp/opencode; retained {}",
+            refused.display()
+        );
     } else {
-        eprintln!("CAPABILITY SKIP: /tmp/opencode supports reflinks; negative reflink test not exercised");
+        eprintln!(
+            "CAPABILITY SKIP: /tmp/opencode supports reflinks; negative reflink test not exercised"
+        );
     }
 }

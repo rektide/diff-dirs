@@ -96,7 +96,12 @@ pub enum Domain {
 impl Domain {
     pub const fn outcomes(self) -> &'static [Outcome] {
         match self {
-            Self::Predicate => &[Outcome::True, Outcome::False, Outcome::Error, Outcome::Aborted],
+            Self::Predicate => &[
+                Outcome::True,
+                Outcome::False,
+                Outcome::Error,
+                Outcome::Aborted,
+            ],
             Self::Operation => &[Outcome::Ok, Outcome::Error, Outcome::Aborted],
             Self::Comparison => &[
                 Outcome::Equal,
@@ -227,7 +232,8 @@ impl Class {
     pub const EFFECT_STAGE_ARENA: Self = Self(class_index("effect.stage_arena"));
     pub const EFFECT_SET_MTIME: Self = Self(class_index("effect.set_mtime"));
     pub const EFFECT_SET_PERMISSIONS: Self = Self(class_index("effect.set_permissions"));
-    pub const EFFECT_CLONE_OR_COPY_BACKEND: Self = Self(class_index("effect.clone_or_copy_backend"));
+    pub const EFFECT_CLONE_OR_COPY_BACKEND: Self =
+        Self(class_index("effect.clone_or_copy_backend"));
     pub const OBSERVE_FIEMAP: Self = Self(class_index("observe.fiemap"));
     pub const COMPARE_EXTENT_MAP: Self = Self(class_index("compare.extent_map"));
     pub const COMPARE_INODE_PRIVACY: Self = Self(class_index("compare.inode_privacy"));
@@ -243,7 +249,11 @@ impl Class {
     pub const COMPARE_LAYOUT_FULL: Self = Self(class_index("compare.layout_full"));
 
     pub fn by_name(name: &str) -> Option<Self> {
-        CLASSES.iter().enumerate().find(|(_, c)| c.name == name).map(|(i, _)| Self(i))
+        CLASSES
+            .iter()
+            .enumerate()
+            .find(|(_, c)| c.name == name)
+            .map(|(i, _)| Self(i))
     }
     pub const fn name(self) -> &'static str {
         CLASSES[self.0].name
@@ -368,10 +378,16 @@ impl std::fmt::Display for RecorderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::TooManyShards { requested, maximum } => {
-                write!(f, "requested {requested} shards exceeds the {maximum}-shard maximum")
+                write!(
+                    f,
+                    "requested {requested} shards exceeds the {maximum}-shard maximum"
+                )
             }
             Self::MemoryBound { requested, bound } => {
-                write!(f, "recorder needs {requested} bytes against a {bound}-byte bound")
+                write!(
+                    f,
+                    "recorder needs {requested} bytes against a {bound}-byte bound"
+                )
             }
         }
     }
@@ -388,7 +404,11 @@ pub fn monotonic_clock() -> Clock {
     let start = Instant::now();
     Arc::new(move || {
         let nanos = start.elapsed().as_nanos();
-        if nanos >= u64::MAX as u128 { u64::MAX } else { nanos as u64 }
+        if nanos >= u64::MAX as u128 {
+            u64::MAX
+        } else {
+            nanos as u64
+        }
     })
 }
 
@@ -411,11 +431,19 @@ impl FakeClock {
         clock
     }
     pub fn push(&self, values: impl IntoIterator<Item = u64>) {
-        self.state.lock().expect("fake clock poisoned").queued.extend(values);
+        self.state
+            .lock()
+            .expect("fake clock poisoned")
+            .queued
+            .extend(values);
     }
     fn read(&self) -> u64 {
         let mut state = self.state.lock().expect("fake clock poisoned");
-        let value = state.queued.pop_front().or(state.last).expect("fake clock read before any value was pushed");
+        let value = state
+            .queued
+            .pop_front()
+            .or(state.last)
+            .expect("fake clock read before any value was pushed");
         state.last = Some(value);
         value
     }
@@ -505,12 +533,20 @@ impl Collector {
         if !class.domain().outcomes().contains(&outcome) {
             self.domain_mismatch.store(true, Ordering::Relaxed);
         } else {
-            Self::checked_add(&cell.outcomes[class.index() * OUTCOME_SLOTS + outcome.index()], 1, &self.overflow);
+            Self::checked_add(
+                &cell.outcomes[class.index() * OUTCOME_SLOTS + outcome.index()],
+                1,
+                &self.overflow,
+            );
         }
         Self::checked_add(&cell.durations[class.index()], delta, &self.overflow);
         #[cfg(feature = "phase-histograms")]
         if let Some(histograms) = &cell.histograms {
-            Self::checked_add(&histograms[class.index() * HISTOGRAM_BUCKETS + bucket_of(delta)], 1, &self.overflow);
+            Self::checked_add(
+                &histograms[class.index() * HISTOGRAM_BUCKETS + bucket_of(delta)],
+                1,
+                &self.overflow,
+            );
         }
         self.mark_used(shard);
     }
@@ -545,10 +581,13 @@ impl RunRecorder {
         Self::with_clock(config, monotonic_clock())
     }
     pub fn with_clock(config: RecorderConfig, clock: Clock) -> Result<Self, RecorderError> {
-        let shards = config.worker_shards.checked_add(1).ok_or(RecorderError::TooManyShards {
-            requested: usize::MAX,
-            maximum: MAX_SHARDS,
-        })?;
+        let shards = config
+            .worker_shards
+            .checked_add(1)
+            .ok_or(RecorderError::TooManyShards {
+                requested: usize::MAX,
+                maximum: MAX_SHARDS,
+            })?;
         if shards > MAX_SHARDS {
             return Err(RecorderError::TooManyShards {
                 requested: shards,
@@ -567,7 +606,9 @@ impl RunRecorder {
             };
         let allocated_bytes = shards
             .checked_mul(per_shard + std::mem::size_of::<Padded<()>>())
-            .and_then(|bytes| bytes.checked_add(WORK_COUNTERS.len() * std::mem::size_of::<AtomicU64>()))
+            .and_then(|bytes| {
+                bytes.checked_add(WORK_COUNTERS.len() * std::mem::size_of::<AtomicU64>())
+            })
             .ok_or(RecorderError::MemoryBound {
                 requested: usize::MAX,
                 bound: config.memory_bound,
@@ -583,9 +624,15 @@ impl RunRecorder {
                 Padded(Shard {
                     counts: (0..NUM_CLASSES).map(|_| AtomicU64::new(0)).collect(),
                     durations: (0..NUM_CLASSES).map(|_| AtomicU64::new(0)).collect(),
-                    outcomes: (0..NUM_CLASSES * OUTCOME_SLOTS).map(|_| AtomicU64::new(0)).collect(),
+                    outcomes: (0..NUM_CLASSES * OUTCOME_SLOTS)
+                        .map(|_| AtomicU64::new(0))
+                        .collect(),
                     #[cfg(feature = "phase-histograms")]
-                    histograms: histograms_enabled.then(|| (0..NUM_CLASSES * HISTOGRAM_BUCKETS).map(|_| AtomicU64::new(0)).collect()),
+                    histograms: histograms_enabled.then(|| {
+                        (0..NUM_CLASSES * HISTOGRAM_BUCKETS)
+                            .map(|_| AtomicU64::new(0))
+                            .collect()
+                    }),
                 })
             })
             .collect();
@@ -652,7 +699,11 @@ impl PhaseContext {
     }
     /// Record one predicate event: outcome `true`/`false` on success, `error`
     /// when the closure returns `Err`, `aborted` when unwinding drops it.
-    pub fn predicate<E>(&self, class: Class, f: impl FnOnce() -> Result<bool, E>) -> Result<bool, E> {
+    pub fn predicate<E>(
+        &self,
+        class: Class,
+        f: impl FnOnce() -> Result<bool, E>,
+    ) -> Result<bool, E> {
         let guard = EventGuard::new(self, class);
         match f() {
             Ok(value) => {
@@ -684,7 +735,12 @@ impl PhaseContext {
     }
     /// Record one custom comparison event whose success outcome the caller
     /// maps; `error` and `aborted` are still derived automatically.
-    pub fn comparison<T, E>(&self, class: Class, f: impl FnOnce() -> Result<T, E>, outcome: impl FnOnce(&T) -> Outcome) -> Result<T, E> {
+    pub fn comparison<T, E>(
+        &self,
+        class: Class,
+        f: impl FnOnce() -> Result<T, E>,
+        outcome: impl FnOnce(&T) -> Outcome,
+    ) -> Result<T, E> {
         let guard = EventGuard::new(self, class);
         match f() {
             Ok(value) => {
@@ -699,19 +755,34 @@ impl PhaseContext {
         }
     }
     pub fn denominator_regular_dispatch(&self) {
-        self.collector.denominators.regular_dispatches.fetch_add(1, Ordering::Relaxed);
+        self.collector
+            .denominators
+            .regular_dispatches
+            .fetch_add(1, Ordering::Relaxed);
     }
     pub fn denominator_symlink_dispatch(&self) {
-        self.collector.denominators.symlink_dispatches.fetch_add(1, Ordering::Relaxed);
+        self.collector
+            .denominators
+            .symlink_dispatches
+            .fetch_add(1, Ordering::Relaxed);
     }
     pub fn denominator_other_dispatch(&self) {
-        self.collector.denominators.other_dispatches.fetch_add(1, Ordering::Relaxed);
+        self.collector
+            .denominators
+            .other_dispatches
+            .fetch_add(1, Ordering::Relaxed);
     }
     pub fn denominator_structural_conclusion(&self) {
-        self.collector.denominators.structural_conclusions.fetch_add(1, Ordering::Relaxed);
+        self.collector
+            .denominators
+            .structural_conclusions
+            .fetch_add(1, Ordering::Relaxed);
     }
     pub fn denominator_omitted_comparison(&self) {
-        self.collector.denominators.omitted_comparisons.fetch_add(1, Ordering::Relaxed);
+        self.collector
+            .denominators
+            .omitted_comparisons
+            .fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -744,7 +815,8 @@ impl<'a> EventGuard<'a> {
     }
     fn finish(mut self, outcome: Outcome) {
         self.live = false;
-        self.collector.commit(self.shard, self.class, outcome, self.start);
+        self.collector
+            .commit(self.shard, self.class, outcome, self.start);
     }
 }
 impl Drop for EventGuard<'_> {
@@ -845,7 +917,8 @@ impl PhaseSnapshot {
                 count = count.saturating_add(load(&s.counts[index]));
                 duration = duration.saturating_add(load(&s.durations[index]));
                 for (slot, outcome) in outcomes.iter_mut().enumerate() {
-                    *outcome = outcome.saturating_add(load(&s.outcomes[index * OUTCOME_SLOTS + slot]));
+                    *outcome =
+                        outcome.saturating_add(load(&s.outcomes[index * OUTCOME_SLOTS + slot]));
                 }
             }
             #[cfg(feature = "phase-histograms")]
@@ -854,7 +927,9 @@ impl PhaseSnapshot {
                 for shard in &c.shards {
                     if let Some(histograms) = &shard.0.histograms {
                         for (bucket, value) in buckets.iter_mut().enumerate() {
-                            *value = value.saturating_add(load(&histograms[index * HISTOGRAM_BUCKETS + bucket]));
+                            *value = value.saturating_add(load(
+                                &histograms[index * HISTOGRAM_BUCKETS + bucket],
+                            ));
                         }
                     }
                 }
@@ -871,17 +946,25 @@ impl PhaseSnapshot {
                 histogram,
             });
         }
-        validity.valid =
-            !(validity.aborted_events > 0 || validity.active_guards > 0 || validity.overflow || validity.clock_anomaly || validity.domain_mismatch);
+        validity.valid = !(validity.aborted_events > 0
+            || validity.active_guards > 0
+            || validity.overflow
+            || validity.clock_anomaly
+            || validity.domain_mismatch);
         Self {
             work: std::array::from_fn(|i| c.work[i].load(Ordering::Relaxed)),
             class_table: CLASS_TABLE,
             coverage: c.config.coverage,
             histogram_enabled: c.config.histograms && cfg!(feature = "phase-histograms"),
-            histogram_layout: (c.config.histograms && cfg!(feature = "phase-histograms")).then_some(HISTOGRAM_LAYOUT),
+            histogram_layout: (c.config.histograms && cfg!(feature = "phase-histograms"))
+                .then_some(HISTOGRAM_LAYOUT),
             duration_scope: DURATION_SCOPE,
             configured_shards: c.shards.len(),
-            used_shards: if load(&c.events) == 0 { 0 } else { c.used_shards.load(Ordering::Relaxed) + 1 },
+            used_shards: if load(&c.events) == 0 {
+                0
+            } else {
+                c.used_shards.load(Ordering::Relaxed) + 1
+            },
             allocated_bytes: c.allocated_bytes,
             events_recorded: load(&c.events),
             clock_reads: load(&c.clock_reads),
@@ -916,7 +999,10 @@ impl PhaseSnapshot {
                 failures.push("zero_count_zero_duration");
             }
             if let Some(histogram) = &class.histogram
-                && histogram.iter().try_fold(0u64, |sum, v| sum.checked_add(*v)) != Some(class.count)
+                && histogram
+                    .iter()
+                    .try_fold(0u64, |sum, v| sum.checked_add(*v))
+                    != Some(class.count)
             {
                 failures.push("histogram_sum");
             }
@@ -929,10 +1015,15 @@ impl PhaseSnapshot {
     /// value that does not fit `u64` instead of wrapping, and requires
     /// matching table, layout, scope and coverage before merging histograms.
     pub fn merge(&self, other: &Self) -> Result<Self, MergeError> {
-        if self.class_table != other.class_table || self.coverage != other.coverage || self.duration_scope != other.duration_scope {
+        if self.class_table != other.class_table
+            || self.coverage != other.coverage
+            || self.duration_scope != other.duration_scope
+        {
             return Err(MergeError::Incompatible);
         }
-        if self.histogram_enabled != other.histogram_enabled || self.histogram_layout != other.histogram_layout {
+        if self.histogram_enabled != other.histogram_enabled
+            || self.histogram_layout != other.histogram_layout
+        {
             return Err(MergeError::HistogramLayout);
         }
         let checked = |a: u64, b: u64| a.checked_add(b).ok_or(MergeError::Overflow);
@@ -996,11 +1087,26 @@ impl PhaseSnapshot {
             events_recorded: checked(self.events_recorded, other.events_recorded)?,
             clock_reads: checked(self.clock_reads, other.clock_reads)?,
             denominators: Denominators {
-                regular_dispatches: checked(self.denominators.regular_dispatches, other.denominators.regular_dispatches)?,
-                symlink_dispatches: checked(self.denominators.symlink_dispatches, other.denominators.symlink_dispatches)?,
-                other_dispatches: checked(self.denominators.other_dispatches, other.denominators.other_dispatches)?,
-                structural_conclusions: checked(self.denominators.structural_conclusions, other.denominators.structural_conclusions)?,
-                omitted_comparisons: checked(self.denominators.omitted_comparisons, other.denominators.omitted_comparisons)?,
+                regular_dispatches: checked(
+                    self.denominators.regular_dispatches,
+                    other.denominators.regular_dispatches,
+                )?,
+                symlink_dispatches: checked(
+                    self.denominators.symlink_dispatches,
+                    other.denominators.symlink_dispatches,
+                )?,
+                other_dispatches: checked(
+                    self.denominators.other_dispatches,
+                    other.denominators.other_dispatches,
+                )?,
+                structural_conclusions: checked(
+                    self.denominators.structural_conclusions,
+                    other.denominators.structural_conclusions,
+                )?,
+                omitted_comparisons: checked(
+                    self.denominators.omitted_comparisons,
+                    other.denominators.omitted_comparisons,
+                )?,
             },
             classes,
             validity,
@@ -1020,7 +1126,9 @@ pub enum MergeError {
 impl std::fmt::Display for MergeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Incompatible => f.write_str("snapshots have incompatible tables, coverage or scope"),
+            Self::Incompatible => {
+                f.write_str("snapshots have incompatible tables, coverage or scope")
+            }
             Self::HistogramLayout => f.write_str("snapshots disagree on histogram layout"),
             Self::Overflow => f.write_str("merged value does not fit u64"),
         }

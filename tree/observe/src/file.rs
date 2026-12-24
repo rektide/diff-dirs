@@ -97,12 +97,17 @@ impl RegularFile {
                 .open(path)
             {
                 Ok(file) => file,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ELOOP) => {
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::NotFound
+                        || e.raw_os_error() == Some(libc::ELOOP) =>
+                {
                     return Ok(Observed::Unresolved(OBSERVED_CHANGE));
                 }
                 Err(e) => return Err(Error::io(path.to_owned(), "open comparison object", e)),
             };
-            let metadata = file.metadata().map_err(|e| Error::io(path.to_owned(), "inspect comparison descriptor", e))?;
+            let metadata = file
+                .metadata()
+                .map_err(|e| Error::io(path.to_owned(), "inspect comparison descriptor", e))?;
             let stamp = ObjectStamp::from_metadata(&metadata).expect("Unix stamp");
             if !metadata.is_file() || Some(stamp) != ObjectStamp::from_metadata(expected) {
                 return Ok(Observed::Unresolved(OBSERVED_CHANGE));
@@ -127,11 +132,17 @@ impl RegularFile {
             .map_err(|e| Error::io(self.path.clone(), "recheck comparison descriptor", e))?;
         let name = match std::fs::symlink_metadata(&self.path) {
             Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Observed::Unresolved(OBSERVED_CHANGE)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Observed::Unresolved(OBSERVED_CHANGE));
+            }
             Err(e) => return Err(Error::io(self.path.clone(), "recheck comparison name", e)),
         };
         Ok(
-            if fd.is_file() && name.is_file() && ObjectStamp::from_metadata(&fd) == Some(self.stamp) && ObjectStamp::from_metadata(&name) == Some(self.stamp) {
+            if fd.is_file()
+                && name.is_file()
+                && ObjectStamp::from_metadata(&fd) == Some(self.stamp)
+                && ObjectStamp::from_metadata(&name) == Some(self.stamp)
+            {
                 Observed::Ready(())
             } else {
                 Observed::Unresolved(OBSERVED_CHANGE)
@@ -147,7 +158,10 @@ impl RegularFile {
             loop {
                 match self.file.read_at(buffer, offset) {
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    result => return result.map_err(|e| Error::io(self.path.clone(), "read comparison bytes", e)),
+                    result => {
+                        return result
+                            .map_err(|e| Error::io(self.path.clone(), "read comparison bytes", e));
+                    }
                 }
             }
         }

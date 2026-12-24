@@ -43,10 +43,11 @@ pub(crate) fn union_xattr_namespace(
     b: Option<observe::XattrNamespace>,
 ) -> Option<observe::XattrNamespace> {
     match (a, b) {
-        (Some(observe::XattrNamespace::All), _) | (_, Some(observe::XattrNamespace::All)) => Some(observe::XattrNamespace::All),
-        (Some(observe::XattrNamespace::UserOnly), _) | (_, Some(observe::XattrNamespace::UserOnly)) => {
-            Some(observe::XattrNamespace::UserOnly)
+        (Some(observe::XattrNamespace::All), _) | (_, Some(observe::XattrNamespace::All)) => {
+            Some(observe::XattrNamespace::All)
         }
+        (Some(observe::XattrNamespace::UserOnly), _)
+        | (_, Some(observe::XattrNamespace::UserOnly)) => Some(observe::XattrNamespace::UserOnly),
         (None, None) => None,
     }
 }
@@ -56,9 +57,14 @@ pub(crate) fn union_xattr_namespace(
 /// Returns `Some(true)` when both sides are `Supported` with identical sorted
 /// `(name, value)` pairs, `Some(false)` when both sides are `Supported` and differ,
 /// and `None` when either side is `Unsupported`.
-pub fn xattrs_equal(source: &observe::XattrObservation, target: &observe::XattrObservation) -> Option<bool> {
+pub fn xattrs_equal(
+    source: &observe::XattrObservation,
+    target: &observe::XattrObservation,
+) -> Option<bool> {
     match (source, target) {
-        (observe::XattrObservation::Supported(a), observe::XattrObservation::Supported(b)) => Some(a == b),
+        (observe::XattrObservation::Supported(a), observe::XattrObservation::Supported(b)) => {
+            Some(a == b)
+        }
         _ => None,
     }
 }
@@ -115,7 +121,9 @@ impl LiveFacts {
             kind: self.kind,
             origin: self.origin,
             attributes: if demand.attributes {
-                self.attributes.as_deref().map_or(Available::NotRequested, Available::Present)
+                self.attributes
+                    .as_deref()
+                    .map_or(Available::NotRequested, Available::Present)
             } else {
                 Available::NotRequested
             },
@@ -145,13 +153,25 @@ impl EntryRuntime {
     pub fn comparison_view(&self, demand: SideDemands) -> EntryFacts<'_> {
         let mut view = self.masked(demand);
         if let (Some(v), Some(f)) = (&mut view.source, &self.source) {
-            v.comparison = f.comparison.as_deref().map_or(Available::NotRequested, Available::Present);
+            v.comparison = f
+                .comparison
+                .as_deref()
+                .map_or(Available::NotRequested, Available::Present);
         }
         if let (Some(v), Some(f)) = (&mut view.target, &self.target) {
-            v.comparison = f.comparison.as_deref().map_or(Available::NotRequested, Available::Present);
+            v.comparison = f
+                .comparison
+                .as_deref()
+                .map_or(Available::NotRequested, Available::Present);
         }
-        view.paired_comparison = self.paired_comparison.as_deref().map_or(Available::NotRequested, Available::Present);
-        view.terminal_comparison = self.terminal_comparison.as_deref().map_or(Available::NotRequested, Available::Present);
+        view.paired_comparison = self
+            .paired_comparison
+            .as_deref()
+            .map_or(Available::NotRequested, Available::Present);
+        view.terminal_comparison = self
+            .terminal_comparison
+            .as_deref()
+            .map_or(Available::NotRequested, Available::Present);
         view
     }
     #[allow(dead_code)]
@@ -178,23 +198,43 @@ impl EntryRuntime {
 // Test-only substitution remains private: no public invented-facts constructor.
 pub(crate) trait Acquire: Sync {
     #[cfg(feature = "file-comparison")]
-    fn open_regular(&self, path: &Path, expected: &Metadata) -> Result<observe::file::Observed<observe::file::RegularFile>, Error> {
+    fn open_regular(
+        &self,
+        path: &Path,
+        expected: &Metadata,
+    ) -> Result<observe::file::Observed<observe::file::RegularFile>, Error> {
         observe::file::RegularFile::open(path, expected).map_err(Error::from)
     }
     #[cfg(feature = "file-comparison")]
-    fn verify_regular(&self, file: &observe::file::RegularFile) -> Result<observe::file::Observed<()>, Error> {
+    fn verify_regular(
+        &self,
+        file: &observe::file::RegularFile,
+    ) -> Result<observe::file::Observed<()>, Error> {
         file.verify().map_err(Error::from)
     }
     #[cfg(feature = "file-comparison")]
-    fn read_at(&self, file: &observe::file::RegularFile, buffer: &mut [u8], offset: u64) -> Result<usize, Error> {
+    fn read_at(
+        &self,
+        file: &observe::file::RegularFile,
+        buffer: &mut [u8],
+        offset: u64,
+    ) -> Result<usize, Error> {
         file.read_at(buffer, offset).map_err(Error::from)
     }
     #[cfg(feature = "file-comparison")]
-    fn layout_binding(&self, file: &observe::file::RegularFile) -> Result<observe::file::Observed<observe::layout::LayoutBinding>, Error> {
+    fn layout_binding(
+        &self,
+        file: &observe::file::RegularFile,
+    ) -> Result<observe::file::Observed<observe::layout::LayoutBinding>, Error> {
         file.layout_binding().map_err(Error::from)
     }
     #[cfg(feature = "file-comparison")]
-    fn fiemap_page(&self, file: &observe::file::RegularFile, start: u64, end: u64) -> Result<observe::file::Observed<observe::layout::LayoutPage>, Error> {
+    fn fiemap_page(
+        &self,
+        file: &observe::file::RegularFile,
+        start: u64,
+        end: u64,
+    ) -> Result<observe::file::Observed<observe::layout::LayoutPage>, Error> {
         file.fiemap_page(start, end).map_err(Error::from)
     }
     #[cfg(feature = "phase-diagnostics")]
@@ -209,7 +249,11 @@ pub(crate) trait Acquire: Sync {
         observe::symlink_metadata(path).map_err(Error::from)
     }
     fn link(&self, path: &Path) -> Result<PathBuf, Error>;
-    fn xattrs(&self, path: &Path, ns: observe::XattrNamespace) -> Result<observe::XattrObservation, Error> {
+    fn xattrs(
+        &self,
+        path: &Path,
+        ns: observe::XattrNamespace,
+    ) -> Result<observe::XattrObservation, Error> {
         observe::read_xattrs_nofollow(path, ns).map_err(Error::from)
     }
 }
@@ -231,7 +275,10 @@ impl<'a> Physical<'a> {
         }
     }
     #[cfg(feature = "phase-diagnostics")]
-    pub(crate) fn with_phases(resources: &'a observe::ObservationResources, phases: Option<&diff_dirs_measure_phases::PhaseContext>) -> Self {
+    pub(crate) fn with_phases(
+        resources: &'a observe::ObservationResources,
+        phases: Option<&diff_dirs_measure_phases::PhaseContext>,
+    ) -> Self {
         Self {
             resources,
             phases: phases.cloned(),
@@ -244,48 +291,83 @@ impl Acquire for Physical<'_> {
         self.phases.as_ref()
     }
     #[cfg(feature = "file-comparison")]
-    fn open_regular(&self, path: &Path, expected: &Metadata) -> Result<observe::file::Observed<observe::file::RegularFile>, Error> {
+    fn open_regular(
+        &self,
+        path: &Path,
+        expected: &Metadata,
+    ) -> Result<observe::file::Observed<observe::file::RegularFile>, Error> {
         let read = || observe::file::RegularFile::open(path, expected).map_err(Error::from);
         #[cfg(feature = "phase-diagnostics")]
         if let Some(p) = &self.phases {
-            return p.operation(diff_dirs_measure_phases::Class::OBSERVE_COMPARISON_OPEN, read);
+            return p.operation(
+                diff_dirs_measure_phases::Class::OBSERVE_COMPARISON_OPEN,
+                read,
+            );
         }
         read()
     }
     #[cfg(feature = "file-comparison")]
-    fn verify_regular(&self, file: &observe::file::RegularFile) -> Result<observe::file::Observed<()>, Error> {
+    fn verify_regular(
+        &self,
+        file: &observe::file::RegularFile,
+    ) -> Result<observe::file::Observed<()>, Error> {
         let read = || file.verify().map_err(Error::from);
         #[cfg(feature = "phase-diagnostics")]
         if let Some(p) = &self.phases {
-            return p.operation(diff_dirs_measure_phases::Class::OBSERVE_COMPARISON_VERIFY, read);
+            return p.operation(
+                diff_dirs_measure_phases::Class::OBSERVE_COMPARISON_VERIFY,
+                read,
+            );
         }
         read()
     }
     #[cfg(feature = "file-comparison")]
-    fn read_at(&self, file: &observe::file::RegularFile, buffer: &mut [u8], offset: u64) -> Result<usize, Error> {
+    fn read_at(
+        &self,
+        file: &observe::file::RegularFile,
+        buffer: &mut [u8],
+        offset: u64,
+    ) -> Result<usize, Error> {
         let mut read = || file.read_at(buffer, offset).map_err(Error::from);
         #[cfg(feature = "phase-diagnostics")]
         if let Some(p) = &self.phases {
             p.work(diff_dirs_measure_phases::WorkCounter::ContentReads, 1);
-            let result = p.operation(diff_dirs_measure_phases::Class::OBSERVE_COMPARISON_READ, read);
+            let result = p.operation(
+                diff_dirs_measure_phases::Class::OBSERVE_COMPARISON_READ,
+                read,
+            );
             if let Ok(n) = result {
-                p.work(diff_dirs_measure_phases::WorkCounter::ContentBytes, n as u64);
+                p.work(
+                    diff_dirs_measure_phases::WorkCounter::ContentBytes,
+                    n as u64,
+                );
             }
             return result;
         }
         read()
     }
     #[cfg(feature = "file-comparison")]
-    fn layout_binding(&self, file: &observe::file::RegularFile) -> Result<observe::file::Observed<observe::layout::LayoutBinding>, Error> {
+    fn layout_binding(
+        &self,
+        file: &observe::file::RegularFile,
+    ) -> Result<observe::file::Observed<observe::layout::LayoutBinding>, Error> {
         let read = || self.resources.layout_binding(file).map_err(Error::from);
         #[cfg(feature = "phase-diagnostics")]
         if let Some(p) = &self.phases {
-            return p.operation(diff_dirs_measure_phases::Class::OBSERVE_LAYOUT_BINDING, read);
+            return p.operation(
+                diff_dirs_measure_phases::Class::OBSERVE_LAYOUT_BINDING,
+                read,
+            );
         }
         read()
     }
     #[cfg(feature = "file-comparison")]
-    fn fiemap_page(&self, file: &observe::file::RegularFile, start: u64, end: u64) -> Result<observe::file::Observed<observe::layout::LayoutPage>, Error> {
+    fn fiemap_page(
+        &self,
+        file: &observe::file::RegularFile,
+        start: u64,
+        end: u64,
+    ) -> Result<observe::file::Observed<observe::layout::LayoutPage>, Error> {
         let read = || file.fiemap_page(start, end).map_err(Error::from);
         #[cfg(feature = "phase-diagnostics")]
         if let Some(p) = &self.phases {
@@ -337,7 +419,11 @@ impl Acquire for Physical<'_> {
         }
         read()
     }
-    fn xattrs(&self, path: &Path, ns: observe::XattrNamespace) -> Result<observe::XattrObservation, Error> {
+    fn xattrs(
+        &self,
+        path: &Path,
+        ns: observe::XattrNamespace,
+    ) -> Result<observe::XattrObservation, Error> {
         observe::read_xattrs_nofollow(path, ns).map_err(Error::from)
     }
 }
@@ -366,7 +452,12 @@ pub(crate) struct SuccessfulCell {
 impl SuccessfulCell {
     pub(crate) fn lookup_hints(&self) -> EarlyFacts {
         let state = self.state.lock().expect("successful source cell poisoned");
-        EarlyFacts::from_acquired_metadata(state.metadata.as_ref().expect("sparse positive lookup has metadata"))
+        EarlyFacts::from_acquired_metadata(
+            state
+                .metadata
+                .as_ref()
+                .expect("sparse positive lookup has metadata"),
+        )
     }
     pub(crate) fn lookup(path: PathBuf, metadata: Arc<Metadata>) -> Self {
         Self {
@@ -393,7 +484,10 @@ impl SuccessfulCell {
         }
     }
     pub(crate) fn close_listing(&self) {
-        self.state.lock().expect("successful source cell poisoned").listed = None;
+        self.state
+            .lock()
+            .expect("successful source cell poisoned")
+            .listed = None;
     }
     pub(crate) fn charge(&self) -> usize {
         use std::mem::size_of;
@@ -403,8 +497,13 @@ impl SuccessfulCell {
         size_of::<Self>()
             + 2 * size_of::<usize>()
             + self.path.capacity()
-            + state.metadata.as_ref().map_or(0, |_| size_of::<Metadata>() + 2 * size_of::<usize>())
-            + state.link.as_ref().map_or(0, |p| size_of::<PathBuf>() + 2 * size_of::<usize>() + p.capacity())
+            + state
+                .metadata
+                .as_ref()
+                .map_or(0, |_| size_of::<Metadata>() + 2 * size_of::<usize>())
+            + state.link.as_ref().map_or(0, |p| {
+                size_of::<PathBuf>() + 2 * size_of::<usize>() + p.capacity()
+            })
     }
 }
 /// One present entry's retained outcomes. A failed optional fact does not poison kind.
@@ -462,7 +561,11 @@ impl AcquisitionCell {
         }
     }
     #[allow(dead_code)]
-    pub(crate) fn source(cell: Arc<SuccessfulCell>, hints: EarlyFacts, counter: crate::source::SourceCounter) -> Self {
+    pub(crate) fn source(
+        cell: Arc<SuccessfulCell>,
+        hints: EarlyFacts,
+        counter: crate::source::SourceCounter,
+    ) -> Self {
         Self {
             path: cell.path.clone(),
             hints,
@@ -497,7 +600,10 @@ impl AcquisitionCell {
                     let metadata = shared
                         .listed
                         .take()
-                        .map_or_else(|| acquire.path_metadata(&cell.path), |entry| acquire.metadata(entry))
+                        .map_or_else(
+                            || acquire.path_metadata(&cell.path),
+                            |entry| acquire.metadata(entry),
+                        )
                         .map(Arc::new)
                         .map_err(Arc::new)?;
                     shared.metadata = Some(metadata.clone());
@@ -506,7 +612,10 @@ impl AcquisitionCell {
                 state
                     .listed
                     .take()
-                    .map_or_else(|| acquire.path_metadata(&self.path), |entry| acquire.metadata(entry))
+                    .map_or_else(
+                        || acquire.path_metadata(&self.path),
+                        |entry| acquire.metadata(entry),
+                    )
                     .map(Arc::new)
                     .map_err(Arc::new)
             })
@@ -558,19 +667,29 @@ impl AcquisitionCell {
             if *cached_ns == ns {
                 return outcome.clone();
             }
-            if *cached_ns == observe::XattrNamespace::All && ns == observe::XattrNamespace::UserOnly {
+            if *cached_ns == observe::XattrNamespace::All && ns == observe::XattrNamespace::UserOnly
+            {
                 return match outcome {
                     Ok(obs) => match obs.as_ref() {
                         observe::XattrObservation::Unsupported => Ok(Arc::clone(obs)),
-                        observe::XattrObservation::Supported(set) if set.all_match_namespace(ns) => Ok(Arc::clone(obs)),
-                        observe::XattrObservation::Supported(_) => Ok(Arc::new(obs.filter_namespace(ns))),
+                        observe::XattrObservation::Supported(set)
+                            if set.all_match_namespace(ns) =>
+                        {
+                            Ok(Arc::clone(obs))
+                        }
+                        observe::XattrObservation::Supported(_) => {
+                            Ok(Arc::new(obs.filter_namespace(ns)))
+                        }
                     },
                     Err(e) => Err(Arc::clone(e)),
                 };
             }
             // Otherwise `cached_ns == UserOnly && ns == All`: upgrade cleanly via fresh read.
         }
-        let outcome = acquire.xattrs(&self.path, ns).map(Arc::new).map_err(Arc::new);
+        let outcome = acquire
+            .xattrs(&self.path, ns)
+            .map(Arc::new)
+            .map_err(Arc::new);
         state.xattrs = Some(Box::new((ns, outcome.clone())));
         outcome
     }
@@ -586,7 +705,10 @@ impl AcquisitionCell {
     pub fn acquire(&self, demand: Demand, acquire: &impl Acquire) -> Result<LiveFacts, Arc<Error>> {
         let (kind, origin) = self.kind(acquire)?;
         let mut state = self.state.lock().expect("acquisition lock poisoned");
-        let attributes = demand.attributes.then(|| self.metadata_locked(&mut state, acquire)).transpose()?;
+        let attributes = demand
+            .attributes
+            .then(|| self.metadata_locked(&mut state, acquire))
+            .transpose()?;
         let literal_link = (demand.literal_link && kind == Kind::Symlink)
             .then(|| self.link_locked(&mut state, acquire))
             .transpose()?;
@@ -615,7 +737,10 @@ mod tests {
             "AcquisitionCell size regressed to {size} bytes (expected <= 224)"
         );
         #[cfg(not(feature = "file-comparison"))]
-        assert_eq!(size, 208, "AcquisitionCell without file-comparison should stay 208 bytes");
+        assert_eq!(
+            size, 208,
+            "AcquisitionCell without file-comparison should stay 208 bytes"
+        );
         #[cfg(feature = "file-comparison")]
         assert!(
             size <= 216,

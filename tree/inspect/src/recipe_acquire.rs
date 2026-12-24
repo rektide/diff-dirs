@@ -44,7 +44,10 @@ pub(crate) fn assess(
             source: cause,
         }),
     })?;
-    if cheap != Comparison::Equal || shape.source_kind() != Some(Kind::File) || (recipe.layout().is_none() && recipe.content().is_none()) {
+    if cheap != Comparison::Equal
+        || shape.source_kind() != Some(Kind::File)
+        || (recipe.layout().is_none() && recipe.content().is_none())
+    {
         return Ok(cheap);
     }
     #[cfg(feature = "file-comparison")]
@@ -65,9 +68,16 @@ pub(crate) fn assess(
 #[cfg(feature = "file-comparison")]
 mod enabled {
     use super::*;
-    use crate::{ContentCheck, FileComparisonFacts, FullDigest, LayoutCheck, PairComparisonFacts, SampleDigest};
-    use diff_dirs_tree_observe::file::{ADDRESS_DOMAIN, OBSERVATION_LIMIT, OBSERVED_CHANGE, Observed, RegularFile};
-    use diff_dirs_tree_observe::layout::{LayoutBinding, LayoutCursor, LayoutEncoder, LayoutRun, MAX_DIRECT_RUNS};
+    use crate::{
+        ContentCheck, FileComparisonFacts, FullDigest, LayoutCheck, PairComparisonFacts,
+        SampleDigest,
+    };
+    use diff_dirs_tree_observe::file::{
+        ADDRESS_DOMAIN, OBSERVATION_LIMIT, OBSERVED_CHANGE, Observed, RegularFile,
+    };
+    use diff_dirs_tree_observe::layout::{
+        LayoutBinding, LayoutCursor, LayoutEncoder, LayoutRun, MAX_DIRECT_RUNS,
+    };
     use std::collections::{HashMap, VecDeque};
     use std::fs::Metadata;
     use std::sync::Mutex;
@@ -142,9 +152,17 @@ mod enabled {
         fn charge(&self) -> usize {
             std::mem::size_of::<Self>()
                 + match self {
-                    Self::Content(s) => std::mem::size_of::<ContentState>() + s.file.owned_capacity(),
-                    Self::Layout(s) => std::mem::size_of::<LayoutState>() + s.cursor.owned_capacity() + s.file.owned_capacity(),
-                    Self::Map(f, v) => f.owned_capacity() + v.capacity() * std::mem::size_of::<LayoutRun>(),
+                    Self::Content(s) => {
+                        std::mem::size_of::<ContentState>() + s.file.owned_capacity()
+                    }
+                    Self::Layout(s) => {
+                        std::mem::size_of::<LayoutState>()
+                            + s.cursor.owned_capacity()
+                            + s.file.owned_capacity()
+                    }
+                    Self::Map(f, v) => {
+                        f.owned_capacity() + v.capacity() * std::mem::size_of::<LayoutRun>()
+                    }
                 }
         }
     }
@@ -157,7 +175,9 @@ mod enabled {
     impl Scratch {
         fn take_kind(&self, cell: usize, kind: u8) -> Option<State> {
             let mut idle = self.idle.lock().expect("comparison scratch poisoned");
-            let i = idle.iter().position(|((c, k, _), _)| *c == cell && *k == kind)?;
+            let i = idle
+                .iter()
+                .position(|((c, k, _), _)| *c == cell && *k == kind)?;
             idle.remove(i).map(|(_, s)| s)
         }
         fn take(&self, key: (usize, u8, u64)) -> Option<State> {
@@ -172,11 +192,17 @@ mod enabled {
             }
             let mut idle = self.idle.lock().expect("comparison scratch poisoned");
             idle.retain(|(k, _)| *k != key);
-            while idle.len() >= IDLE_ENTRIES || idle.iter().map(|(_, s)| s.charge()).sum::<usize>() + charge > IDLE_BYTES {
+            while idle.len() >= IDLE_ENTRIES
+                || idle.iter().map(|(_, s)| s.charge()).sum::<usize>() + charge > IDLE_BYTES
+            {
                 idle.pop_front();
             }
             idle.push_back((key, state));
-            work!(_acquire, IdleScratchBytesPeak, idle.iter().map(|(_, s)| s.charge()).sum::<usize>() as u64);
+            work!(
+                _acquire,
+                IdleScratchBytesPeak,
+                idle.iter().map(|(_, s)| s.charge()).sum::<usize>() as u64
+            );
             work!(_acquire, IdleDescriptorsPeak, idle.len() as u64);
         }
     }
@@ -196,21 +222,42 @@ mod enabled {
         };
     }
     fn compare<T: PartialEq>(a: &Observed<T>, b: &Observed<T>) -> Comparison {
-        comparison(a)
-            .or_else(|| comparison(b))
-            .unwrap_or_else(|| if a == b { Comparison::Equal } else { Comparison::Different })
+        comparison(a).or_else(|| comparison(b)).unwrap_or_else(|| {
+            if a == b {
+                Comparison::Equal
+            } else {
+                Comparison::Different
+            }
+        })
     }
     fn verify<T>(file: &RegularFile, value: T, acquire: &impl Acquire) -> ResultOf<T> {
-        Ok(acquire.verify_regular(file).map_err(Arc::new)?.map(|()| value))
+        Ok(acquire
+            .verify_regular(file)
+            .map_err(Arc::new)?
+            .map(|()| value))
     }
-    fn open(cell: &AcquisitionCell, expected: &Metadata, acquire: &impl Acquire) -> ResultOf<RegularFile> {
-        acquire.open_regular(cell.path(), expected).map_err(Arc::new)
+    fn open(
+        cell: &AcquisitionCell,
+        expected: &Metadata,
+        acquire: &impl Acquire,
+    ) -> ResultOf<RegularFile> {
+        acquire
+            .open_regular(cell.path(), expected)
+            .map_err(Arc::new)
     }
-    fn read(file: &RegularFile, offset: &mut u64, end: u64, mut feed: impl FnMut(&[u8]), acquire: &impl Acquire) -> ResultOf<()> {
+    fn read(
+        file: &RegularFile,
+        offset: &mut u64,
+        end: u64,
+        mut feed: impl FnMut(&[u8]),
+        acquire: &impl Acquire,
+    ) -> ResultOf<()> {
         let mut buf = vec![0; CHUNK];
         while *offset < end {
             let n = (end - *offset).min(CHUNK as u64) as usize;
-            let n = acquire.read_at(file, &mut buf[..n], *offset).map_err(Arc::new)?;
+            let n = acquire
+                .read_at(file, &mut buf[..n], *offset)
+                .map_err(Arc::new)?;
             if n == 0 {
                 return Ok(Observed::Unresolved(OBSERVED_CHANGE));
             }
@@ -223,7 +270,11 @@ mod enabled {
     /// Never read an unbounded remainder to repair an inconsistent observation.
     fn eof(file: &RegularFile, acquire: &impl Acquire) -> ResultOf<()> {
         let mut byte = [0];
-        if acquire.read_at(file, &mut byte, file.stamp().len).map_err(Arc::new)? != 0 {
+        if acquire
+            .read_at(file, &mut byte, file.stamp().len)
+            .map_err(Arc::new)?
+            != 0
+        {
             return Ok(Observed::Unresolved(OBSERVED_CHANGE));
         }
         verify(file, (), acquire)
@@ -234,7 +285,11 @@ mod enabled {
         offset: u64,
     }
     impl ContentState {
-        fn sample(file: RegularFile, end: u64, acquire: &impl Acquire) -> ResultOf<(SampleDigest, Self)> {
+        fn sample(
+            file: RegularFile,
+            end: u64,
+            acquire: &impl Acquire,
+        ) -> ResultOf<(SampleDigest, Self)> {
             let mut state = Self {
                 file,
                 full: Xxh3::with_seed(0),
@@ -261,7 +316,13 @@ mod enabled {
         }
         fn full(mut self, acquire: &impl Acquire) -> ResultOf<FullDigest> {
             let end = self.file.stamp().len;
-            ready!(read(&self.file, &mut self.offset, end, |b| self.full.update(b), acquire)?);
+            ready!(read(
+                &self.file,
+                &mut self.offset,
+                end,
+                |b| self.full.update(b),
+                acquire
+            )?);
             ready!(eof(&self.file, acquire)?);
             Ok(Observed::Ready(FullDigest {
                 covered: end,
@@ -286,11 +347,17 @@ mod enabled {
                 full,
             }
         }
-        fn advance(&mut self, end: u64, mut sample: Option<(&mut LayoutEncoder, &mut Xxh64)>, acquire: &impl Acquire) -> ResultOf<()> {
-            while let Some(run) = ready!(
-                self.cursor
-                    .next(end, |start, end| acquire.fiemap_page(&self.file, start, end).map_err(Arc::new))?
-            ) {
+        fn advance(
+            &mut self,
+            end: u64,
+            mut sample: Option<(&mut LayoutEncoder, &mut Xxh64)>,
+            acquire: &impl Acquire,
+        ) -> ResultOf<()> {
+            while let Some(run) = ready!(self.cursor.next(end, |start, end| {
+                acquire
+                    .fiemap_page(&self.file, start, end)
+                    .map_err(Arc::new)
+            })?) {
                 if !self.encoder.push(run, |b| self.full.update(b)) {
                     return Ok(Observed::Unresolved(OBSERVED_CHANGE));
                 }
@@ -302,7 +369,11 @@ mod enabled {
             }
             verify(&self.file, (), acquire)
         }
-        fn sample(file: RegularFile, end: u64, acquire: &impl Acquire) -> ResultOf<(SampleDigest, Self)> {
+        fn sample(
+            file: RegularFile,
+            end: u64,
+            acquire: &impl Acquire,
+        ) -> ResultOf<(SampleDigest, Self)> {
             let mut state = Self::new(file);
             let mut hash = Xxh64::new(0);
             let mut encoder = LayoutEncoder::new(end, |b| hash.update(b));
@@ -341,7 +412,9 @@ mod enabled {
             for (file, buf) in [(s, &mut sb), (t, &mut tb)] {
                 let mut got = 0;
                 while got < n {
-                    let count = acquire.read_at(file, &mut buf[got..n], at + got as u64).map_err(Arc::new)?;
+                    let count = acquire
+                        .read_at(file, &mut buf[got..n], at + got as u64)
+                        .map_err(Arc::new)?;
                     if count == 0 {
                         return Ok(Observed::Unresolved(OBSERVED_CHANGE));
                     }
@@ -360,7 +433,9 @@ mod enabled {
     fn map(file: &RegularFile, acquire: &impl Acquire) -> ResultOf<Vec<LayoutRun>> {
         let mut runs: Vec<LayoutRun> = Vec::new();
         let mut cursor = LayoutCursor::default();
-        while let Some(run) = ready!(cursor.next(file.stamp().len, |a, b| acquire.fiemap_page(file, a, b).map_err(Arc::new))?) {
+        while let Some(run) = ready!(cursor.next(file.stamp().len, |a, b| {
+            acquire.fiemap_page(file, a, b).map_err(Arc::new)
+        })?) {
             if let Some(last) = runs.last_mut() {
                 let adjacent = match (last.physical, run.physical) {
                     (None, None) => true,
@@ -419,12 +494,16 @@ mod enabled {
         if let Some(c) = comparison(&sf) {
             return Ok(c);
         }
-        let Observed::Ready(sf) = sf else { unreachable!() };
+        let Observed::Ready(sf) = sf else {
+            unreachable!()
+        };
         let tf = open(target, t, acquire)?;
         if let Some(c) = comparison(&tf) {
             return Ok(c);
         }
-        let Observed::Ready(tf) = tf else { unreachable!() };
+        let Observed::Ready(tf) = tf else {
+            unreachable!()
+        };
         let mut scompact = FileComparisonFacts::new(sf.stamp());
         let mut tcompact = FileComparisonFacts::new(tf.stamp());
         let mut pair = PairComparisonFacts::default();
@@ -444,7 +523,9 @@ mod enabled {
                 };
                 if let Some(old) = &memo.binding {
                     if old.clone()? != fresh_binding {
-                        return Ok(Comparison::Unresolved { code: OBSERVED_CHANGE });
+                        return Ok(Comparison::Unresolved {
+                            code: OBSERVED_CHANGE,
+                        });
                     }
                 } else {
                     memo.binding = Some(Ok(fresh_binding.clone()));
@@ -465,9 +546,22 @@ mod enabled {
                 scompact.layout_binding = Some(sb);
                 tcompact.layout_binding = Some(tb);
                 if sb.domain != tb.domain {
-                    return Ok(Comparison::Unsupported { code: ADDRESS_DOMAIN });
+                    return Ok(Comparison::Unsupported {
+                        code: ADDRESS_DOMAIN,
+                    });
                 }
-                let c = layout(check, sf, tf, key, &mut memo, scratch, &mut scompact, &mut tcompact, &mut pair, acquire)?;
+                let c = layout(
+                    check,
+                    sf,
+                    tf,
+                    key,
+                    &mut memo,
+                    scratch,
+                    &mut scompact,
+                    &mut tcompact,
+                    &mut pair,
+                    acquire,
+                )?;
                 if c != Comparison::Equal || recipe.content().is_none() {
                     return Ok(c);
                 }
@@ -511,13 +605,22 @@ mod enabled {
             for (cell, expected) in [(source, s), (target, t)] {
                 let metadata = match acquire.path_metadata(cell.path()) {
                     Ok(m) => m,
-                    Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-                        return Ok(Comparison::Unresolved { code: OBSERVED_CHANGE });
+                    Err(Error::Io { source, .. })
+                        if source.kind() == std::io::ErrorKind::NotFound =>
+                    {
+                        return Ok(Comparison::Unresolved {
+                            code: OBSERVED_CHANGE,
+                        });
                     }
                     Err(e) => return Err(Arc::new(e)),
                 };
-                if !metadata.is_file() || crate::ObjectStamp::from_metadata(&metadata) != crate::ObjectStamp::from_metadata(expected) {
-                    return Ok(Comparison::Unresolved { code: OBSERVED_CHANGE });
+                if !metadata.is_file()
+                    || crate::ObjectStamp::from_metadata(&metadata)
+                        != crate::ObjectStamp::from_metadata(expected)
+                {
+                    return Ok(Comparison::Unresolved {
+                        code: OBSERVED_CHANGE,
+                    });
                 }
             }
         }
@@ -596,7 +699,9 @@ mod enabled {
             });
             s.content_sample = Some(sample.clone());
             t.content_sample = Some(target_sample.clone());
-            let c = stage(Stage::ContentSample, acquire, || compare(&sample, &target_sample));
+            let c = stage(Stage::ContentSample, acquire, || {
+                compare(&sample, &target_sample)
+            });
             if c != Comparison::Equal {
                 if c == Comparison::Different {
                     work!(acquire, ContentSampleRejects, 1);
@@ -636,7 +741,10 @@ mod enabled {
             } else {
                 None
             };
-            if source_state.is_none() && memo.content_full.is_none() && !memo.content_samples.is_empty() {
+            if source_state.is_none()
+                && memo.content_full.is_none()
+                && !memo.content_samples.is_empty()
+            {
                 work!(acquire, ContentPrefixRereads, 1);
             }
             if source_state.is_none() {
@@ -662,7 +770,9 @@ mod enabled {
                 other => Ok(other),
             }
         } else {
-            let full = source_state.expect("source continuation or reread").full(acquire);
+            let full = source_state
+                .expect("source continuation or reread")
+                .full(acquire);
             memo.content_full = Some(full.clone());
             full
         }?;
@@ -673,7 +783,9 @@ mod enabled {
         let target_full = target_state.full(acquire)?;
         s.content_full = Some(full.clone());
         t.content_full = Some(target_full.clone());
-        Ok(stage(Stage::ContentFull, acquire, || compare(&full, &target_full)))
+        Ok(stage(Stage::ContentFull, acquire, || {
+            compare(&full, &target_full)
+        }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -710,7 +822,12 @@ mod enabled {
                         work!(acquire, LayoutMapRereads, 1);
                     }
                     let result = map(&sf, acquire);
-                    memo.layout_direct = Some(result.as_ref().map(|v| v.as_ref().map(|_| ())).map_err(Arc::clone));
+                    memo.layout_direct = Some(
+                        result
+                            .as_ref()
+                            .map(|v| v.as_ref().map(|_| ()))
+                            .map_err(Arc::clone),
+                    );
                     let runs = result?;
                     (sf, runs)
                 }
@@ -774,7 +891,9 @@ mod enabled {
             });
             s.layout_sample = Some(sample.clone());
             t.layout_sample = Some(target_sample.clone());
-            let c = stage(Stage::LayoutSample, acquire, || compare(&sample, &target_sample));
+            let c = stage(Stage::LayoutSample, acquire, || {
+                compare(&sample, &target_sample)
+            });
             if c != Comparison::Equal {
                 if c == Comparison::Different {
                     work!(acquire, LayoutSampleRejects, 1);
@@ -803,7 +922,10 @@ mod enabled {
             } else {
                 None
             };
-            if source_state.is_none() && memo.layout_full.is_none() && !memo.layout_samples.is_empty() {
+            if source_state.is_none()
+                && memo.layout_full.is_none()
+                && !memo.layout_samples.is_empty()
+            {
                 work!(acquire, LayoutPrefixRereads, 1);
             }
             if source_state.is_none() {
@@ -816,7 +938,9 @@ mod enabled {
             work!(acquire, LayoutFullHits, 1);
             full.clone()
         } else {
-            let full = source_state.expect("source continuation or reread").full(acquire);
+            let full = source_state
+                .expect("source continuation or reread")
+                .full(acquire);
             memo.layout_full = Some(full.clone());
             full
         }?;
@@ -827,6 +951,8 @@ mod enabled {
         let target_full = target_state.full(acquire)?;
         s.layout_full = Some(full.clone());
         t.layout_full = Some(target_full.clone());
-        Ok(stage(Stage::LayoutFull, acquire, || compare(&full, &target_full)))
+        Ok(stage(Stage::LayoutFull, acquire, || {
+            compare(&full, &target_full)
+        }))
     }
 }

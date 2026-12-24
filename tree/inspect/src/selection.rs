@@ -119,5 +119,9 @@ pub(crate) fn native_name(name: &OsStr) -> bool {
 pub(crate) fn normal_relative(path: &Path) -> bool {
     !path.as_os_str().as_encoded_bytes().contains(&0)
         && path.components().all(|c| matches!(c, Component::Normal(_)))
-        && path.components().collect::<std::path::PathBuf>().as_os_str() == path.as_os_str()
+        && path
+            .components()
+            .collect::<std::path::PathBuf>()
+            .as_os_str()
+            == path.as_os_str()
 }

@@ -32,13 +32,19 @@ impl Payload {
         let written = match kind {
             ContentKind::AllHole => Vec::new(),
             ContentKind::Sparse if size >= 12288 => vec![
-                Range { offset: 0, length: 4096 },
+                Range {
+                    offset: 0,
+                    length: 4096,
+                },
                 Range {
                     offset: size - 4096,
                     length: 4096,
                 },
             ],
-            _ if size != 0 => vec![Range { offset: 0, length: size }],
+            _ if size != 0 => vec![Range {
+                offset: 0,
+                length: size,
+            }],
             _ => Vec::new(),
         };
         Self {
@@ -73,17 +79,28 @@ impl Payload {
                         let block = at / BLOCK_BYTES;
                         let block_offset = (at % BLOCK_BYTES) as usize;
                         let count = ((end - at) as usize).min(BLOCK_BYTES as usize - block_offset);
-                        let common = self.kind == ContentKind::CommonHeader && at < self.common_header_bytes;
-                        let seed = if common { 0x636f6d6d6f6e7631 } else { self.seed };
-                        let mut rng = SplitMix64(derive(seed, &["payload-block", &block.to_string()]));
+                        let common =
+                            self.kind == ContentKind::CommonHeader && at < self.common_header_bytes;
+                        let seed = if common {
+                            0x636f6d6d6f6e7631
+                        } else {
+                            self.seed
+                        };
+                        let mut rng =
+                            SplitMix64(derive(seed, &["payload-block", &block.to_string()]));
                         // Explicit LE words, including words preceding a seek offset.
                         let mut bytes = [0u8; BLOCK_BYTES as usize];
                         for chunk in bytes.as_chunks_mut::<8>().0 {
                             chunk.copy_from_slice(&rng.next_u64().to_le_bytes());
                         }
-                        let count = if common { count.min((self.common_header_bytes - at) as usize) } else { count };
+                        let count = if common {
+                            count.min((self.common_header_bytes - at) as usize)
+                        } else {
+                            count
+                        };
                         let dest = (at - offset) as usize;
-                        out[dest..dest + count].copy_from_slice(&bytes[block_offset..block_offset + count]);
+                        out[dest..dest + count]
+                            .copy_from_slice(&bytes[block_offset..block_offset + count]);
                         at += count as u64;
                     }
                 }

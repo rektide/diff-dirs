@@ -17,7 +17,8 @@ use serde_json::{Value, json};
 use std::{path::Path, time::Instant};
 
 pub const OBSERVATION_SCHEMA: &str = "diff-dirs.comparison-observation/v1";
-pub const TIMER_SCOPE: &str = "fresh-session-bind-through-exhaustion-reductions-and-compact-outcome-consumption/v1";
+pub const TIMER_SCOPE: &str =
+    "fresh-session-bind-through-exhaustion-reductions-and-compact-outcome-consumption/v1";
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,7 +66,9 @@ pub fn maps(root: &Path, ready: &Ready, spec: &RunSpec) -> Result<Option<Invento
 }
 pub fn certified(p: &Prepared, stable: &Stability) -> bool {
     let required = oracle::required_layout_keys(p);
-    !required.is_empty() && stable.changed.is_empty() && required.iter().all(|k| stable.stable_supported.contains(k))
+    !required.is_empty()
+        && stable.changed.is_empty()
+        && required.iter().all(|k| stable.stable_supported.contains(k))
 }
 
 pub(crate) fn verify_unchanged(root: &Path, ready: &Ready) -> Result<Ready> {
@@ -78,7 +81,12 @@ pub(crate) fn verify_unchanged(root: &Path, ready: &Ready) -> Result<Ready> {
 
 /// Standalone boundary. Campaign children intentionally do NOT acquire the host
 /// lock: their parent owns it for the entire balanced cell.
-pub fn observe(root: &Path, spec: &RunSpec, regime: Regime, evidence: Option<&Path>) -> Result<Observation> {
+pub fn observe(
+    root: &Path,
+    spec: &RunSpec,
+    regime: Regime,
+    evidence: Option<&Path>,
+) -> Result<Observation> {
     crate::require_no_profile_instrumentation()?;
     spec.validate()?;
     let start = Instant::now();
@@ -90,7 +98,9 @@ pub fn observe(root: &Path, spec: &RunSpec, regime: Regime, evidence: Option<&Pa
     let prepared = Prepared::new(root, &ready, spec, before.as_ref())?;
     // Exact expected coordinates/predicate acquisition is outside operation time.
     let _ = oracle::expected(&prepared, before.as_ref())?;
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(spec.threads.max(1)).build()?;
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(spec.threads.max(1))
+        .build()?;
     let recorder = Recorder::new(spec.threads)?;
     let preparation_ns = start.elapsed().as_nanos();
     let start = Instant::now();
@@ -101,23 +111,40 @@ pub fn observe(root: &Path, spec: &RunSpec, regime: Regime, evidence: Option<&Pa
             return Err("untimed warmup disagreed with independent oracle".into());
         }
     }
-    let warmup_ns = if regime == Regime::WarmRepeat { start.elapsed().as_nanos() } else { 0 };
+    let warmup_ns = if regime == Regime::WarmRepeat {
+        start.elapsed().as_nanos()
+    } else {
+        0
+    };
     let measured = prepared.run(&recorder, &pool)?;
     let start = Instant::now();
     let validation = oracle::validate(&prepared, before.as_ref(), &measured.outcomes)?;
     let phase_counters = recorder.snapshot()?;
     if measurement() == Measurement::Diagnostic {
-        diagnostics::validate(&phase_counters, spec.recipe.content.is_some(), spec.recipe.layout.is_some())?;
+        diagnostics::validate(
+            &phase_counters,
+            spec.recipe.content.is_some(),
+            spec.recipe.layout.is_some(),
+        )?;
     }
     let after_ready = verify_unchanged(root, &ready)?;
     let after = maps(root, &after_ready, spec)?;
     if let (Some(stem), Some(maps)) = (evidence, &after) {
         write_record(&stem.with_extension("layout-after.json"), maps)?;
     }
-    let layout_stability = before.as_ref().zip(after.as_ref()).map(|(a, b)| inventory::stable(a, b)).transpose()?;
+    let layout_stability = before
+        .as_ref()
+        .zip(after.as_ref())
+        .map(|(a, b)| inventory::stable(a, b))
+        .transpose()?;
     let layout_certified = layout_stability.as_ref().map(|s| certified(&prepared, s));
-    if layout_stability.as_ref().is_some_and(|s| !s.changed.is_empty()) {
-        return Err("physical fixture layout/binding changed during sample; evidence retained".into());
+    if layout_stability
+        .as_ref()
+        .is_some_and(|s| !s.changed.is_empty())
+    {
+        return Err(
+            "physical fixture layout/binding changed during sample; evidence retained".into(),
+        );
     }
     let outcomes_sha256 = sha256(&canonical(&measured.outcomes)?);
     let verification_ns = start.elapsed().as_nanos();
@@ -200,7 +227,10 @@ pub fn validate_identity(row: &Observation, expected: ExpectedSample<'_>) -> Res
         || row.fixture_identity != ready.identity()?
         || row.plan_sha256 != ready.plan_sha256
         || row.selection_sha256 != p.selection_sha256
-        || (row.desired_manifest_sha256.clone(), row.owned_manifest_sha256.clone()) != p.declaration_identities()
+        || (
+            row.desired_manifest_sha256.clone(),
+            row.owned_manifest_sha256.clone(),
+        ) != p.declaration_identities()
         || row.timer_scope != TIMER_SCOPE
         || row.regime != regime
         || row.api_ns == 0
@@ -219,11 +249,22 @@ pub fn validate_identity(row: &Observation, expected: ExpectedSample<'_>) -> Res
         return Err("invalid comparison validation record".into());
     }
     match kind {
-        Measurement::Timing if !row.phase_counters.is_null() => return Err("timing rows cannot contain diagnostic counters".into()),
-        Measurement::Diagnostic => diagnostics::validate(&row.phase_counters, spec.recipe.content.is_some(), spec.recipe.layout.is_some())?,
+        Measurement::Timing if !row.phase_counters.is_null() => {
+            return Err("timing rows cannot contain diagnostic counters".into());
+        }
+        Measurement::Diagnostic => diagnostics::validate(
+            &row.phase_counters,
+            spec.recipe.content.is_some(),
+            spec.recipe.layout.is_some(),
+        )?,
         _ => (),
     }
-    if spec.recipe.layout.is_none() != row.layout_stability.is_none() || row.layout_stability.as_ref().is_some_and(|s| !s.changed.is_empty()) {
+    if spec.recipe.layout.is_none() != row.layout_stability.is_none()
+        || row
+            .layout_stability
+            .as_ref()
+            .is_some_and(|s| !s.changed.is_empty())
+    {
         return Err("missing/changed layout evidence".into());
     }
     if row.layout_certified != row.layout_stability.as_ref().map(|s| certified(p, s)) {

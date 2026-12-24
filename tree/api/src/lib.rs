@@ -27,33 +27,46 @@
 //! are never followed; symlink roots are rejected.
 
 #[cfg(feature = "parallel")]
-pub use diff_dirs_tree_compare::{ParallelLimits, PoolWalk, walk_in_pool, walk_in_pool_checked, walk_in_pool_scoped};
+pub use diff_dirs_tree_compare::{
+    ParallelLimits, PoolWalk, walk_in_pool, walk_in_pool_checked, walk_in_pool_scoped,
+};
 #[cfg(feature = "phase-diagnostics")]
 pub use diff_dirs_tree_inspect::{
-    PHASE_WORK_COUNTERS, PhaseClass, PhaseContext, PhaseDenominators, PhaseDomain, PhaseMergeError, PhaseOutcome, PhaseRecorderConfig, PhaseRunRecorder,
-    PhaseSnapshot, PhaseStatus, PhaseValidity, PhaseWorkCounter,
+    PHASE_WORK_COUNTERS, PhaseClass, PhaseContext, PhaseDenominators, PhaseDomain, PhaseMergeError,
+    PhaseOutcome, PhaseRecorderConfig, PhaseRunRecorder, PhaseSnapshot, PhaseStatus, PhaseValidity,
+    PhaseWorkCounter,
 };
 
-pub use diff_dirs_tree_compare::{Audit, AuditFailure, ScanState, Summary, WalkOptions, audit, audit_scoped};
 pub use diff_dirs_tree_compare::{
-    ChildChoice, CleanupFrame, CommitPlan, Coverage, DirFinish, GroupVisit, LaneCommit, LaneError, LaneOutcome, LaneSpec, PrefetchMetrics, SnapshotFrame,
-    SnapshotLane, SnapshotPendingChild, Step, Walk, Walker, WalkerConfig, WalkerError, WalkerMetrics, walk, walk_checked, walk_scoped, walk_with_options,
-    walk_with_options_checked, walk_with_options_scoped,
+    Audit, AuditFailure, ScanState, Summary, WalkOptions, audit, audit_scoped,
+};
+pub use diff_dirs_tree_compare::{
+    ChildChoice, CleanupFrame, CommitPlan, Coverage, DirFinish, GroupVisit, LaneCommit, LaneError,
+    LaneOutcome, LaneSpec, PrefetchMetrics, SnapshotFrame, SnapshotLane, SnapshotPendingChild,
+    Step, Walk, Walker, WalkerConfig, WalkerError, WalkerMetrics, walk, walk_checked, walk_scoped,
+    walk_with_options, walk_with_options_checked, walk_with_options_scoped,
 };
 pub use diff_dirs_tree_inspect::observation;
 pub use diff_dirs_tree_inspect::{
-    AddedRemoved, AdmittedRoute, Assessment, Available, ChangedAddedRemoved, Check, CheckError, CheckRef, ChildDescent, Comparator, Comparison,
-    ComparisonInput, ComparisonRecipe, ContentCheck, CorrespondenceMembers, CorrespondenceRow, CorrespondenceScratch, Correspondences, DeclaredDirectory,
-    DeclaredEntry, DeclaredRole, Demand, DesiredInput, DirDiff, DirectoryInput, DirectoryManifest, DirectoryManifestError, EarlyFacts, EarlyHints,
-    EarlySidePresence, EnrichableLane, Entry, EntryCounts,
-    EntryFacts, EntrySummary, EntryView, Error, Execution, FactOrigin, FileComparisonFacts, FileKind, FocusedEntry, FullDigest, GroupLaneFailure,
-    GroupLaneRequest, GroupObservation, InodeRelation, Kind, LaneCountersSnapshot, LayoutBinding, LayoutCheck, LayoutDomain, LeafExpectation, LeafId,
-    LeafKind, ManifestId, NameAdmission, NativePlatform, NoCheck, NoScope, NodeId, ObjectStamp, ObservationBackend, ObservationConfig, ObservationCounters,
-    ObservationCountersSnapshot, ObservationPolicy, ObservationResources, ObserveAll, Observed, ObservedGroup, ObservedLane, PairComparisonFacts, PairSharing,
-    PolicyError, Purpose, RebasedLane, RecipeComparator, RecipeTerminal, ResourceError, RootAdmission, RootBinding, RouteValidation, RouteValidator,
-    SampleBytes, SampleDigest, Scope, ScopeRef, SemanticId, Shape, ShapeDecision, ShapeInput, SharingUnknownReason, SharingVerdict, Side, SideDemands,
-    SideFacts, SidePresence, SideView, Sides, SizeAndLink, SourceCacheLimits, SourceDiagnostics, SourceObservation, SourceSession, SourceWork,
-    SourceWorkDiagnostics, StatChecks, StatComparator, StatKey, Visit, XattrNamespace, XattrObservation, XattrSet, classify_inode_relation,
-    compare_bound_extent_runs, compare_extent_runs, observe_group, pair_sharing_backend_available, probe_pair_sharing_fresh, read_xattrs_nofollow,
-    scope_includes, xattrs_equal,
+    AddedRemoved, AdmittedRoute, Assessment, Available, ChangedAddedRemoved, Check, CheckError,
+    CheckRef, ChildDescent, Comparator, Comparison, ComparisonInput, ComparisonRecipe,
+    ContentCheck, CorrespondenceMembers, CorrespondenceRow, CorrespondenceScratch, Correspondences,
+    DeclaredDirectory, DeclaredEntry, DeclaredRole, Demand, DesiredInput, DirDiff, DirectoryInput,
+    DirectoryManifest, DirectoryManifestError, EarlyFacts, EarlyHints, EarlySidePresence,
+    EnrichableLane, Entry, EntryCounts, EntryFacts, EntrySummary, EntryView, Error, Execution,
+    FactOrigin, FileComparisonFacts, FileKind, FocusedEntry, FullDigest, GroupLaneFailure,
+    GroupLaneRequest, GroupObservation, InodeRelation, Kind, LaneCountersSnapshot, LayoutBinding,
+    LayoutCheck, LayoutDomain, LeafExpectation, LeafId, LeafKind, ManifestId, NameAdmission,
+    NativePlatform, NoCheck, NoScope, NodeId, ObjectStamp, ObservationBackend, ObservationConfig,
+    ObservationCounters, ObservationCountersSnapshot, ObservationPolicy, ObservationResources,
+    ObserveAll, Observed, ObservedGroup, ObservedLane, PairComparisonFacts, PairSharing,
+    PolicyError, Purpose, RebasedLane, RecipeComparator, RecipeTerminal, ResourceError,
+    RootAdmission, RootBinding, RouteValidation, RouteValidator, SampleBytes, SampleDigest, Scope,
+    ScopeRef, SemanticId, Shape, ShapeDecision, ShapeInput, SharingUnknownReason, SharingVerdict,
+    Side, SideDemands, SideFacts, SidePresence, SideView, Sides, SizeAndLink, SourceCacheLimits,
+    SourceDiagnostics, SourceObservation, SourceSession, SourceWork, SourceWorkDiagnostics,
+    StatChecks, StatComparator, StatKey, Visit, XattrNamespace, XattrObservation, XattrSet,
+    classify_inode_relation, compare_bound_extent_runs, compare_extent_runs, observe_group,
+    pair_sharing_backend_available, probe_pair_sharing_fresh, read_xattrs_nofollow, scope_includes,
+    xattrs_equal,
 };

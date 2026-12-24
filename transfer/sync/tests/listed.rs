@@ -17,21 +17,35 @@ impl Fixture {
         let temp = tempfile::tempdir_in(fs::canonicalize(scratch).unwrap()).unwrap();
         let source = temp.path().join("source");
         fs::create_dir(&source).unwrap();
-        let targets: Vec<_> = (0..count).map(|i| temp.path().join(format!("target-{i}"))).collect();
+        let targets: Vec<_> = (0..count)
+            .map(|i| temp.path().join(format!("target-{i}")))
+            .collect();
         for target in &targets {
             fs::create_dir(target).unwrap();
         }
-        Self { _temp: temp, source, targets }
+        Self {
+            _temp: temp,
+            source,
+            targets,
+        }
     }
     fn bindings(&self, policy: CopyPolicy) -> Vec<EffectBinding> {
-        self.targets.iter().map(|t| EffectBinding::new(&self.source, t, policy).unwrap()).collect()
+        self.targets
+            .iter()
+            .map(|t| EffectBinding::new(&self.source, t, policy).unwrap())
+            .collect()
     }
 }
 fn file(path: impl AsRef<Path>, bytes: &[u8]) {
     fs::create_dir_all(path.as_ref().parent().unwrap()).unwrap();
     fs::write(path, bytes).unwrap();
 }
-fn run(f: &Fixture, desired: &PreparedLeafList, owned: &OwnedLeafSet, intent: ListedIntent) -> ListedOutcome {
+fn run(
+    f: &Fixture,
+    desired: &PreparedLeafList,
+    owned: &OwnedLeafSet,
+    intent: ListedIntent,
+) -> ListedOutcome {
     let bindings = f.bindings(CopyPolicy::Copy);
     let id = TargetId("target".into());
     reconcile_listed(
@@ -51,11 +65,12 @@ fn run(f: &Fixture, desired: &PreparedLeafList, owned: &OwnedLeafSet, intent: Li
     .remove(0)
 }
 fn clean(path: &Path) {
-    assert!(
-        fs::read_dir(path)
-            .unwrap()
-            .all(|e| !e.unwrap().file_name().as_encoded_bytes().starts_with(b".diff-dirs-sync-"))
-    );
+    assert!(fs::read_dir(path).unwrap().all(|e| {
+        !e.unwrap()
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(b".diff-dirs-sync-")
+    }));
 }
 
 #[cfg(unix)]
@@ -83,8 +98,16 @@ fn retained_manifest_executable_is_opt_in_in_place_and_only_counts_actual_change
         file(f.source.join("file"), b"source");
         file(f.targets[0].join("file"), b"source");
         stamp(&f.source.join("file"), &f.targets[0].join("file"));
-        fs::set_permissions(f.source.join("file"), fs::Permissions::from_mode(source_mode)).unwrap();
-        fs::set_permissions(f.targets[0].join("file"), fs::Permissions::from_mode(target_mode)).unwrap();
+        fs::set_permissions(
+            f.source.join("file"),
+            fs::Permissions::from_mode(source_mode),
+        )
+        .unwrap();
+        fs::set_permissions(
+            f.targets[0].join("file"),
+            fs::Permissions::from_mode(target_mode),
+        )
+        .unwrap();
         let before = fs::metadata(f.targets[0].join("file")).unwrap();
         let desired = PreparedLeafList::from_specs([DesiredLeaf {
             relative: "file".into(),
@@ -99,7 +122,10 @@ fn retained_manifest_executable_is_opt_in_in_place_and_only_counts_actual_change
         let unchanged = run(&f, &desired, &owned, intent);
         assert!(unchanged.coverage.complete);
         assert_eq!(unchanged.outcome.unwrap().completed, Progress::default());
-        assert_eq!(fs::metadata(f.targets[0].join("file")).unwrap().mode() & 0o7777, target_mode);
+        assert_eq!(
+            fs::metadata(f.targets[0].join("file")).unwrap().mode() & 0o7777,
+            target_mode
+        );
         let bindings = f.bindings(CopyPolicy::Copy);
         let id = TargetId("target".into());
         for expected_changes in [changes, 0] {
@@ -119,7 +145,10 @@ fn retained_manifest_executable_is_opt_in_in_place_and_only_counts_actual_change
             .outcomes
             .remove(0);
             assert!(result.coverage.complete);
-            assert_eq!((result.coverage.installed, result.coverage.retained), (0, 1));
+            assert_eq!(
+                (result.coverage.installed, result.coverage.retained),
+                (0, 1)
+            );
             assert_eq!(result.retained_permissions_set, expected_changes);
             assert_eq!(result.outcome.unwrap().completed, Progress::default());
             let after = fs::metadata(f.targets[0].join("file")).unwrap();
@@ -211,7 +240,11 @@ fn retained_manifest_executable_refuses_aliased_inodes_before_chmod_and_keeps_co
     ] {
         let f = Fixture::new(1);
         file(f.source.join("tool"), b"same-len");
-        fs::set_permissions(f.source.join("tool"), fs::Permissions::from_mode(donor_mode)).unwrap();
+        fs::set_permissions(
+            f.source.join("tool"),
+            fs::Permissions::from_mode(donor_mode),
+        )
+        .unwrap();
 
         let alias_path = match alias_kind {
             "unselected-donor" => f.source.join("unselected"),
@@ -238,10 +271,21 @@ fn retained_manifest_executable_refuses_aliased_inodes_before_chmod_and_keeps_co
         // Control: original retention semantics (`RetainedAttributes::Preserve`) leaves
         // every mode untouched and succeeds cleanly without mutating the shared inode.
         let preserved = run(&f, &desired, &owned, intent);
-        assert!(preserved.coverage.complete, "{case}: Preserve control must complete");
-        assert_eq!((preserved.coverage.installed, preserved.coverage.retained), (0, 1), "{case}");
+        assert!(
+            preserved.coverage.complete,
+            "{case}: Preserve control must complete"
+        );
+        assert_eq!(
+            (preserved.coverage.installed, preserved.coverage.retained),
+            (0, 1),
+            "{case}"
+        );
         assert_eq!(preserved.retained_permissions_set, 0, "{case}");
-        assert_eq!(preserved.outcome.unwrap().completed, Progress::default(), "{case}");
+        assert_eq!(
+            preserved.outcome.unwrap().completed,
+            Progress::default(),
+            "{case}"
+        );
         assert_eq!(mode_of(&f.source.join("tool")), donor_mode, "{case}");
         assert_eq!(mode_of(&f.targets[0].join("tool")), target_mode, "{case}");
         assert_eq!(mode_of(&alias_path), target_mode, "{case}");
@@ -266,21 +310,48 @@ fn retained_manifest_executable_refuses_aliased_inodes_before_chmod_and_keeps_co
         .outcomes
         .remove(0);
 
-        assert!(!lane.coverage.complete, "{case}: refused correction must not complete coverage");
-        assert_eq!((lane.coverage.installed, lane.coverage.retained), (0, 0), "{case}");
-        assert_eq!(lane.retained_permissions_set, 0, "{case}");
-        let failure = lane.outcome.expect_err("aliased retained chmod must be refused");
-        assert_eq!(failure.primary.operation, "conform retained executable", "{case}");
         assert!(
-            matches!(failure.primary.cause.downcast_ref::<InspectError>(), Some(InspectError::Refused { .. })),
+            !lane.coverage.complete,
+            "{case}: refused correction must not complete coverage"
+        );
+        assert_eq!(
+            (lane.coverage.installed, lane.coverage.retained),
+            (0, 0),
+            "{case}"
+        );
+        assert_eq!(lane.retained_permissions_set, 0, "{case}");
+        let failure = lane
+            .outcome
+            .expect_err("aliased retained chmod must be refused");
+        assert_eq!(
+            failure.primary.operation, "conform retained executable",
+            "{case}"
+        );
+        assert!(
+            matches!(
+                failure.primary.cause.downcast_ref::<InspectError>(),
+                Some(InspectError::Refused { .. })
+            ),
             "{case}: expected InspectError::Refused, got {:?}",
             failure.primary
         );
         assert!(!failure.policy.satisfied, "{case}");
         assert_eq!(failure.completed, Progress::default(), "{case}");
-        assert_eq!(mode_of(&f.source.join("tool")), donor_mode, "{case}: donor mode must not change");
-        assert_eq!(mode_of(&f.targets[0].join("tool")), target_mode, "{case}: target mode must not change");
-        assert_eq!(mode_of(&alias_path), target_mode, "{case}: alias mode must not change");
+        assert_eq!(
+            mode_of(&f.source.join("tool")),
+            donor_mode,
+            "{case}: donor mode must not change"
+        );
+        assert_eq!(
+            mode_of(&f.targets[0].join("tool")),
+            target_mode,
+            "{case}: target mode must not change"
+        );
+        assert_eq!(
+            mode_of(&alias_path),
+            target_mode,
+            "{case}: alias mode must not change"
+        );
     }
 
     // 2. Prefix credit: earlier independent file (`a`, 0o2640 -> 0o2751) succeeds and stays
@@ -335,7 +406,10 @@ fn retained_manifest_executable_refuses_aliased_inodes_before_chmod_and_keeps_co
         assert!(!lane.coverage.complete);
         assert_eq!(lane.coverage.desired, 2);
         assert_eq!((lane.coverage.installed, lane.coverage.retained), (0, 1));
-        assert_eq!(lane.retained_permissions_set, 1, "earlier successful chmod must stay credited");
+        assert_eq!(
+            lane.retained_permissions_set, 1,
+            "earlier successful chmod must stay credited"
+        );
         let failure = lane.outcome.unwrap_err();
         assert_eq!(failure.primary.operation, "conform retained executable");
         assert!(!failure.policy.satisfied);
@@ -344,7 +418,11 @@ fn retained_manifest_executable_refuses_aliased_inodes_before_chmod_and_keeps_co
         let a_after = fs::symlink_metadata(f.targets[0].join("a")).unwrap();
         assert_eq!(a_after.ino(), a_before.ino());
         assert_eq!(a_after.modified().unwrap(), a_before.modified().unwrap());
-        assert_eq!(a_after.mode() & 0o7777, 0o2751, "independent file changes only 0o111 bits");
+        assert_eq!(
+            a_after.mode() & 0o7777,
+            0o2751,
+            "independent file changes only 0o111 bits"
+        );
         assert_eq!(mode_of(&f.targets[0].join("z/tool")), 0o644);
         assert_eq!(mode_of(&unselected), 0o644);
         assert_eq!(mode_of(&f.source.join("z/tool")), 0o755);
@@ -362,7 +440,11 @@ fn retained_manifest_executable_refuses_aliased_inodes_before_chmod_and_keeps_co
 
         file(f.targets[0].join("tool"), b"same-len");
         stamp(&f.source.join("tool"), &f.targets[0].join("tool"));
-        fs::set_permissions(f.targets[0].join("tool"), fs::Permissions::from_mode(0o2640)).unwrap();
+        fs::set_permissions(
+            f.targets[0].join("tool"),
+            fs::Permissions::from_mode(0o2640),
+        )
+        .unwrap();
         let before = fs::symlink_metadata(f.targets[0].join("tool")).unwrap();
 
         let desired = PreparedLeafList::from_specs([DesiredLeaf {
@@ -416,12 +498,20 @@ fn retained_manifest_executable_no_op_hardlinks_succeed_without_writes_or_extra_
 
     // 1. Linked directly to donor's same name (0o755, executable: true).
     file(f.source.join("same_donor"), b"exec-same");
-    fs::set_permissions(f.source.join("same_donor"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(
+        f.source.join("same_donor"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
     fs::hard_link(f.source.join("same_donor"), f.targets[0].join("same_donor")).unwrap();
 
     // 2. Linked to unselected donor name with partial execute bit (0o641, executable: true -> no-op!).
     file(f.source.join("other_donor"), b"exec-part");
-    fs::set_permissions(f.source.join("other_donor"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(
+        f.source.join("other_donor"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
     let unselected = f.source.join("unselected_exec");
     file(&unselected, b"exec-part");
     stamp(&f.source.join("other_donor"), &unselected);
@@ -430,7 +520,11 @@ fn retained_manifest_executable_no_op_hardlinks_succeed_without_writes_or_extra_
 
     // 3. Linked to target sibling (0o644, executable: false).
     file(f.source.join("sibling_plain"), b"plain-sib");
-    fs::set_permissions(f.source.join("sibling_plain"), fs::Permissions::from_mode(0o644)).unwrap();
+    fs::set_permissions(
+        f.source.join("sibling_plain"),
+        fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
     let sibling = f.targets[0].join("unowned_sibling");
     file(&sibling, b"plain-sib");
     stamp(&f.source.join("sibling_plain"), &sibling);
@@ -439,7 +533,11 @@ fn retained_manifest_executable_no_op_hardlinks_succeed_without_writes_or_extra_
 
     // 4. Linked to outside file (0o640, executable: false).
     file(f.source.join("outside_plain"), b"plain-out");
-    fs::set_permissions(f.source.join("outside_plain"), fs::Permissions::from_mode(0o644)).unwrap();
+    fs::set_permissions(
+        f.source.join("outside_plain"),
+        fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
     let outside = f._temp.path().join("outside_plain_alias");
     file(&outside, b"plain-out");
     stamp(&f.source.join("outside_plain"), &outside);
@@ -477,7 +575,13 @@ fn retained_manifest_executable_no_op_hardlinks_succeed_without_writes_or_extra_
         },
     ])
     .unwrap();
-    let owned = OwnedLeafSet::new(["same_donor", "other_donor", "sibling_plain", "outside_plain"]).unwrap();
+    let owned = OwnedLeafSet::new([
+        "same_donor",
+        "other_donor",
+        "sibling_plain",
+        "outside_plain",
+    ])
+    .unwrap();
     let bindings = f.bindings(CopyPolicy::Copy);
     let id = TargetId("noop-hardlinks".into());
     let source = SourceSession::new(&f.source);
@@ -527,24 +631,46 @@ fn refresh_is_an_owned_metadata_heuristic_not_a_private_inode_or_content_proof()
     let before = fs::metadata(f.targets[0].join("same")).unwrap().ino();
     let desired = PreparedLeafList::new(["same"]).unwrap();
     let intent = ListedIntent::RefreshOwned(StatChecks::default());
-    let unowned = run(&f, &desired, &OwnedLeafSet::new(Vec::<PathBuf>::new()).unwrap(), intent);
+    let unowned = run(
+        &f,
+        &desired,
+        &OwnedLeafSet::new(Vec::<PathBuf>::new()).unwrap(),
+        intent,
+    );
     assert!(unowned.outcome.is_err());
     let owned = OwnedLeafSet::new(["same"]).unwrap();
     let done = run(&f, &desired, &owned, intent);
     assert_eq!((done.coverage.installed, done.coverage.retained), (0, 1));
     assert!(done.coverage.complete);
     assert_eq!(done.outcome.unwrap().completed, Progress::default());
-    assert_eq!(fs::metadata(f.targets[0].join("same")).unwrap().ino(), before);
+    assert_eq!(
+        fs::metadata(f.targets[0].join("same")).unwrap().ino(),
+        before
+    );
     assert_eq!(fs::read(f.targets[0].join("same")).unwrap(), b"target");
-    assert_ne!(StatComparator::default().identity(), StatComparator::new(StatChecks::MODE).identity());
+    assert_ne!(
+        StatComparator::default().identity(),
+        StatComparator::new(StatChecks::MODE).identity()
+    );
     assert_eq!(
         StatComparator::new("size,mtime".parse().unwrap()).identity(),
         StatComparator::default().identity()
     );
-    for malformed in ["", "mtime,", ",size", "size,size", "mtime,unknown", " size", "none"] {
+    for malformed in [
+        "",
+        "mtime,",
+        ",size",
+        "size,size",
+        "mtime,unknown",
+        " size",
+        "none",
+    ] {
         assert!(malformed.parse::<StatChecks>().is_err(), "{malformed:?}");
     }
-    assert_eq!("mode,size,mtime".parse::<StatChecks>().unwrap().to_string(), "mtime,size,mode");
+    assert_eq!(
+        "mode,size,mtime".parse::<StatChecks>().unwrap().to_string(),
+        "mtime,size,mode"
+    );
 }
 
 #[cfg(unix)]
@@ -563,7 +689,14 @@ fn refresh_selected_checks_replace_instead_of_extending_the_default() {
     ] {
         let f = Fixture::new(1);
         file(f.source.join("file"), b"source");
-        file(f.targets[0].join("file"), if change == "size" { b"longer target" } else { b"source" });
+        file(
+            f.targets[0].join("file"),
+            if change == "size" {
+                b"longer target"
+            } else {
+                b"source"
+            },
+        );
         stamp(&f.source.join("file"), &f.targets[0].join("file"));
         fs::set_permissions(f.source.join("file"), fs::Permissions::from_mode(0o640)).unwrap();
         fs::set_permissions(
@@ -590,11 +723,25 @@ fn refresh_selected_checks_replace_instead_of_extending_the_default() {
             &OwnedLeafSet::new(["file"]).unwrap(),
             ListedIntent::RefreshOwned(checks.parse::<StatChecks>().unwrap()),
         );
-        assert!(done.coverage.complete, "{change} {checks}: {:?}", done.outcome);
-        assert_eq!(done.coverage.installed, u64::from(installed), "{change} {checks}");
+        assert!(
+            done.coverage.complete,
+            "{change} {checks}: {:?}",
+            done.outcome
+        );
+        assert_eq!(
+            done.coverage.installed,
+            u64::from(installed),
+            "{change} {checks}"
+        );
         assert_eq!(done.coverage.retained, u64::from(!installed));
-        assert_eq!(fs::metadata(f.targets[0].join("file")).unwrap().ino() != before, installed);
-        assert_eq!(done.outcome.unwrap().completed.files_copied, u64::from(installed));
+        assert_eq!(
+            fs::metadata(f.targets[0].join("file")).unwrap().ino() != before,
+            installed
+        );
+        assert_eq!(
+            done.outcome.unwrap().completed.files_copied,
+            u64::from(installed)
+        );
     }
 }
 
@@ -604,7 +751,10 @@ fn refresh_covers_literal_links_transitions_obsolete_leaves_and_preserved_direct
     use diff_dirs_tree_inspect::StatChecks;
     use std::os::unix::fs::{MetadataExt, symlink};
     let f = Fixture::new(1);
-    for (name, s, t) in [("equal-link", "../literal", "../literal"), ("changed-link", "../source", "../target")] {
+    for (name, s, t) in [
+        ("equal-link", "../literal", "../literal"),
+        ("changed-link", "../source", "../target"),
+    ] {
         symlink(s, f.source.join(name)).unwrap();
         symlink(t, f.targets[0].join(name)).unwrap();
     }
@@ -617,18 +767,54 @@ fn refresh_covers_literal_links_transitions_obsolete_leaves_and_preserved_direct
     file(f.source.join("kind"), b"file");
     symlink("file", f.targets[0].join("kind")).unwrap();
     let directory = fs::metadata(f.targets[0].join("kept")).unwrap().ino();
-    let link = fs::symlink_metadata(f.targets[0].join("equal-link")).unwrap().ino();
+    let link = fs::symlink_metadata(f.targets[0].join("equal-link"))
+        .unwrap()
+        .ino();
     let done = run(
         &f,
-        &PreparedLeafList::new(["equal-link", "changed-link", "collapse", "expand/new", "kept/new", "kind"]).unwrap(),
-        &OwnedLeafSet::new(["equal-link", "changed-link", "collapse/old", "expand", "kept/obsolete", "kind"]).unwrap(),
+        &PreparedLeafList::new([
+            "equal-link",
+            "changed-link",
+            "collapse",
+            "expand/new",
+            "kept/new",
+            "kind",
+        ])
+        .unwrap(),
+        &OwnedLeafSet::new([
+            "equal-link",
+            "changed-link",
+            "collapse/old",
+            "expand",
+            "kept/obsolete",
+            "kind",
+        ])
+        .unwrap(),
         ListedIntent::RefreshOwned(StatChecks::default()),
     );
     assert!(done.coverage.complete, "{:?}", done.outcome);
-    assert_eq!((done.coverage.installed, done.coverage.retained, done.coverage.owned_retired), (5, 1, 3));
-    assert_eq!(fs::symlink_metadata(f.targets[0].join("equal-link")).unwrap().ino(), link);
-    assert_eq!(fs::read_link(f.targets[0].join("changed-link")).unwrap(), Path::new("../source"));
-    assert_eq!(fs::metadata(f.targets[0].join("kept")).unwrap().ino(), directory);
+    assert_eq!(
+        (
+            done.coverage.installed,
+            done.coverage.retained,
+            done.coverage.owned_retired
+        ),
+        (5, 1, 3)
+    );
+    assert_eq!(
+        fs::symlink_metadata(f.targets[0].join("equal-link"))
+            .unwrap()
+            .ino(),
+        link
+    );
+    assert_eq!(
+        fs::read_link(f.targets[0].join("changed-link")).unwrap(),
+        Path::new("../source")
+    );
+    assert_eq!(
+        fs::metadata(f.targets[0].join("kept")).unwrap().ino(),
+        directory
+    );
     assert!(!f.targets[0].join("kept/obsolete").exists());
     clean(&f.targets[0]);
 }
@@ -652,7 +838,14 @@ fn refresh_retained_prefix_does_not_cover_a_later_unowned_collapse() {
     );
     assert!(done.outcome.is_err());
     assert!(!done.coverage.complete);
-    assert_eq!((done.coverage.installed, done.coverage.retained, done.coverage.owned_retired), (0, 1, 0));
+    assert_eq!(
+        (
+            done.coverage.installed,
+            done.coverage.retained,
+            done.coverage.owned_retired
+        ),
+        (0, 1, 0)
+    );
     assert_eq!(fs::read(f.targets[0].join("z/owned")).unwrap(), b"owned");
     assert_eq!(fs::read(f.targets[0].join("z/local")).unwrap(), b"unowned");
     clean(&f.targets[0]);
@@ -668,8 +861,13 @@ fn postcheck_installer_probe(postcheck: Postcheck) {
         .unwrap()
         .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::new(12345, 6789))
         .unwrap();
-    for (index, policy) in [CopyPolicy::Copy, CopyPolicy::ReflinkRequired].into_iter().enumerate() {
-        let binding = EffectBinding::new(&f.source, &f.targets[index], policy).unwrap().with_postcheck(postcheck);
+    for (index, policy) in [CopyPolicy::Copy, CopyPolicy::ReflinkRequired]
+        .into_iter()
+        .enumerate()
+    {
+        let binding = EffectBinding::new(&f.source, &f.targets[index], policy)
+            .unwrap()
+            .with_postcheck(postcheck);
         let id = TargetId("probe".into());
         let result = reconcile_listed(
             &SourceSession::new(&f.source),
@@ -688,11 +886,20 @@ fn postcheck_installer_probe(postcheck: Postcheck) {
         .remove(0);
         assert!(result.coverage.complete, "{:?}", result.outcome);
         let progress = result.outcome.unwrap().completed;
-        assert_eq!(progress.files_reflinked, u64::from(policy == CopyPolicy::ReflinkRequired));
+        assert_eq!(
+            progress.files_reflinked,
+            u64::from(policy == CopyPolicy::ReflinkRequired)
+        );
         assert_eq!(progress.files_copied, u64::from(policy == CopyPolicy::Copy));
         assert_eq!(
-            fs::metadata(f.targets[index].join("payload")).unwrap().modified().unwrap(),
-            fs::metadata(f.source.join("payload")).unwrap().modified().unwrap()
+            fs::metadata(f.targets[index].join("payload"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            fs::metadata(f.source.join("payload"))
+                .unwrap()
+                .modified()
+                .unwrap()
         );
     }
 }
@@ -715,10 +922,23 @@ fn ordinary_refresh_uses_the_same_mask_and_postcheck_is_a_saved_binding() {
     let f = Fixture::new(1);
     file(f.source.join("cache/deep/file"), b"source");
     file(f.targets[0].join("cache/deep/file"), b"source");
-    stamp(&f.source.join("cache/deep/file"), &f.targets[0].join("cache/deep/file"));
-    fs::set_permissions(f.source.join("cache/deep/file"), fs::Permissions::from_mode(0o640)).unwrap();
-    fs::set_permissions(f.targets[0].join("cache/deep/file"), fs::Permissions::from_mode(0o740)).unwrap();
-    let before = fs::metadata(f.targets[0].join("cache/deep/file")).unwrap().ino();
+    stamp(
+        &f.source.join("cache/deep/file"),
+        &f.targets[0].join("cache/deep/file"),
+    );
+    fs::set_permissions(
+        f.source.join("cache/deep/file"),
+        fs::Permissions::from_mode(0o640),
+    )
+    .unwrap();
+    fs::set_permissions(
+        f.targets[0].join("cache/deep/file"),
+        fs::Permissions::from_mode(0o740),
+    )
+    .unwrap();
+    let before = fs::metadata(f.targets[0].join("cache/deep/file"))
+        .unwrap()
+        .ino();
     let run_stream = |checks: StatChecks, postcheck: Postcheck| {
         let obs = ObserveAll::paired_only().with_recipe(ComparisonRecipe::stat(checks));
         let spec = StreamLaneSpec::writer(
@@ -729,15 +949,33 @@ fn ordinary_refresh_uses_the_same_mask_and_postcheck_is_a_saved_binding() {
                 ..ScopeOptions::default()
             },
         );
-        let stream = SyncStream::bind(obs, MirrorEffectPolicy::default(), &f.source, vec![spec], SyncStreamConfig::default()).unwrap();
+        let stream = SyncStream::bind(
+            obs,
+            MirrorEffectPolicy::default(),
+            &f.source,
+            vec![spec],
+            SyncStreamConfig::default(),
+        )
+        .unwrap();
         stream.run_to_completion().unwrap()
     };
     let retained = run_stream(StatChecks::default(), Postcheck::Mtime);
     assert_eq!(retained.lanes[0].accounting.progress, Progress::default());
-    assert_eq!(fs::metadata(f.targets[0].join("cache/deep/file")).unwrap().ino(), before);
+    assert_eq!(
+        fs::metadata(f.targets[0].join("cache/deep/file"))
+            .unwrap()
+            .ino(),
+        before
+    );
     let renewed = run_stream(StatChecks::MODE, Postcheck::Mtime);
     assert_eq!(renewed.lanes[0].accounting.progress.files_reflinked, 1);
-    assert_eq!(fs::metadata(f.targets[0].join("cache/deep/file")).unwrap().mode() & 0o7777, 0o640);
+    assert_eq!(
+        fs::metadata(f.targets[0].join("cache/deep/file"))
+            .unwrap()
+            .mode()
+            & 0o7777,
+        0o640
+    );
 
     // Verify `Postcheck::Mtime` is saved inside forward-only `PartsV7` checkpoints.
     #[cfg(feature = "experimental-continuation")]
@@ -760,7 +998,10 @@ fn ordinary_refresh_uses_the_same_mask_and_postcheck_is_a_saved_binding() {
         .unwrap();
         let parts = sync.drain_and_pause().unwrap();
         assert_eq!(parts.version, PARTS_V7_VERSION);
-        assert_eq!(parts.lanes[0].postcheck, diff_dirs_transfer_sync::stream::checkpoint::SavedPostcheck::Mtime);
+        assert_eq!(
+            parts.lanes[0].postcheck,
+            diff_dirs_transfer_sync::stream::checkpoint::SavedPostcheck::Mtime
+        );
         let resumed = QuiescentSync::resume(
             parts,
             ObserveAll::paired_only(),
@@ -814,7 +1055,8 @@ fn actual_missing_wrong_kind_and_mode_fail_whole_immediate_obligation_batch() {
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    fs::set_permissions(f.source.join("z"), fs::Permissions::from_mode(0o644)).unwrap();
+                    fs::set_permissions(f.source.join("z"), fs::Permissions::from_mode(0o644))
+                        .unwrap();
                 }
                 LeafExpectation::Exact {
                     kind: LeafKind::RegularFile,
@@ -872,7 +1114,10 @@ fn strict_equal_occupancy_refuses_but_exact_owned_equal_renewal_uses_private_ino
     assert_eq!(renewed.coverage.installed, 1);
     assert_eq!(renewed.coverage.owned_obsolete, 0);
     assert_ne!(fs::metadata(f.targets[0].join("same")).unwrap().ino(), old);
-    assert_eq!(fs::metadata(f.targets[0].join("old-alias")).unwrap().ino(), old);
+    assert_eq!(
+        fs::metadata(f.targets[0].join("old-alias")).unwrap().ino(),
+        old
+    );
     assert_ne!(
         fs::metadata(f.source.join("same")).unwrap().ino(),
         fs::metadata(f.targets[0].join("same")).unwrap().ino()
@@ -960,7 +1205,10 @@ fn collapse_unknown_file_or_empty_directory_vetoes_before_staging_chmod_or_owned
         assert_eq!(failure.completed, Progress::default());
         assert!(
             matches!(
-                failure.primary.cause.downcast_ref::<diff_dirs_tree_inspect::Error>(),
+                failure
+                    .primary
+                    .cause
+                    .downcast_ref::<diff_dirs_tree_inspect::Error>(),
                 Some(diff_dirs_tree_inspect::Error::Refused { .. })
             ),
             "collapse preflight veto must preserve Error::Refused, got {:?}",
@@ -969,7 +1217,14 @@ fn collapse_unknown_file_or_empty_directory_vetoes_before_staging_chmod_or_owned
         assert_eq!(fs::read(f.targets[0].join("q/a")).unwrap(), b"owned-a");
         assert_eq!(fs::read(f.targets[0].join("q/deep/b")).unwrap(), b"owned-b");
         assert!(fs::symlink_metadata(f.targets[0].join("q/deep/local")).is_ok());
-        assert_eq!(fs::metadata(f.targets[0].join("q")).unwrap().permissions().mode() & 0o777, 0o555);
+        assert_eq!(
+            fs::metadata(f.targets[0].join("q"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o555
+        );
         clean(&f.targets[0]);
         clean(&f.targets[0].join("q"));
     }
@@ -1070,7 +1325,9 @@ fn late_guard_refusal_is_zero_effect_for_its_lane_and_peers_remain_independent()
             retained_attributes: Default::default(),
         })
         .collect();
-    let outcomes = reconcile_listed(&SourceSession::new(&f.source), &desired, &targets).unwrap().outcomes;
+    let outcomes = reconcile_listed(&SourceSession::new(&f.source), &desired, &targets)
+        .unwrap()
+        .outcomes;
     assert!(outcomes[0].outcome.is_err());
     assert_eq!(outcomes[0].coverage.installed, 0);
     assert_eq!(fs::read_dir(&f.targets[0]).unwrap().count(), 0);
@@ -1100,7 +1357,11 @@ fn absent_retained_and_staged_lanes_share_real_source_lookup_once_with_zero_cach
         OwnedLeafSet::new(Vec::<PathBuf>::new()).unwrap(),
         OwnedLeafSet::new(["q"]).unwrap(),
     ];
-    let ids = [TargetId("absent".into()), TargetId("retained".into()), TargetId("staged".into())];
+    let ids = [
+        TargetId("absent".into()),
+        TargetId("retained".into()),
+        TargetId("staged".into()),
+    ];
     let targets: Vec<_> = (0..3)
         .map(|i| ListedTarget {
             id: &ids[i],
@@ -1119,7 +1380,8 @@ fn absent_retained_and_staged_lanes_share_real_source_lookup_once_with_zero_cach
             charged_capacity: 0,
         },
     );
-    let report = reconcile_listed(&source, &PreparedLeafList::new(&leaves).unwrap(), &targets).unwrap();
+    let report =
+        reconcile_listed(&source, &PreparedLeafList::new(&leaves).unwrap(), &targets).unwrap();
     for (i, outcome) in report.outcomes.into_iter().enumerate() {
         assert!(outcome.coverage.complete, "lane {i}: {:?}", outcome.outcome);
         assert_eq!(outcome.coverage.installed, 40);
@@ -1191,11 +1453,30 @@ fn actual_clone_failure_keeps_known_retirement_and_healthy_peer_complete() {
     let failure = failed.outcome.as_ref().unwrap_err();
     assert_eq!(failure.primary.operation, "prepare reflink");
     assert_eq!(failure.completed.files_removed, 1);
-    assert!(failure.primary.cause.downcast_ref::<std::io::Error>().unwrap().raw_os_error().is_some());
+    assert!(
+        failure
+            .primary
+            .cause
+            .downcast_ref::<std::io::Error>()
+            .unwrap()
+            .raw_os_error()
+            .is_some()
+    );
     assert!(report.outcomes[1].coverage.complete);
-    assert_eq!(report.outcomes[1].outcome.as_ref().unwrap().completed.files_reflinked, 1);
+    assert_eq!(
+        report.outcomes[1]
+            .outcome
+            .as_ref()
+            .unwrap()
+            .completed
+            .files_reflinked,
+        1
+    );
     for target in &f.targets {
-        assert_eq!(fs::metadata(target).unwrap().permissions().mode() & 0o777, 0o555);
+        assert_eq!(
+            fs::metadata(target).unwrap().permissions().mode() & 0o777,
+            0o555
+        );
         clean(target);
         fs::set_permissions(target, fs::Permissions::from_mode(0o755)).unwrap();
     }
@@ -1223,11 +1504,19 @@ impl ListedGuard for Fault {
                     let arena = fs::read_dir(&self.target)
                         .unwrap()
                         .map(Result::unwrap)
-                        .find(|e| e.file_name().as_encoded_bytes().starts_with(b".diff-dirs-sync-"))
+                        .find(|e| {
+                            e.file_name()
+                                .as_encoded_bytes()
+                                .starts_with(b".diff-dirs-sync-")
+                        })
                         .unwrap()
                         .path();
                     if self.cleanup {
-                        fs::write(arena.join("unexpected-private-artifact"), b"force cleanup error").unwrap();
+                        fs::write(
+                            arena.join("unexpected-private-artifact"),
+                            b"force cleanup error",
+                        )
+                        .unwrap();
                     } else {
                         fs::remove_file(arena.join("0")).unwrap();
                     }
@@ -1347,11 +1636,25 @@ fn restrictive_umask_preserves_one_created_scope_through_inspection_and_postorde
         fs::create_dir(source_root.join(path)).unwrap();
         fs::set_permissions(source_root.join(path), fs::Permissions::from_mode(0o700)).unwrap();
     }
-    fs::write(source_root.join("p/deep/value"), b"post-umask physical copy").unwrap();
-    fs::set_permissions(source_root.join("p/deep/value"), fs::Permissions::from_mode(0o444)).unwrap();
+    fs::write(
+        source_root.join("p/deep/value"),
+        b"post-umask physical copy",
+    )
+    .unwrap();
+    fs::set_permissions(
+        source_root.join("p/deep/value"),
+        fs::Permissions::from_mode(0o444),
+    )
+    .unwrap();
     fs::set_permissions(source_root.join("p"), fs::Permissions::from_mode(0o751)).unwrap();
-    fs::set_permissions(source_root.join("p/deep"), fs::Permissions::from_mode(0o750)).unwrap();
-    let paths: Vec<_> = (0..3).map(|i| temp.path().join(format!("target-{i}"))).collect();
+    fs::set_permissions(
+        source_root.join("p/deep"),
+        fs::Permissions::from_mode(0o750),
+    )
+    .unwrap();
+    let paths: Vec<_> = (0..3)
+        .map(|i| temp.path().join(format!("target-{i}")))
+        .collect();
     for path in &paths[1..] {
         fs::create_dir(path).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1363,14 +1666,21 @@ fn restrictive_umask_preserves_one_created_scope_through_inspection_and_postorde
     } else {
         CopyPolicy::Copy
     };
-    let bindings: Vec<_> = paths.iter().map(|p| EffectBinding::new(&source_root, p, policy).unwrap()).collect();
+    let bindings: Vec<_> = paths
+        .iter()
+        .map(|p| EffectBinding::new(&source_root, p, policy).unwrap())
+        .collect();
     let desired = PreparedLeafList::new(["p/deep/value"]).unwrap();
     let owned = [
         OwnedLeafSet::new(Vec::<PathBuf>::new()).unwrap(),
         OwnedLeafSet::new(Vec::<PathBuf>::new()).unwrap(),
         OwnedLeafSet::new(["p"]).unwrap(),
     ];
-    let ids = [TargetId("new-root".into()), TargetId("retained".into()), TargetId("staged".into())];
+    let ids = [
+        TargetId("new-root".into()),
+        TargetId("retained".into()),
+        TargetId("staged".into()),
+    ];
     struct Refuse(bool);
     impl ListedGuard for Refuse {
         fn check(&self, at: ListedCandidate<'_>, _: ListedFacts<'_>) -> Result<(), CheckError> {
@@ -1411,10 +1721,27 @@ fn restrictive_umask_preserves_one_created_scope_through_inspection_and_postorde
             } else {
                 assert!(outcome.coverage.complete, "lane {i}: {:?}", outcome.outcome);
                 assert_eq!(outcome.coverage.installed, 1);
-                assert_eq!(fs::read(paths[i].join("p/deep/value")).unwrap(), b"post-umask physical copy");
+                assert_eq!(
+                    fs::read(paths[i].join("p/deep/value")).unwrap(),
+                    b"post-umask physical copy"
+                );
             }
-            assert_eq!(fs::metadata(paths[i].join("p")).unwrap().permissions().mode() & 0o777, 0o751);
-            assert_eq!(fs::metadata(paths[i].join("p/deep")).unwrap().permissions().mode() & 0o777, 0o750);
+            assert_eq!(
+                fs::metadata(paths[i].join("p"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o751
+            );
+            assert_eq!(
+                fs::metadata(paths[i].join("p/deep"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o750
+            );
             clean(&paths[i]);
         }
     }
@@ -1449,7 +1776,10 @@ fn absent_only_publish_refuses_occupied_destination_and_preserves_collider_bytes
     .unwrap();
     assert!(report_pre.outcomes[0].outcome.is_err());
     assert!(!report_pre.outcomes[0].coverage.complete);
-    assert_eq!(fs::read(target_pre.join("a.txt")).unwrap(), b"pre-existing-collider");
+    assert_eq!(
+        fs::read(target_pre.join("a.txt")).unwrap(),
+        b"pre-existing-collider"
+    );
 
     // 2. Late collider appearing AFTER observation saw Absent (injected inside ListedGuard::check)
     //    hits `ListedScope::publish`'s kernel `atomic_noreplace_rename` (`RENAME_NOREPLACE`) path:
@@ -1490,10 +1820,16 @@ fn absent_only_publish_refuses_occupied_destination_and_preserves_collider_bytes
     .unwrap();
 
     let outcome = &report_race.outcomes[0];
-    let failure = outcome.outcome.as_ref().expect_err("AbsentOnly publish must refuse late collider");
+    let failure = outcome
+        .outcome
+        .as_ref()
+        .expect_err("AbsentOnly publish must refuse late collider");
     assert_eq!(failure.primary.operation, "publish prepared node");
     assert!(
-        failure.primary.to_string().contains("destination changed or exceeds selected grant"),
+        failure
+            .primary
+            .to_string()
+            .contains("destination changed or exceeds selected grant"),
         "unexpected error: {}",
         failure.primary
     );
@@ -1506,7 +1842,11 @@ fn absent_only_publish_refuses_occupied_destination_and_preserves_collider_bytes
     );
     // Staging directory must also have been cleaned up cleanly.
     let entries: Vec<_> = fs::read_dir(target_race).unwrap().collect();
-    assert_eq!(entries.len(), 1, "only collider b.txt should remain, no leaked staging dir");
+    assert_eq!(
+        entries.len(),
+        1,
+        "only collider b.txt should remain, no leaked staging dir"
+    );
 }
 
 #[cfg(unix)]
@@ -1518,7 +1858,11 @@ fn annealing1_listed_preserves_primary_walker_observation_error_without_masking_
     let f = Fixture::new(1);
     fs::create_dir_all(f.source.join("a/b/sealed")).unwrap();
     fs::write(f.source.join("a/b/sealed/file"), b"donor").unwrap();
-    fs::set_permissions(f.source.join("a/b/sealed"), fs::Permissions::from_mode(0o000)).unwrap();
+    fs::set_permissions(
+        f.source.join("a/b/sealed"),
+        fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
 
     let failure = diff_dirs_transfer_sync::seed_leaves(
         &f.source,
@@ -1529,7 +1873,11 @@ fn annealing1_listed_preserves_primary_walker_observation_error_without_masking_
     )
     .expect_err("unsearchable donor directory must fail");
 
-    fs::set_permissions(f.source.join("a/b/sealed"), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(
+        f.source.join("a/b/sealed"),
+        fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
 
     assert_ne!(
         failure.primary.operation, "finish listed coverage",

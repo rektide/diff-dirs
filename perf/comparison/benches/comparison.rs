@@ -76,21 +76,46 @@ fn kernels(c: &mut Criterion) {
     let mut group = c.benchmark_group("kernels/acquired-stat");
     for name in ["stat-size", "stat", "stat-mode"] {
         let comparator = RecipeComparator::new(Recipe::alias(name).unwrap().core().unwrap());
-        for (case, target, wanted) in [("equal", &a, Comparison::Equal), ("size-reject", &b, Comparison::Different)] {
+        for (case, target, wanted) in [
+            ("equal", &a, Comparison::Equal),
+            ("size-reject", &b, Comparison::Different),
+        ] {
             assert_eq!(comparator.compare(stat_input(&a, target)).unwrap(), wanted);
             group.bench_function(BenchmarkId::new(name, case), |bench| {
-                bench.iter(|| black_box(comparator.compare(black_box(stat_input(&a, target))).unwrap()))
+                bench.iter(|| {
+                    black_box(
+                        comparator
+                            .compare(black_box(stat_input(&a, target)))
+                            .unwrap(),
+                    )
+                })
             });
         }
     }
     group.finish();
     let whole = vec![RawExtent::new(0, 1048576, 1048576, 1)];
     let split = (0..128u64)
-        .map(|i| RawExtent::new(i * 8192, 1048576 + i * 8192, 8192, if i == 127 { 1 } else { 0x2000 }))
+        .map(|i| {
+            RawExtent::new(
+                i * 8192,
+                1048576 + i * 8192,
+                8192,
+                if i == 127 { 1 } else { 0x2000 },
+            )
+        })
         .collect::<Vec<_>>();
-    let early = vec![RawExtent::new(0, 2097152, 4096, 0), RawExtent::new(4096, 1052672, 1044480, 1)];
-    let late = vec![RawExtent::new(0, 1048576, 1044480, 0), RawExtent::new(1044480, 3145728, 4096, 1)];
-    let holes = vec![RawExtent::new(4096, 1052672, 4096, 0), RawExtent::new(16384, 1064960, 8192, 1)];
+    let early = vec![
+        RawExtent::new(0, 2097152, 4096, 0),
+        RawExtent::new(4096, 1052672, 1044480, 1),
+    ];
+    let late = vec![
+        RawExtent::new(0, 1048576, 1044480, 0),
+        RawExtent::new(1044480, 3145728, 4096, 1),
+    ];
+    let holes = vec![
+        RawExtent::new(4096, 1052672, 4096, 0),
+        RawExtent::new(16384, 1064960, 8192, 1),
+    ];
     assert_eq!(encode(&whole, 1048576), encode(&split, 1048576));
     assert_ne!(encode(&whole, 1048576), encode(&early, 1048576));
     assert_ne!(encode(&whole, 1048576), encode(&late, 1048576));
@@ -115,7 +140,9 @@ fn kernels(c: &mut Criterion) {
 }
 fn real(c: &mut Criterion) {
     let Some(root) = std::env::var_os("DIFF_DIRS_BENCH_FIXTURE") else {
-        eprintln!("CAPABILITY SKIP: warm-file/inspector groups require explicit DIFF_DIRS_BENCH_FIXTURE; no substitute buffer generator");
+        eprintln!(
+            "CAPABILITY SKIP: warm-file/inspector groups require explicit DIFF_DIRS_BENCH_FIXTURE; no substitute buffer generator"
+        );
         return;
     };
     let root = Path::new(&root);
@@ -125,23 +152,43 @@ fn real(c: &mut Criterion) {
         serde_json::json!({"ready_identity":ready.identity().unwrap(),"plan_sha256":ready.plan_sha256,"root":ready.root})
     );
     let plan = Plan::read(&ready.root.join("plan.json")).unwrap();
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
     let selection = cases::select(&ready.root, &plan).unwrap();
-    eprintln!("CRITERION_CASES {}", serde_json::to_string(&selection).unwrap());
+    eprintln!(
+        "CRITERION_CASES {}",
+        serde_json::to_string(&selection).unwrap()
+    );
     for reason in &selection.skipped {
         eprintln!("CAPABILITY SKIP: {reason}");
     }
     let mut group = c.benchmark_group(cases::EXACT_GROUP);
     for case in selection.cases {
-        for method in ["content-full", cases::SAMPLED_16K, "content-sampled-32k", "content-exact"] {
+        for method in [
+            "content-full",
+            cases::SAMPLED_16K,
+            "content-sampled-32k",
+            "content-exact",
+        ] {
             let spec = cases::exact_run(&case, method).unwrap();
             let p = Prepared::new(&ready.root, &ready, &spec, None).unwrap();
             let inputs = p.inputs().unwrap();
             let validation = p.run(&Recorder::new(0).unwrap(), &pool).unwrap();
-            assert!(oracle::validate(&p, None, &validation.outcomes).unwrap().valid);
+            assert!(
+                oracle::validate(&p, None, &validation.outcomes)
+                    .unwrap()
+                    .valid
+            );
             cases::validate(&case, &validation.outcomes).unwrap();
             group.bench_function(BenchmarkId::new(method, &case.name), |bench| {
-                bench.iter(|| black_box(p.run_with_inputs(&Recorder::new(0).unwrap(), &pool, &inputs).unwrap()))
+                bench.iter(|| {
+                    black_box(
+                        p.run_with_inputs(&Recorder::new(0).unwrap(), &pool, &inputs)
+                            .unwrap(),
+                    )
+                })
             });
         }
     }
@@ -150,12 +197,22 @@ fn real(c: &mut Criterion) {
     let mut widths = vec![1, plan.destinations.len().min(4)];
     widths.dedup();
     for n in widths {
-        for method in ["stat", "content-full", "content-sampled-16k", "content-sampled-32k"] {
+        for method in [
+            "stat",
+            "content-full",
+            "content-sampled-16k",
+            "content-sampled-32k",
+        ] {
             let spec = RunSpec {
                 recipe: Recipe::alias(method).unwrap(),
                 inspection: Inspection::Immediate,
                 directory: String::new(),
-                destination_ids: plan.destinations.iter().take(n).map(|d| d.id.clone()).collect(),
+                destination_ids: plan
+                    .destinations
+                    .iter()
+                    .take(n)
+                    .map(|d| d.id.clone())
+                    .collect(),
                 source_mode: SourceMode::Joined,
                 coverage: Coverage::Union,
                 threads: 0,
@@ -165,19 +222,34 @@ fn real(c: &mut Criterion) {
             let p = Prepared::new(&ready.root, &ready, &spec, None).unwrap();
             let inputs = p.inputs().unwrap();
             let validation = p.run(&Recorder::new(0).unwrap(), &pool).unwrap();
-            assert!(oracle::validate(&p, None, &validation.outcomes).unwrap().valid);
+            assert!(
+                oracle::validate(&p, None, &validation.outcomes)
+                    .unwrap()
+                    .valid
+            );
             group.bench_function(BenchmarkId::new(method, n), |bench| {
-                bench.iter(|| black_box(p.run_with_inputs(&Recorder::new(0).unwrap(), &pool, &inputs).unwrap()))
+                bench.iter(|| {
+                    black_box(
+                        p.run_with_inputs(&Recorder::new(0).unwrap(), &pool, &inputs)
+                            .unwrap(),
+                    )
+                })
             });
         }
     }
     group.finish();
     enumerated(c, &ready, &plan);
-    assert_eq!(verify(&ready.root).unwrap().identity().unwrap(), ready.identity().unwrap());
+    assert_eq!(
+        verify(&ready.root).unwrap().identity().unwrap(),
+        ready.identity().unwrap()
+    );
 }
 
 fn enumerated(c: &mut Criterion, ready: &diff_dirs_perf_fixture::Ready, plan: &Plan) {
-    if !["d0", "d1"].iter().all(|id| plan.destinations.iter().any(|d| d.id == *id)) {
+    if !["d0", "d1"]
+        .iter()
+        .all(|id| plan.destinations.iter().any(|d| d.id == *id))
+    {
         eprintln!("CAPABILITY SKIP: {}", cases::NO_WIDE_GROUP);
         return;
     }
@@ -189,10 +261,19 @@ fn enumerated(c: &mut Criterion, ready: &diff_dirs_perf_fixture::Ready, plan: &P
             eprintln!("CAPABILITY SKIP: {}", cases::NO_WIDE_GROUP);
             break;
         };
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads.max(1)).build().unwrap();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads.max(1))
+            .build()
+            .unwrap();
         let inputs = p.inputs().unwrap();
-        let validation = p.run_with_inputs(&Recorder::new(threads).unwrap(), &pool, &inputs).unwrap();
-        assert!(oracle::validate(&p, None, &validation.outcomes).unwrap().valid);
+        let validation = p
+            .run_with_inputs(&Recorder::new(threads).unwrap(), &pool, &inputs)
+            .unwrap();
+        assert!(
+            oracle::validate(&p, None, &validation.outcomes)
+                .unwrap()
+                .valid
+        );
         eprintln!(
             "CRITERION_ENUMERATED_CASE {}",
             serde_json::json!({
@@ -200,7 +281,12 @@ fn enumerated(c: &mut Criterion, ready: &diff_dirs_perf_fixture::Ready, plan: &P
             })
         );
         group.bench_function(BenchmarkId::from_parameter(label), |bench| {
-            bench.iter(|| black_box(p.run_with_inputs(&Recorder::new(threads).unwrap(), &pool, &inputs).unwrap()))
+            bench.iter(|| {
+                black_box(
+                    p.run_with_inputs(&Recorder::new(threads).unwrap(), &pool, &inputs)
+                        .unwrap(),
+                )
+            })
         });
     }
     group.finish();
@@ -209,12 +295,14 @@ fn enumerated(c: &mut Criterion, ready: &diff_dirs_perf_fixture::Ready, plan: &P
 // target, while executing an instrumented artifact must not masquerade as timing.
 #[allow(clippy::assertions_on_constants)]
 fn benches(c: &mut Criterion) {
-    diff_dirs_perf_comparison::require_no_profile_instrumentation().expect("Criterion timing requires a feature-off artifact");
+    diff_dirs_perf_comparison::require_no_profile_instrumentation()
+        .expect("Criterion timing requires a feature-off artifact");
     assert!(
         !cfg!(feature = "phase-diagnostics"),
         "Criterion timing must use a feature-off artifact; native diagnostics are separate"
     );
-    let _lock = diff_dirs_perf_runner::host_lock().expect("cooperative benchmark host lock; do not overlap builds/tests/campaigns");
+    let _lock = diff_dirs_perf_runner::host_lock()
+        .expect("cooperative benchmark host lock; do not overlap builds/tests/campaigns");
     let recipes = [
         "stat",
         "stat-size",

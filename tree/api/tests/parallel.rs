@@ -38,7 +38,10 @@ fn sequential_and_parallel_records_and_summaries_match() {
     fs::create_dir(f.original.join("source-only")).unwrap();
     fs::create_dir(f.target.join("target-only")).unwrap();
     let sequential = gather(&f, Execution::Sequential);
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
     let parallel = pool.install(|| gather(&f, Execution::Parallel));
     assert_eq!(sequential, parallel);
 }
@@ -50,7 +53,10 @@ fn parallel_work_joins_before_apply_and_prune_boundaries() {
     for i in 0..96 {
         file(&f.original.join(format!("new-{i:03}")), b"new");
     }
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
     pool.install(|| {
         let mut walk = walk_with_options(
             &f.original,
@@ -93,7 +99,8 @@ fn deterministic_error_priority_is_name_then_original_side_not_worker_race() {
     let first = UnixListener::bind(&first_path).unwrap();
     for expected in [&first_path, &f.target.join("a-error")] {
         for execution in [Execution::Sequential, Execution::Parallel] {
-            let mut walk = walk_with_options(&f.original, &f.target, WalkOptions { execution }).unwrap();
+            let mut walk =
+                walk_with_options(&f.original, &f.target, WalkOptions { execution }).unwrap();
             assert_eq!(walk.next().unwrap().unwrap_err().path(), expected);
             assert!(walk.next().is_none());
             assert_eq!(walk.into_summary().state, ScanState::Failed);

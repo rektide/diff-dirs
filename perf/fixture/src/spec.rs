@@ -225,8 +225,16 @@ impl FixtureSpec {
                 name_max: 28,
             },
             sizes: vec![
-                SizeBucket { min: 0, max: 0, weight: 5 },
-                SizeBucket { min: 1, max: 4096, weight: 55 },
+                SizeBucket {
+                    min: 0,
+                    max: 0,
+                    weight: 5,
+                },
+                SizeBucket {
+                    min: 1,
+                    max: 4096,
+                    weight: 55,
+                },
                 SizeBucket {
                     min: 4097,
                     max: 65536,
@@ -280,8 +288,16 @@ impl FixtureSpec {
             }];
         } else if preset == Preset::DeepWide {
             spec.sizes = vec![
-                SizeBucket { min: 0, max: 0, weight: 10 },
-                SizeBucket { min: 1, max: 4096, weight: 60 },
+                SizeBucket {
+                    min: 0,
+                    max: 0,
+                    weight: 10,
+                },
+                SizeBucket {
+                    min: 1,
+                    max: 4096,
+                    weight: 60,
+                },
                 SizeBucket {
                     min: 4097,
                     max: 32768,
@@ -300,7 +316,12 @@ impl FixtureSpec {
             ];
         }
         for i in 0..destinations {
-            let (profile, bp) = [("clean", 0), ("very-sparse", 10), ("moderate", 1000), ("dense", 4000)][i % 4];
+            let (profile, bp) = [
+                ("clean", 0),
+                ("very-sparse", 10),
+                ("moderate", 1000),
+                ("dense", 4000),
+            ][i % 4];
             let quotas = if preset == Preset::Tiny && bp != 0 {
                 let n = match i % 4 {
                     1 => 1,
@@ -309,7 +330,16 @@ impl FixtureSpec {
                 };
                 let counts = MutationClass::ALL
                     .into_iter()
-                    .map(|class| (class, if class == MutationClass::LinkTarget { 1 } else { n }))
+                    .map(|class| {
+                        (
+                            class,
+                            if class == MutationClass::LinkTarget {
+                                1
+                            } else {
+                                n
+                            },
+                        )
+                    })
                     .collect();
                 Quotas::Exact { counts }
             } else {
@@ -320,13 +350,18 @@ impl FixtureSpec {
                         (
                             class,
                             match class {
-                                MutationClass::LinkTarget | MutationClass::HoleFill | MutationClass::HolePunch => 1,
+                                MutationClass::LinkTarget
+                                | MutationClass::HoleFill
+                                | MutationClass::HolePunch => 1,
                                 _ => 8,
                             },
                         )
                     })
                     .collect();
-                Quotas::Rate { basis_points: bp, weights }
+                Quotas::Rate {
+                    basis_points: bp,
+                    weights,
+                }
             };
             spec.destinations.push(DestinationSpec {
                 id: format!("d{i}"),
@@ -377,7 +412,9 @@ impl FixtureSpec {
         let mut capacity = 0u64;
         let mut level = 1u64;
         for _ in 1..s.depth {
-            level = level.saturating_mul(u64::from(s.directory_fanout)).min(2_000_000);
+            level = level
+                .saturating_mul(u64::from(s.directory_fanout))
+                .min(2_000_000);
             capacity = capacity.saturating_add(level).min(2_000_000);
         }
         if s.directories > capacity {
@@ -419,7 +456,10 @@ impl FixtureSpec {
             if !valid_component(&d.id) || d.id.len() > 64 || !ids.insert(&d.id) {
                 return Err("invalid/duplicate destination ID".into());
             }
-            if let Quotas::Rate { basis_points, weights } = &d.quotas
+            if let Quotas::Rate {
+                basis_points,
+                weights,
+            } = &d.quotas
                 && (*basis_points > 10000 || weights.values().all(|w| *w == 0))
             {
                 return Err("invalid mutation rate/weights".into());
@@ -435,5 +475,7 @@ pub fn valid_component(name: &str) -> bool {
         && name != ".."
         && name != ".git"
         && name != ".jj"
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }

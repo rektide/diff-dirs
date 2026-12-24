@@ -52,7 +52,8 @@ struct Scratch {
 
 impl Scratch {
     fn new(tag: &str) -> Self {
-        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.test-agent/cli-paired-oracle");
+        let base =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.test-agent/cli-paired-oracle");
         fs::create_dir_all(&base).unwrap();
         let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
         let root = base.join(format!("{tag}-{}-{id}", std::process::id()));
@@ -61,7 +62,11 @@ impl Scratch {
         let target = root.join("target");
         fs::create_dir(&original).unwrap();
         fs::create_dir(&target).unwrap();
-        Self { root, original, target }
+        Self {
+            root,
+            original,
+            target,
+        }
     }
 }
 
@@ -95,7 +100,12 @@ fn oracle_entry_json() -> Value {
 
 fn write_file(path: &Path, bytes: &[u8], mode: u32, mtime: SystemTime) {
     fs::write(path, bytes).unwrap();
-    File::options().write(true).open(path).unwrap().set_modified(mtime).unwrap();
+    File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
     #[cfg(unix)]
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     #[cfg(not(unix))]
@@ -229,7 +239,11 @@ impl ExpectedOutcome {
                 }
             }
         }
-        let has_diff = out.files_changed || out.files_added || out.files_removed || out.dirs_added || out.dirs_removed;
+        let has_diff = out.files_changed
+            || out.files_added
+            || out.files_removed
+            || out.dirs_added
+            || out.dirs_removed;
         out.exit_code = i32::from(has_diff);
         out
     }
@@ -310,26 +324,58 @@ fn oracle_81_paired_cases_match_cli_json_exhaustively() {
             let lines = parse_jsonl(&output);
             let summary = if expected.is_clean() {
                 clean_count += 1;
-                assert_eq!(lines.len(), 1, "clean pair ({orig:?}, {target:?}) must emit summary only");
+                assert_eq!(
+                    lines.len(),
+                    1,
+                    "clean pair ({orig:?}, {target:?}) must emit summary only"
+                );
                 &lines[0]
             } else {
                 diff_count += 1;
-                assert_eq!(lines.len(), 2, "divergent pair ({orig:?}, {target:?}) must emit 1 diff + 1 summary");
+                assert_eq!(
+                    lines.len(),
+                    2,
+                    "divergent pair ({orig:?}, {target:?}) must emit 1 diff + 1 summary"
+                );
                 let diff = &lines[0];
                 assert_eq!(diff["type"], "diff", "({orig:?}, {target:?})");
                 assert_eq!(diff["dir"], "", "({orig:?}, {target:?})");
-                assert_eq!(diff["files"]["changed"], opt_name(expected.files_changed, &name_json), "({orig:?}, {target:?})");
-                assert_eq!(diff["files"]["added"], opt_name(expected.files_added, &name_json), "({orig:?}, {target:?})");
-                assert_eq!(diff["files"]["removed"], opt_name(expected.files_removed, &name_json), "({orig:?}, {target:?})");
-                assert_eq!(diff["dirs"]["added"], opt_name(expected.dirs_added, &name_json), "({orig:?}, {target:?})");
-                assert_eq!(diff["dirs"]["removed"], opt_name(expected.dirs_removed, &name_json), "({orig:?}, {target:?})");
+                assert_eq!(
+                    diff["files"]["changed"],
+                    opt_name(expected.files_changed, &name_json),
+                    "({orig:?}, {target:?})"
+                );
+                assert_eq!(
+                    diff["files"]["added"],
+                    opt_name(expected.files_added, &name_json),
+                    "({orig:?}, {target:?})"
+                );
+                assert_eq!(
+                    diff["files"]["removed"],
+                    opt_name(expected.files_removed, &name_json),
+                    "({orig:?}, {target:?})"
+                );
+                assert_eq!(
+                    diff["dirs"]["added"],
+                    opt_name(expected.dirs_added, &name_json),
+                    "({orig:?}, {target:?})"
+                );
+                assert_eq!(
+                    diff["dirs"]["removed"],
+                    opt_name(expected.dirs_removed, &name_json),
+                    "({orig:?}, {target:?})"
+                );
                 &lines[1]
             };
 
             assert_eq!(summary["type"], "summary", "({orig:?}, {target:?})");
             assert_eq!(summary["state"], "complete", "({orig:?}, {target:?})");
             assert_eq!(summary["complete"], true, "({orig:?}, {target:?})");
-            assert_eq!(summary["clean"], expected.is_clean(), "({orig:?}, {target:?})");
+            assert_eq!(
+                summary["clean"],
+                expected.is_clean(),
+                "({orig:?}, {target:?})"
+            );
             assert_eq!(
                 summary["examined_directories"], expected.examined_directories,
                 "({orig:?}, {target:?})"
@@ -349,9 +395,19 @@ fn oracle_81_paired_cases_match_cli_json_exhaustively() {
                 }),
                 "({orig:?}, {target:?})"
             );
-            let expected_roots = if expected.is_clean() { json!([]) } else { json!([""]) };
-            assert_eq!(summary["topmost_divergent"], expected_roots, "({orig:?}, {target:?})");
-            assert_eq!(summary["changed_dirs"], expected_roots, "({orig:?}, {target:?})");
+            let expected_roots = if expected.is_clean() {
+                json!([])
+            } else {
+                json!([""])
+            };
+            assert_eq!(
+                summary["topmost_divergent"], expected_roots,
+                "({orig:?}, {target:?})"
+            );
+            assert_eq!(
+                summary["changed_dirs"], expected_roots,
+                "({orig:?}, {target:?})"
+            );
             assert_eq!(summary["pruned"], json!([]), "({orig:?}, {target:?})");
 
             checked += 1;
@@ -383,7 +439,12 @@ fn only_paired_directories_descend_and_expose_differing_child() {
         fs::create_dir(&orig_dir).unwrap();
         fs::create_dir(&target_dir).unwrap();
         write_file(&orig_dir.join("child"), b"orig-child", 0o644, t0());
-        write_file(&target_dir.join("child"), b"target-child-longer", 0o644, t0());
+        write_file(
+            &target_dir.join("child"),
+            b"target-child-longer",
+            0o644,
+            t0(),
+        );
 
         let output = run_cli_json(&s.original, &s.target);
         assert_eq!(output.status.code(), Some(1));
@@ -419,7 +480,10 @@ fn only_paired_directories_descend_and_expose_differing_child() {
             let output = run_cli_json(&s.original, &s.target);
             assert_eq!(output.status.code(), Some(1));
             let stdout = String::from_utf8(output.stdout.clone()).unwrap();
-            assert!(!stdout.contains("child"), "unpaired dir transition must never expose child: {stdout}");
+            assert!(
+                !stdout.contains("child"),
+                "unpaired dir transition must never expose child: {stdout}"
+            );
             let lines = parse_jsonl(&output);
             assert_eq!(lines.len(), 2);
             assert_eq!(lines[1]["examined_directories"], 1);

@@ -19,7 +19,10 @@ pub(super) struct Index {
     pub leaves: Vec<DesiredLeaf>,
 }
 impl Index {
-    fn build(specs: impl IntoIterator<Item = DesiredLeaf>, owned: bool) -> Result<Arc<Self>, Failure> {
+    fn build(
+        specs: impl IntoIterator<Item = DesiredLeaf>,
+        owned: bool,
+    ) -> Result<Arc<Self>, Failure> {
         if !cfg!(any(unix, windows)) {
             return Err(Failure::invalid(
                 "prepare manifest",
@@ -33,15 +36,28 @@ impl Index {
                 let path = &spec.relative;
                 if path.as_os_str().is_empty()
                     || path.as_os_str().as_encoded_bytes().contains(&0)
-                    || path.components().any(|c| !matches!(c, Component::Normal(_)))
+                    || path
+                        .components()
+                        .any(|c| !matches!(c, Component::Normal(_)))
                 {
-                    return Err(Failure::invalid("prepare manifest", path, "expected a nonempty normal relative leaf path"));
+                    return Err(Failure::invalid(
+                        "prepare manifest",
+                        path,
+                        "expected a nonempty normal relative leaf path",
+                    ));
                 }
                 spec.relative = path.components().collect();
-                if let LeafExpectation::Exact { kind, executable: Some(_) } = spec.expected
+                if let LeafExpectation::Exact {
+                    kind,
+                    executable: Some(_),
+                } = spec.expected
                     && (kind != LeafKind::RegularFile || !cfg!(unix))
                 {
-                    return Err(Failure::invalid("prepare manifest", &spec.relative, "unsupported executable expectation"));
+                    return Err(Failure::invalid(
+                        "prepare manifest",
+                        &spec.relative,
+                        "unsupported executable expectation",
+                    ));
                 }
                 Ok(spec)
             })
@@ -71,7 +87,11 @@ impl Index {
             leaves,
         };
         for leaf in 0..result.leaves.len() {
-            let components: Vec<_> = result.leaves[leaf].relative.components().map(|c| c.as_os_str().to_owned()).collect();
+            let components: Vec<_> = result.leaves[leaf]
+                .relative
+                .components()
+                .map(|c| c.as_os_str().to_owned())
+                .collect();
             let mut node = NodeId(0);
             for name in components {
                 let next = match result.nodes[node.0 as usize]
@@ -88,7 +108,9 @@ impl Index {
                             children: Vec::new(),
                             leaves: leaf..leaf + 1,
                         });
-                        result.nodes[node.0 as usize].children.insert(index, (name, next));
+                        result.nodes[node.0 as usize]
+                            .children
+                            .insert(index, (name, next));
                         next
                     }
                 };
@@ -111,15 +133,22 @@ impl Index {
     }
     pub fn child(&self, node: NodeId, name: &OsStr) -> Option<NodeId> {
         let children = &self.node(node)?.children;
-        Some(children[children.binary_search_by(|(n, _)| n.as_encoded_bytes().cmp(name.as_encoded_bytes())).ok()?].1)
+        Some(
+            children[children
+                .binary_search_by(|(n, _)| n.as_encoded_bytes().cmp(name.as_encoded_bytes()))
+                .ok()?]
+            .1,
+        )
     }
     pub fn input(&self, node: NodeId) -> DesiredInput {
         self.node(node)
             .unwrap()
             .leaf
-            .map_or(DesiredInput::Directory { node }, |leaf| DesiredInput::Leaf {
-                leaf,
-                expected: self.leaves[leaf.0 as usize].expected,
+            .map_or(DesiredInput::Directory { node }, |leaf| {
+                DesiredInput::Leaf {
+                    leaf,
+                    expected: self.leaves[leaf.0 as usize].expected,
+                }
             })
     }
     pub fn exact_leaf(&self, relative: &Path) -> Option<LeafId> {
@@ -128,9 +157,17 @@ impl Index {
 }
 
 fn digest(leaves: &[DesiredLeaf], owned: bool) -> ManifestId {
-    let platform = if cfg!(windows) { NativePlatform::Windows } else { NativePlatform::Unix };
+    let platform = if cfg!(windows) {
+        NativePlatform::Windows
+    } else {
+        NativePlatform::Unix
+    };
     let mut hash = blake3::Hasher::new();
-    hash.update(if owned { b"diff-dirs.owned\0" } else { b"diff-dirs.desired\0" });
+    hash.update(if owned {
+        b"diff-dirs.owned\0"
+    } else {
+        b"diff-dirs.desired\0"
+    });
     hash.update(&1u32.to_le_bytes());
     hash.update(&[if cfg!(windows) { 2 } else { 1 }]);
     hash.update(&(leaves.len() as u64).to_le_bytes());
@@ -140,7 +177,11 @@ fn digest(leaves: &[DesiredLeaf], owned: bool) -> ManifestId {
             #[cfg(windows)]
             let bytes = {
                 use std::os::windows::ffi::OsStrExt;
-                component.as_os_str().encode_wide().flat_map(u16::to_le_bytes).collect::<Vec<_>>()
+                component
+                    .as_os_str()
+                    .encode_wide()
+                    .flat_map(u16::to_le_bytes)
+                    .collect::<Vec<_>>()
             };
             #[cfg(not(windows))]
             let bytes = component.as_os_str().as_encoded_bytes();

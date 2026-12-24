@@ -11,13 +11,25 @@ fn actual_checked_instrument_verifies_all_scenarios_n1_n2_serial_and_pool() {
     let owned = tempfile::tempdir_in(root).unwrap();
     let fixture_root = owned.path().join("fixture");
     fixture::setup(&fixture_root, None).unwrap();
-    let fixture: Fixture = serde_json::from_slice(&fs::read(fixture_root.join("fixture.json")).unwrap()).unwrap();
+    let fixture: Fixture =
+        serde_json::from_slice(&fs::read(fixture_root.join("fixture.json")).unwrap()).unwrap();
     let mut sequence = 0;
     for destinations in [1, 2] {
         for threads in [0, 4] {
             for mode in ["none", "noop", "admin"] {
-                for scenario in [Scenario::Init, Scenario::Clean, Scenario::Sparse, Scenario::Subtree] {
-                    let case = scenario::prepare(&fixture, &owned.path().join(format!("case-{sequence}")), scenario, destinations).unwrap();
+                for scenario in [
+                    Scenario::Init,
+                    Scenario::Clean,
+                    Scenario::Sparse,
+                    Scenario::Subtree,
+                ] {
+                    let case = scenario::prepare(
+                        &fixture,
+                        &owned.path().join(format!("case-{sequence}")),
+                        scenario,
+                        destinations,
+                    )
+                    .unwrap();
                     sequence += 1;
                     let output = Command::new(env!("CARGO_BIN_EXE_diff-dirs-perf-operation"))
                         .arg("sample")

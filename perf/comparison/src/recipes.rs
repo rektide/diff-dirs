@@ -1,6 +1,8 @@
 use crate::Result;
 use diff_dirs_perf_fixture::{canonical, sha256};
-use diff_dirs_tree_inspect::{ComparisonRecipe, ContentCheck, LayoutCheck, SampleBytes, SemanticId, StatChecks};
+use diff_dirs_tree_inspect::{
+    ComparisonRecipe, ContentCheck, LayoutCheck, SampleBytes, SemanticId, StatChecks,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -73,7 +75,12 @@ impl Recipe {
             "layout-sampled-16k" => r.layout = Some(HashMethod::Sampled { bytes: 16384 }),
             "layout-sampled-32k" => r.layout = Some(HashMethod::Sampled { bytes: 32768 }),
             "layout-direct" => r.layout = Some(HashMethod::Exact),
-            _ => return Err(format!("unknown recipe alias: {name}; use an explicit descriptor for compounds").into()),
+            _ => {
+                return Err(format!(
+                    "unknown recipe alias: {name}; use an explicit descriptor for compounds"
+                )
+                .into());
+            }
         }
         Ok(r)
     }
@@ -98,7 +105,9 @@ impl Recipe {
             r = r.with_content(match method {
                 HashMethod::Full => ContentCheck::FullHash,
                 HashMethod::Exact => ContentCheck::ExactBytes,
-                HashMethod::Sampled { bytes } => ContentCheck::SampledHash(SampleBytes::new(bytes)?),
+                HashMethod::Sampled { bytes } => {
+                    ContentCheck::SampledHash(SampleBytes::new(bytes)?)
+                }
             });
         }
         Ok(r)
@@ -119,7 +128,11 @@ impl Recipe {
         )
     }
     pub fn guarantee(&self) -> &'static str {
-        if [self.layout, self.content].into_iter().flatten().any(|m| m != HashMethod::Exact) {
+        if [self.layout, self.content]
+            .into_iter()
+            .flatten()
+            .any(|m| m != HashMethod::Exact)
+        {
             "probabilistic-xxhash-noncryptographic"
         } else if self.layout.is_some() || self.content.is_some() {
             "exact-under-quiescence-and-observation-profile"
@@ -156,7 +169,12 @@ mod tests {
         assert_eq!(a.predicate(), b.predicate());
         assert_ne!(a.id().unwrap(), b.id().unwrap());
         assert_ne!(a.predicate(), Recipe::alias("stat").unwrap().predicate());
-        assert!(serde_json::from_str::<Recipe>(r#"{"stat":null,"layout":null,"content":{"method":"sampled","bytes":1,"extra":1}}"#).is_err());
+        assert!(
+            serde_json::from_str::<Recipe>(
+                r#"{"stat":null,"layout":null,"content":{"method":"sampled","bytes":1,"extra":1}}"#
+            )
+            .is_err()
+        );
         assert!(
             Recipe {
                 stat: None,

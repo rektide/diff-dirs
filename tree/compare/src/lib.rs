@@ -23,11 +23,17 @@ pub use audit::{Audit, AuditFailure, audit, audit_scoped};
 pub use diff_dirs_tree_inspect::*;
 pub use model::{ScanState, Summary, WalkOptions};
 #[cfg(feature = "parallel")]
-pub use parallel::{ParallelLimits, PoolWalk, walk_in_pool, walk_in_pool_checked, walk_in_pool_scoped};
-pub use walk::{Walk, walk, walk_checked, walk_scoped, walk_with_options, walk_with_options_checked, walk_with_options_scoped};
+pub use parallel::{
+    ParallelLimits, PoolWalk, walk_in_pool, walk_in_pool_checked, walk_in_pool_scoped,
+};
+pub use walk::{
+    Walk, walk, walk_checked, walk_scoped, walk_with_options, walk_with_options_checked,
+    walk_with_options_scoped,
+};
 pub use walker::{
-    ChildChoice, CleanupFrame, CommitPlan, Coverage, DirFinish, GroupVisit, LaneCommit, LaneError, LaneOutcome, LaneSpec, PrefetchMetrics, SnapshotFrame,
-    SnapshotLane, SnapshotPendingChild, Step, Walker, WalkerConfig, WalkerError, WalkerMetrics,
+    ChildChoice, CleanupFrame, CommitPlan, Coverage, DirFinish, GroupVisit, LaneCommit, LaneError,
+    LaneOutcome, LaneSpec, PrefetchMetrics, SnapshotFrame, SnapshotLane, SnapshotPendingChild,
+    Step, Walker, WalkerConfig, WalkerError, WalkerMetrics,
 };
 
 #[cfg(test)]

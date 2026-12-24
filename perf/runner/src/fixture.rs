@@ -11,8 +11,13 @@ pub const MARKER: &str = "checked-streaming owned fixture v1\n";
 
 /// Resolve the intended NEW directory before creating anything in a read-only input.
 pub fn fresh_path(path: &Path) -> Result<PathBuf> {
-    let name = path.file_name().ok_or("new directory needs a final path component")?;
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let name = path
+        .file_name()
+        .ok_or("new directory needs a final path component")?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     let absolute = fs::canonicalize(parent)?.join(name);
     match fs::symlink_metadata(&absolute) {
         Ok(_) => return Err("destination must be new".into()),
@@ -43,7 +48,14 @@ pub fn payload(root: &Path) -> Result<String> {
 }
 
 fn tree_policy(root: &Path, bytes: bool, inodes: bool, payload: bool) -> Result<String> {
-    fn visit(root: &Path, path: &Path, bytes: bool, inodes: bool, payload: bool, hash: &mut Sha256) -> Result<()> {
+    fn visit(
+        root: &Path,
+        path: &Path,
+        bytes: bool,
+        inodes: bool,
+        payload: bool,
+        hash: &mut Sha256,
+    ) -> Result<()> {
         let meta = fs::symlink_metadata(path)?;
         let name = path.strip_prefix(root)?.as_os_str().as_bytes();
         hash.update((name.len() as u64).to_le_bytes());
@@ -60,10 +72,22 @@ fn tree_policy(root: &Path, bytes: bool, inodes: bool, payload: bool) -> Result<
         hash.update(serde_json::to_vec(&(
             kind,
             meta.mode(),
-            if !payload || meta.is_file() { meta.mtime() } else { 0 },
-            if !payload || meta.is_file() { meta.mtime_nsec() } else { 0 },
+            if !payload || meta.is_file() {
+                meta.mtime()
+            } else {
+                0
+            },
+            if !payload || meta.is_file() {
+                meta.mtime_nsec()
+            } else {
+                0
+            },
             if meta.is_dir() { 0 } else { meta.len() },
-            if inodes { Some((meta.dev(), meta.ino())) } else { None },
+            if inodes {
+                Some((meta.dev(), meta.ino()))
+            } else {
+                None
+            },
         ))?);
         if meta.is_symlink() {
             let target = fs::read_link(path)?;
@@ -101,9 +125,17 @@ pub fn clone_tree(source: &Path, target: &Path) -> Result<()> {
     if target.try_exists()? || fs::symlink_metadata(target).is_ok() {
         return Err("clone destination must be new".into());
     }
-    let output = Command::new("cp").args(["-a", "--reflink=always", "--"]).arg(source).arg(target).output()?;
+    let output = Command::new("cp")
+        .args(["-a", "--reflink=always", "--"])
+        .arg(source)
+        .arg(target)
+        .output()?;
     if !output.status.success() {
-        return Err(format!("required reflink failed: {}", String::from_utf8_lossy(&output.stderr)).into());
+        return Err(format!(
+            "required reflink failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
     }
     Ok(())
 }
@@ -138,7 +170,8 @@ pub fn setup(root: &Path, source: Option<&Path>) -> Result<()> {
     clone_tree(&root.join("source"), &root.join("control-target"))?;
     let setup_ns = start.elapsed().as_nanos();
     let verify = Instant::now();
-    if tree(&root.join("source"), true, false)? != tree(&root.join("control-target"), true, false)? {
+    if tree(&root.join("source"), true, false)? != tree(&root.join("control-target"), true, false)?
+    {
         return Err("initial payload/metadata parity failed".into());
     }
     let fixture = Fixture {
@@ -155,10 +188,18 @@ pub fn setup(root: &Path, source: Option<&Path>) -> Result<()> {
 }
 
 pub fn verify(root: &Path, fixture: &Fixture, bytes: bool) -> Result<()> {
-    if fs::canonicalize(root)? != fixture.root || fs::read_to_string(root.join(".owned"))? != MARKER {
+    if fs::canonicalize(root)? != fixture.root || fs::read_to_string(root.join(".owned"))? != MARKER
+    {
         return Err("fixture identity/ownership mismatch".into());
     }
-    if fingerprint(root, bytes)? != if bytes { &fixture.full } else { &fixture.metadata }.as_str() {
+    if fingerprint(root, bytes)?
+        != if bytes {
+            &fixture.full
+        } else {
+            &fixture.metadata
+        }
+        .as_str()
+    {
         return Err("fixture changed (including inode/mtime/mode/link identity)".into());
     }
     Ok(())
@@ -169,15 +210,21 @@ fn private_reset_is_equivalent_but_not_shared_and_detects_changes() {
     let scratch = crate::scratch();
     let root = scratch.path().join("fixture");
     setup(&root, None).unwrap();
-    let fixture: Fixture = serde_json::from_slice(&fs::read(root.join("fixture.json")).unwrap()).unwrap();
+    let fixture: Fixture =
+        serde_json::from_slice(&fs::read(root.join("fixture.json")).unwrap()).unwrap();
     verify(&root, &fixture, true).unwrap();
     assert_ne!(
         fs::metadata(root.join("source/a/one")).unwrap().ino(),
-        fs::metadata(root.join("control-target/a/one")).unwrap().ino()
+        fs::metadata(root.join("control-target/a/one"))
+            .unwrap()
+            .ino()
     );
     fs::write(root.join("control-target/a/one"), b"changed").unwrap();
     assert!(verify(&root, &fixture, true).is_err());
-    assert_eq!(fs::read(root.join("source/a/one")).unwrap(), vec![b'x'; 4096]);
+    assert_eq!(
+        fs::read(root.join("source/a/one")).unwrap(),
+        vec![b'x'; 4096]
+    );
     assert!(setup(&root, None).is_err());
     let nested = root.join("source/refused");
     assert!(setup(&nested, Some(&root.join("source"))).is_err());

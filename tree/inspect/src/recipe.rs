@@ -1,5 +1,8 @@
 //! Immutable finite recipes. Selection and evaluation perform no observation.
-use crate::{CheckError, Comparator, Comparison, ComparisonInput, Demand, Kind, SemanticId, Shape, SideDemands, StatChecks};
+use crate::{
+    CheckError, Comparator, Comparison, ComparisonInput, Demand, Kind, SemanticId, Shape,
+    SideDemands, StatChecks,
+};
 pub use diff_dirs_tree_observe::{
     file::{ObjectStamp, Observed},
     layout::{LayoutBinding, LayoutDomain},
@@ -120,17 +123,25 @@ impl ComparisonRecipe {
             p.push(tag);
             p.extend_from_slice(&sample.to_le_bytes());
         }
-        SemanticId::new("diff-dirs.recipe.xxh64-0-xxh3-128-0.linear-v1.sync.unique-btrfs-mount", 1, p)
+        SemanticId::new(
+            "diff-dirs.recipe.xxh64-0-xxh3-128-0.linear-v1.sync.unique-btrfs-mount",
+            1,
+            p,
+        )
     }
     /// Strict transport decoding; rejects unknown versions/tags, empty recipes,
     /// noncanonical sample fields and zero sample coverage.
     pub fn from_identity(id: &SemanticId) -> Result<Self, &'static str> {
-        if id.family != Self::content_hash().identity().family || id.version != 1 || id.parameters.len() != 19 {
+        if id.family != Self::content_hash().identity().family
+            || id.version != 1
+            || id.parameters.len() != 19
+        {
             return Err("unsupported recipe identity");
         }
         let p = &id.parameters;
         let stat = StatChecks::from_bits(p[0])?;
-        let value = |i: usize| u64::from_le_bytes(p[i + 1..i + 9].try_into().expect("fixed recipe length"));
+        let value =
+            |i: usize| u64::from_le_bytes(p[i + 1..i + 9].try_into().expect("fixed recipe length"));
         let layout = match (p[1], value(1)) {
             (0, 0) => None,
             (1, n) => Some(LayoutCheck::SampledHash(SampleBytes::new(n)?)),
@@ -148,7 +159,11 @@ impl ComparisonRecipe {
         if stat.is_none() && layout.is_none() && content.is_none() {
             return Err("empty recipe");
         }
-        Ok(Self { stat, layout, content })
+        Ok(Self {
+            stat,
+            layout,
+            content,
+        })
     }
     pub(crate) fn demand(self, shape: Shape) -> SideDemands {
         let d = if shape.source_kind() == Some(Kind::Symlink) {
@@ -164,7 +179,10 @@ impl ComparisonRecipe {
                 xattrs: None,
             }
         };
-        SideDemands { source: d, target: d }
+        SideDemands {
+            source: d,
+            target: d,
+        }
     }
     pub(crate) fn cheap(self, input: ComparisonInput<'_>) -> Result<Comparison, CheckError> {
         crate::comparison::compare_leaves(input, self.cheap_checks())
@@ -176,10 +194,16 @@ impl ComparisonRecipe {
             } else {
                 0
             };
-        StatChecks::from_bits(bits).expect("finite stat mask").expect("nonempty recipe")
+        StatChecks::from_bits(bits)
+            .expect("finite stat mask")
+            .expect("nonempty recipe")
     }
     #[cfg(feature = "phase-diagnostics")]
-    pub(crate) fn cheap_with_phases(self, input: ComparisonInput<'_>, phases: &diff_dirs_measure_phases::PhaseContext) -> Result<Comparison, CheckError> {
+    pub(crate) fn cheap_with_phases(
+        self,
+        input: ComparisonInput<'_>,
+        phases: &diff_dirs_measure_phases::PhaseContext,
+    ) -> Result<Comparison, CheckError> {
         crate::comparison::compare_leaves_phased(input, self.cheap_checks(), phases)
     }
     pub(crate) fn evaluate(self, input: ComparisonInput<'_>) -> Result<Comparison, CheckError> {
@@ -198,14 +222,27 @@ impl ComparisonRecipe {
         if cheap != Comparison::Equal || input.shape.source_kind() == Some(Kind::Symlink) {
             return Ok(cheap);
         }
-        let s = input.facts.source.ok_or("source missing")?.comparison.present();
-        let t = input.facts.target.ok_or("target missing")?.comparison.present();
+        let s = input
+            .facts
+            .source
+            .ok_or("source missing")?
+            .comparison
+            .present();
+        let t = input
+            .facts
+            .target
+            .ok_or("target missing")?
+            .comparison
+            .present();
         let pair = input.facts.paired_comparison.present();
         if let Some(check) = self.layout {
             let c = match check {
                 LayoutCheck::Direct => observed_pair(pair.and_then(|p| p.layout_direct.as_ref()))?,
                 _ => {
-                    let (s, t) = (s.ok_or("source layout not requested")?, t.ok_or("target layout not requested")?);
+                    let (s, t) = (
+                        s.ok_or("source layout not requested")?,
+                        t.ok_or("target layout not requested")?,
+                    );
                     let (sd, td) = (
                         s.layout_domain.ok_or("source layout domain not observed")?,
                         t.layout_domain.ok_or("target layout domain not observed")?,
@@ -216,7 +253,8 @@ impl ComparisonRecipe {
                         });
                     }
                     if matches!(check, LayoutCheck::SampledHash(_)) {
-                        let c = compare_observed(s.layout_sample.as_ref(), t.layout_sample.as_ref())?;
+                        let c =
+                            compare_observed(s.layout_sample.as_ref(), t.layout_sample.as_ref())?;
                         if c != Comparison::Equal {
                             return Ok(c);
                         }
@@ -230,11 +268,17 @@ impl ComparisonRecipe {
         }
         if let Some(check) = self.content {
             let c = match check {
-                ContentCheck::ExactBytes => observed_pair(pair.and_then(|p| p.content_exact.as_ref()))?,
+                ContentCheck::ExactBytes => {
+                    observed_pair(pair.and_then(|p| p.content_exact.as_ref()))?
+                }
                 _ => {
-                    let (s, t) = (s.ok_or("source content not requested")?, t.ok_or("target content not requested")?);
+                    let (s, t) = (
+                        s.ok_or("source content not requested")?,
+                        t.ok_or("target content not requested")?,
+                    );
                     if matches!(check, ContentCheck::SampledHash(_)) {
-                        let c = compare_observed(s.content_sample.as_ref(), t.content_sample.as_ref())?;
+                        let c =
+                            compare_observed(s.content_sample.as_ref(), t.content_sample.as_ref())?;
                         if c != Comparison::Equal {
                             return Ok(c);
                         }
@@ -249,7 +293,10 @@ impl ComparisonRecipe {
         Ok(Comparison::Equal)
     }
 }
-pub(crate) fn compare_observed<T: PartialEq>(s: Option<&Observed<T>>, t: Option<&Observed<T>>) -> Result<Comparison, CheckError> {
+pub(crate) fn compare_observed<T: PartialEq>(
+    s: Option<&Observed<T>>,
+    t: Option<&Observed<T>>,
+) -> Result<Comparison, CheckError> {
     let s = s.ok_or("source comparison observation not requested")?;
     match s {
         Observed::Unsupported(code) => return Ok(Comparison::Unsupported { code: *code }),
@@ -258,8 +305,12 @@ pub(crate) fn compare_observed<T: PartialEq>(s: Option<&Observed<T>>, t: Option<
     }
     let t = t.ok_or("target comparison observation not requested")?;
     Ok(match (s, t) {
-        (Observed::Unsupported(code), _) | (_, Observed::Unsupported(code)) => Comparison::Unsupported { code: *code },
-        (Observed::Unresolved(code), _) | (_, Observed::Unresolved(code)) => Comparison::Unresolved { code: *code },
+        (Observed::Unsupported(code), _) | (_, Observed::Unsupported(code)) => {
+            Comparison::Unsupported { code: *code }
+        }
+        (Observed::Unresolved(code), _) | (_, Observed::Unresolved(code)) => {
+            Comparison::Unresolved { code: *code }
+        }
         (Observed::Ready(s), Observed::Ready(t)) => {
             if s == t {
                 Comparison::Equal

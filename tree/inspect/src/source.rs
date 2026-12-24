@@ -120,12 +120,17 @@ struct SourceBatch {
 #[allow(dead_code)]
 impl SourceBatch {
     fn charge(&self) -> usize {
-        let mut bytes = size_of::<Mutex<Self>>() + 2 * size_of::<usize>() + self.cells.capacity() * size_of::<(OsString, Arc<SuccessfulCell>)>();
+        let mut bytes = size_of::<Mutex<Self>>()
+            + 2 * size_of::<usize>()
+            + self.cells.capacity() * size_of::<(OsString, Arc<SuccessfulCell>)>();
         for (name, cell) in &self.cells {
-            bytes = bytes.saturating_add(name.capacity()).saturating_add(cell.charge());
+            bytes = bytes
+                .saturating_add(name.capacity())
+                .saturating_add(cell.charge());
         }
         if let Some(listing) = &self.complete_names {
-            bytes = bytes.saturating_add(listing.names.capacity() * size_of::<(OsString, EarlyFacts)>());
+            bytes = bytes
+                .saturating_add(listing.names.capacity() * size_of::<(OsString, EarlyFacts)>());
             for (name, _) in &listing.names {
                 bytes = bytes.saturating_add(name.capacity());
             }
@@ -152,7 +157,11 @@ fn cache_index_charge(capacity: usize) -> usize {
     const CONTROL_GROUP: usize = 16;
     // Account for 7/8 loading even if deletions have reduced effective capacity.
     // Cache::trim shrinks the index after removals; small tables have >=4 buckets.
-    let Some(buckets) = capacity.checked_mul(8).map(|c| c / 7).and_then(usize::checked_next_power_of_two) else {
+    let Some(buckets) = capacity
+        .checked_mul(8)
+        .map(|c| c / 7)
+        .and_then(usize::checked_next_power_of_two)
+    else {
         return usize::MAX;
     };
     buckets
@@ -200,10 +209,16 @@ impl Cache {
             .entries
             .values()
             .filter(|e| e.users == 0)
-            .fold((0, 0usize), |(n, bytes), e| (n + 1, bytes.saturating_add(e.charge)));
+            .fold((0, 0usize), |(n, bytes), e| {
+                (n + 1, bytes.saturating_add(e.charge))
+            });
         // Conservatively charge the complete cache index to retained storage if
         // any idle entry exists, including control bytes and load-factor slack.
-        let index = if count == 0 { 0 } else { cache_index_charge(self.entries.capacity()) };
+        let index = if count == 0 {
+            0
+        } else {
+            cache_index_charge(self.entries.capacity())
+        };
         (count, bytes.saturating_add(index))
     }
 }
@@ -235,7 +250,11 @@ impl SourceSession {
     pub fn with_resources(root: impl AsRef<Path>, resources: ObservationResources) -> Self {
         Self::with_cache_limits(root, resources, SourceCacheLimits::default())
     }
-    pub fn with_cache_limits(root: impl AsRef<Path>, resources: ObservationResources, limits: SourceCacheLimits) -> Self {
+    pub fn with_cache_limits(
+        root: impl AsRef<Path>,
+        resources: ObservationResources,
+        limits: SourceCacheLimits,
+    ) -> Self {
         let generation = GENERATION
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
             .expect("source generation space exhausted");
@@ -258,7 +277,10 @@ impl SourceSession {
     /// diagnostic context. Cross-call cache hits still never charge the
     /// recorder: only actual backend acquisitions record events.
     #[cfg(feature = "phase-diagnostics")]
-    pub fn with_phases(root: impl AsRef<Path>, phases: diff_dirs_measure_phases::PhaseContext) -> Self {
+    pub fn with_phases(
+        root: impl AsRef<Path>,
+        phases: diff_dirs_measure_phases::PhaseContext,
+    ) -> Self {
         let mut session = Self::new(root);
         session.phases = Some(phases);
         session
@@ -338,12 +360,15 @@ impl SourceSession {
             counters: self.counters.clone(),
             work,
         };
-        let entry = cache.entries.entry(relative.to_owned()).or_insert_with(|| Cached {
-            batch: Arc::default(),
-            users: 0,
-            charge: 0,
-            touched: clock,
-        });
+        let entry = cache
+            .entries
+            .entry(relative.to_owned())
+            .or_insert_with(|| Cached {
+                batch: Arc::default(),
+                users: 0,
+                charge: 0,
+                touched: clock,
+            });
         entry.users += 1;
         entry.touched = clock;
         SourceLease {
@@ -373,13 +398,17 @@ impl SourceLease<'_> {
         acquire: &impl Acquire,
     ) -> Result<Option<Arc<AcquisitionCell>>, Arc<Error>> {
         let mut batch = self.batch.lock().expect("source batch poisoned");
-        let index = batch.cells.binary_search_by(|(n, _)| n.as_encoded_bytes().cmp(name.as_encoded_bytes()));
+        let index = batch
+            .cells
+            .binary_search_by(|(n, _)| n.as_encoded_bytes().cmp(name.as_encoded_bytes()));
         let (cell, hints) = match index {
             Ok(index) => {
                 let cell = batch.cells[index].1.clone();
                 let hints = batch.complete_names.as_ref().and_then(|l| {
                     l.names
-                        .binary_search_by(|(n, _)| n.as_encoded_bytes().cmp(name.as_encoded_bytes()))
+                        .binary_search_by(|(n, _)| {
+                            n.as_encoded_bytes().cmp(name.as_encoded_bytes())
+                        })
                         .ok()
                         .map(|index| l.names[index].1)
                 });
@@ -397,7 +426,11 @@ impl SourceLease<'_> {
                 self.counter.metadata();
                 let metadata = match acquire.path_metadata(&path) {
                     Ok(metadata) => Arc::new(metadata),
-                    Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                    Err(Error::Io { source, .. })
+                        if source.kind() == std::io::ErrorKind::NotFound =>
+                    {
+                        return Ok(None);
+                    }
                     Err(error) => return Err(Arc::new(error)),
                 };
                 let hints = EarlyFacts::from_acquired_metadata(&metadata);
@@ -406,9 +439,17 @@ impl SourceLease<'_> {
                 (cell, hints)
             }
         };
-        Ok(Some(Arc::new(AcquisitionCell::source(cell, hints, self.counter.clone()))))
+        Ok(Some(Arc::new(AcquisitionCell::source(
+            cell,
+            hints,
+            self.counter.clone(),
+        ))))
     }
-    pub(crate) fn listed(&self, path: &Path, acquire: &impl Acquire) -> Result<Vec<(OsString, Arc<AcquisitionCell>)>, Error> {
+    pub(crate) fn listed(
+        &self,
+        path: &Path,
+        acquire: &impl Acquire,
+    ) -> Result<Vec<(OsString, Arc<AcquisitionCell>)>, Error> {
         #[cfg(feature = "profile-zones")]
         let _zone = tracing::info_span!("inspect.list").entered();
         // Only a per-directory lock spans enumeration, never the cache index.
@@ -417,21 +458,31 @@ impl SourceLease<'_> {
             self.counter.at().misses.fetch_add(1, Ordering::Relaxed);
             self.counter.at().listings.fetch_add(1, Ordering::Relaxed);
             let mut entries = acquire.list(path)?;
-            entries.sort_unstable_by(|a, b| a.name().as_encoded_bytes().cmp(b.name().as_encoded_bytes()));
+            entries.sort_unstable_by(|a, b| {
+                a.name().as_encoded_bytes().cmp(b.name().as_encoded_bytes())
+            });
             if entries.windows(2).any(|p| p[0].name() == p[1].name()) {
                 return Err(Error::io(
                     path.to_owned(),
                     "read directory entry",
-                    std::io::Error::new(std::io::ErrorKind::InvalidData, "duplicate physical listing name"),
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "duplicate physical listing name",
+                    ),
                 ));
             }
             let mut names = Vec::with_capacity(entries.len());
             for entry in entries {
                 let name = entry.file_name();
                 names.push((name.clone(), entry.hints()));
-                match batch.cells.binary_search_by(|(n, _)| n.as_encoded_bytes().cmp(name.as_encoded_bytes())) {
+                match batch
+                    .cells
+                    .binary_search_by(|(n, _)| n.as_encoded_bytes().cmp(name.as_encoded_bytes()))
+                {
                     Ok(index) => batch.cells[index].1.attach_listing(entry),
-                    Err(index) => batch.cells.insert(index, (name, Arc::new(SuccessfulCell::listed(entry)))),
+                    Err(index) => batch
+                        .cells
+                        .insert(index, (name, Arc::new(SuccessfulCell::listed(entry)))),
                 }
             }
             batch.complete_names = Some(OriginalListing { names });
@@ -451,7 +502,11 @@ impl SourceLease<'_> {
                     .expect("complete listing cell");
                 (
                     name.clone(),
-                    Arc::new(AcquisitionCell::source(batch.cells[index].1.clone(), *hints, self.counter.clone())),
+                    Arc::new(AcquisitionCell::source(
+                        batch.cells[index].1.clone(),
+                        *hints,
+                        self.counter.clone(),
+                    )),
                 )
             })
             .collect())
@@ -472,10 +527,18 @@ impl Drop for SourceLease<'_> {
             )
         };
         let mut cache = self.source.cache.lock().expect("source cache poisoned");
-        let entry = cache.entries.get_mut(&self.relative).expect("pinned source batch");
+        let entry = cache
+            .entries
+            .get_mut(&self.relative)
+            .expect("pinned source batch");
         entry.users -= 1;
         entry.charge = charge;
-        if entry.users == 0 && (!successful || charge > cache.limits.charged_capacity || cache.limits.batches == 0 || cache.limits.charged_capacity == 0) {
+        if entry.users == 0
+            && (!successful
+                || charge > cache.limits.charged_capacity
+                || cache.limits.batches == 0
+                || cache.limits.charged_capacity == 0)
+        {
             cache.entries.remove(&self.relative);
         }
         cache.trim();
@@ -505,7 +568,10 @@ mod tests {
                 self.listings.fetch_add(1, Ordering::Relaxed);
                 self.physical.list(path)
             }
-            fn metadata(&self, entry: diff_dirs_tree_observe::Entry) -> Result<std::fs::Metadata, Error> {
+            fn metadata(
+                &self,
+                entry: diff_dirs_tree_observe::Entry,
+            ) -> Result<std::fs::Metadata, Error> {
                 self.metadata.fetch_add(1, Ordering::Relaxed);
                 self.physical.metadata(entry)
             }
@@ -559,17 +625,33 @@ mod tests {
         let session = SourceSession::new(&f.original);
         let lease = session.checkout(Path::new(""), SourceWork::Declared);
         let physical = Physical::new(session.resources());
-        let entry = physical.list(&f.original).unwrap().into_iter().find(|e| e.file_name() == "known").unwrap();
+        let entry = physical
+            .list(&f.original)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.file_name() == "known")
+            .unwrap();
         let hints = entry.hints();
         let cell = Arc::new(SuccessfulCell::listed(entry));
         let active = AcquisitionCell::source(cell.clone(), hints, lease.counter.clone());
         active.acquire(Demand::FULL, &physical).unwrap();
-        lease.batch.lock().unwrap().cells.push(("known".into(), cell));
+        lease
+            .batch
+            .lock()
+            .unwrap()
+            .cells
+            .push(("known".into(), cell));
         assert!(lease.batch.lock().unwrap().complete_names.is_none());
         drop(lease);
         let lease = session.checkout(Path::new(""), SourceWork::Paired);
         let listed = lease.listed(&f.original, &physical).unwrap();
-        assert_eq!(listed.iter().map(|(n, _)| n.to_str().unwrap()).collect::<Vec<_>>(), ["known", "unqueried"]);
+        assert_eq!(
+            listed
+                .iter()
+                .map(|(n, _)| n.to_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["known", "unqueried"]
+        );
         assert_eq!(session.diagnostics().paired.listings, 1);
         assert_eq!(session.diagnostics().paired.cache_hits, 0);
     }
@@ -580,7 +662,12 @@ mod tests {
             std::fs::create_dir(f.original.join(name)).unwrap();
         }
         for i in 0..30 {
-            file(&f.original.join("wide").join(format!("entry-{i}-{}", "long".repeat(30))), b"wide");
+            file(
+                &f.original
+                    .join("wide")
+                    .join(format!("entry-{i}-{}", "long".repeat(30))),
+                b"wide",
+            );
         }
         let session = SourceSession::with_cache_limits(
             &f.original,
@@ -592,14 +679,30 @@ mod tests {
         );
         let list = |name: &str| {
             let lease = session.checkout(Path::new(name), SourceWork::Opaque);
-            lease.listed(&f.original.join(name), &Physical::new(session.resources())).unwrap();
+            lease
+                .listed(&f.original.join(name), &Physical::new(session.resources()))
+                .unwrap();
         };
         list("a");
         list("b");
         list("a");
         list("c");
-        assert!(session.cache.lock().unwrap().entries.contains_key(Path::new("a")));
-        assert!(!session.cache.lock().unwrap().entries.contains_key(Path::new("b")));
+        assert!(
+            session
+                .cache
+                .lock()
+                .unwrap()
+                .entries
+                .contains_key(Path::new("a"))
+        );
+        assert!(
+            !session
+                .cache
+                .lock()
+                .unwrap()
+                .entries
+                .contains_key(Path::new("b"))
+        );
         assert_eq!(session.diagnostics().retained_batches, 2);
         assert_eq!(session.diagnostics().evictions, 1);
         let active = session.checkout(Path::new("a"), SourceWork::Opaque);
@@ -609,7 +712,9 @@ mod tests {
         });
         assert_eq!(session.diagnostics().retained_batches, 0);
         assert_eq!(session.diagnostics().active_batches, 1);
-        active.listed(&f.original.join("a"), &Physical::new(session.resources())).unwrap();
+        active
+            .listed(&f.original.join("a"), &Physical::new(session.resources()))
+            .unwrap();
         drop(active);
         assert!(session.cache.lock().unwrap().entries.is_empty());
         assert_eq!(session.cache.lock().unwrap().entries.capacity(), 0);

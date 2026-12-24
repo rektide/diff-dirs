@@ -16,18 +16,30 @@ pub struct Fixture {
 impl Fixture {
     pub fn new() -> Self {
         let tmp = Path::new("/tmp/opencode");
-        let tmp = if tmp.is_dir() { tmp.to_path_buf() } else { std::env::temp_dir() };
+        let tmp = if tmp.is_dir() {
+            tmp.to_path_buf()
+        } else {
+            std::env::temp_dir()
+        };
         Self::new_in(&tmp)
     }
 
     pub fn new_in(parent: &Path) -> Self {
-        let root = parent.join(format!("dd-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let root = parent.join(format!(
+            "dd-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         fs::create_dir(&root).unwrap();
         let original = root.join("original");
         let target = root.join("target");
         fs::create_dir(&original).unwrap();
         fs::create_dir(&target).unwrap();
-        Self { root, original, target }
+        Self {
+            root,
+            original,
+            target,
+        }
     }
 
     pub fn both_dir(&self, path: impl AsRef<Path>) {
@@ -52,7 +64,12 @@ pub fn timestamp() -> SystemTime {
 }
 
 pub fn set_time(path: &Path, time: SystemTime) {
-    File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
+    File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
 }
 
 pub fn file(path: &Path, contents: &[u8]) {

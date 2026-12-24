@@ -4,14 +4,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use diff_dirs_tree_inspect::observation::{
-    Available, DeclaredDirectory, DeclaredEntry, DirectoryInput, EarlyHints, NameAdmission, ObservationPolicy, ObserveAll, PolicyError, RootAdmission,
-    RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides, SourceObservation,
+    Available, DeclaredDirectory, DeclaredEntry, DirectoryInput, EarlyHints, NameAdmission,
+    ObservationPolicy, ObserveAll, PolicyError, RootAdmission, RootBinding, ShapeDecision,
+    ShapeInput, SidePresence, Sides, SourceObservation,
 };
 
 use crate::test_support::{Fixture, file, set_time, timestamp};
 use crate::{
-    ChildChoice, CommitPlan, Comparison, ComparisonRecipe, Demand, Kind, LaneCommit, LaneError, LaneOutcome, LaneSpec, SideDemands, Step, Walker, WalkerConfig,
-    WalkerError,
+    ChildChoice, CommitPlan, Comparison, ComparisonRecipe, Demand, Kind, LaneCommit, LaneError,
+    LaneOutcome, LaneSpec, SideDemands, Step, Walker, WalkerConfig, WalkerError,
 };
 
 /// Test 1: Fixture 1(a) — Read-only A-missing + B-paired in ONE walk.
@@ -74,19 +75,29 @@ fn fixture_1a_readonly_missing_and_paired_shares_donor_and_zero_target_work_on_s
                 finishes[finish.lane].push(finish.relative);
             }
             Step::Cleanup(cleanup) => {
-                panic!("unexpected cleanup on healthy fixture 1(a): {:?}", cleanup.primary_error);
+                panic!(
+                    "unexpected cleanup on healthy fixture 1(a): {:?}",
+                    cleanup.primary_error
+                );
             }
         }
     }
 
-    assert_eq!(walker.outcomes(), &[LaneOutcome::Completed, LaneOutcome::Completed]);
+    assert_eq!(
+        walker.outcomes(),
+        &[LaneOutcome::Completed, LaneOutcome::Completed]
+    );
     assert_eq!(b_a_comparison, Some(Comparison::Equal));
     assert_eq!(b_x_comparison, Some(Comparison::Different));
 
     // Postorder Finish including empty dir `sub/empty`.
     assert_eq!(
         finishes[0],
-        vec![PathBuf::from("sub/empty"), PathBuf::from("sub"), PathBuf::new()]
+        vec![
+            PathBuf::from("sub/empty"),
+            PathBuf::from("sub"),
+            PathBuf::new()
+        ]
     );
     assert_eq!(
         finishes[1],
@@ -99,8 +110,14 @@ fn fixture_1a_readonly_missing_and_paired_shares_donor_and_zero_target_work_on_s
     );
 
     let m = walker.metrics();
-    assert_eq!(m.observation.donor_listings, 3, "strictly 1 donor listing per donor dir");
-    assert_eq!(m.observation.lanes[0].target_listings, 0, "0 target readdir on source-only lane A");
+    assert_eq!(
+        m.observation.donor_listings, 3,
+        "strictly 1 donor listing per donor dir"
+    );
+    assert_eq!(
+        m.observation.lanes[0].target_listings, 0,
+        "0 target readdir on source-only lane A"
+    );
     assert_eq!(
         m.observation.lanes[0].target_metadata_acquisitions, 0,
         "0 target lstat on source-only lane A"
@@ -142,7 +159,11 @@ fn bind_roots_prunes_or_refuses_before_any_directory_listing() {
                 sides: Sides::BOTH,
             })
         }
-        fn shape(&self, _ctx: &(), _input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+        fn shape(
+            &self,
+            _ctx: &(),
+            _input: ShapeInput<'_>,
+        ) -> Result<ShapeDecision<()>, PolicyError> {
             Ok(ShapeDecision::omit())
         }
     }
@@ -191,7 +212,10 @@ fn bind_roots_prunes_or_refuses_before_any_directory_listing() {
             vec![LaneSpec::new(&link_root)],
         )
         .unwrap_err();
-        assert!(matches!(err, WalkerError::Observe(crate::Error::NotDirectory { .. })));
+        assert!(matches!(
+            err,
+            WalkerError::Observe(crate::Error::NotDirectory { .. })
+        ));
     }
 }
 
@@ -233,7 +257,10 @@ fn uncommitted_drop_and_postorder_cleanup_including_unvisited_siblings_and_finis
         // drop without commit!
     }
     let after_drop = walker.metrics();
-    assert_eq!(after_drop.active_live_batches, 0, "uncommitted drop must release live slab");
+    assert_eq!(
+        after_drop.active_live_batches, 0,
+        "uncommitted drop must release live slab"
+    );
     assert_eq!(after_drop.uncommitted_drops, 1);
     assert_eq!(after_drop.groups_committed, 0);
     assert_eq!(after_drop.finishes_emitted, 0);
@@ -300,7 +327,10 @@ fn uncommitted_drop_and_postorder_cleanup_including_unvisited_siblings_and_finis
                 let state = cleanup.state.clone();
                 cleanups_0.push((rel.clone(), was_visited, state));
                 if rel == Path::new("a") {
-                    cleanup.finish(Some(LaneError::new("cleanup", "a", "secondary cleanup error")), Some(2));
+                    cleanup.finish(
+                        Some(LaneError::new("cleanup", "a", "secondary cleanup error")),
+                        Some(2),
+                    );
                 } else {
                     cleanup.finish(None, None);
                 }
@@ -309,7 +339,10 @@ fn uncommitted_drop_and_postorder_cleanup_including_unvisited_siblings_and_finis
     }
 
     // Lane 0 MUST receive ZERO Finishes and strict postorder Cleanup including unvisited sibling "b"!
-    assert!(finishes_0.is_empty(), "failed lane must never receive Finish");
+    assert!(
+        finishes_0.is_empty(),
+        "failed lane must never receive Finish"
+    );
     assert_eq!(
         cleanups_0,
         vec![
@@ -333,7 +366,10 @@ fn uncommitted_drop_and_postorder_cleanup_including_unvisited_siblings_and_finis
     }
     // Lane 1 completes independently!
     assert_eq!(walker.lane_outcome(1), Some(&LaneOutcome::Completed));
-    assert_eq!(finishes_1, vec![PathBuf::from("a"), PathBuf::from("b"), PathBuf::new()]);
+    assert_eq!(
+        finishes_1,
+        vec![PathBuf::from("a"), PathBuf::from("b"), PathBuf::new()]
+    );
 
     // 4c: Soft `abort_all` unwinds all open frames for both lanes via `Step::Cleanup`.
     let mut walker2 = Walker::bind_roots(
@@ -372,7 +408,10 @@ fn uncommitted_drop_and_postorder_cleanup_including_unvisited_siblings_and_finis
     for lane_id in [0, 1] {
         match walker2.lane_outcome(lane_id) {
             Some(LaneOutcome::Failed { primary, .. }) => {
-                assert!(primary.is_abort(), "abort_all lane {lane_id} error must report is_abort() == true");
+                assert!(
+                    primary.is_abort(),
+                    "abort_all lane {lane_id} error must report is_abort() == true"
+                );
             }
             other => panic!("expected Failed outcome for aborted lane {lane_id}, got {other:?}"),
         }
@@ -383,7 +422,12 @@ fn uncommitted_drop_and_postorder_cleanup_including_unvisited_siblings_and_finis
     assert!(!LaneError::new("finalize", "a", "chmod failed").is_abort());
 
     // 4d: `Finish::fail_finalization` unwinds remaining open ancestors via Cleanup (no parent Finish!).
-    let mut walker3 = Walker::bind_roots(ObserveAll::paired_only(), &f.original, vec![LaneSpec::new(&f.target)]).unwrap();
+    let mut walker3 = Walker::bind_roots(
+        ObserveAll::paired_only(),
+        &f.original,
+        vec![LaneSpec::new(&f.target)],
+    )
+    .unwrap();
     let mut finishes_3 = Vec::new();
     let mut cleanups_3 = Vec::new();
     while let Some(step) = walker3.next_step().unwrap() {
@@ -392,7 +436,10 @@ fn uncommitted_drop_and_postorder_cleanup_including_unvisited_siblings_and_finis
             Step::Finish(mut finish) => {
                 finishes_3.push(finish.relative.clone());
                 if finish.relative == Path::new("a") {
-                    finish.fail_finalization(LaneError::new("finalize", "a", "chmod/publish failed"), 0);
+                    finish.fail_finalization(
+                        LaneError::new("finalize", "a", "chmod/publish failed"),
+                        0,
+                    );
                 }
             }
             Step::Cleanup(cleanup) => {
@@ -418,7 +465,12 @@ fn wide_directory_active_ancestry_route_peak_stays_o_depth() {
         f.both_dir(format!("d{i:03}"));
     }
 
-    let mut walker = Walker::bind_roots(ObserveAll::paired_only(), &f.original, vec![LaneSpec::new(&f.target)]).unwrap();
+    let mut walker = Walker::bind_roots(
+        ObserveAll::paired_only(),
+        &f.original,
+        vec![LaneSpec::new(&f.target)],
+    )
+    .unwrap();
     let root_checks = walker.metrics().route_checks;
 
     let mut visited = 0usize;
@@ -442,7 +494,10 @@ fn wide_directory_active_ancestry_route_peak_stays_o_depth() {
     let m = walker.metrics();
     assert_eq!(visited, SIBLINGS + 1);
     assert_eq!(m.finishes_emitted, SIBLINGS + 1);
-    assert_eq!(m.peak_route_nodes, 4, "depth 2 paired walk must peak at 4 routes, not 250+");
+    assert_eq!(
+        m.peak_route_nodes, 4,
+        "depth 2 paired walk must peak at 4 routes, not 250+"
+    );
     assert_eq!(m.active_route_nodes, 0, "all routes drop on pop");
     assert_eq!(m.peak_live_batches, 1);
     assert_eq!(m.active_live_batches, 0);
@@ -467,7 +522,10 @@ fn manifest_declared_exact_and_target_census_respect_not_requested() {
     file(&f.target.join("update.txt"), b"old");
     // Present on BOTH sides, but marked `source_requested: false` (owned-obsolete leaf):
     // Walker MUST NOT stat donor `obsolete.txt`!
-    file(&f.original.join("obsolete.txt"), b"donor-must-not-be-touched");
+    file(
+        &f.original.join("obsolete.txt"),
+        b"donor-must-not-be-touched",
+    );
     file(&f.target.join("obsolete.txt"), b"obsolete");
     // Unlisted files on both sides must NEVER be seen or stat'd!
     file(&f.original.join("unlisted_src.txt"), b"hidden");
@@ -486,12 +544,19 @@ fn manifest_declared_exact_and_target_census_respect_not_requested() {
                 sides: Sides::BOTH,
             })
         }
-        fn shape(&self, _ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+        fn shape(
+            &self,
+            _ctx: &(),
+            input: ShapeInput<'_>,
+        ) -> Result<ShapeDecision<()>, PolicyError> {
             let mut decision = ShapeDecision::compare(
                 ComparisonRecipe::stat_key(),
                 SideDemands {
                     source: Demand {
-                        attributes: matches!(input.source_kind, SourceObservation::Observed(Available::Present(_))),
+                        attributes: matches!(
+                            input.source_kind,
+                            SourceObservation::Observed(Available::Present(_))
+                        ),
                         literal_link: false,
                         xattrs: None,
                     },
@@ -502,7 +567,9 @@ fn manifest_declared_exact_and_target_census_respect_not_requested() {
                     },
                 },
             );
-            if input.name == "obsolete_dir" && input.target_kind == Available::Present(Kind::Directory) {
+            if input.name == "obsolete_dir"
+                && input.target_kind == Available::Present(Kind::Directory)
+            {
                 decision = decision.with_descent(Sides::TARGET_ONLY, ());
             }
             Ok(decision)
@@ -535,22 +602,38 @@ fn manifest_declared_exact_and_target_census_respect_not_requested() {
             },
         ]),
     );
-    manifest.insert(PathBuf::from("obsolete_dir"), DeclaredDirectory::TargetCensus);
+    manifest.insert(
+        PathBuf::from("obsolete_dir"),
+        DeclaredDirectory::TargetCensus,
+    );
 
     let config = WalkerConfig {
         input: DirectoryInput::manifest(manifest),
         ..WalkerConfig::default()
     };
-    let mut walker = Walker::bind_roots_with_config(ManifestPolicy, &f.original, vec![LaneSpec::new(&f.target)], config).unwrap();
+    let mut walker = Walker::bind_roots_with_config(
+        ManifestPolicy,
+        &f.original,
+        vec![LaneSpec::new(&f.target)],
+        config,
+    )
+    .unwrap();
 
-    type SeenEntry = (SourceObservation<Available<Kind>>, Available<Kind>, Comparison);
+    type SeenEntry = (
+        SourceObservation<Available<Kind>>,
+        Available<Kind>,
+        Comparison,
+    );
     let mut seen: BTreeMap<PathBuf, SeenEntry> = BTreeMap::new();
     while let Some(step) = walker.next_step().unwrap() {
         match step {
             Step::Group(visit) => {
                 let lane = visit.lane(0).unwrap();
                 for e in lane.entries() {
-                    seen.insert(e.rel.to_path_buf(), (e.source_kind(), e.target_kind(), e.comparison));
+                    seen.insert(
+                        e.rel.to_path_buf(),
+                        (e.source_kind(), e.target_kind(), e.comparison),
+                    );
                 }
                 visit.commit_default();
             }
@@ -604,8 +687,14 @@ fn manifest_declared_exact_and_target_census_respect_not_requested() {
     );
 
     let m = walker.metrics();
-    assert_eq!(m.observation.donor_listings, 0, "0 donor listings for Exact + TargetCensus");
-    assert_eq!(m.observation.target_listings, 1, "only obsolete_dir TargetCensus lists target");
+    assert_eq!(
+        m.observation.donor_listings, 0,
+        "0 donor listings for Exact + TargetCensus"
+    );
+    assert_eq!(
+        m.observation.target_listings, 1,
+        "only obsolete_dir TargetCensus lists target"
+    );
     assert_eq!(
         m.observation.donor_metadata_acquisitions, 2,
         "strictly 2 donor lookups (keep.txt + update.txt); ZERO on obsolete.txt, obsolete_dir, or census children"
@@ -627,7 +716,10 @@ fn future_jw_monorepo_policy_zero_stats_on_pruned_vcs_and_source_subtrees() {
     impl ObservationPolicy for JwMonorepoPolicy {
         type Context = OrdinaryRegion;
 
-        fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<OrdinaryRegion>, PolicyError> {
+        fn bind_root(
+            &self,
+            root: RootBinding<'_>,
+        ) -> Result<RootAdmission<OrdinaryRegion>, PolicyError> {
             Ok(RootAdmission::Enter {
                 context: OrdinaryRegion::Search,
                 sides: Sides {
@@ -637,7 +729,14 @@ fn future_jw_monorepo_policy_zero_stats_on_pruned_vcs_and_source_subtrees() {
             })
         }
 
-        fn names(&self, ctx: &OrdinaryRegion, parent: &Path, name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+        fn names(
+            &self,
+            ctx: &OrdinaryRegion,
+            parent: &Path,
+            name: &OsStr,
+            _presence: SidePresence,
+            _early: EarlyHints,
+        ) -> NameAdmission {
             match ctx {
                 OrdinaryRegion::Search => {
                     // Strictly borrowed `&OsStr` pruning — ZERO PathBuf allocations, ZERO stats!
@@ -652,16 +751,30 @@ fn future_jw_monorepo_policy_zero_stats_on_pruned_vcs_and_source_subtrees() {
                     } else {
                         name == "node_modules"
                     };
-                    if allowed { NameAdmission::Observe } else { NameAdmission::Prune }
+                    if allowed {
+                        NameAdmission::Observe
+                    } else {
+                        NameAdmission::Prune
+                    }
                 }
                 OrdinaryRegion::SelectedMirror { .. } => NameAdmission::Observe,
             }
         }
 
-        fn shape(&self, ctx: &OrdinaryRegion, input: ShapeInput<'_>) -> Result<ShapeDecision<OrdinaryRegion>, PolicyError> {
-            let src_dir = matches!(input.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory)));
+        fn shape(
+            &self,
+            ctx: &OrdinaryRegion,
+            input: ShapeInput<'_>,
+        ) -> Result<ShapeDecision<OrdinaryRegion>, PolicyError> {
+            let src_dir = matches!(
+                input.source_kind,
+                SourceObservation::Observed(Available::Present(Kind::Directory))
+            );
             let tgt_dir = input.target_kind == Available::Present(Kind::Directory);
-            let src_present = matches!(input.source_kind, SourceObservation::Observed(Available::Present(_)));
+            let src_present = matches!(
+                input.source_kind,
+                SourceObservation::Observed(Available::Present(_))
+            );
             let tgt_present = matches!(input.target_kind, Available::Present(_));
 
             match ctx {
@@ -762,7 +875,10 @@ fn future_jw_monorepo_policy_zero_stats_on_pruned_vcs_and_source_subtrees() {
     fs::create_dir_all(f.original.join("packages/app/src")).unwrap();
     file(&f.original.join("packages/app/src/index.ts"), b"ts");
     fs::create_dir_all(f.original.join("packages/app/node_modules/pkg")).unwrap();
-    file(&f.original.join("packages/app/node_modules/pkg/index.js"), b"module.exports = 1;");
+    file(
+        &f.original.join("packages/app/node_modules/pkg/index.js"),
+        b"module.exports = 1;",
+    );
 
     // Cache paired on both sides (`unchanged.bin` equal, `changed.bin` different).
     f.both_dir("cache");
@@ -772,7 +888,12 @@ fn future_jw_monorepo_policy_zero_stats_on_pruned_vcs_and_source_subtrees() {
     file(&f.original.join("cache/changed.bin"), b"new-payload");
     file(&f.target.join("cache/changed.bin"), b"old");
 
-    let mut walker = Walker::bind_roots(JwMonorepoPolicy, &f.original, vec![LaneSpec::new(&f.target)]).unwrap();
+    let mut walker = Walker::bind_roots(
+        JwMonorepoPolicy,
+        &f.original,
+        vec![LaneSpec::new(&f.target)],
+    )
+    .unwrap();
 
     let mut observed_selected: Vec<(PathBuf, PathBuf, Comparison)> = Vec::new();
     let mut visited_dirs: Vec<PathBuf> = Vec::new();
@@ -784,7 +905,11 @@ fn future_jw_monorepo_policy_zero_stats_on_pruned_vcs_and_source_subtrees() {
                 let lane = visit.lane(0).unwrap();
                 if let OrdinaryRegion::SelectedMirror { root_id } = lane.context() {
                     for e in lane.entries() {
-                        observed_selected.push((root_id.clone(), e.rel.to_path_buf(), e.comparison));
+                        observed_selected.push((
+                            root_id.clone(),
+                            e.rel.to_path_buf(),
+                            e.comparison,
+                        ));
                     }
                 }
                 visit.commit_default();
@@ -795,8 +920,16 @@ fn future_jw_monorepo_policy_zero_stats_on_pruned_vcs_and_source_subtrees() {
     }
 
     // Pruned subtrees were NEVER entered!
-    assert!(!visited_dirs.iter().any(|p| p.starts_with(".jj") || p.starts_with(".git") || p.starts_with("src")));
-    assert!(!visited_dirs.iter().any(|p| p == Path::new("packages/app/src")));
+    assert!(
+        !visited_dirs
+            .iter()
+            .any(|p| p.starts_with(".jj") || p.starts_with(".git") || p.starts_with("src"))
+    );
+    assert!(
+        !visited_dirs
+            .iter()
+            .any(|p| p == Path::new("packages/app/src"))
+    );
 
     // Selected entries verified:
     assert!(observed_selected.contains(&(
@@ -894,7 +1027,11 @@ fn resume_from_snapshot_chains_admitted_route_parents_and_propagates_invalidatio
     }
 
     let snap_frames = walker.snapshot_frames();
-    assert_eq!(snap_frames.len(), 3, "expected 3 nested open frames: '', 'a', 'a/b'");
+    assert_eq!(
+        snap_frames.len(),
+        3,
+        "expected 3 nested open frames: '', 'a', 'a/b'"
+    );
     let outcomes = walker.outcomes().to_vec();
 
     // Resume in a fresh Walker with `RouteValidation::RevalidateOnChildMutation`.
@@ -919,8 +1056,16 @@ fn resume_from_snapshot_chains_admitted_route_parents_and_propagates_invalidatio
             let src_route = visit.source_route().expect("resumed source route").clone();
             let tgt_route = visit.target_route(0).expect("resumed target route").clone();
 
-            assert_eq!(src_route.depth(), 3, "source route must chain through root -> a -> a/b");
-            assert_eq!(tgt_route.depth(), 3, "target route must chain through root -> a -> a/b");
+            assert_eq!(
+                src_route.depth(),
+                3,
+                "source route must chain through root -> a -> a/b"
+            );
+            assert_eq!(
+                tgt_route.depth(),
+                3,
+                "target route must chain through root -> a -> a/b"
+            );
 
             let tgt_parent = tgt_route.parent().expect("a/b must have parent 'a'");
             assert_eq!(tgt_parent.relative(), Path::new("a"));
@@ -932,8 +1077,14 @@ fn resume_from_snapshot_chains_admitted_route_parents_and_propagates_invalidatio
             // under `RevalidateOnChildMutation`, invalidation MUST propagate down to `"a/b"`!
             tgt_root.note_child_mutation();
             assert!(!tgt_root.is_route_valid());
-            assert!(!tgt_parent.is_route_valid(), "invalidation must propagate to resumed child 'a'");
-            assert!(!tgt_route.is_route_valid(), "invalidation must propagate to resumed grandchild 'a/b'");
+            assert!(
+                !tgt_parent.is_route_valid(),
+                "invalidation must propagate to resumed child 'a'"
+            );
+            assert!(
+                !tgt_route.is_route_valid(),
+                "invalidation must propagate to resumed grandchild 'a/b'"
+            );
 
             visit.commit_default();
         }
@@ -1081,7 +1232,12 @@ fn slice4_walker_prefetch_parity_and_hard_bounds_across_shapes() {
         (trace, metrics)
     }
 
-    let pool = Arc::new(rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap());
+    let pool = Arc::new(
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap(),
+    );
     let limit_cases = [(1usize, 0usize), (4, 0), (1, 4), (4, 4)];
 
     // --- Shape A: Wide clean directory (40 sibling subdirs x 4 files) ---
@@ -1103,17 +1259,47 @@ fn slice4_walker_prefetch_parity_and_hard_bounds_across_shapes() {
     for (j, k) in limit_cases {
         let limits = ParallelLimits::new(NonZeroUsize::new(j).unwrap(), k);
         let cfg = WalkerConfig::default().with_prefetch_in_pool(limits, Arc::clone(&pool));
-        let (par_wide, m) = run_walk(ObserveAll::paired_only(), &f_wide.original, &[&f_wide.target], cfg, None);
+        let (par_wide, m) = run_walk(
+            ObserveAll::paired_only(),
+            &f_wide.original,
+            &[&f_wide.target],
+            cfg,
+            None,
+        );
         assert_eq!(par_wide, seq_wide, "wide parity mismatch for J={j}, K={k}");
-        assert!(m.prefetch.peak_outstanding <= j, "J={j}, K={k}: peak_outstanding={}", m.prefetch.peak_outstanding);
-        assert!(m.prefetch.peak_speculative <= k, "J={j}, K={k}: peak_speculative={}", m.prefetch.peak_speculative);
-        assert!(m.prefetch.peak_buffered <= k + 1, "J={j}, K={k}: peak_buffered={}", m.prefetch.peak_buffered);
-        assert_eq!(m.observation.donor_listings, seq_wide_m.observation.donor_listings, "zero duplicate donor listings");
-        assert_eq!(m.route_checks, seq_wide_m.route_checks, "zero duplicate route checks");
+        assert!(
+            m.prefetch.peak_outstanding <= j,
+            "J={j}, K={k}: peak_outstanding={}",
+            m.prefetch.peak_outstanding
+        );
+        assert!(
+            m.prefetch.peak_speculative <= k,
+            "J={j}, K={k}: peak_speculative={}",
+            m.prefetch.peak_speculative
+        );
+        assert!(
+            m.prefetch.peak_buffered <= k + 1,
+            "J={j}, K={k}: peak_buffered={}",
+            m.prefetch.peak_buffered
+        );
+        assert_eq!(
+            m.observation.donor_listings, seq_wide_m.observation.donor_listings,
+            "zero duplicate donor listings"
+        );
+        assert_eq!(
+            m.route_checks, seq_wide_m.route_checks,
+            "zero duplicate route checks"
+        );
         if k == 0 {
-            assert!(m.prefetch.demand_reserve_uses >= 1, "K=0 MUST exercise demand reserve without deadlock");
+            assert!(
+                m.prefetch.demand_reserve_uses >= 1,
+                "K=0 MUST exercise demand reserve without deadlock"
+            );
         } else {
-            assert!(m.prefetch.cache_hits > 0, "K={k} MUST deliver prefetched cache hits");
+            assert!(
+                m.prefetch.cache_hits > 0,
+                "K={k} MUST deliver prefetched cache hits"
+            );
         }
     }
 
@@ -1138,7 +1324,13 @@ fn slice4_walker_prefetch_parity_and_hard_bounds_across_shapes() {
     for (j, k) in limit_cases {
         let limits = ParallelLimits::new(NonZeroUsize::new(j).unwrap(), k);
         let cfg = WalkerConfig::default().with_prefetch_in_pool(limits, Arc::clone(&pool));
-        let (par_deep, m) = run_walk(ObserveAll::paired_only(), &f_deep.original, &[&f_deep.target], cfg, None);
+        let (par_deep, m) = run_walk(
+            ObserveAll::paired_only(),
+            &f_deep.original,
+            &[&f_deep.target],
+            cfg,
+            None,
+        );
         assert_eq!(par_deep, seq_deep, "deep parity mismatch for J={j}, K={k}");
         assert!(m.prefetch.peak_outstanding <= j);
         assert!(m.prefetch.peak_speculative <= k);
@@ -1163,7 +1355,10 @@ fn slice4_walker_prefetch_parity_and_hard_bounds_across_shapes() {
             cfg,
             Some(Path::new("pkg-005")),
         );
-        assert_eq!(par_pruned, seq_pruned, "pruned parity mismatch for J={j}, K={k}");
+        assert_eq!(
+            par_pruned, seq_pruned,
+            "pruned parity mismatch for J={j}, K={k}"
+        );
         assert!(m.prefetch.peak_outstanding <= j);
         assert!(m.prefetch.peak_speculative <= k);
         assert!(m.prefetch.peak_buffered <= k + 1);
@@ -1206,8 +1401,17 @@ fn slice4_walker_prefetch_parity_and_hard_bounds_across_shapes() {
     for (j, k) in limit_cases {
         let limits = ParallelLimits::new(NonZeroUsize::new(j).unwrap(), k);
         let cfg = WalkerConfig::default().with_prefetch_in_pool(limits, Arc::clone(&pool));
-        let (par_err, m) = run_walk(FailLane0AtPkg003, &f_err.original, &[&f_err.target, &target_b], cfg, None);
-        assert_eq!(par_err, seq_err, "error-drain parity mismatch for J={j}, K={k}");
+        let (par_err, m) = run_walk(
+            FailLane0AtPkg003,
+            &f_err.original,
+            &[&f_err.target, &target_b],
+            cfg,
+            None,
+        );
+        assert_eq!(
+            par_err, seq_err,
+            "error-drain parity mismatch for J={j}, K={k}"
+        );
         assert!(m.prefetch.peak_outstanding <= j);
         assert!(m.prefetch.peak_speculative <= k);
         assert!(m.prefetch.peak_buffered <= k + 1);
@@ -1226,7 +1430,12 @@ fn slice4_walker_prefetch_demand_reserve_divergence_seal_and_target_seal() {
 
     use crate::ParallelLimits;
 
-    let pool = Arc::new(rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap());
+    let pool = Arc::new(
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap(),
+    );
 
     // 1. Divergence seal: root has `changed_dir` (which has a changed file + 8 clean subdirs!).
     //    When consumer prunes `changed_dir`'s children, 0 of those 8 subdirs may be listed!
@@ -1259,7 +1468,10 @@ fn slice4_walker_prefetch_demand_reserve_divergence_seal_and_target_seal() {
         }
     }
     let m_div = walker.metrics();
-    assert!(m_div.prefetch.divergence_seals >= 1, "changed_dir MUST trigger divergence seal");
+    assert!(
+        m_div.prefetch.divergence_seals >= 1,
+        "changed_dir MUST trigger divergence seal"
+    );
     // Only `""` and `"changed_dir"` should ever be listed (0 of the 8 subdirs below changed_dir!).
     assert_eq!(
         m_div.observation.donor_listings, 2,
@@ -1278,10 +1490,17 @@ fn slice4_walker_prefetch_demand_reserve_divergence_seal_and_target_seal() {
                 sides: Sides::BOTH,
             })
         }
-        fn shape(&self, ctx: &TagCtx, input: ShapeInput<'_>) -> Result<ShapeDecision<TagCtx>, PolicyError> {
-            let mut d = ShapeDecision::compare(ComparisonRecipe::stat_key(), SideDemands::default());
-            if matches!(input.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory)))
-                && input.target_kind == Available::Present(Kind::Directory)
+        fn shape(
+            &self,
+            ctx: &TagCtx,
+            input: ShapeInput<'_>,
+        ) -> Result<ShapeDecision<TagCtx>, PolicyError> {
+            let mut d =
+                ShapeDecision::compare(ComparisonRecipe::stat_key(), SideDemands::default());
+            if matches!(
+                input.source_kind,
+                SourceObservation::Observed(Available::Present(Kind::Directory))
+            ) && input.target_kind == Available::Present(Kind::Directory)
             {
                 d = d.with_descent(Sides::BOTH, *ctx);
             }
@@ -1331,8 +1550,14 @@ fn slice4_walker_prefetch_demand_reserve_divergence_seal_and_target_seal() {
     let m_res = w_res.metrics();
     assert!(m_res.prefetch.peak_speculative <= 2);
     assert!(m_res.prefetch.peak_buffered <= 3);
-    assert_eq!(m_res.prefetch.peak_buffered, 3, "demand reserve (+1) must be reachable at K+1=3");
-    assert!(m_res.prefetch.demand_reserve_uses >= 1, "demand reserve must be exercised");
+    assert_eq!(
+        m_res.prefetch.peak_buffered, 3,
+        "demand reserve (+1) must be reachable at K+1=3"
+    );
+    assert!(
+        m_res.prefetch.demand_reserve_uses >= 1,
+        "demand reserve must be exercised"
+    );
 
     // 3. Target-mutation seal (`seal_target_prefetch = true`): 0 speculative target prefetches!
     let mut w_sealed = Walker::bind_roots_with_config(
@@ -1350,7 +1575,10 @@ fn slice4_walker_prefetch_demand_reserve_divergence_seal_and_target_seal() {
         }
     }
     let m_sealed = w_sealed.metrics();
-    assert_eq!(m_sealed.prefetch.peak_speculative, 0, "sealed target walk MUST perform 0 target speculation");
+    assert_eq!(
+        m_sealed.prefetch.peak_speculative, 0,
+        "sealed target walk MUST perform 0 target speculation"
+    );
     assert_eq!(m_sealed.prefetch.cache_hits, 0);
 }
 
@@ -1358,9 +1586,9 @@ fn slice4_walker_prefetch_demand_reserve_divergence_seal_and_target_seal() {
 /// resetting inheritance, plus honest `Coverage` reporting on focused walks.
 #[test]
 fn focused_traversal_physical_shallow_vs_subtree_and_exact_override_inheritance() {
-    use std::collections::BTreeMap;
     use crate::Coverage;
     use diff_dirs_tree_inspect::observation::{DeclaredDirectory, DeclaredEntry, FocusedEntry};
+    use std::collections::BTreeMap;
 
     let f = Fixture::new();
     for root in [&f.original, &f.target] {
@@ -1386,8 +1614,14 @@ fn focused_traversal_physical_shallow_vs_subtree_and_exact_override_inheritance(
     file(&f.target.join("subtree/narrow/picked.txt"), b"picked");
     file(&f.original.join("subtree/narrow/ignored.txt"), b"ignored");
     file(&f.target.join("subtree/narrow/ignored.txt"), b"ignored");
-    file(&f.original.join("subtree/narrow/deep/unvisited.txt"), b"unvisited");
-    file(&f.target.join("subtree/narrow/deep/unvisited.txt"), b"unvisited");
+    file(
+        &f.original.join("subtree/narrow/deep/unvisited.txt"),
+        b"unvisited",
+    );
+    file(
+        &f.target.join("subtree/narrow/deep/unvisited.txt"),
+        b"unvisited",
+    );
 
     // Unmentioned sibling at root (must NOT be listed).
     file(&f.original.join("outside/secret.txt"), b"outside");
@@ -1477,16 +1711,28 @@ fn focused_traversal_physical_shallow_vs_subtree_and_exact_override_inheritance(
 
     // Physical listings: ONLY `shallow`, `subtree`, `subtree/open`, `subtree/open/deep` = 4 per side!
     let m = walker.metrics();
-    assert_eq!(m.observation.donor_listings, 4, "exact 4 reopened physical donor listings");
-    assert_eq!(m.observation.target_listings, 4, "exact 4 reopened physical target listings");
+    assert_eq!(
+        m.observation.donor_listings, 4,
+        "exact 4 reopened physical donor listings"
+    );
+    assert_eq!(
+        m.observation.target_listings, 4,
+        "exact 4 reopened physical target listings"
+    );
 
     // Honest Coverage:
     // - `subtree/open` and `subtree/open/deep` were completely walked -> Complete!
     // - `shallow` had focused child `shallow/nested` (`Exact(&[])`) -> Partial!
     // - `subtree` had focused child `subtree/narrow` (`Exact`) -> Partial!
     // - root `""` was Focused -> Partial!
-    assert_eq!(finish_cov.get(Path::new("subtree/open/deep")), Some(&Coverage::Complete));
-    assert_eq!(finish_cov.get(Path::new("subtree/open")), Some(&Coverage::Complete));
+    assert_eq!(
+        finish_cov.get(Path::new("subtree/open/deep")),
+        Some(&Coverage::Complete)
+    );
+    assert_eq!(
+        finish_cov.get(Path::new("subtree/open")),
+        Some(&Coverage::Complete)
+    );
     assert_eq!(
         finish_cov.get(Path::new("shallow")),
         Some(&Coverage::Partial { pruned_children: 0 })
@@ -1528,12 +1774,20 @@ fn bind_peers_zero_donor_probes_enforces_target_only_and_matches_target_census_a
                 sides: Sides::BOTH,
             })
         }
-        fn shape(&self, _ctx: &(), _input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+        fn shape(
+            &self,
+            _ctx: &(),
+            _input: ShapeInput<'_>,
+        ) -> Result<ShapeDecision<()>, PolicyError> {
             Ok(ShapeDecision::omit())
         }
     }
 
-    let err = Walker::bind_peers(BadBindSourcePolicy, vec![LaneSpec::new(&p0), LaneSpec::new(&p1)]).unwrap_err();
+    let err = Walker::bind_peers(
+        BadBindSourcePolicy,
+        vec![LaneSpec::new(&p0), LaneSpec::new(&p1)],
+    )
+    .unwrap_err();
     assert!(
         matches!(err, WalkerError::Policy(ref p) if p.0.contains("sides.source")),
         "bind_peers must refuse sides.source == true at bind_root, got {err:?}"
@@ -1552,7 +1806,11 @@ fn bind_peers_zero_donor_probes_enforces_target_only_and_matches_target_census_a
                 sides: Sides::TARGET_ONLY,
             })
         }
-        fn shape(&self, _ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+        fn shape(
+            &self,
+            _ctx: &(),
+            input: ShapeInput<'_>,
+        ) -> Result<ShapeDecision<()>, PolicyError> {
             let mut d = ShapeDecision::omit();
             if input.target_kind == Available::Present(Kind::Directory) {
                 d = d.with_descent(Sides::TARGET_ONLY, ());
@@ -1562,7 +1820,8 @@ fn bind_peers_zero_donor_probes_enforces_target_only_and_matches_target_census_a
     }
 
     // 2a: `try_commit` immediately rejects `sides.source == true`.
-    let mut w_try = Walker::bind_peers(PeerPolicy, vec![LaneSpec::new(&p0), LaneSpec::new(&p1)]).unwrap();
+    let mut w_try =
+        Walker::bind_peers(PeerPolicy, vec![LaneSpec::new(&p0), LaneSpec::new(&p1)]).unwrap();
     assert!(w_try.is_peer_only());
     assert_eq!(w_try.source_root(), None);
     let Some(Step::Group(visit)) = w_try.next_step().unwrap() else {
@@ -1588,7 +1847,8 @@ fn bind_peers_zero_donor_probes_enforces_target_only_and_matches_target_census_a
     );
 
     // 2b: `commit` (and `commit_default`) refuses `sides.source == true` on next_step without descending!
-    let mut w_commit = Walker::bind_peers(PeerPolicy, vec![LaneSpec::new(&p0), LaneSpec::new(&p1)]).unwrap();
+    let mut w_commit =
+        Walker::bind_peers(PeerPolicy, vec![LaneSpec::new(&p0), LaneSpec::new(&p1)]).unwrap();
     let Some(Step::Group(visit)) = w_commit.next_step().unwrap() else {
         panic!("expected root group");
     };
@@ -1607,7 +1867,9 @@ fn bind_peers_zero_donor_probes_enforces_target_only_and_matches_target_census_a
     });
     let step_err = match w_commit.next_step() {
         Err(e) => e,
-        Ok(_) => panic!("expected PolicyError from next_step after peer commit with sides.source == true"),
+        Ok(_) => panic!(
+            "expected PolicyError from next_step after peer commit with sides.source == true"
+        ),
     };
     assert!(
         matches!(step_err, WalkerError::Policy(ref p) if p.0.contains("sides.source")),
@@ -1618,53 +1880,62 @@ fn bind_peers_zero_donor_probes_enforces_target_only_and_matches_target_census_a
     //    reusing a single lifetime-free `CorrespondenceScratch` across root and `sub/`!
     let mut scratch = crate::CorrespondenceScratch::new();
 
-    let mut run_peer_walk = |input: DirectoryInput| -> (Vec<(PathBuf, Vec<usize>)>, crate::WalkerMetrics, u64, u64) {
-        scratch.reset_stats();
-        let mut w = Walker::bind_peers_with_config(
-            PeerPolicy,
-            vec![LaneSpec::new(&p0), LaneSpec::new(&p1)],
-            WalkerConfig {
-                input: input.clone(),
-                ..WalkerConfig::default()
-            },
-        )
-        .unwrap();
-        let mut seen_rows = Vec::new();
-        while let Some(step) = w.next_step().unwrap() {
-            match step {
-                Step::Group(visit) => {
-                    let participating = visit.participating_lanes();
-                    {
-                        let mut rows = visit.correspondences_with(&participating, &mut scratch);
-                        while let Some(row) = rows.next_row() {
-                            let mut lanes = Vec::new();
-                            for (l, view) in row.members() {
-                                assert_eq!(
-                                    view.source_kind(),
-                                    SourceObservation::NotRequested,
-                                    "peer-only walk ({input:?}) must classify donor as NotRequested at {:?}",
-                                    view.rel
-                                );
-                                assert_eq!(
-                                    view.comparison,
-                                    Comparison::NotAssessed,
-                                    "peer-only walk ({input:?}) must classify comparison as NotAssessed at {:?}",
-                                    view.rel
-                                );
-                                lanes.push(l);
+    let mut run_peer_walk =
+        |input: DirectoryInput| -> (Vec<(PathBuf, Vec<usize>)>, crate::WalkerMetrics, u64, u64) {
+            scratch.reset_stats();
+            let mut w = Walker::bind_peers_with_config(
+                PeerPolicy,
+                vec![LaneSpec::new(&p0), LaneSpec::new(&p1)],
+                WalkerConfig {
+                    input: input.clone(),
+                    ..WalkerConfig::default()
+                },
+            )
+            .unwrap();
+            let mut seen_rows = Vec::new();
+            while let Some(step) = w.next_step().unwrap() {
+                match step {
+                    Step::Group(visit) => {
+                        let participating = visit.participating_lanes();
+                        {
+                            let mut rows = visit.correspondences_with(&participating, &mut scratch);
+                            while let Some(row) = rows.next_row() {
+                                let mut lanes = Vec::new();
+                                for (l, view) in row.members() {
+                                    assert_eq!(
+                                        view.source_kind(),
+                                        SourceObservation::NotRequested,
+                                        "peer-only walk ({input:?}) must classify donor as NotRequested at {:?}",
+                                        view.rel
+                                    );
+                                    assert_eq!(
+                                        view.comparison,
+                                        Comparison::NotAssessed,
+                                        "peer-only walk ({input:?}) must classify comparison as NotAssessed at {:?}",
+                                        view.rel
+                                    );
+                                    lanes.push(l);
+                                }
+                                seen_rows.push((row.relative().to_path_buf(), lanes));
                             }
-                            seen_rows.push((row.relative().to_path_buf(), lanes));
                         }
+                        visit.try_commit_default().unwrap();
                     }
-                    visit.try_commit_default().unwrap();
+                    Step::Finish(_) => {}
+                    Step::Cleanup(c) => panic!("unexpected cleanup: {}", c.primary_error),
                 }
-                Step::Finish(_) => {}
-                Step::Cleanup(c) => panic!("unexpected cleanup: {}", c.primary_error),
             }
-        }
-        assert_eq!(w.outcomes(), &[LaneOutcome::Completed, LaneOutcome::Completed]);
-        (seen_rows, w.metrics(), scratch.slot_probes(), scratch.emitted_members())
-    };
+            assert_eq!(
+                w.outcomes(),
+                &[LaneOutcome::Completed, LaneOutcome::Completed]
+            );
+            (
+                seen_rows,
+                w.metrics(),
+                scratch.slot_probes(),
+                scratch.emitted_members(),
+            )
+        };
 
     let (rows_tc, m_tc, probes_tc, emitted_tc) = run_peer_walk(DirectoryInput::TargetCensus);
     let (rows_phys, m_phys, probes_phys, emitted_phys) = run_peer_walk(DirectoryInput::Physical);
@@ -1697,14 +1968,14 @@ fn bind_peers_zero_donor_probes_enforces_target_only_and_matches_target_census_a
 /// partiality across upward finishes and `snapshot_frames()` / `resume_from_snapshot()`.
 #[test]
 fn stopped_paired_descent_never_certifies_complete_and_survives_snapshot_resume() {
+    use crate::{ChildChoice, CommitPlan, Coverage, LaneCommit};
+    use diff_dirs_tree_inspect::Kind;
+    use diff_dirs_tree_inspect::observation::{
+        Available, EarlyHints, NameAdmission, ObservationPolicy, RootAdmission, RootBinding,
+        ShapeDecision, ShapeInput, SidePresence, Sides, SourceObservation,
+    };
     use std::collections::BTreeMap;
     use std::ffi::OsStr;
-    use crate::{ChildChoice, CommitPlan, Coverage, LaneCommit};
-    use diff_dirs_tree_inspect::observation::{
-        Available, EarlyHints, NameAdmission, ObservationPolicy, RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides,
-        SourceObservation,
-    };
-    use diff_dirs_tree_inspect::Kind;
 
     let f = Fixture::new();
     for root in [&f.original, &f.target] {
@@ -1735,7 +2006,8 @@ fn stopped_paired_descent_never_certifies_complete_and_survives_snapshot_resume(
         }
     }
 
-    let mut w = Walker::bind_roots(StopDocsObs, &f.original, vec![LaneSpec::new(&f.target)]).unwrap();
+    let mut w =
+        Walker::bind_roots(StopDocsObs, &f.original, vec![LaneSpec::new(&f.target)]).unwrap();
     let mut visited_dirs = Vec::new();
     let mut finishes: BTreeMap<PathBuf, (Coverage, usize, usize)> = BTreeMap::new();
     while let Some(step) = w.next_step().unwrap() {
@@ -1745,18 +2017,29 @@ fn stopped_paired_descent_never_certifies_complete_and_survives_snapshot_resume(
                 visit.commit_default();
             }
             Step::Finish(fin) => {
-                let entry = (fin.coverage, fin.stopped_paired_children(), fin.caller_pruned_children());
+                let entry = (
+                    fin.coverage,
+                    fin.stopped_paired_children(),
+                    fin.caller_pruned_children(),
+                );
                 finishes.insert(fin.relative, entry);
             }
             Step::Cleanup(c) => panic!("unexpected cleanup: {}", c.primary_error),
         }
     }
-    assert!(!visited_dirs.iter().any(|p| p == Path::new("docs") || p == Path::new("nested/docs")));
+    assert!(
+        !visited_dirs
+            .iter()
+            .any(|p| p == Path::new("docs") || p == Path::new("nested/docs"))
+    );
     assert_eq!(
         finishes.get(Path::new("nested")),
         Some(&(Coverage::Partial { pruned_children: 0 }, 1, 0))
     );
-    assert_eq!(finishes.get(Path::new("zzz")), Some(&(Coverage::Complete, 0, 0)));
+    assert_eq!(
+        finishes.get(Path::new("zzz")),
+        Some(&(Coverage::Complete, 0, 0))
+    );
     assert_eq!(
         finishes.get(Path::new("")),
         Some(&(Coverage::Partial { pruned_children: 0 }, 2, 0)),
@@ -1764,7 +2047,8 @@ fn stopped_paired_descent_never_certifies_complete_and_survives_snapshot_resume(
     );
 
     // 2. Snapshot/resume after `nested` finishes (and while `zzz` is pending) MUST retain stopped_paired_children == 2.
-    let mut w_snap = Walker::bind_roots(StopDocsObs, &f.original, vec![LaneSpec::new(&f.target)]).unwrap();
+    let mut w_snap =
+        Walker::bind_roots(StopDocsObs, &f.original, vec![LaneSpec::new(&f.target)]).unwrap();
     let mut saw_nested_finish = false;
     while let Some(step) = w_snap.next_step().unwrap() {
         match step {
@@ -1801,18 +2085,29 @@ fn stopped_paired_descent_never_certifies_complete_and_survives_snapshot_resume(
             Step::Group(visit) => visit.commit_default(),
             Step::Finish(fin) => {
                 if fin.relative.as_os_str().is_empty() {
-                    resumed_root = Some((fin.coverage, fin.stopped_paired_children(), fin.caller_pruned_children()));
+                    resumed_root = Some((
+                        fin.coverage,
+                        fin.stopped_paired_children(),
+                        fin.caller_pruned_children(),
+                    ));
                 }
             }
             Step::Cleanup(c) => panic!("unexpected cleanup: {}", c.primary_error),
         }
     }
-    assert_eq!(resumed_root, Some((Coverage::Partial { pruned_children: 0 }, 2, 0)));
+    assert_eq!(
+        resumed_root,
+        Some((Coverage::Partial { pruned_children: 0 }, 2, 0))
+    );
 
     // 3. Custom commit omitting paired `docs` AND downgrading `nested/docs` to one-sided `SOURCE_ONLY`
     //    even though `ObserveAll` supplied `default_descent = Some(Sides::BOTH)`.
-    let mut w_custom: Walker<ObserveAll, (), ()> =
-        Walker::bind_roots(ObserveAll::including_one_sided(), &f.original, vec![LaneSpec::new(&f.target)]).unwrap();
+    let mut w_custom: Walker<ObserveAll, (), ()> = Walker::bind_roots(
+        ObserveAll::including_one_sided(),
+        &f.original,
+        vec![LaneSpec::new(&f.target)],
+    )
+    .unwrap();
     let mut custom_root = None;
     while let Some(step) = w_custom.next_step().unwrap() {
         match step {
@@ -1850,7 +2145,11 @@ fn stopped_paired_descent_never_certifies_complete_and_survives_snapshot_resume(
             }
             Step::Finish(fin) => {
                 if fin.relative.as_os_str().is_empty() {
-                    custom_root = Some((fin.coverage, fin.stopped_paired_children(), fin.caller_pruned_children()));
+                    custom_root = Some((
+                        fin.coverage,
+                        fin.stopped_paired_children(),
+                        fin.caller_pruned_children(),
+                    ));
                 }
             }
             Step::Cleanup(c) => panic!("unexpected cleanup: {}", c.primary_error),
@@ -1869,7 +2168,14 @@ fn stopped_paired_descent_never_certifies_complete_and_survives_snapshot_resume(
         fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
             ObserveAll::including_one_sided().bind_root(root)
         }
-        fn names(&self, _ctx: &(), parent: &Path, name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+        fn names(
+            &self,
+            _ctx: &(),
+            parent: &Path,
+            name: &OsStr,
+            _presence: SidePresence,
+            _early: EarlyHints,
+        ) -> NameAdmission {
             if parent.as_os_str().is_empty() && name == OsStr::new("docs") {
                 NameAdmission::Prune
             } else {
@@ -1880,23 +2186,40 @@ fn stopped_paired_descent_never_certifies_complete_and_survives_snapshot_resume(
             ObserveAll::including_one_sided().shape(ctx, input)
         }
     }
-    let mut w_excl = Walker::bind_roots(ExcludeTopDocsObs, &f.original, vec![LaneSpec::new(&f.target)]).unwrap();
+    let mut w_excl = Walker::bind_roots(
+        ExcludeTopDocsObs,
+        &f.original,
+        vec![LaneSpec::new(&f.target)],
+    )
+    .unwrap();
     let mut excl_root = None;
     while let Some(step) = w_excl.next_step().unwrap() {
         match step {
             Step::Group(visit) => visit.commit_default(),
             Step::Finish(fin) => {
                 if fin.relative.as_os_str().is_empty() {
-                    excl_root = Some((fin.coverage, fin.stopped_paired_children(), fin.caller_pruned_children()));
+                    excl_root = Some((
+                        fin.coverage,
+                        fin.stopped_paired_children(),
+                        fin.caller_pruned_children(),
+                    ));
                 }
             }
             Step::Cleanup(c) => panic!("unexpected cleanup: {}", c.primary_error),
         }
     }
-    assert_eq!(excl_root, Some((Coverage::Partial { pruned_children: 1 }, 0, 0)));
+    assert_eq!(
+        excl_root,
+        Some((Coverage::Partial { pruned_children: 1 }, 0, 0))
+    );
 
     // 5. Positive control: normal full descent reports Complete with 0 stopped_paired and sees `docs/local`.
-    let mut w_full = Walker::bind_roots(ObserveAll::including_one_sided(), &f.original, vec![LaneSpec::new(&f.target)]).unwrap();
+    let mut w_full = Walker::bind_roots(
+        ObserveAll::including_one_sided(),
+        &f.original,
+        vec![LaneSpec::new(&f.target)],
+    )
+    .unwrap();
     let mut saw_local = false;
     let mut full_root = None;
     while let Some(step) = w_full.next_step().unwrap() {
@@ -1905,7 +2228,10 @@ fn stopped_paired_descent_never_certifies_complete_and_survives_snapshot_resume(
                 let obs = visit.lane(0).unwrap();
                 for e in obs.entries() {
                     if e.rel == Path::new("docs/local")
-                        && matches!(e.source_kind(), SourceObservation::Observed(Available::Absent))
+                        && matches!(
+                            e.source_kind(),
+                            SourceObservation::Observed(Available::Absent)
+                        )
                         && e.target_kind() == Available::Present(Kind::File)
                     {
                         saw_local = true;
@@ -1915,7 +2241,11 @@ fn stopped_paired_descent_never_certifies_complete_and_survives_snapshot_resume(
             }
             Step::Finish(fin) => {
                 if fin.relative.as_os_str().is_empty() {
-                    full_root = Some((fin.coverage, fin.stopped_paired_children(), fin.caller_pruned_children()));
+                    full_root = Some((
+                        fin.coverage,
+                        fin.stopped_paired_children(),
+                        fin.caller_pruned_children(),
+                    ));
                 }
             }
             Step::Cleanup(c) => panic!("unexpected cleanup: {}", c.primary_error),

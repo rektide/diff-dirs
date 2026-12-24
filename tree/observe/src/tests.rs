@@ -13,7 +13,11 @@ fn physical_errors_retain_path_operation_and_io_cause() {
         assert_eq!(error.path(), missing);
         assert_eq!(error.operation(), operation);
         assert_eq!(error.io_error().kind(), std::io::ErrorKind::NotFound);
-        let cause = error.source().unwrap().downcast_ref::<std::io::Error>().unwrap();
+        let cause = error
+            .source()
+            .unwrap()
+            .downcast_ref::<std::io::Error>()
+            .unwrap();
         assert!(std::ptr::eq(cause, error.io_error()));
         let raw = cause.raw_os_error();
         let (path, actual_operation, cause) = error.into_parts();
@@ -81,7 +85,10 @@ fn metadata_never_follows_links_and_readlink_stays_literal() {
         let root_facts = EarlyFacts::from_root_metadata(metadata);
         assert_eq!(root_facts.kind(), FileKind::Symlink);
         assert_eq!(root_facts.origin(), FactOrigin::RootMetadata);
-        assert_eq!(root_facts.inode(), Some(std::os::unix::fs::MetadataExt::ino(metadata)));
+        assert_eq!(
+            root_facts.inode(),
+            Some(std::os::unix::fs::MetadataExt::ino(metadata))
+        );
     }
     assert_eq!(read_link(&path).unwrap().as_os_str(), literal.as_os_str());
 }

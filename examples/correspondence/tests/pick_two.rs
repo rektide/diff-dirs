@@ -4,8 +4,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use diff_dirs_examples_correspondence::pick_two::{
-    Cost, CostBounds, DriveSpec, PickTwoError, PricingRule, Save, TieBreak, survey_dense, survey_dense_with_withhold, survey_sparse,
-    survey_sparse_with_withhold,
+    Cost, CostBounds, DriveSpec, PickTwoError, PricingRule, Save, TieBreak, survey_dense,
+    survey_dense_with_withhold, survey_sparse, survey_sparse_with_withhold,
 };
 use diff_dirs_transfer_sync::{CopyPolicy, seed_leaves};
 use diff_dirs_tree_api::{Comparison, ComparisonRecipe, NoCheck, ObserveAll, Step, Walker};
@@ -21,7 +21,10 @@ fn write_bytes(path: &Path, data: &[u8]) {
 
 fn write_same_mtime(path: &Path, data: &[u8], mtime: std::time::SystemTime) {
     write_bytes(path, data);
-    let f = File::options().write(true).open(path).expect("open for mtime");
+    let f = File::options()
+        .write(true)
+        .open(path)
+        .expect("open for mtime");
     f.set_modified(mtime).expect("set_modified");
 }
 
@@ -63,7 +66,10 @@ impl StandardFixture {
         write_same_mtime(&drive_a.path().join("north/night"), b"WRONG!", night_mtime);
         write_bytes(&drive_a.path().join("south/day"), b"1234567");
         write_bytes(&drive_a.path().join("common/legend"), b"OK");
-        write_bytes(&drive_a.path().join("north/extra_on_a"), b"extra-file-ignored");
+        write_bytes(
+            &drive_a.path().join("north/extra_on_a"),
+            b"extra-file-ignored",
+        );
 
         // Drive B:
         // - north/day: good (8B)
@@ -79,7 +85,8 @@ impl StandardFixture {
         // - north/night: good (6B)
         // - south/night: good (5B)
         // - common/legend: good (2B)
-        fs::create_dir_all(drive_c.path().join("north/day/inside_blocking_dir")).expect("blocking dir on C");
+        fs::create_dir_all(drive_c.path().join("north/day/inside_blocking_dir"))
+            .expect("blocking dir on C");
         write_bytes(&drive_c.path().join("north/night"), b"abcdef");
         write_bytes(&drive_c.path().join("south/night"), b"12345");
         write_bytes(&drive_c.path().join("common/legend"), b"OK");
@@ -102,9 +109,15 @@ impl StandardFixture {
 }
 
 /// Independent pure-std exhaustive oracle over master `S` and arbitrary candidate drives.
-fn independent_oracle(master: &Path, drives: &[DriveSpec]) -> (BTreeMap<Vec<String>, Cost>, BTreeMap<Vec<String>, Cost>) {
+fn independent_oracle(
+    master: &Path,
+    drives: &[DriveSpec],
+) -> (BTreeMap<Vec<String>, Cost>, BTreeMap<Vec<String>, Cost>) {
     fn walk_master(root: &Path, cur: &Path, files: &mut Vec<(String, PathBuf, Vec<u8>)>) {
-        let mut entries: Vec<_> = fs::read_dir(cur).expect("read_dir").map(|e| e.expect("dir entry")).collect();
+        let mut entries: Vec<_> = fs::read_dir(cur)
+            .expect("read_dir")
+            .map(|e| e.expect("dir entry"))
+            .collect();
         entries.sort_by_key(|e| e.file_name());
         for entry in entries {
             let path = entry.path();
@@ -273,9 +286,17 @@ fn exhaustive_seven_subset_oracle_parity_and_stat_trap_caught() {
     let dense = survey_dense(fx.master.path(), &drives, Save::QuoteOnly).expect("dense survey");
     let sparse = survey_sparse(fx.master.path(), &drives, Save::QuoteOnly).expect("sparse survey");
 
-    assert_eq!(dense.metrics().retained_names, 0, "QuoteOnly must retain 0 paths");
+    assert_eq!(
+        dense.metrics().retained_names,
+        0,
+        "QuoteOnly must retain 0 paths"
+    );
     assert_eq!(dense.metrics().spooled_witness_rows, 0);
-    assert_eq!(sparse.metrics().retained_names, 0, "QuoteOnly must retain 0 paths");
+    assert_eq!(
+        sparse.metrics().retained_names,
+        0,
+        "QuoteOnly must retain 0 paths"
+    );
     assert_eq!(sparse.metrics().spooled_witness_rows, 0);
 
     for &(subset, exp_free, exp_base) in expected {
@@ -283,10 +304,24 @@ fn exhaustive_seven_subset_oracle_parity_and_stat_trap_caught() {
         assert_eq!(oracle_free[&key].bytes, exp_free, "oracle free {subset:?}");
         assert_eq!(oracle_base[&key].bytes, exp_base, "oracle base {subset:?}");
 
-        assert_eq!(dense.quote(subset, PricingRule::FreeMixing).unwrap(), oracle_free[&key]);
-        assert_eq!(dense.quote(subset, PricingRule::OneBasePerProject).unwrap(), oracle_base[&key]);
-        assert_eq!(sparse.quote(subset, PricingRule::FreeMixing).unwrap(), oracle_free[&key]);
-        assert_eq!(sparse.quote(subset, PricingRule::OneBasePerProject).unwrap(), oracle_base[&key]);
+        assert_eq!(
+            dense.quote(subset, PricingRule::FreeMixing).unwrap(),
+            oracle_free[&key]
+        );
+        assert_eq!(
+            dense.quote(subset, PricingRule::OneBasePerProject).unwrap(),
+            oracle_base[&key]
+        );
+        assert_eq!(
+            sparse.quote(subset, PricingRule::FreeMixing).unwrap(),
+            oracle_free[&key]
+        );
+        assert_eq!(
+            sparse
+                .quote(subset, PricingRule::OneBasePerProject)
+                .unwrap(),
+            oracle_base[&key]
+        );
     }
 
     assert_eq!(dense.definite_histogram(), sparse.definite_histogram());
@@ -296,12 +331,18 @@ fn exhaustive_seven_subset_oracle_parity_and_stat_trap_caught() {
     let free_winner = dense.choose(2, PricingRule::FreeMixing).unwrap();
     assert!(free_winner.settled);
     assert_eq!(free_winner.chosen_drives, vec!["A", "C"]);
-    assert_eq!(free_winner.cost_bounds, CostBounds::exact(Cost { bytes: 1, files: 1 }));
+    assert_eq!(
+        free_winner.cost_bounds,
+        CostBounds::exact(Cost { bytes: 1, files: 1 })
+    );
 
     let base_winner = dense.choose(2, PricingRule::OneBasePerProject).unwrap();
     assert!(base_winner.settled);
     assert_eq!(base_winner.chosen_drives, vec!["A", "B"]);
-    assert_eq!(base_winner.cost_bounds, CostBounds::exact(Cost { bytes: 6, files: 2 }));
+    assert_eq!(
+        base_winner.cost_bounds,
+        CostBounds::exact(Cost { bytes: 6, files: 2 })
+    );
 }
 
 #[test]
@@ -317,22 +358,46 @@ fn zero_byte_missing_file_is_counted_and_seeded() {
     write_bytes(&drive_a.path().join("proj/present"), b"abc");
     write_bytes(&drive_b.path().join("proj/present"), b"abc");
 
-    let drives = vec![DriveSpec::new("A", drive_a.path()), DriveSpec::new("B", drive_b.path())];
+    let drives = vec![
+        DriveSpec::new("A", drive_a.path()),
+        DriveSpec::new("B", drive_b.path()),
+    ];
     let spool = spool_dir.path().join("zero.tsv");
     let survey = survey_dense(master.path(), &drives, Save::Witnesses(&spool)).unwrap();
 
     let free = survey.quote(&["A", "B"], PricingRule::FreeMixing).unwrap();
-    assert_eq!(free, Cost { bytes: 0, files: 1 }, "0-byte missing file must still count as 1 file");
+    assert_eq!(
+        free,
+        Cost { bytes: 0, files: 1 },
+        "0-byte missing file must still count as 1 file"
+    );
 
     let trip = survey.choose(1, PricingRule::OneBasePerProject).unwrap();
-    assert_eq!(trip.chosen_drives, vec!["A"], "lexicographic tie-break selects A");
-    assert_eq!(trip.cost_bounds, CostBounds::exact(Cost { bytes: 0, files: 1 }));
+    assert_eq!(
+        trip.chosen_drives,
+        vec!["A"],
+        "lexicographic tie-break selects A"
+    );
+    assert_eq!(
+        trip.cost_bounds,
+        CostBounds::exact(Cost { bytes: 0, files: 1 })
+    );
 
     let paths = survey.supplement(&trip, &spool).unwrap();
     assert_eq!(paths, vec![PathBuf::from("proj/zero_missing")]);
 
-    seed_leaves(master.path(), patch_dir.path(), &paths, CopyPolicy::Copy, NoCheck).unwrap();
-    assert_eq!(fs::read(patch_dir.path().join("proj/zero_missing")).unwrap(), b"");
+    seed_leaves(
+        master.path(),
+        patch_dir.path(),
+        &paths,
+        CopyPolicy::Copy,
+        NoCheck,
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(patch_dir.path().join("proj/zero_missing")).unwrap(),
+        b""
+    );
 }
 
 #[test]
@@ -349,7 +414,12 @@ fn drive_order_permutation_invariance() {
     ];
 
     let spool_dir = tempdir().unwrap();
-    let baseline = survey_dense(fx.master.path(), &perms[0], Save::Witnesses(&spool_dir.path().join("p0.tsv"))).unwrap();
+    let baseline = survey_dense(
+        fx.master.path(),
+        &perms[0],
+        Save::Witnesses(&spool_dir.path().join("p0.tsv")),
+    )
+    .unwrap();
     let baseline_spool = fs::read_to_string(spool_dir.path().join("p0.tsv")).unwrap();
 
     for (idx, perm) in perms.iter().enumerate() {
@@ -361,12 +431,23 @@ fn drive_order_permutation_invariance() {
         assert_eq!(d.drive_ids(), baseline.drive_ids());
         assert_eq!(d.definite_histogram(), baseline.definite_histogram());
         assert_eq!(d.projects(), baseline.projects());
-        assert_eq!(d.all_nonempty_quotes(PricingRule::FreeMixing).unwrap(), baseline.all_nonempty_quotes(PricingRule::FreeMixing).unwrap());
         assert_eq!(
-            d.all_nonempty_quotes(PricingRule::OneBasePerProject).unwrap(),
-            baseline.all_nonempty_quotes(PricingRule::OneBasePerProject).unwrap()
+            d.all_nonempty_quotes(PricingRule::FreeMixing).unwrap(),
+            baseline
+                .all_nonempty_quotes(PricingRule::FreeMixing)
+                .unwrap()
         );
-        assert_eq!(d.choose(2, PricingRule::FreeMixing).unwrap(), baseline.choose(2, PricingRule::FreeMixing).unwrap());
+        assert_eq!(
+            d.all_nonempty_quotes(PricingRule::OneBasePerProject)
+                .unwrap(),
+            baseline
+                .all_nonempty_quotes(PricingRule::OneBasePerProject)
+                .unwrap()
+        );
+        assert_eq!(
+            d.choose(2, PricingRule::FreeMixing).unwrap(),
+            baseline.choose(2, PricingRule::FreeMixing).unwrap()
+        );
         assert_eq!(
             d.choose(2, PricingRule::OneBasePerProject).unwrap(),
             baseline.choose(2, PricingRule::OneBasePerProject).unwrap()
@@ -375,7 +456,10 @@ fn drive_order_permutation_invariance() {
 
         assert_eq!(s.definite_histogram(), baseline.definite_histogram());
         assert_eq!(s.projects(), baseline.projects());
-        assert_eq!(s.choose(2, PricingRule::FreeMixing).unwrap(), baseline.choose(2, PricingRule::FreeMixing).unwrap());
+        assert_eq!(
+            s.choose(2, PricingRule::FreeMixing).unwrap(),
+            baseline.choose(2, PricingRule::FreeMixing).unwrap()
+        );
         assert_eq!(
             s.choose(2, PricingRule::OneBasePerProject).unwrap(),
             baseline.choose(2, PricingRule::OneBasePerProject).unwrap()
@@ -405,26 +489,65 @@ fn two_drive_totals_only_counterexample() {
 
     let s1 = survey_dense(
         master.path(),
-        &[DriveSpec::new("X", x1.path()), DriveSpec::new("Y", y1.path())],
+        &[
+            DriveSpec::new("X", x1.path()),
+            DriveSpec::new("Y", y1.path()),
+        ],
         Save::QuoteOnly,
     )
     .unwrap();
     let s2 = survey_dense(
         master.path(),
-        &[DriveSpec::new("X", x2.path()), DriveSpec::new("Y", y2.path())],
+        &[
+            DriveSpec::new("X", x2.path()),
+            DriveSpec::new("Y", y2.path()),
+        ],
         Save::QuoteOnly,
     )
     .unwrap();
 
     // Individual drive quotes are IDENTICAL in both worlds!
-    assert_eq!(s1.quote(&["X"], PricingRule::FreeMixing).unwrap(), Cost { bytes: 10, files: 1 });
-    assert_eq!(s1.quote(&["Y"], PricingRule::FreeMixing).unwrap(), Cost { bytes: 10, files: 1 });
-    assert_eq!(s2.quote(&["X"], PricingRule::FreeMixing).unwrap(), Cost { bytes: 10, files: 1 });
-    assert_eq!(s2.quote(&["Y"], PricingRule::FreeMixing).unwrap(), Cost { bytes: 10, files: 1 });
+    assert_eq!(
+        s1.quote(&["X"], PricingRule::FreeMixing).unwrap(),
+        Cost {
+            bytes: 10,
+            files: 1
+        }
+    );
+    assert_eq!(
+        s1.quote(&["Y"], PricingRule::FreeMixing).unwrap(),
+        Cost {
+            bytes: 10,
+            files: 1
+        }
+    );
+    assert_eq!(
+        s2.quote(&["X"], PricingRule::FreeMixing).unwrap(),
+        Cost {
+            bytes: 10,
+            files: 1
+        }
+    );
+    assert_eq!(
+        s2.quote(&["Y"], PricingRule::FreeMixing).unwrap(),
+        Cost {
+            bytes: 10,
+            files: 1
+        }
+    );
 
     // Joint {X, Y} FreeMixing quote separates the two worlds!
-    assert_eq!(s1.quote(&["X", "Y"], PricingRule::FreeMixing).unwrap(), Cost { bytes: 10, files: 1 });
-    assert_eq!(s2.quote(&["X", "Y"], PricingRule::FreeMixing).unwrap(), Cost { bytes: 0, files: 0 });
+    assert_eq!(
+        s1.quote(&["X", "Y"], PricingRule::FreeMixing).unwrap(),
+        Cost {
+            bytes: 10,
+            files: 1
+        }
+    );
+    assert_eq!(
+        s2.quote(&["X", "Y"], PricingRule::FreeMixing).unwrap(),
+        Cost { bytes: 0, files: 0 }
+    );
 }
 
 #[test]
@@ -443,7 +566,10 @@ fn post_unplug_construction_and_byte_for_byte_reconstruction() {
                 if entry.file_type().unwrap().is_dir() {
                     rec(base, &p, map);
                 } else if entry.file_type().unwrap().is_file() {
-                    map.insert(p.strip_prefix(base).unwrap().to_path_buf(), fs::read(&p).unwrap());
+                    map.insert(
+                        p.strip_prefix(base).unwrap().to_path_buf(),
+                        fs::read(&p).unwrap(),
+                    );
                 }
             }
         }
@@ -463,7 +589,8 @@ fn post_unplug_construction_and_byte_for_byte_reconstruction() {
     let path_b = fx.drive_b.path().to_path_buf();
     let path_c = fx.drive_c.path().to_path_buf();
 
-    let survey = survey_dense(fx.master.path(), &drives, Save::Witnesses(&spool_path)).expect("survey");
+    let survey =
+        survey_dense(fx.master.path(), &drives, Save::Witnesses(&spool_path)).expect("survey");
     assert_eq!(survey.metrics().spooled_witness_rows, 6);
 
     // UNPLUG / DELETE all candidate drives BEFORE choosing!
@@ -476,7 +603,10 @@ fn post_unplug_construction_and_byte_for_byte_reconstruction() {
     drop(drive_a);
     drop(drive_b);
     drop(drive_c);
-    assert!(!path_a.exists() && !path_b.exists() && !path_c.exists(), "drives must be gone before choose()");
+    assert!(
+        !path_a.exists() && !path_b.exists() && !path_c.exists(),
+        "drives must be gone before choose()"
+    );
 
     // Choose BOTH trips after unplugging.
     let free_trip = survey.choose(2, PricingRule::FreeMixing).unwrap();
@@ -487,31 +617,63 @@ fn post_unplug_construction_and_byte_for_byte_reconstruction() {
     let free_paths = survey.supplement(&free_trip, &spool_path).unwrap();
     let base_paths = survey.supplement(&base_trip, &spool_path).unwrap();
     assert_eq!(free_paths, vec![PathBuf::from("common/calibration")]);
-    assert_eq!(base_paths, vec![PathBuf::from("common/calibration"), PathBuf::from("south/night")]);
+    assert_eq!(
+        base_paths,
+        vec![
+            PathBuf::from("common/calibration"),
+            PathBuf::from("south/night")
+        ]
+    );
 
     // Materialize BOTH supplements from the frozen master into fresh empty patch roots via `seed_leaves`.
     let free_patch = tempdir().unwrap();
     let base_patch = tempdir().unwrap();
-    seed_leaves(master.path(), free_patch.path(), &free_paths, CopyPolicy::Copy, NoCheck).expect("seed free supplement");
-    seed_leaves(master.path(), base_patch.path(), &base_paths, CopyPolicy::Copy, NoCheck).expect("seed base supplement");
+    seed_leaves(
+        master.path(),
+        free_patch.path(),
+        &free_paths,
+        CopyPolicy::Copy,
+        NoCheck,
+    )
+    .expect("seed free supplement");
+    seed_leaves(
+        master.path(),
+        base_patch.path(),
+        &base_paths,
+        CopyPolicy::Copy,
+        NoCheck,
+    )
+    .expect("seed base supplement");
 
     let free_patch_files = snapshot_tree(free_patch.path());
     let base_patch_files = snapshot_tree(base_patch.path());
-    assert_eq!(free_patch_files.keys().cloned().collect::<Vec<_>>(), free_paths);
-    assert_eq!(base_patch_files.keys().cloned().collect::<Vec<_>>(), base_paths);
+    assert_eq!(
+        free_patch_files.keys().cloned().collect::<Vec<_>>(),
+        free_paths
+    );
+    assert_eq!(
+        base_patch_files.keys().cloned().collect::<Vec<_>>(),
+        base_paths
+    );
 
     // Reconstruct every master file under FreeMixing (AC + free_patch) byte-for-byte.
     for (rel, expected_bytes) in &master_files {
         let got = free_patch_files
             .get(rel)
             .or_else(|| {
-                free_trip
-                    .chosen_drives
-                    .iter()
-                    .find_map(|id| drive_snapshots[id].get(rel).filter(|b| *b == expected_bytes))
+                free_trip.chosen_drives.iter().find_map(|id| {
+                    drive_snapshots[id]
+                        .get(rel)
+                        .filter(|b| *b == expected_bytes)
+                })
             })
             .unwrap_or_else(|| panic!("FreeMixing kit missing {}", rel.display()));
-        assert_eq!(got, expected_bytes, "FreeMixing byte mismatch at {}", rel.display());
+        assert_eq!(
+            got,
+            expected_bytes,
+            "FreeMixing byte mismatch at {}",
+            rel.display()
+        );
     }
 
     // Reconstruct every master file under OneBasePerProject (single assigned base per project + base_patch) byte-for-byte.
@@ -521,8 +683,18 @@ fn post_unplug_construction_and_byte_for_byte_reconstruction() {
         let got = base_patch_files
             .get(rel)
             .or_else(|| drive_snapshots[assigned_drive].get(rel))
-            .unwrap_or_else(|| panic!("OneBasePerProject kit missing {} (project base {assigned_drive})", rel.display()));
-        assert_eq!(got, expected_bytes, "OneBasePerProject byte mismatch at {}", rel.display());
+            .unwrap_or_else(|| {
+                panic!(
+                    "OneBasePerProject kit missing {} (project base {assigned_drive})",
+                    rel.display()
+                )
+            });
+        assert_eq!(
+            got,
+            expected_bytes,
+            "OneBasePerProject byte mismatch at {}",
+            rel.display()
+        );
     }
 }
 
@@ -540,12 +712,25 @@ fn required_lane_read_failure_invalidates_strict_quote() {
         let spool_s = spool_dir.path().join("fail_dir_sparse.tsv");
 
         let err_d = survey_dense(fx.master.path(), &drives, Save::Witnesses(&spool_d)).unwrap_err();
-        assert!(matches!(err_d, PickTwoError::LaneFailed { .. }), "expected LaneFailed, got {err_d:?}");
-        assert!(!spool_d.exists(), "failed survey must never publish a witness spool");
+        assert!(
+            matches!(err_d, PickTwoError::LaneFailed { .. }),
+            "expected LaneFailed, got {err_d:?}"
+        );
+        assert!(
+            !spool_d.exists(),
+            "failed survey must never publish a witness spool"
+        );
 
-        let err_s = survey_sparse(fx.master.path(), &drives, Save::Witnesses(&spool_s)).unwrap_err();
-        assert!(matches!(err_s, PickTwoError::LaneFailed { .. }), "expected LaneFailed, got {err_s:?}");
-        assert!(!spool_s.exists(), "failed sparse survey must never publish a witness spool");
+        let err_s =
+            survey_sparse(fx.master.path(), &drives, Save::Witnesses(&spool_s)).unwrap_err();
+        assert!(
+            matches!(err_s, PickTwoError::LaneFailed { .. }),
+            "expected LaneFailed, got {err_s:?}"
+        );
+        assert!(
+            !spool_s.exists(),
+            "failed sparse survey must never publish a witness spool"
+        );
     }
 
     // Case 2: unreadable regular file on drive A (`north/day` — `exact_bytes()` open fails).
@@ -553,8 +738,14 @@ fn required_lane_read_failure_invalidates_strict_quote() {
         let _guard = ChmodGuard::set(fx.drive_a.path().join("north/day"), 0o000, 0o600);
         let spool_f = spool_dir.path().join("fail_file_dense.tsv");
         let err_f = survey_dense(fx.master.path(), &drives, Save::Witnesses(&spool_f)).unwrap_err();
-        assert!(matches!(err_f, PickTwoError::LaneFailed { .. }), "expected LaneFailed, got {err_f:?}");
-        assert!(!spool_f.exists(), "failed file read must never publish a witness spool");
+        assert!(
+            matches!(err_f, PickTwoError::LaneFailed { .. }),
+            "expected LaneFailed, got {err_f:?}"
+        );
+        assert!(
+            !spool_f.exists(),
+            "failed file read must never publish a witness spool"
+        );
     }
 }
 
@@ -565,47 +756,86 @@ fn decisive_unknown_round2_skips_irrelevant_reads_and_resolves_tie_breakers() {
     let full = survey_dense(fx.master.path(), &drives, Save::QuoteOnly).unwrap();
 
     // Scenario A (Astra's exact example): withhold A's `north/night` (6B) in Round 1.
-    let mut r1 = survey_dense_with_withhold(fx.master.path(), &drives, Save::QuoteOnly, |drive_id, rel| {
-        drive_id == "A" && rel == Path::new("north/night")
-    })
+    let mut r1 = survey_dense_with_withhold(
+        fx.master.path(),
+        &drives,
+        Save::QuoteOnly,
+        |drive_id, rel| drive_id == "A" && rel == Path::new("north/night"),
+    )
     .unwrap();
 
-    assert_eq!(r1.metrics().comparisons_evaluated, full.metrics().comparisons_evaluated - 1);
-    assert_eq!(r1.metrics().comparison_bytes, full.metrics().comparison_bytes - 12);
+    assert_eq!(
+        r1.metrics().comparisons_evaluated,
+        full.metrics().comparisons_evaluated - 1
+    );
+    assert_eq!(
+        r1.metrics().comparison_bytes,
+        full.metrics().comparison_bytes - 12
+    );
     assert_eq!(r1.undecided_cells().len(), 1);
 
     // 1) All 3 FreeMixing pair prices are ALREADY exact!
-    assert_eq!(r1.quote(&["A", "B"], PricingRule::FreeMixing).unwrap(), Cost { bytes: 6, files: 2 });
-    assert_eq!(r1.quote(&["A", "C"], PricingRule::FreeMixing).unwrap(), Cost { bytes: 1, files: 1 });
-    assert_eq!(r1.quote(&["B", "C"], PricingRule::FreeMixing).unwrap(), Cost { bytes: 8, files: 2 });
+    assert_eq!(
+        r1.quote(&["A", "B"], PricingRule::FreeMixing).unwrap(),
+        Cost { bytes: 6, files: 2 }
+    );
+    assert_eq!(
+        r1.quote(&["A", "C"], PricingRule::FreeMixing).unwrap(),
+        Cost { bytes: 1, files: 1 }
+    );
+    assert_eq!(
+        r1.quote(&["B", "C"], PricingRule::FreeMixing).unwrap(),
+        Cost { bytes: 8, files: 2 }
+    );
     let fm = r1.choose(2, PricingRule::FreeMixing).unwrap();
     assert!(fm.settled);
     assert_eq!(fm.chosen_drives, vec!["A", "C"]);
-    assert!(fm.decisive_unknowns.is_empty(), "FreeMixing AC needs 0 Round 2 reads");
+    assert!(
+        fm.decisive_unknowns.is_empty(),
+        "FreeMixing AC needs 0 Round 2 reads"
+    );
 
     // 2) Under OneBasePerProject: AB=[6,6], BC=[8,8], AC=[6,12].
     assert_eq!(
-        r1.quote_bounds(&["A", "C"], PricingRule::OneBasePerProject).unwrap(),
+        r1.quote_bounds(&["A", "C"], PricingRule::OneBasePerProject)
+            .unwrap(),
         CostBounds {
             lower: Cost { bytes: 6, files: 2 },
-            upper: Cost { bytes: 12, files: 3 },
+            upper: Cost {
+                bytes: 12,
+                files: 3
+            },
         }
     );
 
     // Lexicographic tie-break (`["A","B"] < ["A","C"]`) ALREADY settles AB without reading A:north/night!
     let lex = r1.choose(2, PricingRule::OneBasePerProject).unwrap();
-    assert!(lex.settled, "AB must already be settled under lexicographic tie-break");
+    assert!(
+        lex.settled,
+        "AB must already be settled under lexicographic tie-break"
+    );
     assert_eq!(lex.chosen_drives, vec!["A", "B"]);
-    assert!(lex.decisive_unknowns.is_empty(), "AB already has B covering north with 0 missing");
+    assert!(
+        lex.decisive_unknowns.is_empty(),
+        "AB already has B covering north with 0 missing"
+    );
 
     // Tie-break preferring C leaves AC=[6,12] contending with AB=[6,6] -> ONLY (A, north/night) is decisive!
     let pref_c = TieBreak::PreferDrive("C".to_owned());
-    let before = r1.choose_with_tie_break(2, PricingRule::OneBasePerProject, &pref_c).unwrap();
+    let before = r1
+        .choose_with_tie_break(2, PricingRule::OneBasePerProject, &pref_c)
+        .unwrap();
     assert!(!before.settled);
-    assert_eq!(before.contending_subsets, vec![vec!["A", "C"], vec!["A", "B"]]);
+    assert_eq!(
+        before.contending_subsets,
+        vec![vec!["A", "C"], vec!["A", "B"]]
+    );
     assert_eq!(before.decisive_for_winner.len(), 1);
     assert_eq!(before.decisive_for_winner[0].drive_id, "A");
-    assert_eq!(before.decisive_for_winner[0].rel, PathBuf::from("north/night"));
+    assert_eq!(
+        before.decisive_for_winner[0].rel,
+        PathBuf::from("north/night")
+    );
 
     // Resolve ONLY the decisive unknown via Round 2 `DeclaredExact`.
     let r2 = r1
@@ -613,39 +843,71 @@ fn decisive_unknown_round2_skips_irrelevant_reads_and_resolves_tie_breakers() {
         .unwrap();
     assert_eq!(r2.requested_cells, 1);
     assert_eq!(r2.resolved_cells, 1);
-    assert_eq!(r2.donor_listings, 0, "Round 2 DeclaredExact must perform 0 donor readdir");
-    assert_eq!(r2.target_listings, 0, "Round 2 DeclaredExact must perform 0 target readdir");
+    assert_eq!(
+        r2.donor_listings, 0,
+        "Round 2 DeclaredExact must perform 0 donor readdir"
+    );
+    assert_eq!(
+        r2.target_listings, 0,
+        "Round 2 DeclaredExact must perform 0 target readdir"
+    );
     assert_eq!(r2.comparisons_evaluated, 1);
     assert_eq!(r2.comparison_bytes, 12);
     assert_eq!(r2.drives_contacted, vec!["A"]);
 
-    let after = r1.choose_with_tie_break(2, PricingRule::OneBasePerProject, &pref_c).unwrap();
+    let after = r1
+        .choose_with_tie_break(2, PricingRule::OneBasePerProject, &pref_c)
+        .unwrap();
     assert!(after.settled);
     assert_eq!(after.chosen_drives, vec!["A", "B"]);
-    assert_eq!(after.cost_bounds, CostBounds::exact(Cost { bytes: 6, files: 2 }));
+    assert_eq!(
+        after.cost_bounds,
+        CostBounds::exact(Cost { bytes: 6, files: 2 })
+    );
     assert!(after.decisive_unknowns.is_empty());
 
     // Scenario B: withhold BOTH (A, north/night) AND (A, south/day) with witness spool.
     // FreeMixing only needs (A, south/day) to settle AND construct AC — (A, north/night) stays unread!
     let spool_dir = tempdir().unwrap();
     let spool_path = spool_dir.path().join("r2_witnesses.tsv");
-    let mut r1b = survey_sparse_with_withhold(fx.master.path(), &drives, Save::Witnesses(&spool_path), |drive_id, rel| {
-        drive_id == "A" && (rel == Path::new("north/night") || rel == Path::new("south/day"))
-    })
+    let mut r1b = survey_sparse_with_withhold(
+        fx.master.path(),
+        &drives,
+        Save::Witnesses(&spool_path),
+        |drive_id, rel| {
+            drive_id == "A" && (rel == Path::new("north/night") || rel == Path::new("south/day"))
+        },
+    )
     .unwrap();
     assert_eq!(r1b.undecided_cells().len(), 2);
 
     let fm_before = r1b.choose(2, PricingRule::FreeMixing).unwrap();
     assert!(!fm_before.settled);
-    assert_eq!(fm_before.decisive_unknowns.len(), 1, "only (A, south/day) is decisive; (A, north/night) is irrelevant");
-    assert_eq!(fm_before.decisive_unknowns[0].rel, PathBuf::from("south/day"));
+    assert_eq!(
+        fm_before.decisive_unknowns.len(),
+        1,
+        "only (A, south/day) is decisive; (A, north/night) is irrelevant"
+    );
+    assert_eq!(
+        fm_before.decisive_unknowns[0].rel,
+        PathBuf::from("south/day")
+    );
 
     let r2b = r1b
-        .resolve_decisive_round2(fx.master.path(), &drives, &fm_before.decisive_unknowns, Some(&spool_path))
+        .resolve_decisive_round2(
+            fx.master.path(),
+            &drives,
+            &fm_before.decisive_unknowns,
+            Some(&spool_path),
+        )
         .unwrap();
     assert_eq!(r2b.comparisons_evaluated, 1);
     assert_eq!(r2b.comparison_bytes, 14);
-    assert_eq!(r1b.undecided_cells().len(), 1, "(A, north/night) was never read and remains harmlessly undecided");
+    assert_eq!(
+        r1b.undecided_cells().len(),
+        1,
+        "(A, north/night) was never read and remains harmlessly undecided"
+    );
 
     let fm_after = r1b.choose(2, PricingRule::FreeMixing).unwrap();
     assert!(fm_after.settled);
@@ -699,10 +961,17 @@ fn dense_vs_sparse_wide_absent_branch_comparison() {
     // Identical mathematical results across every subset and rule
     assert_eq!(dense.definite_histogram(), sparse.definite_histogram());
     assert_eq!(dense.projects(), sparse.projects());
-    assert_eq!(dense.all_nonempty_quotes(PricingRule::FreeMixing).unwrap(), sparse.all_nonempty_quotes(PricingRule::FreeMixing).unwrap());
     assert_eq!(
-        dense.all_nonempty_quotes(PricingRule::OneBasePerProject).unwrap(),
-        sparse.all_nonempty_quotes(PricingRule::OneBasePerProject).unwrap()
+        dense.all_nonempty_quotes(PricingRule::FreeMixing).unwrap(),
+        sparse.all_nonempty_quotes(PricingRule::FreeMixing).unwrap()
+    );
+    assert_eq!(
+        dense
+            .all_nonempty_quotes(PricingRule::OneBasePerProject)
+            .unwrap(),
+        sparse
+            .all_nonempty_quotes(PricingRule::OneBasePerProject)
+            .unwrap()
     );
 
     let dm = dense.metrics();
@@ -718,5 +987,8 @@ fn dense_vs_sparse_wide_absent_branch_comparison() {
     // Sparse base-retiring eliminates ~2/3 of admitted lane entries on the 3-drive wide absent branch
     // (200 absent files + 10 absent subdirs seen by 1 inventory lane instead of 3, plus B retired on partial_no_b!).
     let expected_entry_savings = (200 + 10) * 2 + 10; // 430 fewer admitted entries!
-    assert_eq!(dm.admitted_lane_entries - sm.admitted_lane_entries, expected_entry_savings);
+    assert_eq!(
+        dm.admitted_lane_entries - sm.admitted_lane_entries,
+        expected_entry_savings
+    );
 }

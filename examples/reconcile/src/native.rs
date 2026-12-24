@@ -55,7 +55,10 @@ pub fn assignment(value: &OsStr) -> Result<(String, PathBuf)> {
     {
         use std::os::unix::ffi::{OsStrExt, OsStringExt};
         let bytes = value.as_bytes();
-        let split = bytes.iter().position(|&b| b == b'=').ok_or("expected ID=PATH")?;
+        let split = bytes
+            .iter()
+            .position(|&b| b == b'=')
+            .ok_or("expected ID=PATH")?;
         let id = std::str::from_utf8(&bytes[..split])?.to_owned();
         if id.is_empty() {
             return Err("empty target ID".into());
@@ -66,7 +69,10 @@ pub fn assignment(value: &OsStr) -> Result<(String, PathBuf)> {
     {
         use std::os::windows::ffi::{OsStrExt, OsStringExt};
         let units: Vec<_> = value.encode_wide().collect();
-        let split = units.iter().position(|&b| b == u16::from(b'=')).ok_or("expected ID=PATH")?;
+        let split = units
+            .iter()
+            .position(|&b| b == u16::from(b'='))
+            .ok_or("expected ID=PATH")?;
         let id = String::from_utf16(&units[..split])?;
         if id.is_empty() {
             return Err("empty target ID".into());

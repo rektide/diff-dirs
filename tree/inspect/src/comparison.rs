@@ -67,7 +67,11 @@ pub trait Comparator: Sync {
     /// [`ComparisonInput`] nor the comparator's semantic identity, and the
     /// ordinary method keeps working without any recorder attached.
     #[cfg(feature = "phase-diagnostics")]
-    fn compare_with_phases(&self, input: ComparisonInput<'_>, phases: &diff_dirs_measure_phases::PhaseContext) -> Result<Comparison, CheckError> {
+    fn compare_with_phases(
+        &self,
+        input: ComparisonInput<'_>,
+        phases: &diff_dirs_measure_phases::PhaseContext,
+    ) -> Result<Comparison, CheckError> {
         use diff_dirs_measure_phases::Outcome;
         phases.comparison(
             diff_dirs_measure_phases::Class::COMPARE_CUSTOM,
@@ -99,7 +103,11 @@ impl<M: Comparator + ?Sized> Comparator for &M {
     // Borrowed comparators must keep their detailed events; forwarding only
     // `compare` would collapse every borrowed dispatch into `compare.custom`.
     #[cfg(feature = "phase-diagnostics")]
-    fn compare_with_phases(&self, input: ComparisonInput<'_>, phases: &diff_dirs_measure_phases::PhaseContext) -> Result<Comparison, CheckError> {
+    fn compare_with_phases(
+        &self,
+        input: ComparisonInput<'_>,
+        phases: &diff_dirs_measure_phases::PhaseContext,
+    ) -> Result<Comparison, CheckError> {
         (**self).compare_with_phases(input, phases)
     }
 }
@@ -143,7 +151,11 @@ impl std::str::FromStr for StatChecks {
                 "mtime" => 1,
                 "size" => 2,
                 "mode" => 4,
-                _ => return Err("checks must be a nonempty comma-separated selection of mtime,size,mode"),
+                _ => {
+                    return Err(
+                        "checks must be a nonempty comma-separated selection of mtime,size,mode",
+                    );
+                }
             };
             if bits & bit != 0 {
                 return Err("duplicate stat check");
@@ -156,7 +168,11 @@ impl std::str::FromStr for StatChecks {
 impl std::fmt::Display for StatChecks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut separator = "";
-        for (check, name) in [(Self::MTIME, "mtime"), (Self::SIZE, "size"), (Self::MODE, "mode")] {
+        for (check, name) in [
+            (Self::MTIME, "mtime"),
+            (Self::SIZE, "size"),
+            (Self::MODE, "mode"),
+        ] {
             if self.contains(check) {
                 write!(f, "{separator}{name}")?;
                 separator = ",";
@@ -188,8 +204,10 @@ impl Default for StatComparator {
         Self::new(StatChecks::default())
     }
 }
-static STAT_ID: LazyLock<SemanticId> = LazyLock::new(|| SemanticId::new("diff-dirs.stat-key", 1, Vec::new()));
-static SIZE_ID: LazyLock<SemanticId> = LazyLock::new(|| SemanticId::new("diff-dirs.size-and-link", 1, Vec::new()));
+static STAT_ID: LazyLock<SemanticId> =
+    LazyLock::new(|| SemanticId::new("diff-dirs.stat-key", 1, Vec::new()));
+static SIZE_ID: LazyLock<SemanticId> =
+    LazyLock::new(|| SemanticId::new("diff-dirs.size-and-link", 1, Vec::new()));
 fn leaf_demand(shape: Shape) -> SideDemands {
     let demand = match (shape.source_kind(), shape.target) {
         (Some(Kind::File), Some(Kind::File)) => Demand {
@@ -220,7 +238,11 @@ impl Comparator for StatKey {
         compare_leaves(input, StatChecks::default())
     }
     #[cfg(feature = "phase-diagnostics")]
-    fn compare_with_phases(&self, input: ComparisonInput<'_>, phases: &diff_dirs_measure_phases::PhaseContext) -> Result<Comparison, CheckError> {
+    fn compare_with_phases(
+        &self,
+        input: ComparisonInput<'_>,
+        phases: &diff_dirs_measure_phases::PhaseContext,
+    ) -> Result<Comparison, CheckError> {
         compare_leaves_phased(input, StatChecks::default(), phases)
     }
 }
@@ -235,7 +257,11 @@ impl Comparator for SizeAndLink {
         compare_leaves(input, StatChecks::SIZE)
     }
     #[cfg(feature = "phase-diagnostics")]
-    fn compare_with_phases(&self, input: ComparisonInput<'_>, phases: &diff_dirs_measure_phases::PhaseContext) -> Result<Comparison, CheckError> {
+    fn compare_with_phases(
+        &self,
+        input: ComparisonInput<'_>,
+        phases: &diff_dirs_measure_phases::PhaseContext,
+    ) -> Result<Comparison, CheckError> {
         compare_leaves_phased(input, StatChecks::SIZE, phases)
     }
 }
@@ -250,32 +276,58 @@ impl Comparator for StatComparator {
         compare_leaves(input, self.checks)
     }
     #[cfg(feature = "phase-diagnostics")]
-    fn compare_with_phases(&self, input: ComparisonInput<'_>, phases: &diff_dirs_measure_phases::PhaseContext) -> Result<Comparison, CheckError> {
+    fn compare_with_phases(
+        &self,
+        input: ComparisonInput<'_>,
+        phases: &diff_dirs_measure_phases::PhaseContext,
+    ) -> Result<Comparison, CheckError> {
         compare_leaves_phased(input, self.checks, phases)
     }
 }
-pub(crate) fn compare_leaves(input: ComparisonInput<'_>, checks: StatChecks) -> Result<Comparison, CheckError> {
-    let source = input.facts.source.ok_or("missing compatible source facts")?;
-    let target = input.facts.target.ok_or("missing compatible target facts")?;
+pub(crate) fn compare_leaves(
+    input: ComparisonInput<'_>,
+    checks: StatChecks,
+) -> Result<Comparison, CheckError> {
+    let source = input
+        .facts
+        .source
+        .ok_or("missing compatible source facts")?;
+    let target = input
+        .facts
+        .target
+        .ok_or("missing compatible target facts")?;
     let equal = if source.kind == Kind::File {
-        let s = source.attributes.present().ok_or("source attributes were not requested")?;
-        let t = target.attributes.present().ok_or("target attributes were not requested")?;
+        let s = source
+            .attributes
+            .present()
+            .ok_or("source attributes were not requested")?;
+        let t = target
+            .attributes
+            .present()
+            .ok_or("target attributes were not requested")?;
         // Preserve the legacy short circuit: timestamp extraction is not requested
         // by the stat-key predicate when size already establishes a difference.
         (!checks.contains(StatChecks::SIZE) || s.len() == t.len())
             && (!checks.contains(StatChecks::MTIME)
-                || s.modified()
-                    .map_err(|e| crate::Error::io(input.source_path.to_owned(), "read modification time", e))?
-                    == t.modified()
-                        .map_err(|e| crate::Error::io(input.target_path.to_owned(), "read modification time", e))?)
+                || s.modified().map_err(|e| {
+                    crate::Error::io(input.source_path.to_owned(), "read modification time", e)
+                })? == t.modified().map_err(|e| {
+                    crate::Error::io(input.target_path.to_owned(), "read modification time", e)
+                })?)
             && (!checks.contains(StatChecks::MODE) || same_mode(s, t))
     } else {
-        let (Available::Present(s), Available::Present(t)) = (source.literal_link, target.literal_link) else {
+        let (Available::Present(s), Available::Present(t)) =
+            (source.literal_link, target.literal_link)
+        else {
             return Err("literal link was not requested".into());
         };
         s.as_os_str() == t.as_os_str()
     };
-    Ok(if equal { Comparison::Equal } else { Comparison::Different })
+    Ok(if equal {
+        Comparison::Equal
+    } else {
+        Comparison::Different
+    })
 }
 
 /// The same evaluation with each *reached* expression timed separately. The
@@ -290,29 +342,64 @@ pub(crate) fn compare_leaves_phased(
     phases: &diff_dirs_measure_phases::PhaseContext,
 ) -> Result<Comparison, CheckError> {
     use diff_dirs_measure_phases::Class;
-    let source = input.facts.source.ok_or("missing compatible source facts")?;
-    let target = input.facts.target.ok_or("missing compatible target facts")?;
+    let source = input
+        .facts
+        .source
+        .ok_or("missing compatible source facts")?;
+    let target = input
+        .facts
+        .target
+        .ok_or("missing compatible target facts")?;
     let equal = if source.kind == Kind::File {
-        let s = source.attributes.present().ok_or("source attributes were not requested")?;
-        let t = target.attributes.present().ok_or("target attributes were not requested")?;
-        (!checks.contains(StatChecks::SIZE) || phases.predicate(Class::COMPARE_SIZE, || Ok::<_, crate::CheckError>(s.len() == t.len()))?)
+        let s = source
+            .attributes
+            .present()
+            .ok_or("source attributes were not requested")?;
+        let t = target
+            .attributes
+            .present()
+            .ok_or("target attributes were not requested")?;
+        (!checks.contains(StatChecks::SIZE)
+            || phases.predicate(Class::COMPARE_SIZE, || {
+                Ok::<_, crate::CheckError>(s.len() == t.len())
+            })?)
             && (!checks.contains(StatChecks::MTIME)
                 || phases.predicate(Class::COMPARE_MTIME, || {
                     Ok::<_, crate::CheckError>(
-                        s.modified()
-                            .map_err(|e| crate::Error::io(input.source_path.to_owned(), "read modification time", e))?
-                            == t.modified()
-                                .map_err(|e| crate::Error::io(input.target_path.to_owned(), "read modification time", e))?,
+                        s.modified().map_err(|e| {
+                            crate::Error::io(
+                                input.source_path.to_owned(),
+                                "read modification time",
+                                e,
+                            )
+                        })? == t.modified().map_err(|e| {
+                            crate::Error::io(
+                                input.target_path.to_owned(),
+                                "read modification time",
+                                e,
+                            )
+                        })?,
                     )
                 })?)
-            && (!checks.contains(StatChecks::MODE) || phases.predicate(Class::COMPARE_MODE, || Ok::<_, crate::CheckError>(same_mode(s, t)))?)
+            && (!checks.contains(StatChecks::MODE)
+                || phases.predicate(Class::COMPARE_MODE, || {
+                    Ok::<_, crate::CheckError>(same_mode(s, t))
+                })?)
     } else {
-        let (Available::Present(s), Available::Present(t)) = (source.literal_link, target.literal_link) else {
+        let (Available::Present(s), Available::Present(t)) =
+            (source.literal_link, target.literal_link)
+        else {
             return Err("literal link was not requested".into());
         };
-        phases.predicate(Class::COMPARE_LITERAL_LINK, || Ok::<_, crate::CheckError>(s.as_os_str() == t.as_os_str()))?
+        phases.predicate(Class::COMPARE_LITERAL_LINK, || {
+            Ok::<_, crate::CheckError>(s.as_os_str() == t.as_os_str())
+        })?
     };
-    Ok(if equal { Comparison::Equal } else { Comparison::Different })
+    Ok(if equal {
+        Comparison::Equal
+    } else {
+        Comparison::Different
+    })
 }
 
 fn same_mode(s: &std::fs::Metadata, t: &std::fs::Metadata) -> bool {

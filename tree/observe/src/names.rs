@@ -94,7 +94,8 @@ impl NameTable {
         }
         #[cfg(not(unix))]
         {
-            self.names.capacity() * size_of::<OsString>() + self.names.iter().map(OsString::capacity).sum::<usize>()
+            self.names.capacity() * size_of::<OsString>()
+                + self.names.iter().map(OsString::capacity).sum::<usize>()
         }
     }
 }

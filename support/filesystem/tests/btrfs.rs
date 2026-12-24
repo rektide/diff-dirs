@@ -5,7 +5,11 @@ use std::fs::{self, File};
 use std::os::unix::fs::MetadataExt;
 
 fn smoke(compression: Compression) {
-    let rig = match LoopBtrfsBuilder::new("clone-smoke").compression(compression).create().unwrap() {
+    let rig = match LoopBtrfsBuilder::new("clone-smoke")
+        .compression(compression)
+        .create()
+        .unwrap()
+    {
         Availability::Ready(rig) => rig,
         Availability::Skipped(reason) => {
             eprintln!("SKIP loop Btrfs {compression:?}: {reason}");
@@ -20,12 +24,21 @@ fn smoke(compression: Compression) {
     let destination = File::create(&destination_path).unwrap();
     rustix::fs::ioctl_ficlone(&destination, &source).unwrap();
     destination.sync_all().unwrap();
-    assert_ne!(source.metadata().unwrap().ino(), destination.metadata().unwrap().ino());
+    assert_ne!(
+        source.metadata().unwrap().ino(),
+        destination.metadata().unwrap().ino()
+    );
     assert_eq!(destination.metadata().unwrap().nlink(), 1);
-    assert_eq!(fs::read(&files[0]).unwrap(), fs::read(&destination_path).unwrap());
+    assert_eq!(
+        fs::read(&files[0]).unwrap(),
+        fs::read(&destination_path).unwrap()
+    );
     // A receiver write must not change the donor.
     fs::write(&destination_path, b"private receiver").unwrap();
-    assert_ne!(fs::read(&files[0]).unwrap(), fs::read(&destination_path).unwrap());
+    assert_ne!(
+        fs::read(&files[0]).unwrap(),
+        fs::read(&destination_path).unwrap()
+    );
     drop((source, destination));
     rig.close().unwrap();
     assert!(!scratch.exists());

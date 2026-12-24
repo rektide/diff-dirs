@@ -29,15 +29,17 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use diff_dirs_transfer_sync::{
-    CopyPolicy, EffectError, EffectErrorKind, EffectPolicy, FailPolicy, FailureDisposition, FailureSide, MirrorEffectPolicy, Progress,
-    PublicationPolicy, ScopeOptions, SelectionBuilder, StreamFaults, StreamLaneSpec, SyncStream, SyncStreamConfig,
+    CopyPolicy, EffectError, EffectErrorKind, EffectPolicy, FailPolicy, FailureDisposition,
+    FailureSide, MirrorEffectPolicy, Progress, PublicationPolicy, ScopeOptions, SelectionBuilder,
+    StreamFaults, StreamLaneSpec, SyncStream, SyncStreamConfig,
 };
 use diff_dirs_tree_compare::{LaneOutcome, WalkerConfig};
-use diff_dirs_tree_inspect::observation::{
-    DeclaredDirectory, DirectoryInput, EarlyHints, EntryView, FocusedEntry, NameAdmission, ObservationCountersSnapshot, ObservationPolicy,
-    ObserveAll, PolicyError, RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence,
-};
 use diff_dirs_tree_inspect::Execution;
+use diff_dirs_tree_inspect::observation::{
+    DeclaredDirectory, DirectoryInput, EarlyHints, EntryView, FocusedEntry, NameAdmission,
+    ObservationCountersSnapshot, ObservationPolicy, ObserveAll, PolicyError, RootAdmission,
+    RootBinding, ShapeDecision, ShapeInput, SidePresence,
+};
 
 // Deterministic timestamps (nanosecond precision) for independent expected-tree checks.
 fn ts(secs: u64, nanos: u32) -> SystemTime {
@@ -117,7 +119,12 @@ fn write_regular(path: impl AsRef<Path>, bytes: &[u8], mode: u32, mtime: SystemT
         fs::create_dir_all(parent).unwrap();
     }
     fs::write(p, bytes).unwrap();
-    fs::File::options().write(true).open(p).unwrap().set_modified(mtime).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(p)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
     #[cfg(unix)]
     set_mode(p, mode);
     #[cfg(not(unix))]
@@ -309,10 +316,17 @@ fn assert_receiver_inode_isolation(donor: &Path, receivers: &[&Path]) {
                     walk(&path, check_nlink, out);
                 } else if meta.file_type().is_file() {
                     if check_nlink {
-                        assert_eq!(meta.nlink(), 1, "receiver file must be private (nlink == 1): {path:?}");
+                        assert_eq!(
+                            meta.nlink(),
+                            1,
+                            "receiver file must be private (nlink == 1): {path:?}"
+                        );
                     }
                     let inserted = out.insert((meta.dev(), meta.ino()));
-                    assert!(inserted, "duplicate hardlinked file inode inside tree: {path:?}");
+                    assert!(
+                        inserted,
+                        "duplicate hardlinked file inode inside tree: {path:?}"
+                    );
                 }
             }
         }
@@ -446,14 +460,34 @@ fn expected_tree_for(id: ReceiverId, include_a_local_keep: bool) -> TreeSnapshot
 fn populate_donor(donor: &Path) {
     create_dir_with_mode(donor, 0o755);
     create_dir_with_mode(donor.join("pkg"), 0o755);
-    write_regular(donor.join("pkg/changed.txt"), DONOR_CHANGED_BYTES, 0o644, t_donor_new());
-    write_regular(donor.join("pkg/same.txt"), SHARED_SAME_BYTES, 0o755, t_same());
+    write_regular(
+        donor.join("pkg/changed.txt"),
+        DONOR_CHANGED_BYTES,
+        0o644,
+        t_donor_new(),
+    );
+    write_regular(
+        donor.join("pkg/same.txt"),
+        SHARED_SAME_BYTES,
+        0o755,
+        t_same(),
+    );
     create_symlink_or_marker(donor.join("pkg/link"), LITERAL_SYMLINK_TARGET);
     create_dir_with_mode(donor.join("pkg/sub"), 0o750);
     write_regular(donor.join("pkg/sub/deep.txt"), DEEP_BYTES, 0o640, t_deep());
-    write_regular(donor.join("pkg/extra_only_for_c.txt"), EXTRA_BYTES, 0o644, t_extra());
+    write_regular(
+        donor.join("pkg/extra_only_for_c.txt"),
+        EXTRA_BYTES,
+        0o644,
+        t_extra(),
+    );
     create_dir_with_mode(donor.join("untouched"), 0o755);
-    write_regular(donor.join("untouched/donor_only.txt"), UNTOUCHED_BYTES, 0o644, t_untouched());
+    write_regular(
+        donor.join("untouched/donor_only.txt"),
+        UNTOUCHED_BYTES,
+        0o644,
+        t_untouched(),
+    );
 }
 
 /// Populates each receiver's distinct starting state.
@@ -463,16 +497,41 @@ fn populate_receiver(root: &Path, id: ReceiverId) {
     match id {
         ReceiverId::A => {
             write_regular(root.join("pkg/changed.txt"), OLD_A_BYTES, 0o644, t_old_a());
-            write_regular(root.join("pkg/local_keep.txt"), LOCAL_KEEP_A_BYTES, 0o600, t_local_a());
-            write_regular(root.join("pkg/same.txt"), SHARED_SAME_BYTES, 0o755, t_same());
+            write_regular(
+                root.join("pkg/local_keep.txt"),
+                LOCAL_KEEP_A_BYTES,
+                0o600,
+                t_local_a(),
+            );
+            write_regular(
+                root.join("pkg/same.txt"),
+                SHARED_SAME_BYTES,
+                0o755,
+                t_same(),
+            );
         }
         ReceiverId::B => {
-            write_regular(root.join("pkg/obsolete.txt"), OBSOLETE_B_BYTES, 0o644, t_obsolete_b());
-            write_regular(root.join("pkg/same.txt"), SHARED_SAME_BYTES, 0o755, t_same());
+            write_regular(
+                root.join("pkg/obsolete.txt"),
+                OBSOLETE_B_BYTES,
+                0o644,
+                t_obsolete_b(),
+            );
+            write_regular(
+                root.join("pkg/same.txt"),
+                SHARED_SAME_BYTES,
+                0o755,
+                t_same(),
+            );
         }
         ReceiverId::C => {
             write_regular(root.join("pkg/changed.txt"), OLD_C_BYTES, 0o644, t_old_c());
-            write_regular(root.join("pkg/same.txt"), SHARED_SAME_BYTES, 0o755, t_same());
+            write_regular(
+                root.join("pkg/same.txt"),
+                SHARED_SAME_BYTES,
+                0o755,
+                t_same(),
+            );
         }
     }
 }
@@ -504,7 +563,14 @@ impl ObservationPolicy for CohortObsPolicy {
         }
     }
 
-    fn names(&self, ctx: &ReceiverId, parent: &Path, name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+    fn names(
+        &self,
+        ctx: &ReceiverId,
+        parent: &Path,
+        name: &OsStr,
+        _presence: SidePresence,
+        _early: EarlyHints,
+    ) -> NameAdmission {
         if parent.as_os_str().is_empty() {
             return if name == "pkg" {
                 NameAdmission::Observe
@@ -522,17 +588,21 @@ impl ObservationPolicy for CohortObsPolicy {
         NameAdmission::Observe
     }
 
-    fn shape(&self, ctx: &ReceiverId, input: ShapeInput<'_>) -> Result<ShapeDecision<ReceiverId>, PolicyError> {
+    fn shape(
+        &self,
+        ctx: &ReceiverId,
+        input: ShapeInput<'_>,
+    ) -> Result<ShapeDecision<ReceiverId>, PolicyError> {
         let decision = ObserveAll::including_one_sided().shape(&(), input)?;
         Ok(ShapeDecision {
             assessment: decision.assessment,
             demands: decision.demands,
-            default_descent: decision
-                .default_descent
-                .map(|d| diff_dirs_tree_inspect::observation::ChildDescent {
+            default_descent: decision.default_descent.map(|d| {
+                diff_dirs_tree_inspect::observation::ChildDescent {
                     sides: d.sides,
                     context: *ctx,
-                }),
+                }
+            }),
         })
     }
 }
@@ -603,7 +673,14 @@ fn run_cohort(
         ..SyncStreamConfig::default()
     };
 
-    let stream = SyncStream::bind(CohortObsPolicy::new(order), MirrorEffectPolicy::default(), &donor, lanes, cfg).unwrap();
+    let stream = SyncStream::bind(
+        CohortObsPolicy::new(order),
+        MirrorEffectPolicy::default(),
+        &donor,
+        lanes,
+        cfg,
+    )
+    .unwrap();
 
     #[cfg(feature = "parallel")]
     let report = match pool {
@@ -625,8 +702,16 @@ fn run_cohort(
     let mut out = BTreeMap::new();
     for (idx, &id) in order.iter().enumerate() {
         let lane = &report.lanes[idx];
-        assert_eq!(lane.outcome, LaneOutcome::Completed, "lane {id:?} failed in {tag}: {:?}", lane.outcome);
-        assert!(lane.accounting.policy.satisfied, "lane {id:?} policy must be satisfied in {tag}");
+        assert_eq!(
+            lane.outcome,
+            LaneOutcome::Completed,
+            "lane {id:?} failed in {tag}: {:?}",
+            lane.outcome
+        );
+        assert!(
+            lane.accounting.policy.satisfied,
+            "lane {id:?} policy must be satisfied in {tag}"
+        );
         assert_no_stage_artifacts(&roots[&id]);
 
         // Unchanged `pkg/same.txt` must keep its original inode (zero rewrite).
@@ -792,17 +877,26 @@ fn cohort_clean_repeat_performs_zero_payload_writes() {
     let first = run_once();
     for (idx, id) in order.iter().enumerate() {
         assert_eq!(first.lanes[idx].outcome, LaneOutcome::Completed, "{id:?}");
-        assert_eq!(TreeSnapshot::capture(&roots[idx]), expected_tree_for(*id, true));
+        assert_eq!(
+            TreeSnapshot::capture(&roots[idx]),
+            expected_tree_for(*id, true)
+        );
     }
 
     let settled_donor = DonorImmutabilitySnapshot::capture(&donor);
-    let settled_receivers: Vec<_> = roots.iter().map(|p| DonorImmutabilitySnapshot::capture(p)).collect();
+    let settled_receivers: Vec<_> = roots
+        .iter()
+        .map(|p| DonorImmutabilitySnapshot::capture(p))
+        .collect();
 
     let repeat = run_once();
     for (idx, id) in order.iter().enumerate() {
         let lane = &repeat.lanes[idx];
         assert_eq!(lane.outcome, LaneOutcome::Completed, "repeat lane {id:?}");
-        assert!(lane.accounting.policy.satisfied, "repeat lane {id:?} satisfied");
+        assert!(
+            lane.accounting.policy.satisfied,
+            "repeat lane {id:?} satisfied"
+        );
         assert_eq!(lane.accounting.progress.files_copied, 0, "{id:?}");
         assert_eq!(lane.accounting.progress.files_reflinked, 0, "{id:?}");
         assert_eq!(lane.accounting.progress.symlinks_created, 0, "{id:?}");
@@ -828,8 +922,14 @@ fn cohort_clean_repeat_performs_zero_payload_writes() {
 fn continue_independent_lanes_isolates_obstructed_receiver_c_from_a_and_b() {
     // Subcase 1: non-directory regular file obstructing `RouteOnly` prefix `pkg` on C.
     for (tag, order) in [
-        ("continue-obstruct-abc", [ReceiverId::A, ReceiverId::B, ReceiverId::C]),
-        ("continue-obstruct-cba", [ReceiverId::C, ReceiverId::B, ReceiverId::A]),
+        (
+            "continue-obstruct-abc",
+            [ReceiverId::A, ReceiverId::B, ReceiverId::C],
+        ),
+        (
+            "continue-obstruct-cba",
+            [ReceiverId::C, ReceiverId::B, ReceiverId::A],
+        ),
     ] {
         let s = Scratch::new(tag);
         let donor = s.path("donor");
@@ -885,38 +985,72 @@ fn continue_independent_lanes_isolates_obstructed_receiver_c_from_a_and_b() {
         .unwrap();
 
         assert_eq!(DonorImmutabilitySnapshot::capture(&donor), donor_before);
-        assert_receiver_inode_isolation(&donor, &[roots[&ReceiverId::A].as_path(), roots[&ReceiverId::B].as_path()]);
+        assert_receiver_inode_isolation(
+            &donor,
+            &[
+                roots[&ReceiverId::A].as_path(),
+                roots[&ReceiverId::B].as_path(),
+            ],
+        );
 
         for (idx, &id) in order.iter().enumerate() {
             let lane = &report.lanes[idx];
             assert_no_stage_artifacts(&roots[&id]);
             if id == ReceiverId::C {
-                assert!(matches!(lane.outcome, LaneOutcome::Failed { .. }), "{tag}: C must fail");
-                let err = lane.primary_effect_error.as_ref().expect("C primary_effect_error");
+                assert!(
+                    matches!(lane.outcome, LaneOutcome::Failed { .. }),
+                    "{tag}: C must fail"
+                );
+                let err = lane
+                    .primary_effect_error
+                    .as_ref()
+                    .expect("C primary_effect_error");
                 assert_eq!(err.kind, EffectErrorKind::Refused, "{tag}");
                 assert_eq!(err.side, FailureSide::Target, "{tag}");
                 assert_eq!(err.disposition, FailureDisposition::PreRetirement, "{tag}");
                 assert_eq!(lane.accounting.visible_completed, 0, "{tag}");
                 assert_eq!(lane.accounting.progress, Progress::default(), "{tag}");
 
-                let fail = lane.project_failure_with_roots(&donor, &roots[&id]).expect("projected Failure");
-                let receipt = lane.project_failure_receipt_with_roots(&donor, &roots[&id]).expect("projected Receipt");
+                let fail = lane
+                    .project_failure_with_roots(&donor, &roots[&id])
+                    .expect("projected Failure");
+                let receipt = lane
+                    .project_failure_receipt_with_roots(&donor, &roots[&id])
+                    .expect("projected Receipt");
                 assert_eq!(fail.side(), Some(FailureSide::Target), "{tag}");
-                assert_eq!(fail.disposition(), Some(FailureDisposition::PreRetirement), "{tag}");
+                assert_eq!(
+                    fail.disposition(),
+                    Some(FailureDisposition::PreRetirement),
+                    "{tag}"
+                );
                 assert_eq!(receipt.primary.side, Some(FailureSide::Target), "{tag}");
-                assert_eq!(receipt.primary.disposition, Some(FailureDisposition::PreRetirement), "{tag}");
+                assert_eq!(
+                    receipt.primary.disposition,
+                    Some(FailureDisposition::PreRetirement),
+                    "{tag}"
+                );
                 assert_eq!(receipt.visible_completed, 0, "{tag}");
 
                 // Obstructing file survives untouched.
-                assert_eq!(fs::read(roots[&id].join("pkg")).unwrap(), b"obstructing-non-dir-on-c");
+                assert_eq!(
+                    fs::read(roots[&id].join("pkg")).unwrap(),
+                    b"obstructing-non-dir-on-c"
+                );
                 #[cfg(unix)]
                 {
                     let meta = fs::symlink_metadata(roots[&id].join("pkg")).unwrap();
                     assert_eq!((meta.dev(), meta.ino()), c_obstruct_ino);
                 }
             } else {
-                assert_eq!(lane.outcome, LaneOutcome::Completed, "{tag}: healthy {id:?} must complete");
-                assert!(lane.accounting.policy.satisfied, "{tag}: healthy {id:?} satisfied");
+                assert_eq!(
+                    lane.outcome,
+                    LaneOutcome::Completed,
+                    "{tag}: healthy {id:?} must complete"
+                );
+                assert!(
+                    lane.accounting.policy.satisfied,
+                    "{tag}: healthy {id:?} satisfied"
+                );
                 assert_eq!(
                     TreeSnapshot::capture(&roots[&id]),
                     expected_tree_for(id, true),
@@ -933,7 +1067,10 @@ fn continue_independent_lanes_isolates_obstructed_receiver_c_from_a_and_b() {
     }
 
     impl EffectPolicy<ReceiverId> for RefuseProtectedCollapseOnC {
-        fn select(&self, builder: &mut SelectionBuilder<'_, ReceiverId>) -> Result<(), EffectError> {
+        fn select(
+            &self,
+            builder: &mut SelectionBuilder<'_, ReceiverId>,
+        ) -> Result<(), EffectError> {
             self.inner.select(builder)
         }
 
@@ -945,9 +1082,14 @@ fn continue_independent_lanes_isolates_obstructed_receiver_c_from_a_and_b() {
             entry: EntryView<'_>,
         ) -> Result<(), EffectError> {
             if *ctx == ReceiverId::C && entry.name == "protected" {
-                return Err(EffectError::refused("collapse_guard", logical_rel, "receiver C protects descendant"));
+                return Err(EffectError::refused(
+                    "collapse_guard",
+                    logical_rel,
+                    "receiver C protects descendant",
+                ));
             }
-            self.inner.check_collapse_descendant(lane, ctx, logical_rel, entry)
+            self.inner
+                .check_collapse_descendant(lane, ctx, logical_rel, entry)
         }
     }
 
@@ -962,8 +1104,18 @@ fn continue_independent_lanes_isolates_obstructed_receiver_c_from_a_and_b() {
     populate_receiver(&target_b, ReceiverId::B);
     create_dir_with_mode(&target_c, 0o755);
     create_dir_with_mode(target_c.join("pkg"), 0o755);
-    write_regular(target_c.join("pkg/changed.txt/protected"), b"c-protected-child", 0o644, t_old_c());
-    write_regular(target_c.join("pkg/same.txt"), SHARED_SAME_BYTES, 0o755, t_same());
+    write_regular(
+        target_c.join("pkg/changed.txt/protected"),
+        b"c-protected-child",
+        0o644,
+        t_old_c(),
+    );
+    write_regular(
+        target_c.join("pkg/same.txt"),
+        SHARED_SAME_BYTES,
+        0o755,
+        t_same(),
+    );
 
     let report = SyncStream::bind(
         CohortObsPolicy::new(&order),
@@ -972,9 +1124,27 @@ fn continue_independent_lanes_isolates_obstructed_receiver_c_from_a_and_b() {
         },
         &donor,
         vec![
-            StreamLaneSpec::writer(&target_a, ScopeOptions { copy_policy: CopyPolicy::Copy, ..ScopeOptions::default() }),
-            StreamLaneSpec::writer(&target_b, ScopeOptions { copy_policy: CopyPolicy::Copy, ..ScopeOptions::default() }),
-            StreamLaneSpec::writer(&target_c, ScopeOptions { copy_policy: CopyPolicy::Copy, ..ScopeOptions::default() }),
+            StreamLaneSpec::writer(
+                &target_a,
+                ScopeOptions {
+                    copy_policy: CopyPolicy::Copy,
+                    ..ScopeOptions::default()
+                },
+            ),
+            StreamLaneSpec::writer(
+                &target_b,
+                ScopeOptions {
+                    copy_policy: CopyPolicy::Copy,
+                    ..ScopeOptions::default()
+                },
+            ),
+            StreamLaneSpec::writer(
+                &target_c,
+                ScopeOptions {
+                    copy_policy: CopyPolicy::Copy,
+                    ..ScopeOptions::default()
+                },
+            ),
         ],
         SyncStreamConfig {
             fail_policy: FailPolicy::ContinueOtherLanes,
@@ -987,15 +1157,29 @@ fn continue_independent_lanes_isolates_obstructed_receiver_c_from_a_and_b() {
 
     assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed);
     assert_eq!(report.lanes[1].outcome, LaneOutcome::Completed);
-    assert_eq!(TreeSnapshot::capture(&target_a), expected_tree_for(ReceiverId::A, true));
-    assert_eq!(TreeSnapshot::capture(&target_b), expected_tree_for(ReceiverId::B, true));
+    assert_eq!(
+        TreeSnapshot::capture(&target_a),
+        expected_tree_for(ReceiverId::A, true)
+    );
+    assert_eq!(
+        TreeSnapshot::capture(&target_b),
+        expected_tree_for(ReceiverId::B, true)
+    );
 
     let c_lane = &report.lanes[2];
     assert!(matches!(c_lane.outcome, LaneOutcome::Failed { .. }));
-    let c_receipt = c_lane.project_failure_receipt_with_roots(&donor, &target_c).unwrap();
+    let c_receipt = c_lane
+        .project_failure_receipt_with_roots(&donor, &target_c)
+        .unwrap();
     assert_eq!(c_receipt.primary.side, Some(FailureSide::Target));
-    assert_eq!(c_receipt.primary.disposition, Some(FailureDisposition::PreRetirement));
-    assert_eq!(fs::read(target_c.join("pkg/changed.txt/protected")).unwrap(), b"c-protected-child");
+    assert_eq!(
+        c_receipt.primary.disposition,
+        Some(FailureDisposition::PreRetirement)
+    );
+    assert_eq!(
+        fs::read(target_c.join("pkg/changed.txt/protected")).unwrap(),
+        b"c-protected-child"
+    );
 }
 
 /// `FailPolicy::SoftFailFast`: asserts the allowed committed prefix AND
@@ -1025,9 +1209,27 @@ fn soft_fail_fast_records_allowed_committed_prefix_and_explicit_abandonment() {
             MirrorEffectPolicy::default(),
             &donor,
             vec![
-                StreamLaneSpec::writer(&target_a, ScopeOptions { copy_policy: CopyPolicy::Copy, ..ScopeOptions::default() }),
-                StreamLaneSpec::writer(&target_b, ScopeOptions { copy_policy: CopyPolicy::Copy, ..ScopeOptions::default() }),
-                StreamLaneSpec::writer(&target_c, ScopeOptions { copy_policy: CopyPolicy::Copy, ..ScopeOptions::default() }),
+                StreamLaneSpec::writer(
+                    &target_a,
+                    ScopeOptions {
+                        copy_policy: CopyPolicy::Copy,
+                        ..ScopeOptions::default()
+                    },
+                ),
+                StreamLaneSpec::writer(
+                    &target_b,
+                    ScopeOptions {
+                        copy_policy: CopyPolicy::Copy,
+                        ..ScopeOptions::default()
+                    },
+                ),
+                StreamLaneSpec::writer(
+                    &target_c,
+                    ScopeOptions {
+                        copy_policy: CopyPolicy::Copy,
+                        ..ScopeOptions::default()
+                    },
+                ),
             ],
             SyncStreamConfig {
                 walker: WalkerConfig {
@@ -1050,12 +1252,20 @@ fn soft_fail_fast_records_allowed_committed_prefix_and_explicit_abandonment() {
                 "SoftFailFast must terminate lane {id:?} as Failed, got {:?}",
                 lane.outcome
             );
-            assert!(!lane.accounting.policy.satisfied, "abandoned/failed lane {id:?} cannot be satisfied");
+            assert!(
+                !lane.accounting.policy.satisfied,
+                "abandoned/failed lane {id:?} cannot be satisfied"
+            );
             assert_eq!(lane.accounting.visible_completed, 0, "{id:?}");
         }
-        let c_receipt = report.lanes[2].project_failure_receipt_with_roots(&donor, &target_c).unwrap();
+        let c_receipt = report.lanes[2]
+            .project_failure_receipt_with_roots(&donor, &target_c)
+            .unwrap();
         assert_eq!(c_receipt.primary.side, Some(FailureSide::Target));
-        assert_eq!(c_receipt.primary.disposition, Some(FailureDisposition::PreRetirement));
+        assert_eq!(
+            c_receipt.primary.disposition,
+            Some(FailureDisposition::PreRetirement)
+        );
         assert_eq!(fs::read(target_c.join("pkg")).unwrap(), b"obstructing-c");
     }
 
@@ -1085,8 +1295,20 @@ fn soft_fail_fast_records_allowed_committed_prefix_and_explicit_abandonment() {
             MirrorEffectPolicy::default(),
             &donor,
             vec![
-                StreamLaneSpec::writer(&target_a, ScopeOptions { copy_policy: CopyPolicy::Copy, ..ScopeOptions::default() }),
-                StreamLaneSpec::writer(&target_b, ScopeOptions { copy_policy: CopyPolicy::Copy, ..ScopeOptions::default() }),
+                StreamLaneSpec::writer(
+                    &target_a,
+                    ScopeOptions {
+                        copy_policy: CopyPolicy::Copy,
+                        ..ScopeOptions::default()
+                    },
+                ),
+                StreamLaneSpec::writer(
+                    &target_b,
+                    ScopeOptions {
+                        copy_policy: CopyPolicy::Copy,
+                        ..ScopeOptions::default()
+                    },
+                ),
                 StreamLaneSpec::writer(
                     &target_c,
                     ScopeOptions {
@@ -1114,27 +1336,46 @@ fn soft_fail_fast_records_allowed_committed_prefix_and_explicit_abandonment() {
         let c_lane = &report.lanes[2];
         assert!(matches!(c_lane.outcome, LaneOutcome::Failed { .. }));
         assert!(!c_lane.accounting.policy.satisfied);
-        let c_receipt = c_lane.project_failure_receipt_with_roots(&donor, &target_c).unwrap();
+        let c_receipt = c_lane
+            .project_failure_receipt_with_roots(&donor, &target_c)
+            .unwrap();
         assert_eq!(c_receipt.primary.side, Some(FailureSide::Target));
-        assert_eq!(c_receipt.primary.disposition, Some(FailureDisposition::PreRetirement));
-        assert_eq!(c_receipt.primary.relative, PathBuf::from("pkg/sub/deep.txt"));
-        assert!(c_receipt.visible_completed >= 1, "C committed prefix before failing in pkg/sub");
+        assert_eq!(
+            c_receipt.primary.disposition,
+            Some(FailureDisposition::PreRetirement)
+        );
+        assert_eq!(
+            c_receipt.primary.relative,
+            PathBuf::from("pkg/sub/deep.txt")
+        );
+        assert!(
+            c_receipt.visible_completed >= 1,
+            "C committed prefix before failing in pkg/sub"
+        );
 
         // Peers A and B either finished their allowed committed prefix cleanly OR
         // were explicitly abandoned (`Failed`, `!policy.satisfied`) with honest
         // `visible_completed` matching disk state — never claiming `Completed` on
         // a partial tree.
-        for (idx, (id, root)) in [(ReceiverId::A, &target_a), (ReceiverId::B, &target_b)].into_iter().enumerate() {
+        for (idx, (id, root)) in [(ReceiverId::A, &target_a), (ReceiverId::B, &target_b)]
+            .into_iter()
+            .enumerate()
+        {
             let lane = &report.lanes[idx];
             match &lane.outcome {
                 LaneOutcome::Completed => {
                     assert!(lane.accounting.policy.satisfied);
                     assert_eq!(TreeSnapshot::capture(root), expected_tree_for(id, true));
                 }
-                LaneOutcome::Failed { visible_completed, .. } => {
+                LaneOutcome::Failed {
+                    visible_completed, ..
+                } => {
                     assert!(!lane.accounting.policy.satisfied);
                     assert_eq!(*visible_completed, lane.accounting.visible_completed);
-                    assert!(*visible_completed > 0, "{id:?} should retain credit for its committed pkg/ prefix");
+                    assert!(
+                        *visible_completed > 0,
+                        "{id:?} should retain credit for its committed pkg/ prefix"
+                    );
                 }
                 other => panic!("unexpected terminal lane outcome for {id:?}: {other:?}"),
             }
@@ -1159,8 +1400,12 @@ fn shared_donor_failure_reports_donor_pre_retirement_and_preserves_receivers() {
     populate_receiver(&target_b, ReceiverId::B);
     populate_receiver(&target_c, ReceiverId::C);
 
-    let a_old_ino = fs::symlink_metadata(target_a.join("pkg/changed.txt")).unwrap().ino();
-    let c_old_ino = fs::symlink_metadata(target_c.join("pkg/changed.txt")).unwrap().ino();
+    let a_old_ino = fs::symlink_metadata(target_a.join("pkg/changed.txt"))
+        .unwrap()
+        .ino();
+    let c_old_ino = fs::symlink_metadata(target_c.join("pkg/changed.txt"))
+        .unwrap()
+        .ino();
 
     // Make shared donor file unreadable for all three lanes.
     set_mode(donor.join("pkg/changed.txt"), 0o000);
@@ -1170,9 +1415,27 @@ fn shared_donor_failure_reports_donor_pre_retirement_and_preserves_receivers() {
         MirrorEffectPolicy::default(),
         &donor,
         vec![
-            StreamLaneSpec::writer(&target_a, ScopeOptions { copy_policy: CopyPolicy::Copy, ..ScopeOptions::default() }),
-            StreamLaneSpec::writer(&target_b, ScopeOptions { copy_policy: CopyPolicy::Copy, ..ScopeOptions::default() }),
-            StreamLaneSpec::writer(&target_c, ScopeOptions { copy_policy: CopyPolicy::Copy, ..ScopeOptions::default() }),
+            StreamLaneSpec::writer(
+                &target_a,
+                ScopeOptions {
+                    copy_policy: CopyPolicy::Copy,
+                    ..ScopeOptions::default()
+                },
+            ),
+            StreamLaneSpec::writer(
+                &target_b,
+                ScopeOptions {
+                    copy_policy: CopyPolicy::Copy,
+                    ..ScopeOptions::default()
+                },
+            ),
+            StreamLaneSpec::writer(
+                &target_c,
+                ScopeOptions {
+                    copy_policy: CopyPolicy::Copy,
+                    ..ScopeOptions::default()
+                },
+            ),
         ],
         SyncStreamConfig {
             fail_policy: FailPolicy::ContinueOtherLanes,
@@ -1195,32 +1458,70 @@ fn shared_donor_failure_reports_donor_pre_retirement_and_preserves_receivers() {
     .enumerate()
     {
         let lane = &report.lanes[idx];
-        assert!(matches!(lane.outcome, LaneOutcome::Failed { .. }), "{id:?} must fail on unreadable donor");
+        assert!(
+            matches!(lane.outcome, LaneOutcome::Failed { .. }),
+            "{id:?} must fail on unreadable donor"
+        );
         assert!(!lane.accounting.policy.satisfied, "{id:?}");
         assert_no_stage_artifacts(root);
 
-        let fail = lane.project_failure_with_roots(&donor, root).expect("projected Failure");
-        let receipt = lane.project_failure_receipt_with_roots(&donor, root).expect("projected Receipt");
+        let fail = lane
+            .project_failure_with_roots(&donor, root)
+            .expect("projected Failure");
+        let receipt = lane
+            .project_failure_receipt_with_roots(&donor, root)
+            .expect("projected Receipt");
 
         assert_eq!(fail.side(), Some(FailureSide::Donor), "{id:?}");
-        assert_eq!(fail.disposition(), Some(FailureDisposition::PreRetirement), "{id:?}");
+        assert_eq!(
+            fail.disposition(),
+            Some(FailureDisposition::PreRetirement),
+            "{id:?}"
+        );
         assert_eq!(fail.primary.operation, "open_donor", "{id:?}");
         assert_eq!(fail.primary.path, donor.join("pkg/changed.txt"), "{id:?}");
         assert_eq!(fail.raw_os_error(), Some(libc::EACCES), "{id:?}");
 
         assert_eq!(receipt.primary.side, Some(FailureSide::Donor), "{id:?}");
-        assert_eq!(receipt.primary.disposition, Some(FailureDisposition::PreRetirement), "{id:?}");
+        assert_eq!(
+            receipt.primary.disposition,
+            Some(FailureDisposition::PreRetirement),
+            "{id:?}"
+        );
         assert_eq!(receipt.primary.stage, "open_donor", "{id:?}");
-        assert_eq!(receipt.primary.path, donor.join("pkg/changed.txt"), "{id:?}");
+        assert_eq!(
+            receipt.primary.path,
+            donor.join("pkg/changed.txt"),
+            "{id:?}"
+        );
         assert_eq!(receipt.primary.raw_os_error, Some(libc::EACCES), "{id:?}");
     }
 
     // Existing receiver files survived PreRetirement intact (same bytes AND same inodes!).
-    assert_eq!(fs::read(target_a.join("pkg/changed.txt")).unwrap(), OLD_A_BYTES);
-    assert_eq!(fs::symlink_metadata(target_a.join("pkg/changed.txt")).unwrap().ino(), a_old_ino);
-    assert_eq!(fs::read(target_a.join("pkg/local_keep.txt")).unwrap(), LOCAL_KEEP_A_BYTES);
-    assert_eq!(fs::read(target_c.join("pkg/changed.txt")).unwrap(), OLD_C_BYTES);
-    assert_eq!(fs::symlink_metadata(target_c.join("pkg/changed.txt")).unwrap().ino(), c_old_ino);
+    assert_eq!(
+        fs::read(target_a.join("pkg/changed.txt")).unwrap(),
+        OLD_A_BYTES
+    );
+    assert_eq!(
+        fs::symlink_metadata(target_a.join("pkg/changed.txt"))
+            .unwrap()
+            .ino(),
+        a_old_ino
+    );
+    assert_eq!(
+        fs::read(target_a.join("pkg/local_keep.txt")).unwrap(),
+        LOCAL_KEEP_A_BYTES
+    );
+    assert_eq!(
+        fs::read(target_c.join("pkg/changed.txt")).unwrap(),
+        OLD_C_BYTES
+    );
+    assert_eq!(
+        fs::symlink_metadata(target_c.join("pkg/changed.txt"))
+            .unwrap()
+            .ino(),
+        c_old_ino
+    );
     assert!(!target_b.join("pkg/changed.txt").exists());
 }
 
@@ -1232,8 +1533,14 @@ fn shared_donor_failure_reports_donor_pre_retirement_and_preserves_receivers() {
 #[test]
 fn post_publication_wrapper_cleanup_failure_preserves_publication_credit_and_isolates_siblings() {
     for (tag, order) in [
-        ("post-pub-cleanup-abc", [ReceiverId::A, ReceiverId::B, ReceiverId::C]),
-        ("post-pub-cleanup-cba", [ReceiverId::C, ReceiverId::B, ReceiverId::A]),
+        (
+            "post-pub-cleanup-abc",
+            [ReceiverId::A, ReceiverId::B, ReceiverId::C],
+        ),
+        (
+            "post-pub-cleanup-cba",
+            [ReceiverId::C, ReceiverId::B, ReceiverId::A],
+        ),
     ] {
         let s = Scratch::new(tag);
         let donor = s.path("donor");
@@ -1241,7 +1548,10 @@ fn post_publication_wrapper_cleanup_failure_preserves_publication_credit_and_iso
         let donor_before = DonorImmutabilitySnapshot::capture(&donor);
 
         // Absent target roots under 0o755 parent -> Tier 2 PrivateStage wrapper.
-        let roots: BTreeMap<ReceiverId, PathBuf> = order.iter().map(|&id| (id, s.path(id.dir_name()))).collect();
+        let roots: BTreeMap<ReceiverId, PathBuf> = order
+            .iter()
+            .map(|&id| (id, s.path(id.dir_name())))
+            .collect();
 
         let lanes: Vec<_> = order
             .iter()
@@ -1276,7 +1586,11 @@ fn post_publication_wrapper_cleanup_failure_preserves_publication_credit_and_iso
         .run_to_completion()
         .unwrap();
 
-        assert_eq!(DonorImmutabilitySnapshot::capture(&donor), donor_before, "{tag}");
+        assert_eq!(
+            DonorImmutabilitySnapshot::capture(&donor),
+            donor_before,
+            "{tag}"
+        );
         assert_receiver_inode_isolation(
             &donor,
             &[
@@ -1289,27 +1603,63 @@ fn post_publication_wrapper_cleanup_failure_preserves_publication_credit_and_iso
         for (idx, &id) in order.iter().enumerate() {
             let lane = &report.lanes[idx];
             if id == ReceiverId::C {
-                assert!(matches!(lane.outcome, LaneOutcome::Failed { .. }), "{tag}: C must report wrapper cleanup failure");
-                assert_eq!(lane.accounting.published_roots, 1, "{tag}: published root credit must survive");
-                assert!(lane.accounting.visible_completed > 0, "{tag}: visible credit must survive");
+                assert!(
+                    matches!(lane.outcome, LaneOutcome::Failed { .. }),
+                    "{tag}: C must report wrapper cleanup failure"
+                );
+                assert_eq!(
+                    lane.accounting.published_roots, 1,
+                    "{tag}: published root credit must survive"
+                );
+                assert!(
+                    lane.accounting.visible_completed > 0,
+                    "{tag}: visible credit must survive"
+                );
 
-                let fail = lane.project_failure_with_roots(&donor, &roots[&id]).expect("projected Failure");
-                let receipt = lane.project_failure_receipt_with_roots(&donor, &roots[&id]).expect("projected Receipt");
+                let fail = lane
+                    .project_failure_with_roots(&donor, &roots[&id])
+                    .expect("projected Failure");
+                let receipt = lane
+                    .project_failure_receipt_with_roots(&donor, &roots[&id])
+                    .expect("projected Receipt");
                 assert_eq!(fail.side(), Some(FailureSide::Target), "{tag}");
-                assert_eq!(fail.disposition(), Some(FailureDisposition::PublishedCleanupFailed), "{tag}");
+                assert_eq!(
+                    fail.disposition(),
+                    Some(FailureDisposition::PublishedCleanupFailed),
+                    "{tag}"
+                );
                 assert_eq!(fail.primary.operation, "remove_private_wrapper", "{tag}");
                 assert_eq!(receipt.published_roots, 1, "{tag}");
-                assert_eq!(receipt.visible_completed, lane.accounting.visible_completed, "{tag}");
-                assert_eq!(receipt.primary.disposition, Some(FailureDisposition::PublishedCleanupFailed), "{tag}");
+                assert_eq!(
+                    receipt.visible_completed, lane.accounting.visible_completed,
+                    "{tag}"
+                );
+                assert_eq!(
+                    receipt.primary.disposition,
+                    Some(FailureDisposition::PublishedCleanupFailed),
+                    "{tag}"
+                );
 
                 // Because publication succeeded before wrapper rmdir failed, C's
                 // published directory contains the complete expected tree!
-                assert_eq!(TreeSnapshot::capture(&roots[&id]), expected_tree_for(ReceiverId::C, false), "{tag}");
+                assert_eq!(
+                    TreeSnapshot::capture(&roots[&id]),
+                    expected_tree_for(ReceiverId::C, false),
+                    "{tag}"
+                );
             } else {
-                assert_eq!(lane.outcome, LaneOutcome::Completed, "{tag}: sibling {id:?} must complete");
+                assert_eq!(
+                    lane.outcome,
+                    LaneOutcome::Completed,
+                    "{tag}: sibling {id:?} must complete"
+                );
                 assert!(lane.accounting.policy.satisfied, "{tag}");
                 assert_eq!(lane.accounting.published_roots, 1, "{tag}");
-                assert_eq!(TreeSnapshot::capture(&roots[&id]), expected_tree_for(id, false), "{tag}");
+                assert_eq!(
+                    TreeSnapshot::capture(&roots[&id]),
+                    expected_tree_for(id, false),
+                    "{tag}"
+                );
             }
         }
     }
@@ -1378,7 +1728,10 @@ fn measure_identical_receivers_run(
     assert_receiver_inode_isolation(&donor, &root_refs);
     for (idx, root) in roots.iter().enumerate() {
         assert_eq!(report.lanes[idx].outcome, LaneOutcome::Completed);
-        assert_eq!(TreeSnapshot::capture(root), expected_tree_for(ReceiverId::B, false));
+        assert_eq!(
+            TreeSnapshot::capture(root),
+            expected_tree_for(ReceiverId::B, false)
+        );
         assert_no_stage_artifacts(root);
     }
     report.metrics.observation
@@ -1411,14 +1764,22 @@ fn joined_n3_cohort_shares_donor_reads_1x_vs_three_independent_walks() {
         #[cfg(feature = "parallel")]
         None,
     );
-    let indep_donor_listings = single.donor_listings + indep_1.donor_listings + indep_2.donor_listings;
-    let indep_donor_lstat =
-        single.donor_metadata_acquisitions + indep_1.donor_metadata_acquisitions + indep_2.donor_metadata_acquisitions;
-    let indep_donor_links = single.donor_link_acquisitions + indep_1.donor_link_acquisitions + indep_2.donor_link_acquisitions;
-    let indep_target_listings = single.target_listings + indep_1.target_listings + indep_2.target_listings;
-    let indep_target_lstat =
-        single.target_metadata_acquisitions + indep_1.target_metadata_acquisitions + indep_2.target_metadata_acquisitions;
-    let indep_comparisons = single.comparisons_evaluated + indep_1.comparisons_evaluated + indep_2.comparisons_evaluated;
+    let indep_donor_listings =
+        single.donor_listings + indep_1.donor_listings + indep_2.donor_listings;
+    let indep_donor_lstat = single.donor_metadata_acquisitions
+        + indep_1.donor_metadata_acquisitions
+        + indep_2.donor_metadata_acquisitions;
+    let indep_donor_links = single.donor_link_acquisitions
+        + indep_1.donor_link_acquisitions
+        + indep_2.donor_link_acquisitions;
+    let indep_target_listings =
+        single.target_listings + indep_1.target_listings + indep_2.target_listings;
+    let indep_target_lstat = single.target_metadata_acquisitions
+        + indep_1.target_metadata_acquisitions
+        + indep_2.target_metadata_acquisitions;
+    let indep_comparisons = single.comparisons_evaluated
+        + indep_1.comparisons_evaluated
+        + indep_2.comparisons_evaluated;
 
     let joined = measure_identical_receivers_run(
         "count-joined-n3",
@@ -1445,10 +1806,16 @@ fn joined_n3_cohort_shares_donor_reads_1x_vs_three_independent_walks() {
     );
 
     assert!(single.donor_listings > 0, "donor must be listed");
-    assert!(single.donor_metadata_acquisitions > 0, "donor metadata must be acquired");
+    assert!(
+        single.donor_metadata_acquisitions > 0,
+        "donor metadata must be acquired"
+    );
 
     // Shared donor work stays strictly 1x in the joined N=3 walk!
-    assert_eq!(joined.donor_listings, single.donor_listings, "donor readdir must stay 1x");
+    assert_eq!(
+        joined.donor_listings, single.donor_listings,
+        "donor readdir must stay 1x"
+    );
     assert_eq!(
         joined.donor_metadata_acquisitions, single.donor_metadata_acquisitions,
         "donor lstat must stay 1x"
@@ -1475,10 +1842,18 @@ fn joined_n3_cohort_shares_donor_reads_1x_vs_three_independent_walks() {
 #[cfg(feature = "parallel")]
 #[test]
 fn cohort_release_scenario_parallel_borrowed_pool_matches_sequential_and_shares_donor_reads() {
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
 
     // Release cohort [A, B, C] and [C, B, A]: sequential vs borrowed Rayon pool.
-    let seq_abc = run_cohort("seq-vs-par-seq-abc", &[ReceiverId::A, ReceiverId::B, ReceiverId::C], Execution::Sequential, None);
+    let seq_abc = run_cohort(
+        "seq-vs-par-seq-abc",
+        &[ReceiverId::A, ReceiverId::B, ReceiverId::C],
+        Execution::Sequential,
+        None,
+    );
     let par_abc = run_cohort(
         "seq-vs-par-par-abc",
         &[ReceiverId::A, ReceiverId::B, ReceiverId::C],
@@ -1492,20 +1867,40 @@ fn cohort_release_scenario_parallel_borrowed_pool_matches_sequential_and_shares_
         Some(&pool),
     );
 
-    assert_eq!(par_abc, seq_abc, "parallel borrowed pool [A,B,C] must match sequential exactly");
-    assert_eq!(par_cba, seq_abc, "parallel borrowed pool [C,B,A] must match sequential exactly");
+    assert_eq!(
+        par_abc, seq_abc,
+        "parallel borrowed pool [A,B,C] must match sequential exactly"
+    );
+    assert_eq!(
+        par_cba, seq_abc,
+        "parallel borrowed pool [C,B,A] must match sequential exactly"
+    );
 
     // 1x shared donor read counts hold identically under borrowed-pool Execution::Parallel.
-    let single_seq = measure_identical_receivers_run("par-share-single", 1, Execution::Sequential, None);
-    let joined_par = measure_identical_receivers_run("par-share-joined-n3", 3, Execution::Parallel, Some(&pool));
+    let single_seq =
+        measure_identical_receivers_run("par-share-single", 1, Execution::Sequential, None);
+    let joined_par =
+        measure_identical_receivers_run("par-share-joined-n3", 3, Execution::Parallel, Some(&pool));
 
-    assert_eq!(joined_par.donor_listings, single_seq.donor_listings, "parallel donor readdir must stay 1x");
+    assert_eq!(
+        joined_par.donor_listings, single_seq.donor_listings,
+        "parallel donor readdir must stay 1x"
+    );
     assert_eq!(
         joined_par.donor_metadata_acquisitions, single_seq.donor_metadata_acquisitions,
         "parallel donor lstat must stay 1x"
     );
-    assert_eq!(joined_par.donor_link_acquisitions, single_seq.donor_link_acquisitions);
+    assert_eq!(
+        joined_par.donor_link_acquisitions,
+        single_seq.donor_link_acquisitions
+    );
     assert_eq!(joined_par.target_listings, single_seq.target_listings * 3);
-    assert_eq!(joined_par.target_metadata_acquisitions, single_seq.target_metadata_acquisitions * 3);
-    assert_eq!(joined_par.comparisons_evaluated, single_seq.comparisons_evaluated * 3);
+    assert_eq!(
+        joined_par.target_metadata_acquisitions,
+        single_seq.target_metadata_acquisitions * 3
+    );
+    assert_eq!(
+        joined_par.comparisons_evaluated,
+        single_seq.comparisons_evaluated * 3
+    );
 }

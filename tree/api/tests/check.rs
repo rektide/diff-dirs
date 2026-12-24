@@ -41,10 +41,19 @@ fn roots_and_every_equal_entry_have_borrowed_side_path_and_metadata() {
     let seen = Mutex::new(Vec::new());
     let check = |entry: Entry<'_>| -> Result<(), CheckError> {
         assert_eq!(entry.purpose, Purpose::Compare);
-        assert_eq!(entry.root, if entry.side == Side::Original { &f.original } else { &f.target });
-        seen.lock()
-            .unwrap()
-            .push((entry.relative_path().to_path_buf(), entry.side, entry.metadata.is_dir()));
+        assert_eq!(
+            entry.root,
+            if entry.side == Side::Original {
+                &f.original
+            } else {
+                &f.target
+            }
+        );
+        seen.lock().unwrap().push((
+            entry.relative_path().to_path_buf(),
+            entry.side,
+            entry.metadata.is_dir(),
+        ));
         Ok(())
     };
     let mut walk = walk_checked(&f.original, &f.target, check).unwrap();
@@ -78,7 +87,10 @@ fn root_refusal_precedes_contents_and_audit_covers_opaque_interiors() {
         assert_eq!(entry.relative_path(), Path::new(""));
         Err("root refused before listing".into())
     };
-    assert!(matches!(walk_checked(&f.original, &f.target, check), Err(Error::Refused { .. })));
+    assert!(matches!(
+        walk_checked(&f.original, &f.target, check),
+        Err(Error::Refused { .. })
+    ));
 }
 
 #[cfg(unix)]
@@ -97,7 +109,12 @@ fn literal_links_are_available_without_following_and_special_facts_reach_check()
         }
         Ok(())
     };
-    assert!(walk_checked(&f.original, &f.target, check).unwrap().next().is_none());
+    assert!(
+        walk_checked(&f.original, &f.target, check)
+            .unwrap()
+            .next()
+            .is_none()
+    );
     assert_eq!(*links.lock().unwrap(), [Side::Original, Side::Target]);
     let _socket = UnixListener::bind(f.target.join("special")).unwrap();
     let check = |entry: Entry<'_>| -> Result<(), CheckError> {
@@ -107,7 +124,10 @@ fn literal_links_are_available_without_following_and_special_facts_reach_check()
         Ok(())
     };
     assert!(matches!(
-        walk_checked(&f.original, &f.target, check).unwrap().next().unwrap(),
+        walk_checked(&f.original, &f.target, check)
+            .unwrap()
+            .next()
+            .unwrap(),
         Err(Error::Refused { .. })
     ));
 }
@@ -121,12 +141,18 @@ fn parallel_refusal_prevents_child_admission_and_retains_ordered_prefix_at_k_zer
     }
     f.both_file("a/deep/leaf", b"same");
     f.both_file("z/deep/leaf", b"same");
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
     for k in [0, 1, 32] {
         let calls = Mutex::new(Vec::new());
         let check = |entry: Entry<'_>| -> Result<(), CheckError> {
             assert!(!entry.relative_path().starts_with("b/denied/never-open"));
-            calls.lock().unwrap().push(entry.relative_path().to_path_buf());
+            calls
+                .lock()
+                .unwrap()
+                .push(entry.relative_path().to_path_buf());
             if entry.relative_path() == Path::new("b/denied") {
                 return Err("refuse before descent".into());
             }
@@ -136,8 +162,12 @@ fn parallel_refusal_prevents_child_admission_and_retains_ordered_prefix_at_k_zer
             Ok(())
         };
         let limits = diff_dirs::ParallelLimits::new(std::num::NonZeroUsize::new(4).unwrap(), k);
-        let mut walk = diff_dirs::walk_in_pool_checked(&f.original, &f.target, &pool, limits, check).unwrap();
-        assert_eq!(walk.next().unwrap().unwrap_err().path(), f.original.join("b/denied"));
+        let mut walk =
+            diff_dirs::walk_in_pool_checked(&f.original, &f.target, &pool, limits, check).unwrap();
+        assert_eq!(
+            walk.next().unwrap().unwrap_err().path(),
+            f.original.join("b/denied")
+        );
         let count = calls.lock().unwrap().len();
         assert!(walk.next().is_none());
         assert_eq!(calls.lock().unwrap().len(), count); // all work already joined
@@ -157,7 +187,10 @@ fn real_parallel_checks_run_outside_frontier_lock_and_divergence_seals_stay_clos
     f.both_dir("b");
     f.both_file("a/leaf", b"same");
     f.both_file("b/leaf", b"same");
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
     let entered = Mutex::new(0);
     let changed = Condvar::new();
     // Instrumentation is deliberately stateful to detect the placement, not a
@@ -167,23 +200,30 @@ fn real_parallel_checks_run_outside_frontier_lock_and_divergence_seals_stay_clos
             let mut arrivals = entered.lock().unwrap();
             *arrivals += 1;
             changed.notify_all();
-            let (arrivals, timeout) = changed.wait_timeout_while(arrivals, Duration::from_secs(5), |arrivals| *arrivals < 2).unwrap();
+            let (arrivals, timeout) = changed
+                .wait_timeout_while(arrivals, Duration::from_secs(5), |arrivals| *arrivals < 2)
+                .unwrap();
             assert!(!timeout.timed_out());
             assert_eq!(*arrivals, 2);
         }
         Ok(())
     };
     let limits = diff_dirs::ParallelLimits::for_pool(&pool);
-    let mut walk = diff_dirs::walk_in_pool_checked(&f.original, &f.target, &pool, limits, check).unwrap();
+    let mut walk =
+        diff_dirs::walk_in_pool_checked(&f.original, &f.target, &pool, limits, check).unwrap();
     assert!(walk.next().is_none());
     assert!(walk.into_summary().is_clean());
 
     support::file(&f.original.join("new"), b"root divergence");
     let check = |entry: Entry<'_>| -> Result<(), CheckError> {
-        assert!(entry.name != "leaf", "descendant inspected through a closed divergence seal");
+        assert!(
+            entry.name != "leaf",
+            "descendant inspected through a closed divergence seal"
+        );
         Ok(())
     };
-    let mut walk = diff_dirs::walk_in_pool_checked(&f.original, &f.target, &pool, limits, check).unwrap();
+    let mut walk =
+        diff_dirs::walk_in_pool_checked(&f.original, &f.target, &pool, limits, check).unwrap();
     assert_eq!(walk.next().unwrap().unwrap().dir, Path::new(""));
     assert!(walk.prune_here());
     assert!(walk.next().is_none());

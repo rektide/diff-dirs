@@ -24,12 +24,15 @@ pub use layout::LayoutBindingCache;
 pub use listing::{Entry, read_directory, read_directory_with};
 pub use names::{NameId, NameTable};
 pub use resources::{ObservationBackend, ObservationConfig, ObservationResources, ResourceError};
-pub use xattr::{XattrNamespace, XattrObservation, XattrSet, matches_namespace, read_xattrs_nofollow};
+pub use xattr::{
+    XattrNamespace, XattrObservation, XattrSet, matches_namespace, read_xattrs_nofollow,
+};
 
 /// Obtain metadata for the named entry itself, never following its final symlink.
 /// Ancestor confinement remains the caller's responsibility.
 pub fn symlink_metadata(path: &Path) -> Result<Metadata, Error> {
-    fs::symlink_metadata(path).map_err(|source| Error::io(path.to_path_buf(), "inspect entry", source))
+    fs::symlink_metadata(path)
+        .map_err(|source| Error::io(path.to_path_buf(), "inspect entry", source))
 }
 
 /// Read a symlink's literal native target spelling, without following it.

@@ -2,7 +2,10 @@ use std::path::Path;
 
 use diff_dirs_tree_inspect::{CheckError, Comparison, DesiredInput, Kind, LeafId, NodeId};
 
-use super::{ListedEntryCandidate, ListedGuard, ListedIntent, ListedRelation, ListedTarget, PreparedLeafList, RetainedAttributes};
+use super::{
+    ListedEntryCandidate, ListedGuard, ListedIntent, ListedRelation, ListedTarget,
+    PreparedLeafList, RetainedAttributes,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -32,28 +35,13 @@ pub(super) enum ListedAction {
     KeepLeaf,
     ConfirmAbsent,
     PreserveTree,
-    InstallLeaf {
-        destination: ListedDestination,
-    },
-    RemoveLeaf {
-        owned_leaf: LeafId,
-    },
-    KeepDir {
-        child: Context,
-    },
-    CreateDir {
-        child: Context,
-    },
-    ExpandDir {
-        owned_leaf: LeafId,
-        child: Context,
-    },
-    CollapseToLeaf {
-        child: Context,
-    },
-    RemoveDir {
-        child: Context,
-    },
+    InstallLeaf { destination: ListedDestination },
+    RemoveLeaf { owned_leaf: LeafId },
+    KeepDir { child: Context },
+    CreateDir { child: Context },
+    ExpandDir { owned_leaf: LeafId, child: Context },
+    CollapseToLeaf { child: Context },
+    RemoveDir { child: Context },
 }
 
 impl ListedAction {
@@ -110,7 +98,9 @@ impl<'a, G: ListedGuard> Selector<'a, G> {
             .owned_node
             .and_then(|root| {
                 let root = self.target.owned.index.node(root)?;
-                path.starts_with(&root.relative).then(|| self.target.owned.index.find(path)).flatten()
+                path.starts_with(&root.relative)
+                    .then(|| self.target.owned.index.find(path))
+                    .flatten()
             })
             .and_then(|n| self.target.owned.index.node(n).map(|node| (n, node)));
         ListedRelation {
@@ -121,7 +111,9 @@ impl<'a, G: ListedGuard> Selector<'a, G> {
     }
 
     pub fn validate_context(&self, relative: &Path, context: &Context) -> Result<(), CheckError> {
-        if context.intent != self.target.intent || context.retained_attributes != self.target.retained_attributes {
+        if context.intent != self.target.intent
+            || context.retained_attributes != self.target.retained_attributes
+        {
             return Err("invalid listed context interpretation".into());
         }
         let slice = self
@@ -133,11 +125,18 @@ impl<'a, G: ListedGuard> Selector<'a, G> {
         if !relative.starts_with(&slice.relative) {
             return Err("listed context escaped enclosing desired slice".into());
         }
-        if context.intent == ListedIntent::CreateAbsent && (context.owned_node.is_some() || !matches!(context.mode, Mode::Declared)) {
+        if context.intent == ListedIntent::CreateAbsent
+            && (context.owned_node.is_some() || !matches!(context.mode, Mode::Declared))
+        {
             return Err("strict-create context has owned authority".into());
         }
         if let Some(node) = context.owned_node {
-            let node = self.target.owned.index.node(node).ok_or("unknown owned node")?;
+            let node = self
+                .target
+                .owned
+                .index
+                .node(node)
+                .ok_or("unknown owned node")?;
             if node.leaf.is_some() || node.relative != relative {
                 return Err("owned scope is not this exact structural directory".into());
             }
@@ -147,7 +146,13 @@ impl<'a, G: ListedGuard> Selector<'a, G> {
                 return Err("private desired preparation escaped its S-only slice".into());
             }
             Mode::Coupled { root } => {
-                let root = self.target.owned.index.node(root).filter(|n| n.leaf.is_none()).ok_or("invalid coupled root")?;
+                let root = self
+                    .target
+                    .owned
+                    .index
+                    .node(root)
+                    .filter(|n| n.leaf.is_none())
+                    .ok_or("invalid coupled root")?;
                 if !relative.starts_with(&root.relative) || context.owned_node.is_none() {
                     return Err("coupled removal escaped its owned subtree".into());
                 }
@@ -155,7 +160,11 @@ impl<'a, G: ListedGuard> Selector<'a, G> {
             _ => {}
         }
         if !matches!(context.mode, Mode::Coupled { .. })
-            && let Some(node) = self.desired.index.find(relative).and_then(|id| self.desired.index.node(id))
+            && let Some(node) = self
+                .desired
+                .index
+                .find(relative)
+                .and_then(|id| self.desired.index.node(id))
             && node.leaf.is_none()
             && node.relative != slice.relative
         {
@@ -164,7 +173,11 @@ impl<'a, G: ListedGuard> Selector<'a, G> {
         Ok(())
     }
 
-    pub fn lower(&self, context: &Context, at: ListedEntryCandidate<'_>) -> Result<ListedAction, CheckError> {
+    pub fn lower(
+        &self,
+        context: &Context,
+        at: ListedEntryCandidate<'_>,
+    ) -> Result<ListedAction, CheckError> {
         let path = at.relative();
         let relation = self.relation(context, &path);
         if relation.desired != at.desired {
@@ -186,7 +199,9 @@ impl<'a, G: ListedGuard> Selector<'a, G> {
                     destination: ListedDestination::AbsentOnly,
                 }),
                 Some(Kind::File | Kind::Symlink) if relation.owned_leaf.is_some() => {
-                    if matches!(context.intent, ListedIntent::RefreshOwned(_)) && at.comparison == Comparison::Equal {
+                    if matches!(context.intent, ListedIntent::RefreshOwned(_))
+                        && at.comparison == Comparison::Equal
+                    {
                         return Ok(ListedAction::KeepLeaf);
                     }
                     Ok(ListedAction::InstallLeaf {
@@ -203,7 +218,9 @@ impl<'a, G: ListedGuard> Selector<'a, G> {
             },
             Some(DesiredInput::Directory { node }) => {
                 child.desired_slice = node;
-                child.owned_node = relation.owned_directory.filter(|_| target_kind == Some(Kind::Directory));
+                child.owned_node = relation
+                    .owned_directory
+                    .filter(|_| target_kind == Some(Kind::Directory));
                 match target_kind {
                     None => Ok(ListedAction::CreateDir { child }),
                     Some(Kind::Directory) => Ok(ListedAction::KeepDir { child }),
@@ -256,7 +273,8 @@ mod tests {
 
     #[test]
     fn lowering_enforces_exact_ownership_and_context_invariants() {
-        let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.test-agent/listed-selection");
+        let scratch =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.test-agent/listed-selection");
         std::fs::create_dir_all(&scratch).unwrap();
         let temp = tempfile::tempdir_in(std::fs::canonicalize(&scratch).unwrap()).unwrap();
         let source_root = temp.path().join("source");

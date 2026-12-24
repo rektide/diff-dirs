@@ -10,11 +10,14 @@ use diff_dirs_tree_observe as observe;
 
 use crate::acquire::{Acquire, Physical};
 use crate::observation::{
-    Available, DirectoryInput, EarlyHints, GroupLaneRequest, NameAdmission, ObservationCounters, ObservationPolicy, ObserveAll, PolicyError, RootAdmission,
-    RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides, SourceObservation, observe_group, observe_group_using,
+    Available, DirectoryInput, EarlyHints, GroupLaneRequest, NameAdmission, ObservationCounters,
+    ObservationPolicy, ObserveAll, PolicyError, RootAdmission, RootBinding, ShapeDecision,
+    ShapeInput, SidePresence, Sides, SourceObservation, observe_group, observe_group_using,
 };
 use crate::test_support::{Fixture, file};
-use crate::{Comparison, ComparisonRecipe, Demand, Error, Execution, Kind, ObservationResources, SideDemands};
+use crate::{
+    Comparison, ComparisonRecipe, Demand, Error, Execution, Kind, ObservationResources, SideDemands,
+};
 
 struct FaultAcquire<'a> {
     inner: Physical<'a>,
@@ -38,9 +41,15 @@ impl<'a> FaultAcquire<'a> {
 
 impl Acquire for FaultAcquire<'_> {
     #[cfg(feature = "file-comparison")]
-    fn open_regular(&self, path: &Path, expected: &Metadata) -> Result<observe::file::Observed<observe::file::RegularFile>, Error> {
+    fn open_regular(
+        &self,
+        path: &Path,
+        expected: &Metadata,
+    ) -> Result<observe::file::Observed<observe::file::RegularFile>, Error> {
         if self.fail_open_regular.load(Ordering::Relaxed) {
-            return Ok(observe::file::Observed::Unresolved(observe::file::OBSERVED_CHANGE));
+            return Ok(observe::file::Observed::Unresolved(
+                observe::file::OBSERVED_CHANGE,
+            ));
         }
         self.inner.open_regular(path, expected)
     }
@@ -62,7 +71,10 @@ impl Acquire for FaultAcquire<'_> {
             return Err(Error::Io {
                 path: path.to_owned(),
                 operation: "read symlink",
-                source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "injected read_link failure"),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "injected read_link failure",
+                ),
             });
         }
         self.inner.link(path)
@@ -82,12 +94,22 @@ impl ObservationPolicy for AttrOnlyPolicy {
         })
     }
 
-    fn names(&self, _ctx: &(), _parent: &Path, _name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+    fn names(
+        &self,
+        _ctx: &(),
+        _parent: &Path,
+        _name: &OsStr,
+        _presence: SidePresence,
+        _early: EarlyHints,
+    ) -> NameAdmission {
         NameAdmission::Observe
     }
 
     fn shape(&self, _ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
-        let src_present = matches!(input.source_kind, SourceObservation::Observed(Available::Present(_)));
+        let src_present = matches!(
+            input.source_kind,
+            SourceObservation::Observed(Available::Present(_))
+        );
         let tgt_present = matches!(input.target_kind, Available::Present(_));
         Ok(ShapeDecision::compare(
             ComparisonRecipe::stat_key(),
@@ -122,7 +144,10 @@ fn acquisition_cell_cross_lane_isolation_failed_and_successful_late_read_link() 
     // (so initial observation does NOT demand `literal_link` for either lane).
     file(&target_b.join("data.txt"), b"payload");
     crate::test_support::set_time(&target_b.join("data.txt"), crate::test_support::timestamp());
-    crate::test_support::set_time(&f.original.join("data.txt"), crate::test_support::timestamp());
+    crate::test_support::set_time(
+        &f.original.join("data.txt"),
+        crate::test_support::timestamp(),
+    );
 
     let resources = Arc::new(ObservationResources::default());
     let counters = Arc::new(ObservationCounters::new(2));
@@ -176,7 +201,11 @@ fn acquisition_cell_cross_lane_isolation_failed_and_successful_late_read_link() 
         .index;
 
     // Lane 0 performs late `read_link` enrichment and hits injected failure.
-    let err = group.lane_mut(0).unwrap().enrich_donor_link_using(link_idx_0, &fault).unwrap_err();
+    let err = group
+        .lane_mut(0)
+        .unwrap()
+        .enrich_donor_link_using(link_idx_0, &fault)
+        .unwrap_err();
     assert!(err.to_string().contains("injected read_link failure"));
 
     // Verify Lane 0 sees `Failed("read_link")` for literal_link, yet its own `kind` and `attributes` stay Present!
@@ -234,17 +263,45 @@ fn acquisition_cell_cross_lane_isolation_failed_and_successful_late_read_link() 
         &ok_fault,
     );
     let mut group2 = obs2.group;
-    let idx0 = group2.lane(0).unwrap().entries().find(|e| e.name == "link").unwrap().index;
-    let idx1 = group2.lane(1).unwrap().entries().find(|e| e.name == "link").unwrap().index;
+    let idx0 = group2
+        .lane(0)
+        .unwrap()
+        .entries()
+        .find(|e| e.name == "link")
+        .unwrap()
+        .index;
+    let idx1 = group2
+        .lane(1)
+        .unwrap()
+        .entries()
+        .find(|e| e.name == "link")
+        .unwrap()
+        .index;
 
     let target_text = group2.lane_mut(0).unwrap().enrich_donor_link(idx0).unwrap();
     assert_eq!(target_text, Path::new("data.txt"));
     assert_eq!(
-        group2.lane(0).unwrap().entry(idx0).source.observed().unwrap().unwrap().literal_link,
+        group2
+            .lane(0)
+            .unwrap()
+            .entry(idx0)
+            .source
+            .observed()
+            .unwrap()
+            .unwrap()
+            .literal_link,
         Available::Present(Path::new("data.txt"))
     );
     assert_eq!(
-        group2.lane(1).unwrap().entry(idx1).source.observed().unwrap().unwrap().literal_link,
+        group2
+            .lane(1)
+            .unwrap()
+            .entry(idx1)
+            .source
+            .observed()
+            .unwrap()
+            .unwrap()
+            .literal_link,
         Available::NotRequested,
         "Lane 0's successful late read_link must NEVER leak into Lane 1's masked view"
     );
@@ -263,7 +320,11 @@ fn acquisition_cell_cross_lane_isolation_file_comparison_never_poisons_or_leaks_
                 sides: Sides::BOTH,
             })
         }
-        fn shape(&self, _ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+        fn shape(
+            &self,
+            _ctx: &(),
+            input: ShapeInput<'_>,
+        ) -> Result<ShapeDecision<()>, PolicyError> {
             let recipe = if input.lane == 0 {
                 ComparisonRecipe::exact_bytes()
             } else {
@@ -349,8 +410,24 @@ fn acquisition_cell_cross_lane_isolation_file_comparison_never_poisons_or_leaks_
     assert_eq!(entry1.comparison, Comparison::Equal);
     assert_eq!(entry1.terminal_comparison, Available::NotRequested);
     assert!(entry1.paired_comparison.is_not_requested());
-    assert!(entry1.source.observed().unwrap().unwrap().attributes.is_present());
-    assert!(entry1.source.observed().unwrap().unwrap().comparison.is_not_requested());
+    assert!(
+        entry1
+            .source
+            .observed()
+            .unwrap()
+            .unwrap()
+            .attributes
+            .is_present()
+    );
+    assert!(
+        entry1
+            .source
+            .observed()
+            .unwrap()
+            .unwrap()
+            .comparison
+            .is_not_requested()
+    );
 }
 
 #[test]
@@ -499,7 +576,10 @@ fn recipe_identity_is_strict_and_configurable() {
 
 #[test]
 fn terminal_evidence_is_recipe_bound_and_incomplete_evidence_is_not_equality() {
-    use crate::{Comparator, ComparisonInput, ContentCheck, EntryFacts, FactOrigin, RecipeComparator, RecipeTerminal, SampleBytes, Shape, SideFacts, StatChecks};
+    use crate::{
+        Comparator, ComparisonInput, ContentCheck, EntryFacts, FactOrigin, RecipeComparator,
+        RecipeTerminal, SampleBytes, Shape, SideFacts, StatChecks,
+    };
 
     let f = Fixture::new();
     f.both_file("entry", b"same");
@@ -562,7 +642,11 @@ fn terminal_evidence_is_recipe_bound_and_incomplete_evidence_is_not_equality() {
     };
 
     // No terminal or file evidence: the pure evaluator must not infer equality.
-    assert!(RecipeComparator::new(recipe).compare(make(base_facts)).is_err());
+    assert!(
+        RecipeComparator::new(recipe)
+            .compare(make(base_facts))
+            .is_err()
+    );
 
     let terminal = RecipeTerminal::new(recipe, Comparison::Unsupported { code: 901 }).unwrap();
     let mut facts = base_facts;
@@ -581,7 +665,11 @@ fn terminal_evidence_is_recipe_bound_and_incomplete_evidence_is_not_equality() {
     let stat_terminal = RecipeTerminal::new(stat, Comparison::Unsupported { code: 901 }).unwrap();
     let mut stat_facts = facts;
     stat_facts.terminal_comparison = Available::Present(&stat_terminal);
-    assert!(RecipeComparator::new(stat).compare(make(stat_facts)).is_err());
+    assert!(
+        RecipeComparator::new(stat)
+            .compare(make(stat_facts))
+            .is_err()
+    );
 
     assert!(RecipeTerminal::new(recipe, Comparison::Equal).is_none());
     assert!(RecipeTerminal::new(recipe, Comparison::Different).is_none());
@@ -597,7 +685,10 @@ fn terminal_evidence_is_recipe_bound_and_incomplete_evidence_is_not_equality() {
 #[cfg(not(feature = "file-comparison"))]
 #[test]
 fn disabled_backend_terminal_evidence_replays_all_recipes() {
-    use crate::{Comparator, ComparisonInput, ContentCheck, EntryFacts, FactOrigin, LayoutCheck, RecipeComparator, Shape, SideFacts};
+    use crate::{
+        Comparator, ComparisonInput, ContentCheck, EntryFacts, FactOrigin, LayoutCheck,
+        RecipeComparator, Shape, SideFacts,
+    };
 
     let f = Fixture::new();
     f.both_file("entry", b"same");
@@ -638,9 +729,19 @@ fn disabled_backend_terminal_evidence_replays_all_recipes() {
             code: observe::file::BACKEND_UNAVAILABLE,
         };
         assert_eq!(e.comparison, expected, "{recipe:?}");
-        assert_eq!(e.terminal_comparison.present().unwrap().comparison(), expected);
+        assert_eq!(
+            e.terminal_comparison.present().unwrap().comparison(),
+            expected
+        );
         assert_eq!(e.terminal_comparison.present().unwrap().recipe(), recipe);
-        assert!(e.source.observed().unwrap().unwrap().comparison.is_not_requested());
+        assert!(
+            e.source
+                .observed()
+                .unwrap()
+                .unwrap()
+                .comparison
+                .is_not_requested()
+        );
 
         // Verify pure RecipeComparator replay matches.
         let sv_s = e.source.observed().unwrap().unwrap();
@@ -691,14 +792,24 @@ fn per_admitting_target_early_admission_skips_pruned_lane_cells_and_stats() {
     impl ObservationPolicy for LaneNameFilter {
         type Context = Vec<&'static str>;
 
-        fn bind_root(&self, _root: RootBinding<'_>) -> Result<RootAdmission<Self::Context>, PolicyError> {
+        fn bind_root(
+            &self,
+            _root: RootBinding<'_>,
+        ) -> Result<RootAdmission<Self::Context>, PolicyError> {
             Ok(RootAdmission::Enter {
                 context: Vec::new(),
                 sides: Sides::BOTH,
             })
         }
 
-        fn names(&self, allowed: &Self::Context, _parent: &Path, name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+        fn names(
+            &self,
+            allowed: &Self::Context,
+            _parent: &Path,
+            name: &OsStr,
+            _presence: SidePresence,
+            _early: EarlyHints,
+        ) -> NameAdmission {
             if allowed.iter().any(|&a| OsStr::new(a) == name) {
                 NameAdmission::Observe
             } else {
@@ -706,8 +817,15 @@ fn per_admitting_target_early_admission_skips_pruned_lane_cells_and_stats() {
             }
         }
 
-        fn shape(&self, _ctx: &Self::Context, input: ShapeInput<'_>) -> Result<ShapeDecision<Self::Context>, PolicyError> {
-            let src_present = matches!(input.source_kind, SourceObservation::Observed(Available::Present(_)));
+        fn shape(
+            &self,
+            _ctx: &Self::Context,
+            input: ShapeInput<'_>,
+        ) -> Result<ShapeDecision<Self::Context>, PolicyError> {
+            let src_present = matches!(
+                input.source_kind,
+                SourceObservation::Observed(Available::Present(_))
+            );
             let tgt_present = matches!(input.target_kind, Available::Present(_));
             Ok(ShapeDecision::compare(
                 ComparisonRecipe::stat_key(),
@@ -773,8 +891,15 @@ fn per_admitting_target_early_admission_skips_pruned_lane_cells_and_stats() {
         Arc::clone(&counters),
     );
     assert!(obs.failed_lanes.is_empty());
-    assert_eq!(obs.group.slot_count(), 1, "all 16 universally pruned names must allocate 0 slots");
-    assert!(obs.group.slot_has_target_cell(0, 0), "admitting Lane 0 must have target cell for `x`");
+    assert_eq!(
+        obs.group.slot_count(),
+        1,
+        "all 16 universally pruned names must allocate 0 slots"
+    );
+    assert!(
+        obs.group.slot_has_target_cell(0, 0),
+        "admitting Lane 0 must have target cell for `x`"
+    );
     assert!(
         !obs.group.slot_has_target_cell(0, 1),
         "pruning Lane 1 MUST build 0 target cell for `x` even though Lane 0 admitted `x`"
@@ -791,8 +916,14 @@ fn per_admitting_target_early_admission_skips_pruned_lane_cells_and_stats() {
 
     let snap = counters.snapshot();
     assert_eq!(snap.donor_listings, 1);
-    assert_eq!(snap.donor_metadata_acquisitions, 1, "only `x` stat'd on donor");
-    assert_eq!(snap.lanes[0].target_metadata_acquisitions, 1, "Lane 0 stat'd only `x`");
+    assert_eq!(
+        snap.donor_metadata_acquisitions, 1,
+        "only `x` stat'd on donor"
+    );
+    assert_eq!(
+        snap.lanes[0].target_metadata_acquisitions, 1,
+        "Lane 0 stat'd only `x`"
+    );
     assert_eq!(
         snap.lanes[1].target_metadata_acquisitions, 0,
         "Lane 1 pruned `x` and all `z*`, so it MUST perform 0 target stats"
@@ -904,16 +1035,31 @@ fn per_admitting_target_early_admission_skips_pruned_lane_cells_and_stats() {
     // Native byte sorted order: "leaf.txt", "shallow", "subtree"
     assert_eq!(lane_f.entry(0).name, OsStr::new("leaf.txt"));
     assert_eq!(lane_f.entry(0).declared_role, Some(DeclaredRole::Endpoint));
-    assert_eq!(lane_f.entry_summary(0).declared_role, Some(DeclaredRole::Endpoint));
+    assert_eq!(
+        lane_f.entry_summary(0).declared_role,
+        Some(DeclaredRole::Endpoint)
+    );
     assert_eq!(lane_f.entry(1).name, OsStr::new("shallow"));
     assert_eq!(lane_f.entry(1).declared_role, Some(DeclaredRole::RouteOnly));
-    assert_eq!(lane_f.entry_summary(1).declared_role, Some(DeclaredRole::RouteOnly));
+    assert_eq!(
+        lane_f.entry_summary(1).declared_role,
+        Some(DeclaredRole::RouteOnly)
+    );
     assert_eq!(lane_f.entry(2).name, OsStr::new("subtree"));
     assert_eq!(lane_f.entry(2).declared_role, Some(DeclaredRole::RouteOnly));
-    assert_eq!(lane_f.entry_summary(2).declared_role, Some(DeclaredRole::RouteOnly));
+    assert_eq!(
+        lane_f.entry_summary(2).declared_role,
+        Some(DeclaredRole::RouteOnly)
+    );
     let snap_f = counters_f.snapshot();
-    assert_eq!(snap_f.donor_listings, 0, "Focused directory must perform 0 donor readdirs");
-    assert_eq!(snap_f.target_listings, 0, "Focused directory must perform 0 target readdirs");
+    assert_eq!(
+        snap_f.donor_listings, 0,
+        "Focused directory must perform 0 donor readdirs"
+    );
+    assert_eq!(
+        snap_f.target_listings, 0,
+        "Focused directory must perform 0 target readdirs"
+    );
 }
 
 #[test]
@@ -951,14 +1097,25 @@ fn correspondences_dense_three_lane_participant_order_and_pruned_skip() {
                 sides: Sides::TARGET_ONLY,
             })
         }
-        fn names(&self, _lane: &usize, _parent: &Path, name: &OsStr, _p: SidePresence, _e: EarlyHints) -> NameAdmission {
+        fn names(
+            &self,
+            _lane: &usize,
+            _parent: &Path,
+            name: &OsStr,
+            _p: SidePresence,
+            _e: EarlyHints,
+        ) -> NameAdmission {
             if name == "hidden" {
                 NameAdmission::Prune
             } else {
                 NameAdmission::Observe
             }
         }
-        fn shape(&self, _lane: &usize, _input: ShapeInput<'_>) -> Result<ShapeDecision<usize>, PolicyError> {
+        fn shape(
+            &self,
+            _lane: &usize,
+            _input: ShapeInput<'_>,
+        ) -> Result<ShapeDecision<usize>, PolicyError> {
             Ok(ShapeDecision::omit())
         }
     }
@@ -1005,13 +1162,18 @@ fn correspondences_dense_three_lane_participant_order_and_pruned_skip() {
     let mut scratch = crate::CorrespondenceScratch::new();
     let mut rows_out: Vec<(String, PathBuf, Vec<usize>)> = Vec::new();
     {
-        let mut rows = obs.group.correspondences_with(&[2, 0, 2, 99, 1], &mut scratch);
+        let mut rows = obs
+            .group
+            .correspondences_with(&[2, 0, 2, 99, 1], &mut scratch);
         while let Some(row) = rows.next_row() {
-            let lanes: Vec<usize> = row.members().map(|(l, e)| {
-                assert_eq!(e.name, row.name());
-                assert_eq!(e.rel, row.relative());
-                l
-            }).collect();
+            let lanes: Vec<usize> = row
+                .members()
+                .map(|(l, e)| {
+                    assert_eq!(e.name, row.name());
+                    assert_eq!(e.rel, row.relative());
+                    l
+                })
+                .collect();
             assert!(!row.is_empty());
             assert_eq!(row.len(), lanes.len());
             rows_out.push((
@@ -1095,7 +1257,11 @@ fn correspondences_preserves_per_lane_demand_masks() {
                 sides: Sides::TARGET_ONLY,
             })
         }
-        fn shape(&self, lane: &usize, _input: ShapeInput<'_>) -> Result<ShapeDecision<usize>, PolicyError> {
+        fn shape(
+            &self,
+            lane: &usize,
+            _input: ShapeInput<'_>,
+        ) -> Result<ShapeDecision<usize>, PolicyError> {
             let want_link = *lane == 0;
             Ok(ShapeDecision {
                 assessment: crate::Assessment::Omit,
@@ -1151,7 +1317,10 @@ fn correspondences_preserves_per_lane_demand_masks() {
 
     // Lane 0 demanded literal_link & attributes -> Present!
     let t0_view = members[0].1.target.expect("lane 0 target side");
-    assert_eq!(t0_view.literal_link, Available::Present(Path::new("target_a")));
+    assert_eq!(
+        t0_view.literal_link,
+        Available::Present(Path::new("target_a"))
+    );
     assert!(t0_view.attributes.is_present());
 
     // Lane 1 did NOT demand literal_link or attributes -> strictly NotRequested!
@@ -1176,7 +1345,11 @@ fn correspondences_twenty_tree_identical_clustered_and_interleaved_probe_efficie
                 sides: Sides::TARGET_ONLY,
             })
         }
-        fn shape(&self, _ctx: &(), _input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+        fn shape(
+            &self,
+            _ctx: &(),
+            _input: ShapeInput<'_>,
+        ) -> Result<ShapeDecision<()>, PolicyError> {
             Ok(ShapeDecision::omit())
         }
     }
@@ -1220,7 +1393,9 @@ fn correspondences_twenty_tree_identical_clustered_and_interleaved_probe_efficie
     );
     let mut ident_rows = 0usize;
     {
-        let mut rows = identical_obs.group.correspondences_with(&participants, &mut scratch);
+        let mut rows = identical_obs
+            .group
+            .correspondences_with(&participants, &mut scratch);
         while let Some(row) = rows.next_row() {
             assert_eq!(row.len(), K);
             let lanes: Vec<usize> = row.members().map(|(l, _)| l).collect();
@@ -1272,11 +1447,16 @@ fn correspondences_twenty_tree_identical_clustered_and_interleaved_probe_efficie
     let mut clust_rows = 0usize;
     let mut prev_name: Option<Vec<u8>> = None;
     {
-        let mut rows = clustered_obs.group.correspondences_with(&participants, &mut scratch);
+        let mut rows = clustered_obs
+            .group
+            .correspondences_with(&participants, &mut scratch);
         while let Some(row) = rows.next_row() {
             let bytes = row.name().as_encoded_bytes().to_vec();
             if let Some(prev) = &prev_name {
-                assert!(prev.as_slice() < bytes.as_slice(), "rows must stay strictly ascending");
+                assert!(
+                    prev.as_slice() < bytes.as_slice(),
+                    "rows must stay strictly ascending"
+                );
             }
             prev_name = Some(bytes);
             assert_eq!(row.len(), 1);
@@ -1328,11 +1508,16 @@ fn correspondences_twenty_tree_identical_clustered_and_interleaved_probe_efficie
     let mut inter_rows = 0usize;
     prev_name = None;
     {
-        let mut rows = interleaved_obs.group.correspondences_with(&participants, &mut scratch);
+        let mut rows = interleaved_obs
+            .group
+            .correspondences_with(&participants, &mut scratch);
         while let Some(row) = rows.next_row() {
             let bytes = row.name().as_encoded_bytes().to_vec();
             if let Some(prev) = &prev_name {
-                assert!(prev.as_slice() < bytes.as_slice(), "interleaved rows must stay strictly ascending");
+                assert!(
+                    prev.as_slice() < bytes.as_slice(),
+                    "interleaved rows must stay strictly ascending"
+                );
             }
             prev_name = Some(bytes);
             assert_eq!(row.len(), 1);
@@ -1369,7 +1554,13 @@ fn xattr_demand_union_and_equality_semantics() {
     assert_eq!(xattrs_equal(&s1, &s3), Some(false));
     assert_eq!(xattrs_equal(&s1, &XattrObservation::Unsupported), None);
     assert_eq!(xattrs_equal(&XattrObservation::Unsupported, &s1), None);
-    assert_eq!(xattrs_equal(&XattrObservation::Unsupported, &XattrObservation::Unsupported), None);
+    assert_eq!(
+        xattrs_equal(
+            &XattrObservation::Unsupported,
+            &XattrObservation::Unsupported
+        ),
+        None
+    );
 }
 
 #[test]
@@ -1414,7 +1605,10 @@ fn acquisition_cell_xattr_cross_lane_isolation_upgrade_filter_and_zero_undemande
                 return Err(Error::Io {
                     path: path.to_owned(),
                     operation: "list xattrs",
-                    source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "injected xattr failure"),
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "injected xattr failure",
+                    ),
                 });
             }
             let full = XattrSet::new([
@@ -1438,9 +1632,20 @@ fn acquisition_cell_xattr_cross_lane_isolation_upgrade_filter_and_zero_undemande
                 sides: Sides::BOTH,
             })
         }
-        fn shape(&self, _ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
-            let xattr_ns = if input.lane == 0 { self.lane0 } else { self.lane1 };
-            let src_present = matches!(input.source_kind, SourceObservation::Observed(Available::Present(_)));
+        fn shape(
+            &self,
+            _ctx: &(),
+            input: ShapeInput<'_>,
+        ) -> Result<ShapeDecision<()>, PolicyError> {
+            let xattr_ns = if input.lane == 0 {
+                self.lane0
+            } else {
+                self.lane1
+            };
+            let src_present = matches!(
+                input.source_kind,
+                SourceObservation::Observed(Available::Present(_))
+            );
             let tgt_present = matches!(input.target_kind, Available::Present(_));
             Ok(ShapeDecision::compare(
                 ComparisonRecipe::stat_key(),
@@ -1477,7 +1682,10 @@ fn acquisition_cell_xattr_cross_lane_isolation_upgrade_filter_and_zero_undemande
     let counters_none = Arc::new(ObservationCounters::new(2));
     let acq_none = SyntheticXattrAcquire::new(&resources);
     let obs_none = observe_group_using(
-        &PerLaneXattrPolicy { lane0: None, lane1: None },
+        &PerLaneXattrPolicy {
+            lane0: None,
+            lane1: None,
+        },
         &f.original,
         Path::new(""),
         None,
@@ -1585,7 +1793,10 @@ fn acquisition_cell_xattr_cross_lane_isolation_upgrade_filter_and_zero_undemande
         .unwrap();
     assert_eq!(acq_iso.xattr_calls.load(Ordering::Relaxed), 2);
     assert_eq!(upgraded.as_set().unwrap().len(), 2);
-    assert_eq!(upgraded.as_set().unwrap().get(b"security.label"), Some(b"sys".as_slice()));
+    assert_eq!(
+        upgraded.as_set().unwrap().get(b"security.label"),
+        Some(b"sys".as_slice())
+    );
 
     // Lane 0 still sees ONLY UserOnly!
     let l0_after = group_iso
@@ -1676,7 +1887,10 @@ fn acquisition_cell_xattr_cross_lane_isolation_upgrade_filter_and_zero_undemande
     let acq_err = SyntheticXattrAcquire::new(&resources);
     acq_err.fail_xattrs.store(true, Ordering::Relaxed);
     let obs_err = observe_group_using(
-        &PerLaneXattrPolicy { lane0: None, lane1: None },
+        &PerLaneXattrPolicy {
+            lane0: None,
+            lane1: None,
+        },
         &f.original,
         Path::new(""),
         None,
@@ -1726,8 +1940,8 @@ fn acquisition_cell_xattr_cross_lane_isolation_upgrade_filter_and_zero_undemande
 
 #[test]
 fn declared_exact_and_focused_reject_conflicting_duplicates_and_accept_identical_duplicates() {
-    use std::collections::BTreeMap;
     use crate::observation::{DeclaredDirectory, DeclaredEntry, DeclaredRole, FocusedEntry};
+    use std::collections::BTreeMap;
 
     let f = Fixture::new();
     file(&f.target.join("a"), b"target-only-a");
@@ -1765,24 +1979,49 @@ fn declared_exact_and_focused_reject_conflicting_duplicates_and_accept_identical
 
     // 1. Focused conflicting duplicates in BOTH orders MUST fail all participating lanes with InvalidInput and admit 0 slots.
     for entries in [
-        vec![FocusedEntry::route_only("a", true, true), FocusedEntry::endpoint("a", false, true)],
-        vec![FocusedEntry::endpoint("a", false, true), FocusedEntry::route_only("a", true, true)],
-        vec![FocusedEntry::route_only("a", true, true), FocusedEntry::endpoint("a", true, false)],
-        vec![FocusedEntry::endpoint("a", true, true), FocusedEntry::endpoint("a", false, true)],
+        vec![
+            FocusedEntry::route_only("a", true, true),
+            FocusedEntry::endpoint("a", false, true),
+        ],
+        vec![
+            FocusedEntry::endpoint("a", false, true),
+            FocusedEntry::route_only("a", true, true),
+        ],
+        vec![
+            FocusedEntry::route_only("a", true, true),
+            FocusedEntry::endpoint("a", true, false),
+        ],
+        vec![
+            FocusedEntry::endpoint("a", true, true),
+            FocusedEntry::endpoint("a", false, true),
+        ],
     ] {
         let mut manifest = BTreeMap::new();
         manifest.insert(PathBuf::new(), DeclaredDirectory::Focused(entries));
         let obs = run(&DirectoryInput::manifest(manifest));
-        assert_eq!(obs.group.slot_count(), 0, "conflicting Focused duplicate must admit 0 slots");
-        assert!(obs.group.is_empty(), "conflicting Focused duplicate must admit 0 healthy lanes");
-        assert_eq!(obs.failed_lanes.len(), 2, "all participating lanes must fail cleanly");
+        assert_eq!(
+            obs.group.slot_count(),
+            0,
+            "conflicting Focused duplicate must admit 0 slots"
+        );
+        assert!(
+            obs.group.is_empty(),
+            "conflicting Focused duplicate must admit 0 healthy lanes"
+        );
+        assert_eq!(
+            obs.failed_lanes.len(),
+            2,
+            "all participating lanes must fail cleanly"
+        );
         for fl in &obs.failed_lanes {
             assert_eq!(fl.stage, "declared");
             match fl.error.as_ref() {
                 Error::Io { source, .. } => {
                     assert_eq!(source.kind(), std::io::ErrorKind::InvalidInput);
                     assert!(
-                        source.to_string().contains("conflicting duplicate declared entry for basename"),
+                        source
+                            .to_string()
+                            .contains("conflicting duplicate declared entry for basename"),
                         "unexpected message: {source}"
                     );
                 }
@@ -1840,14 +2079,22 @@ fn declared_exact_and_focused_reject_conflicting_duplicates_and_accept_identical
         let mut manifest = BTreeMap::new();
         manifest.insert(PathBuf::new(), DeclaredDirectory::Exact(entries));
         let obs = run(&DirectoryInput::manifest(manifest));
-        assert_eq!(obs.group.slot_count(), 0, "conflicting Exact duplicate must admit 0 slots");
+        assert_eq!(
+            obs.group.slot_count(),
+            0,
+            "conflicting Exact duplicate must admit 0 slots"
+        );
         assert!(obs.group.is_empty());
         assert_eq!(obs.failed_lanes.len(), 2);
         for fl in &obs.failed_lanes {
             match fl.error.as_ref() {
                 Error::Io { source, .. } => {
                     assert_eq!(source.kind(), std::io::ErrorKind::InvalidInput);
-                    assert!(source.to_string().contains("conflicting duplicate declared entry for basename"));
+                    assert!(
+                        source
+                            .to_string()
+                            .contains("conflicting duplicate declared entry for basename")
+                    );
                 }
                 other => panic!("expected Error::Io(InvalidInput), got {other:?}"),
             }
@@ -1879,13 +2126,17 @@ fn declared_exact_and_focused_reject_conflicting_duplicates_and_accept_identical
 }
 
 #[test]
-fn directory_input_allows_unrestricted_subtree_collapse_checks_ancestors_and_descendant_narrowings() {
-    use std::collections::BTreeMap;
+fn directory_input_allows_unrestricted_subtree_collapse_checks_ancestors_and_descendant_narrowings()
+{
     use crate::observation::{DeclaredDirectory, FocusedEntry};
+    use std::collections::BTreeMap;
 
     assert!(DirectoryInput::Physical.allows_unrestricted_subtree_collapse(Path::new("a")));
     assert!(!DirectoryInput::TargetCensus.allows_unrestricted_subtree_collapse(Path::new("a")));
-    assert!(!DirectoryInput::DeclaredExact(BTreeMap::new()).allows_unrestricted_subtree_collapse(Path::new("a")));
+    assert!(
+        !DirectoryInput::DeclaredExact(BTreeMap::new())
+            .allows_unrestricted_subtree_collapse(Path::new("a"))
+    );
 
     // Root PhysicalSubtree without overrides -> allowed.
     let mut m_open = BTreeMap::new();
@@ -1901,13 +2152,17 @@ fn directory_input_allows_unrestricted_subtree_collapse_checks_ancestors_and_des
         PathBuf::from("a"),
         DeclaredDirectory::Focused(vec![FocusedEntry::route_only("hidden", true, true)]),
     );
-    assert!(!DirectoryInput::manifest(m_focused).allows_unrestricted_subtree_collapse(Path::new("a")));
+    assert!(
+        !DirectoryInput::manifest(m_focused).allows_unrestricted_subtree_collapse(Path::new("a"))
+    );
 
     // Root PhysicalSubtree + "a" narrowed to Exact([]) -> refused.
     let mut m_exact = BTreeMap::new();
     m_exact.insert(PathBuf::new(), DeclaredDirectory::PhysicalSubtree);
     m_exact.insert(PathBuf::from("a"), DeclaredDirectory::Exact(Vec::new()));
-    assert!(!DirectoryInput::manifest(m_exact).allows_unrestricted_subtree_collapse(Path::new("a")));
+    assert!(
+        !DirectoryInput::manifest(m_exact).allows_unrestricted_subtree_collapse(Path::new("a"))
+    );
 
     // Root PhysicalSubtree + deeper "a/sub" narrowed to Exact([]) -> refused for "a", allowed for sibling "ab".
     let mut m_deep = BTreeMap::new();
@@ -1920,7 +2175,9 @@ fn directory_input_allows_unrestricted_subtree_collapse_checks_ancestors_and_des
     // Root PhysicalShallow -> never grants subtree authority.
     let mut m_shallow = BTreeMap::new();
     m_shallow.insert(PathBuf::new(), DeclaredDirectory::PhysicalShallow);
-    assert!(!DirectoryInput::manifest(m_shallow).allows_unrestricted_subtree_collapse(Path::new("a")));
+    assert!(
+        !DirectoryInput::manifest(m_shallow).allows_unrestricted_subtree_collapse(Path::new("a"))
+    );
 
     // Explicit "a" -> PhysicalSubtree below Focused root -> allowed unless narrowed below "a".
     let mut m_reopened = BTreeMap::new();
@@ -1929,19 +2186,24 @@ fn directory_input_allows_unrestricted_subtree_collapse_checks_ancestors_and_des
         DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("a", true, true)]),
     );
     m_reopened.insert(PathBuf::from("a"), DeclaredDirectory::PhysicalSubtree);
-    assert!(DirectoryInput::manifest(m_reopened.clone()).allows_unrestricted_subtree_collapse(Path::new("a")));
+    assert!(
+        DirectoryInput::manifest(m_reopened.clone())
+            .allows_unrestricted_subtree_collapse(Path::new("a"))
+    );
 
     m_reopened.insert(PathBuf::from("a/sub"), DeclaredDirectory::PhysicalShallow);
-    assert!(!DirectoryInput::manifest(m_reopened).allows_unrestricted_subtree_collapse(Path::new("a")));
+    assert!(
+        !DirectoryInput::manifest(m_reopened).allows_unrestricted_subtree_collapse(Path::new("a"))
+    );
 }
 
 #[cfg(unix)]
 #[test]
 fn late_donor_enrichment_stays_lane_local_across_orders_warmth_and_inputs() {
-    use std::collections::BTreeMap;
-    use std::os::unix::fs::symlink;
     use crate::observation::{DeclaredDirectory, FocusedEntry, observe_peer_group};
     use observe::{XattrNamespace, XattrObservation, XattrSet};
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::symlink;
 
     /// Counting wrapper over `Physical` that supplies `user.review=donor-tag` on donor paths
     /// and tracks exact link/metadata/xattr acquisition counts across lanes.
@@ -2000,13 +2262,17 @@ fn late_donor_enrichment_stays_lane_local_across_orders_warmth_and_inputs() {
                 let set = XattrSet::new([(b"user.review".as_slice(), b"donor-tag".as_slice())]);
                 return Ok(XattrObservation::Supported(set.filter_namespace(ns)));
             }
-            Ok(XattrObservation::Supported(XattrSet::new(std::iter::empty::<(&[u8], &[u8])>())))
+            Ok(XattrObservation::Supported(XattrSet::new(
+                std::iter::empty::<(&[u8], &[u8])>(),
+            )))
         }
     }
 
     fn assert_io_err_kind(err: &Error, expected: std::io::ErrorKind) {
         match err {
-            Error::Io { source, .. } => assert_eq!(source.kind(), expected, "unexpected io error kind: {err:?}"),
+            Error::Io { source, .. } => {
+                assert_eq!(source.kind(), expected, "unexpected io error kind: {err:?}")
+            }
             other => panic!("expected Error::Io({expected:?}), got {other:?}"),
         }
     }
@@ -2073,7 +2339,10 @@ fn late_donor_enrichment_stays_lane_local_across_orders_warmth_and_inputs() {
     };
 
     let assert_target_only_lane_gets_absent =
-        |group: &mut crate::observation::ObservedGroup<()>, lane_id: usize, acq: &DonorTagAcquire<'_>, label: &str| {
+        |group: &mut crate::observation::ObservedGroup<()>,
+         lane_id: usize,
+         acq: &DonorTagAcquire<'_>,
+         label: &str| {
             let link_idx = find_idx(group, lane_id, "link");
             let x_idx = find_idx(group, lane_id, "x");
             let eq_idx = find_idx(group, lane_id, "eq");
@@ -2102,24 +2371,48 @@ fn late_donor_enrichment_stays_lane_local_across_orders_warmth_and_inputs() {
                 assert_io_err_kind(&link_err, std::io::ErrorKind::NotFound);
 
                 let attrs = lane.enrich_donor_attributes_using(x_idx, acq).unwrap();
-                assert!(attrs.is_none(), "{label}: TARGET_ONLY enrich_donor_attributes must be Ok(None)");
+                assert!(
+                    attrs.is_none(),
+                    "{label}: TARGET_ONLY enrich_donor_attributes must be Ok(None)"
+                );
 
                 let xattrs = lane
                     .enrich_donor_xattrs_using(x_idx, XattrNamespace::UserOnly, acq)
                     .unwrap();
-                assert!(xattrs.is_none(), "{label}: TARGET_ONLY enrich_donor_xattrs must be Ok(None)");
+                assert!(
+                    xattrs.is_none(),
+                    "{label}: TARGET_ONLY enrich_donor_xattrs must be Ok(None)"
+                );
 
                 let sub_attrs = lane.enrich_donor_attributes_using(sub_idx, acq).unwrap();
-                assert!(sub_attrs.is_none(), "{label}: TARGET_ONLY RouteOnly/dir attrs must be Ok(None)");
+                assert!(
+                    sub_attrs.is_none(),
+                    "{label}: TARGET_ONLY RouteOnly/dir attrs must be Ok(None)"
+                );
 
                 let sharing = lane.probe_pair_sharing(eq_idx).unwrap();
-                assert!(sharing.is_none(), "{label}: TARGET_ONLY probe_pair_sharing must be Ok(None)");
+                assert!(
+                    sharing.is_none(),
+                    "{label}: TARGET_ONLY probe_pair_sharing must be Ok(None)"
+                );
             }
 
             // ZERO donor acquisitions triggered and ZERO demand mutation on TARGET_ONLY lane.
-            assert_eq!(acq.donor_link_calls.load(Ordering::Relaxed), link_before, "{label}: no donor link call");
-            assert_eq!(acq.donor_meta_calls.load(Ordering::Relaxed), meta_before, "{label}: no donor meta call");
-            assert_eq!(acq.donor_xattr_calls.load(Ordering::Relaxed), xattr_before, "{label}: no donor xattr call");
+            assert_eq!(
+                acq.donor_link_calls.load(Ordering::Relaxed),
+                link_before,
+                "{label}: no donor link call"
+            );
+            assert_eq!(
+                acq.donor_meta_calls.load(Ordering::Relaxed),
+                meta_before,
+                "{label}: no donor meta call"
+            );
+            assert_eq!(
+                acq.donor_xattr_calls.load(Ordering::Relaxed),
+                xattr_before,
+                "{label}: no donor xattr call"
+            );
             for idx in [link_idx, x_idx, eq_idx, sub_idx] {
                 assert_eq!(
                     group.entry_demand(lane_id, idx).unwrap().source,
@@ -2127,38 +2420,57 @@ fn late_donor_enrichment_stays_lane_local_across_orders_warmth_and_inputs() {
                     "{label}: TARGET_ONLY source demand must stay untouched after rejected enrichment"
                 );
                 assert!(
-                    matches!(group.lane(lane_id).unwrap().entry(idx).source, SourceObservation::Observed(None)),
+                    matches!(
+                        group.lane(lane_id).unwrap().entry(idx).source,
+                        SourceObservation::Observed(None)
+                    ),
                     "{label}: TARGET_ONLY EntryView::source must remain Observed(None)"
                 );
             }
         };
 
-    let assert_paired_lane_gets_donor =
-        |group: &mut crate::observation::ObservedGroup<()>, lane_id: usize, acq: &DonorTagAcquire<'_>, label: &str| {
-            let link_idx = find_idx(group, lane_id, "link");
-            let x_idx = find_idx(group, lane_id, "x");
-            let eq_idx = find_idx(group, lane_id, "eq");
+    let assert_paired_lane_gets_donor = |group: &mut crate::observation::ObservedGroup<()>,
+                                         lane_id: usize,
+                                         acq: &DonorTagAcquire<'_>,
+                                         label: &str| {
+        let link_idx = find_idx(group, lane_id, "link");
+        let x_idx = find_idx(group, lane_id, "x");
+        let eq_idx = find_idx(group, lane_id, "eq");
 
-            let mut lane = group.lane_mut(lane_id).unwrap();
-            let link_target = lane.enrich_donor_link_using(link_idx, acq).unwrap();
-            assert_eq!(link_target, Path::new("donor-link"), "{label}: paired lane must read donor link");
+        let mut lane = group.lane_mut(lane_id).unwrap();
+        let link_target = lane.enrich_donor_link_using(link_idx, acq).unwrap();
+        assert_eq!(
+            link_target,
+            Path::new("donor-link"),
+            "{label}: paired lane must read donor link"
+        );
 
-            let attrs = lane.enrich_donor_attributes_using(x_idx, acq).unwrap().unwrap();
-            assert_eq!(attrs.len(), 9, "{label}: paired lane must read 9-byte donor file");
+        let attrs = lane
+            .enrich_donor_attributes_using(x_idx, acq)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            attrs.len(),
+            9,
+            "{label}: paired lane must read 9-byte donor file"
+        );
 
-            let xattrs = lane
-                .enrich_donor_xattrs_using(x_idx, XattrNamespace::UserOnly, acq)
-                .unwrap()
-                .unwrap();
-            assert_eq!(
-                xattrs.as_set().unwrap().get(b"user.review"),
-                Some(b"donor-tag".as_slice()),
-                "{label}: paired lane must read donor xattr"
-            );
+        let xattrs = lane
+            .enrich_donor_xattrs_using(x_idx, XattrNamespace::UserOnly, acq)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            xattrs.as_set().unwrap().get(b"user.review"),
+            Some(b"donor-tag".as_slice()),
+            "{label}: paired lane must read donor xattr"
+        );
 
-            let sharing = lane.probe_pair_sharing(eq_idx).unwrap();
-            assert!(sharing.is_some(), "{label}: paired lane must probe pair sharing on equal-length file");
-        };
+        let sharing = lane.probe_pair_sharing(eq_idx).unwrap();
+        assert!(
+            sharing.is_some(),
+            "{label}: paired lane must probe pair sharing on equal-length file"
+        );
+    };
 
     for &(mode_name, input) in inputs {
         // 1. Lane 0 TARGET_ONLY alone.
@@ -2184,7 +2496,12 @@ fn late_donor_enrichment_stays_lane_local_across_orders_warmth_and_inputs() {
                 &acq,
             );
             assert!(obs.failed_lanes.is_empty(), "{mode_name} alone");
-            assert_target_only_lane_gets_absent(&mut obs.group, 0, &acq, &format!("{mode_name}/alone"));
+            assert_target_only_lane_gets_absent(
+                &mut obs.group,
+                0,
+                &acq,
+                &format!("{mode_name}/alone"),
+            );
         }
 
         // 2. Lane 0 TARGET_ONLY + Lane 1 BOTH (cold donor cell first, then warm).
@@ -2218,7 +2535,10 @@ fn late_donor_enrichment_stays_lane_local_across_orders_warmth_and_inputs() {
                 Arc::clone(&counters),
                 &acq,
             );
-            assert!(obs.failed_lanes.is_empty(), "{mode_name} forward warm={warm_first}");
+            assert!(
+                obs.failed_lanes.is_empty(),
+                "{mode_name} forward warm={warm_first}"
+            );
             let label = format!("{mode_name}/forward/warm={warm_first}");
             if warm_first {
                 assert_paired_lane_gets_donor(&mut obs.group, 1, &acq, &label);
@@ -2260,7 +2580,10 @@ fn late_donor_enrichment_stays_lane_local_across_orders_warmth_and_inputs() {
                 Arc::clone(&counters),
                 &acq,
             );
-            assert!(obs.failed_lanes.is_empty(), "{mode_name} reversed warm={warm_first}");
+            assert!(
+                obs.failed_lanes.is_empty(),
+                "{mode_name} reversed warm={warm_first}"
+            );
             let label = format!("{mode_name}/reversed/warm={warm_first}");
             if warm_first {
                 assert_paired_lane_gets_donor(&mut obs.group, 0, &acq, &label);
@@ -2310,25 +2633,46 @@ fn late_donor_enrichment_stays_lane_local_across_orders_warmth_and_inputs() {
             let l1_link = find_idx(&obs.group, 1, "link");
             let l1_x = find_idx(&obs.group, 1, "x");
             let mut l1 = obs.group.lane_mut(1).unwrap();
-            assert_eq!(l1.enrich_donor_link(l1_link).unwrap(), Path::new("donor-link"));
+            assert_eq!(
+                l1.enrich_donor_link(l1_link).unwrap(),
+                Path::new("donor-link")
+            );
             assert_eq!(l1.enrich_donor_attributes(l1_x).unwrap().unwrap().len(), 9);
-            assert!(l1.enrich_donor_xattrs(l1_x, XattrNamespace::UserOnly).unwrap().is_some());
+            assert!(
+                l1.enrich_donor_xattrs(l1_x, XattrNamespace::UserOnly)
+                    .unwrap()
+                    .is_some()
+            );
         }
 
         {
             let mut l0 = obs.group.lane_mut(0).unwrap();
-            assert_io_err_kind(&l0.enrich_donor_link(l0_link).unwrap_err(), std::io::ErrorKind::NotFound);
+            assert_io_err_kind(
+                &l0.enrich_donor_link(l0_link).unwrap_err(),
+                std::io::ErrorKind::NotFound,
+            );
             assert!(l0.enrich_donor_attributes(l0_x).unwrap().is_none());
-            assert!(l0.enrich_donor_xattrs(l0_x, XattrNamespace::UserOnly).unwrap().is_none());
+            assert!(
+                l0.enrich_donor_xattrs(l0_x, XattrNamespace::UserOnly)
+                    .unwrap()
+                    .is_none()
+            );
         }
 
         if with_paired && !warm_first {
             let l1_link = find_idx(&obs.group, 1, "link");
             let l1_x = find_idx(&obs.group, 1, "x");
             let mut l1 = obs.group.lane_mut(1).unwrap();
-            assert_eq!(l1.enrich_donor_link(l1_link).unwrap(), Path::new("donor-link"));
+            assert_eq!(
+                l1.enrich_donor_link(l1_link).unwrap(),
+                Path::new("donor-link")
+            );
             assert_eq!(l1.enrich_donor_attributes(l1_x).unwrap().unwrap().len(), 9);
-            assert!(l1.enrich_donor_xattrs(l1_x, XattrNamespace::UserOnly).unwrap().is_some());
+            assert!(
+                l1.enrich_donor_xattrs(l1_x, XattrNamespace::UserOnly)
+                    .unwrap()
+                    .is_some()
+            );
         }
     }
 
@@ -2365,19 +2709,37 @@ fn late_donor_enrichment_stays_lane_local_across_orders_warmth_and_inputs() {
             let x_idx = find_idx(&obs.group, lane_id, "x");
             let eq_idx = find_idx(&obs.group, lane_id, "eq");
             assert_eq!(
-                obs.group.lane(lane_id).unwrap().entry_summary(link_idx).source_kind,
+                obs.group
+                    .lane(lane_id)
+                    .unwrap()
+                    .entry_summary(link_idx)
+                    .source_kind,
                 SourceObservation::NotRequested
             );
             let mut lane = obs.group.lane_mut(lane_id).unwrap();
-            assert_io_err_kind(&lane.enrich_donor_link(link_idx).unwrap_err(), std::io::ErrorKind::InvalidInput);
-            assert_io_err_kind(&lane.enrich_donor_attributes(x_idx).unwrap_err(), std::io::ErrorKind::InvalidInput);
             assert_io_err_kind(
-                &lane.enrich_donor_xattrs(x_idx, XattrNamespace::UserOnly).unwrap_err(),
+                &lane.enrich_donor_link(link_idx).unwrap_err(),
+                std::io::ErrorKind::InvalidInput,
+            );
+            assert_io_err_kind(
+                &lane.enrich_donor_attributes(x_idx).unwrap_err(),
+                std::io::ErrorKind::InvalidInput,
+            );
+            assert_io_err_kind(
+                &lane
+                    .enrich_donor_xattrs(x_idx, XattrNamespace::UserOnly)
+                    .unwrap_err(),
                 std::io::ErrorKind::InvalidInput,
             );
             assert!(lane.probe_pair_sharing(eq_idx).unwrap().is_none());
-            assert_eq!(obs.group.entry_demand(lane_id, link_idx).unwrap().source, Demand::default());
-            assert_eq!(obs.group.entry_demand(lane_id, x_idx).unwrap().source, Demand::default());
+            assert_eq!(
+                obs.group.entry_demand(lane_id, link_idx).unwrap().source,
+                Demand::default()
+            );
+            assert_eq!(
+                obs.group.entry_demand(lane_id, x_idx).unwrap().source,
+                Demand::default()
+            );
         }
     }
 }
@@ -2385,10 +2747,10 @@ fn late_donor_enrichment_stays_lane_local_across_orders_warmth_and_inputs() {
 #[cfg(unix)]
 #[test]
 fn late_enrichment_harmonizes_not_requested_and_preserves_paired_donor_sharing() {
-    use std::collections::BTreeMap;
-    use std::os::unix::fs::symlink;
     use crate::observation::{DeclaredDirectory, FocusedEntry};
     use observe::{XattrNamespace, XattrObservation, XattrSet};
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::symlink;
 
     /// Policy that observes `Sides::BOTH` with zero initial demands so late enrichment
     /// performs and shares the single donor acquisition across two paired lanes.
@@ -2401,7 +2763,11 @@ fn late_enrichment_harmonizes_not_requested_and_preserves_paired_donor_sharing()
                 sides: Sides::BOTH,
             })
         }
-        fn shape(&self, _ctx: &(), _input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+        fn shape(
+            &self,
+            _ctx: &(),
+            _input: ShapeInput<'_>,
+        ) -> Result<ShapeDecision<()>, PolicyError> {
             Ok(ShapeDecision::omit())
         }
     }
@@ -2457,13 +2823,17 @@ fn late_enrichment_harmonizes_not_requested_and_preserves_paired_donor_sharing()
                 let set = XattrSet::new([(b"user.review".as_slice(), b"donor-tag".as_slice())]);
                 return Ok(XattrObservation::Supported(set.filter_namespace(ns)));
             }
-            Ok(XattrObservation::Supported(XattrSet::new(std::iter::empty::<(&[u8], &[u8])>())))
+            Ok(XattrObservation::Supported(XattrSet::new(
+                std::iter::empty::<(&[u8], &[u8])>(),
+            )))
         }
     }
 
     fn assert_invalid_input(err: &Error) {
         match err {
-            Error::Io { source, .. } => assert_eq!(source.kind(), std::io::ErrorKind::InvalidInput, "{err:?}"),
+            Error::Io { source, .. } => {
+                assert_eq!(source.kind(), std::io::ErrorKind::InvalidInput, "{err:?}")
+            }
             other => panic!("expected Error::Io(InvalidInput), got {other:?}"),
         }
     }
@@ -2533,18 +2903,29 @@ fn late_enrichment_harmonizes_not_requested_and_preserves_paired_donor_sharing()
         for lane_id in lane_ids {
             for idx in 0..3 {
                 assert_eq!(
-                    obs.group.lane(lane_id).unwrap().entry_summary(idx).source_kind,
+                    obs.group
+                        .lane(lane_id)
+                        .unwrap()
+                        .entry_summary(idx)
+                        .source_kind,
                     SourceObservation::NotRequested
                 );
                 {
                     let mut lane = obs.group.lane_mut(lane_id).unwrap();
                     assert_invalid_input(&lane.enrich_donor_link_using(idx, &acq).unwrap_err());
-                    assert_invalid_input(&lane.enrich_donor_attributes_using(idx, &acq).unwrap_err());
                     assert_invalid_input(
-                        &lane.enrich_donor_xattrs_using(idx, XattrNamespace::UserOnly, &acq).unwrap_err(),
+                        &lane.enrich_donor_attributes_using(idx, &acq).unwrap_err(),
+                    );
+                    assert_invalid_input(
+                        &lane
+                            .enrich_donor_xattrs_using(idx, XattrNamespace::UserOnly, &acq)
+                            .unwrap_err(),
                     );
                 }
-                assert_eq!(obs.group.entry_demand(lane_id, idx).unwrap().source, Demand::default());
+                assert_eq!(
+                    obs.group.entry_demand(lane_id, idx).unwrap().source,
+                    Demand::default()
+                );
             }
         }
         assert_eq!(acq.donor_link_calls.load(Ordering::Relaxed), 0);
@@ -2583,14 +2964,24 @@ fn late_enrichment_harmonizes_not_requested_and_preserves_paired_donor_sharing()
         );
         assert!(obs.failed_lanes.is_empty());
         for idx in 0..2 {
-            assert_eq!(obs.group.lane(0).unwrap().entry_summary(idx).target_kind, Available::NotRequested);
+            assert_eq!(
+                obs.group.lane(0).unwrap().entry_summary(idx).target_kind,
+                Available::NotRequested
+            );
             {
                 let mut lane = obs.group.lane_mut(0).unwrap();
                 assert_invalid_input(&lane.enrich_target_link(idx).unwrap_err());
                 assert_invalid_input(&lane.enrich_target_attributes(idx).unwrap_err());
-                assert_invalid_input(&lane.enrich_target_xattrs(idx, XattrNamespace::UserOnly).unwrap_err());
+                assert_invalid_input(
+                    &lane
+                        .enrich_target_xattrs(idx, XattrNamespace::UserOnly)
+                        .unwrap_err(),
+                );
             }
-            assert_eq!(obs.group.entry_demand(0, idx).unwrap().target, Demand::default());
+            assert_eq!(
+                obs.group.entry_demand(0, idx).unwrap().target,
+                Demand::default()
+            );
         }
     }
 
@@ -2629,10 +3020,38 @@ fn late_enrichment_harmonizes_not_requested_and_preserves_paired_donor_sharing()
         );
         assert!(obs.failed_lanes.is_empty());
 
-        let l0_link = obs.group.lane(0).unwrap().entries().find(|e| e.name == "link").unwrap().index;
-        let l0_x = obs.group.lane(0).unwrap().entries().find(|e| e.name == "x").unwrap().index;
-        let l1_link = obs.group.lane(1).unwrap().entries().find(|e| e.name == "link").unwrap().index;
-        let l1_x = obs.group.lane(1).unwrap().entries().find(|e| e.name == "x").unwrap().index;
+        let l0_link = obs
+            .group
+            .lane(0)
+            .unwrap()
+            .entries()
+            .find(|e| e.name == "link")
+            .unwrap()
+            .index;
+        let l0_x = obs
+            .group
+            .lane(0)
+            .unwrap()
+            .entries()
+            .find(|e| e.name == "x")
+            .unwrap()
+            .index;
+        let l1_link = obs
+            .group
+            .lane(1)
+            .unwrap()
+            .entries()
+            .find(|e| e.name == "link")
+            .unwrap()
+            .index;
+        let l1_x = obs
+            .group
+            .lane(1)
+            .unwrap()
+            .entries()
+            .find(|e| e.name == "x")
+            .unwrap()
+            .index;
 
         let meta_before = acq.donor_meta_calls.load(Ordering::Relaxed);
         assert_eq!(acq.donor_link_calls.load(Ordering::Relaxed), 0);
@@ -2641,13 +3060,25 @@ fn late_enrichment_harmonizes_not_requested_and_preserves_paired_donor_sharing()
         // Lane 0 enriches donor link, attributes, and xattrs.
         {
             let mut l0 = obs.group.lane_mut(0).unwrap();
-            assert_eq!(l0.enrich_donor_link_using(l0_link, &acq).unwrap(), Path::new("donor-link"));
-            assert_eq!(l0.enrich_donor_attributes_using(l0_x, &acq).unwrap().unwrap().len(), 9);
+            assert_eq!(
+                l0.enrich_donor_link_using(l0_link, &acq).unwrap(),
+                Path::new("donor-link")
+            );
+            assert_eq!(
+                l0.enrich_donor_attributes_using(l0_x, &acq)
+                    .unwrap()
+                    .unwrap()
+                    .len(),
+                9
+            );
             let x0 = l0
                 .enrich_donor_xattrs_using(l0_x, XattrNamespace::UserOnly, &acq)
                 .unwrap()
                 .unwrap();
-            assert_eq!(x0.as_set().unwrap().get(b"user.review"), Some(b"donor-tag".as_slice()));
+            assert_eq!(
+                x0.as_set().unwrap().get(b"user.review"),
+                Some(b"donor-tag".as_slice())
+            );
         }
         let link_after_l0 = acq.donor_link_calls.load(Ordering::Relaxed);
         let meta_after_l0 = acq.donor_meta_calls.load(Ordering::Relaxed);
@@ -2658,28 +3089,64 @@ fn late_enrichment_harmonizes_not_requested_and_preserves_paired_donor_sharing()
 
         // Before Lane 1 enriches, Lane 1's demand mask stays isolated (`NotRequested`).
         assert_eq!(
-            obs.group.lane(1).unwrap().entry(l1_link).source.observed().unwrap().unwrap().literal_link,
+            obs.group
+                .lane(1)
+                .unwrap()
+                .entry(l1_link)
+                .source
+                .observed()
+                .unwrap()
+                .unwrap()
+                .literal_link,
             Available::NotRequested
         );
         assert!(matches!(
-            obs.group.lane(1).unwrap().entry(l1_x).source.observed().unwrap().unwrap().attributes,
+            obs.group
+                .lane(1)
+                .unwrap()
+                .entry(l1_x)
+                .source
+                .observed()
+                .unwrap()
+                .unwrap()
+                .attributes,
             Available::NotRequested
         ));
         assert_eq!(
-            obs.group.lane(1).unwrap().entry(l1_x).source.observed().unwrap().unwrap().xattrs,
+            obs.group
+                .lane(1)
+                .unwrap()
+                .entry(l1_x)
+                .source
+                .observed()
+                .unwrap()
+                .unwrap()
+                .xattrs,
             Available::NotRequested
         );
 
         // Lane 1 enriches the same donor facts -> reuses shared donor cells (ZERO extra calls!).
         {
             let mut l1 = obs.group.lane_mut(1).unwrap();
-            assert_eq!(l1.enrich_donor_link_using(l1_link, &acq).unwrap(), Path::new("donor-link"));
-            assert_eq!(l1.enrich_donor_attributes_using(l1_x, &acq).unwrap().unwrap().len(), 9);
+            assert_eq!(
+                l1.enrich_donor_link_using(l1_link, &acq).unwrap(),
+                Path::new("donor-link")
+            );
+            assert_eq!(
+                l1.enrich_donor_attributes_using(l1_x, &acq)
+                    .unwrap()
+                    .unwrap()
+                    .len(),
+                9
+            );
             let x1 = l1
                 .enrich_donor_xattrs_using(l1_x, XattrNamespace::UserOnly, &acq)
                 .unwrap()
                 .unwrap();
-            assert_eq!(x1.as_set().unwrap().get(b"user.review"), Some(b"donor-tag".as_slice()));
+            assert_eq!(
+                x1.as_set().unwrap().get(b"user.review"),
+                Some(b"donor-tag".as_slice())
+            );
         }
         assert_eq!(
             acq.donor_link_calls.load(Ordering::Relaxed),
@@ -2719,30 +3186,31 @@ fn directory_manifest_rejects_non_canonical_keys_and_conflicts() {
     }
     let manifest = DirectoryManifest::try_new(valid.clone()).expect("canonical keys must succeed");
     assert_eq!(manifest.len(), valid.len());
-    assert_eq!(DirectoryManifest::try_from(valid.clone()).unwrap(), manifest);
-    assert_eq!(DirectoryManifest::from_entries(valid.clone()).unwrap(), manifest);
+    assert_eq!(
+        DirectoryManifest::try_from(valid.clone()).unwrap(),
+        manifest
+    );
+    assert_eq!(
+        DirectoryManifest::from_entries(valid.clone()).unwrap(),
+        manifest
+    );
     assert!(DirectoryInput::try_manifest(valid).is_ok());
 
     // Non-canonical and unsafe keys MUST be rejected so component-wise `BTreeMap::range`
     // can never miss a narrowing.
     let bad_keys: &[&str] = &[
-        "a/./x",
-        "./a",
-        ".",
-        "a/x/",
-        "a//x",
-        "..",
-        "a/../x",
-        "/",
-        "/a",
+        "a/./x", "./a", ".", "a/x/", "a//x", "..", "a/../x", "/", "/a",
     ];
     for &bad in bad_keys {
         let mut map = BTreeMap::new();
         map.insert(PathBuf::from(bad), DeclaredDirectory::Exact(Vec::new()));
         let err = DirectoryManifest::try_new(map).expect_err(&format!("must reject key {bad:?}"));
         assert_eq!(err.path(), Path::new(bad));
-        let err2 = DirectoryManifest::from_entries([(PathBuf::from(bad), DeclaredDirectory::Exact(Vec::new()))])
-            .expect_err(&format!("from_entries must reject key {bad:?}"));
+        let err2 = DirectoryManifest::from_entries([(
+            PathBuf::from(bad),
+            DeclaredDirectory::Exact(Vec::new()),
+        )])
+        .expect_err(&format!("from_entries must reject key {bad:?}"));
         assert_eq!(err2.path(), Path::new(bad));
     }
 
@@ -2809,11 +3277,15 @@ fn manifest_range_predicates_match_reference_oracle_exhaustively() {
             return false;
         }
         !map.iter().any(|(k, v)| {
-            (k == dir_rel || k.starts_with(dir_rel)) && !matches!(v, DeclaredDirectory::PhysicalSubtree)
+            (k == dir_rel || k.starts_with(dir_rel))
+                && !matches!(v, DeclaredDirectory::PhysicalSubtree)
         })
     }
 
-    fn ref_has_requested_descendants(map: &BTreeMap<PathBuf, DeclaredDirectory>, dir_rel: &Path) -> bool {
+    fn ref_has_requested_descendants(
+        map: &BTreeMap<PathBuf, DeclaredDirectory>,
+        dir_rel: &Path,
+    ) -> bool {
         let mut exact_at_self = false;
         for (k, dir) in map {
             if k == dir_rel {
@@ -2865,7 +3337,9 @@ fn manifest_range_predicates_match_reference_oracle_exhaustively() {
             target_requested: true,
         }])),
         Some(DeclaredDirectory::Focused(Vec::new())),
-        Some(DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("f", true, true)])),
+        Some(DeclaredDirectory::Focused(vec![FocusedEntry::endpoint(
+            "f", true, true,
+        )])),
         Some(DeclaredDirectory::PhysicalShallow),
         Some(DeclaredDirectory::PhysicalSubtree),
         Some(DeclaredDirectory::TargetCensus),
@@ -2934,7 +3408,8 @@ fn manifest_range_predicates_match_reference_oracle_exhaustively() {
                 "collapse mismatch at code={code} q={q:?} map={map:?}"
             );
 
-            let got_requested = manifest_has_requested_descendants_with_parent(&map, q, || parent_inherits);
+            let got_requested =
+                manifest_has_requested_descendants_with_parent(&map, q, || parent_inherits);
             let exp_requested = ref_has_requested_descendants(&map, q);
             assert_eq!(
                 got_requested, exp_requested,
@@ -3129,7 +3604,8 @@ fn manifest_observation_does_zero_eager_queries_and_lazy_queries_are_bounded() {
     let resources = Arc::new(ObservationResources::default());
 
     for unrelated in [0usize, 128, 512, 2048] {
-        for (prefix, expected_query_visits) in [("other", 0u64), ("zzz", u64::from(unrelated > 0))] {
+        for (prefix, expected_query_visits) in [("other", 0u64), ("zzz", u64::from(unrelated > 0))]
+        {
             let mut map = BTreeMap::from([(PathBuf::new(), DeclaredDirectory::PhysicalSubtree)]);
             for i in 0..unrelated {
                 map.insert(
@@ -3204,7 +3680,10 @@ fn manifest_observation_does_zero_eager_queries_and_lazy_queries_are_bounded() {
             DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("leaf", true, true)]),
         );
     }
-    populated_map.insert(PathBuf::new(), DeclaredDirectory::Focused(root_entries.clone()));
+    populated_map.insert(
+        PathBuf::new(),
+        DeclaredDirectory::Focused(root_entries.clone()),
+    );
     empty_map.insert(PathBuf::new(), DeclaredDirectory::Focused(root_entries));
     for i in 0..ROUTE_COUNT {
         empty_map.insert(
@@ -3346,7 +3825,9 @@ fn enrichable_lane_classify_pair_inode_relation_is_length_independent_and_zero_f
 
     let find = |group: &crate::ObservedGroup<()>, lane_id: usize, name: &str| {
         let lane = group.lane(lane_id).unwrap();
-        (0..lane.len()).find(|&i| lane.entry(i).name == name).unwrap()
+        (0..lane.len())
+            .find(|&i| lane.entry(i).name == name)
+            .unwrap()
     };
 
     let idx_linked = find(&obs.group, 0, "unequal_linked");
@@ -3379,7 +3860,10 @@ fn enrichable_lane_classify_pair_inode_relation_is_length_independent_and_zero_f
             "TARGET_ONLY lane must not observe donor inode relation"
         );
     }
-    assert_eq!(obs.group.donor_sharing_stats(), crate::DonorSharingCacheStats::default());
+    assert_eq!(
+        obs.group.donor_sharing_stats(),
+        crate::DonorSharingCacheStats::default()
+    );
     assert!(
         obs.group.take_donor_sharing().is_empty(),
         "classify_pair_inode_relation must perform zero FIEMAP probes"

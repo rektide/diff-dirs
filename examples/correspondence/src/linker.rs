@@ -8,9 +8,11 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use diff_dirs_tree_api::{
-    Available, ChildChoice, CommitPlan, Comparison, ComparisonRecipe, CorrespondenceScratch, DeclaredRole, Demand, DirectoryInput, EarlyHints, Execution, Kind,
-    LaneCommit, LaneOutcome, LaneSpec, NameAdmission, ObservationPolicy, PolicyError, RootAdmission, RootBinding, ShapeDecision, ShapeInput, SideDemands,
-    SidePresence, Sides, SourceObservation, Step, Walker, WalkerConfig, WalkerError,
+    Available, ChildChoice, CommitPlan, Comparison, ComparisonRecipe, CorrespondenceScratch,
+    DeclaredRole, Demand, DirectoryInput, EarlyHints, Execution, Kind, LaneCommit, LaneOutcome,
+    LaneSpec, NameAdmission, ObservationPolicy, PolicyError, RootAdmission, RootBinding,
+    ShapeDecision, ShapeInput, SideDemands, SidePresence, Sides, SourceObservation, Step, Walker,
+    WalkerConfig, WalkerError,
 };
 
 use crate::{build_focused_manifest, exact_comparison_bytes};
@@ -218,7 +220,10 @@ impl fmt::Display for LinkerError {
                 reference,
                 contender,
                 detail,
-            } => write!(f, "Round 2 comparison ({reference} vs {contender}) failed: {detail}"),
+            } => write!(
+                f,
+                "Round 2 comparison ({reference} vs {contender}) failed: {detail}"
+            ),
         }
     }
 }
@@ -232,7 +237,10 @@ impl From<WalkerError> for LinkerError {
 }
 
 /// Run Round 1 multi-layer peer census across all layers with no exposure filter (exposing all names).
-pub fn census_layers(layers: &[LayerSpec], options: LinkerOptions) -> Result<LinkerCensus, LinkerError> {
+pub fn census_layers(
+    layers: &[LayerSpec],
+    options: LinkerOptions,
+) -> Result<LinkerCensus, LinkerError> {
     census_layers_with_filter(layers, options, |_, _| true)
 }
 
@@ -244,17 +252,26 @@ pub fn census_layers(layers: &[LayerSpec], options: LinkerOptions) -> Result<Lin
 /// Uses [`Walker::bind_peers_with_config`] (zero donor root probes or syscalls) and
 /// [`diff_dirs_tree_api::GroupVisit::correspondences_with`] with a single reused
 /// [`CorrespondenceScratch`] across the entire traversal.
-pub fn census_layers_with_filter<F>(layers: &[LayerSpec], options: LinkerOptions, expose: F) -> Result<LinkerCensus, LinkerError>
+pub fn census_layers_with_filter<F>(
+    layers: &[LayerSpec],
+    options: LinkerOptions,
+    expose: F,
+) -> Result<LinkerCensus, LinkerError>
 where
     F: Fn(&str, &Path) -> bool + Sync,
 {
     if layers.is_empty() {
-        return Err(LinkerError::InvalidInput("at least one layer is required".to_owned()));
+        return Err(LinkerError::InvalidInput(
+            "at least one layer is required".to_owned(),
+        ));
     }
     let mut seen_names = BTreeSet::new();
     for layer in layers {
         if !seen_names.insert(&layer.name) {
-            return Err(LinkerError::InvalidInput(format!("duplicate layer name '{}'", layer.name)));
+            return Err(LinkerError::InvalidInput(format!(
+                "duplicate layer name '{}'",
+                layer.name
+            )));
         }
     }
 
@@ -338,18 +355,27 @@ where
                             // Immediate leaf-vs-directory shadow conflict!
                             shadow_conflicts.push(ShadowConflict {
                                 path: entry_rel.to_path_buf(),
-                                dir_layers: dir_lanes.iter().map(|&id| layers[id].name.clone()).collect(),
-                                non_dir_layers: non_dir_lanes.iter().map(|&(id, k)| (layers[id].name.clone(), k)).collect(),
+                                dir_layers: dir_lanes
+                                    .iter()
+                                    .map(|&id| layers[id].name.clone())
+                                    .collect(),
+                                non_dir_layers: non_dir_lanes
+                                    .iter()
+                                    .map(|&(id, k)| (layers[id].name.clone(), k))
+                                    .collect(),
                             });
                             if options.descend_shadowed_dirs {
                                 for &id in &dir_lanes {
-                                    per_lane_descents.get_mut(&id).expect("participating lane").push(ChildChoice {
-                                        name: name.to_os_string(),
-                                        sides: Sides::TARGET_ONLY,
-                                        context: id,
-                                        state: (),
-                                        acc: (),
-                                    });
+                                    per_lane_descents
+                                        .get_mut(&id)
+                                        .expect("participating lane")
+                                        .push(ChildChoice {
+                                            name: name.to_os_string(),
+                                            sides: Sides::TARGET_ONLY,
+                                            context: id,
+                                            state: (),
+                                            acc: (),
+                                        });
                                 }
                             }
                             continue;
@@ -358,13 +384,16 @@ where
                         if !dir_lanes.is_empty() {
                             // Pure directory row: directories combine across participating layers.
                             for &id in &dir_lanes {
-                                per_lane_descents.get_mut(&id).expect("participating lane").push(ChildChoice {
-                                    name: name.to_os_string(),
-                                    sides: Sides::TARGET_ONLY,
-                                    context: id,
-                                    state: (),
-                                    acc: (),
-                                });
+                                per_lane_descents
+                                    .get_mut(&id)
+                                    .expect("participating lane")
+                                    .push(ChildChoice {
+                                        name: name.to_os_string(),
+                                        sides: Sides::TARGET_ONLY,
+                                        context: id,
+                                        state: (),
+                                        acc: (),
+                                    });
                             }
                             continue;
                         }
@@ -383,18 +412,27 @@ where
                             if !all_same_kind {
                                 kind_collisions.push(KindCollision {
                                     path: entry_rel.to_path_buf(),
-                                    claimants: non_dir_lanes.iter().map(|&(id, k)| (layers[id].name.clone(), k)).collect(),
+                                    claimants: non_dir_lanes
+                                        .iter()
+                                        .map(|&(id, k)| (layers[id].name.clone(), k))
+                                        .collect(),
                                 });
                             } else if first_kind == Kind::File {
                                 contested_files.push(ContestedFile {
                                     path: entry_rel.to_path_buf(),
-                                    claimants: non_dir_lanes.iter().map(|&(id, _)| layers[id].name.clone()).collect(),
+                                    claimants: non_dir_lanes
+                                        .iter()
+                                        .map(|&(id, _)| layers[id].name.clone())
+                                        .collect(),
                                 });
                             } else {
                                 contested_other_leaves.push(ContestedOtherLeaf {
                                     path: entry_rel.to_path_buf(),
                                     kind: first_kind,
-                                    claimants: non_dir_lanes.iter().map(|&(id, _)| layers[id].name.clone()).collect(),
+                                    claimants: non_dir_lanes
+                                        .iter()
+                                        .map(|&(id, _)| layers[id].name.clone())
+                                        .collect(),
                                 });
                             }
                         }
@@ -415,7 +453,9 @@ where
             }
             Step::Finish(_) => {}
             Step::Cleanup(c) => {
-                failed_map.entry(c.lane).or_insert_with(|| c.primary_error.to_string());
+                failed_map
+                    .entry(c.lane)
+                    .or_insert_with(|| c.primary_error.to_string());
             }
         }
     }
@@ -455,7 +495,10 @@ where
     let single_owner_leaves: Vec<SingleOwnerLeaf> = pending_single_owners
         .into_iter()
         .map(|(parent_dir, path, owner, kind)| {
-            let declined_along_route = dir_had_required_decline.get(&parent_dir).copied().unwrap_or(false);
+            let declined_along_route = dir_had_required_decline
+                .get(&parent_dir)
+                .copied()
+                .unwrap_or(false);
             let uniqueness = if all_required_layers_completed && !declined_along_route {
                 UniquenessClaim::UniqueInTrees
             } else {
@@ -505,8 +548,14 @@ where
 /// (`DeclaredDirectory::Focused`) map with `FocusedEntry::route_only` ancestor prefixes and
 /// `FocusedEntry::endpoint` contested leaves, and compares them with
 /// `ComparisonRecipe::exact_bytes()`. Single-owner leaves are NEVER opened.
-pub fn resolve_contested_round2(census: &LinkerCensus, layers: &[LayerSpec]) -> Result<ContestedResolutionReport, LinkerError> {
-    let layer_roots: BTreeMap<&str, &Path> = layers.iter().map(|l| (l.name.as_str(), l.root.as_path())).collect();
+pub fn resolve_contested_round2(
+    census: &LinkerCensus,
+    layers: &[LayerSpec],
+) -> Result<ContestedResolutionReport, LinkerError> {
+    let layer_roots: BTreeMap<&str, &Path> = layers
+        .iter()
+        .map(|l| (l.name.as_str(), l.root.as_path()))
+        .collect();
 
     // Group contested paths by `(reference_layer, contender_layer)`.
     let mut pair_paths: BTreeMap<(String, String), BTreeSet<PathBuf>> = BTreeMap::new();
@@ -528,12 +577,12 @@ pub fn resolve_contested_round2(census: &LinkerCensus, layers: &[LayerSpec]) -> 
     let mut per_contender_verdicts: BTreeMap<(PathBuf, String), Comparison> = BTreeMap::new();
 
     for ((ref_name, cont_name), paths) in &pair_paths {
-        let ref_root = *layer_roots
-            .get(ref_name.as_str())
-            .ok_or_else(|| LinkerError::InvalidInput(format!("missing root for reference layer '{ref_name}'")))?;
-        let cont_root = *layer_roots
-            .get(cont_name.as_str())
-            .ok_or_else(|| LinkerError::InvalidInput(format!("missing root for contender layer '{cont_name}'")))?;
+        let ref_root = *layer_roots.get(ref_name.as_str()).ok_or_else(|| {
+            LinkerError::InvalidInput(format!("missing root for reference layer '{ref_name}'"))
+        })?;
+        let cont_root = *layer_roots.get(cont_name.as_str()).ok_or_else(|| {
+            LinkerError::InvalidInput(format!("missing root for contender layer '{cont_name}'"))
+        })?;
 
         let focused_manifest = build_focused_manifest(paths.iter().cloned());
         let policy = ContestedExactPolicy {
@@ -545,8 +594,12 @@ pub fn resolve_contested_round2(census: &LinkerCensus, layers: &[LayerSpec]) -> 
             ..WalkerConfig::default()
         };
 
-        let mut walker: Walker<ContestedExactPolicy, (), ()> =
-            Walker::bind_roots_with_config(policy, ref_root, vec![LaneSpec::new(cont_root)], config)?;
+        let mut walker: Walker<ContestedExactPolicy, (), ()> = Walker::bind_roots_with_config(
+            policy,
+            ref_root,
+            vec![LaneSpec::new(cont_root)],
+            config,
+        )?;
 
         let mut fatal: Option<String> = None;
 
@@ -565,11 +618,18 @@ pub fn resolve_contested_round2(census: &LinkerCensus, layers: &[LayerSpec]) -> 
                         if let Some(obs) = g.lane(0) {
                             for i in 0..obs.len() {
                                 let entry = obs.entry(i);
-                                if entry.declared_role != Some(DeclaredRole::Endpoint) || !paths.contains(entry.rel) {
+                                if entry.declared_role != Some(DeclaredRole::Endpoint)
+                                    || !paths.contains(entry.rel)
+                                {
                                     continue;
                                 }
-                                report.comparison_bytes = report.comparison_bytes.saturating_add(exact_comparison_bytes(&entry));
-                                per_contender_verdicts.insert((entry.rel.to_path_buf(), cont_name.clone()), entry.comparison);
+                                report.comparison_bytes = report
+                                    .comparison_bytes
+                                    .saturating_add(exact_comparison_bytes(&entry));
+                                per_contender_verdicts.insert(
+                                    (entry.rel.to_path_buf(), cont_name.clone()),
+                                    entry.comparison,
+                                );
                             }
                         }
                         g.commit_default();
@@ -598,7 +658,10 @@ pub fn resolve_contested_round2(census: &LinkerCensus, layers: &[LayerSpec]) -> 
             return Err(LinkerError::Round2Failed {
                 reference: ref_name.clone(),
                 contender: cont_name.clone(),
-                detail: format!("unexpected Round 2 lane outcome: {:?}", walker.lane_outcome(0)),
+                detail: format!(
+                    "unexpected Round 2 lane outcome: {:?}",
+                    walker.lane_outcome(0)
+                ),
             });
         }
 
@@ -619,20 +682,29 @@ pub fn resolve_contested_round2(census: &LinkerCensus, layers: &[LayerSpec]) -> 
         let mut indeterminate_reason: Option<String> = None;
 
         for contender in &contested.claimants[1..] {
-            match per_contender_verdicts.get(&(contested.path.clone(), contender.clone())).copied() {
+            match per_contender_verdicts
+                .get(&(contested.path.clone(), contender.clone()))
+                .copied()
+            {
                 Some(Comparison::Equal) => identical.push(contender.clone()),
                 Some(Comparison::Different) => differing.push(contender.clone()),
                 Some(other) => {
-                    indeterminate_reason = Some(format!("contender '{contender}' returned {other:?}"));
+                    indeterminate_reason =
+                        Some(format!("contender '{contender}' returned {other:?}"));
                 }
                 None => {
-                    indeterminate_reason = Some(format!("contender '{contender}' was not reached during Round 2"));
+                    indeterminate_reason = Some(format!(
+                        "contender '{contender}' was not reached during Round 2"
+                    ));
                 }
             }
         }
 
         let verdict = if let Some(reason) = indeterminate_reason {
-            OverlapVerdict::Indeterminate { reference_layer, reason }
+            OverlapVerdict::Indeterminate {
+                reference_layer,
+                reason,
+            }
         } else if differing.is_empty() {
             OverlapVerdict::ByteIdentical {
                 reference_layer,
@@ -678,7 +750,14 @@ where
         })
     }
 
-    fn names(&self, lane: &usize, parent: &Path, name: &OsStr, presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+    fn names(
+        &self,
+        lane: &usize,
+        parent: &Path,
+        name: &OsStr,
+        presence: SidePresence,
+        _early: EarlyHints,
+    ) -> NameAdmission {
         if !presence.target {
             return NameAdmission::Prune;
         }
@@ -694,7 +773,11 @@ where
         }
     }
 
-    fn shape(&self, lane: &usize, input: ShapeInput<'_>) -> Result<ShapeDecision<usize>, PolicyError> {
+    fn shape(
+        &self,
+        lane: &usize,
+        input: ShapeInput<'_>,
+    ) -> Result<ShapeDecision<usize>, PolicyError> {
         let mut decision = ShapeDecision::omit();
         if input.target_kind == Available::Present(Kind::Directory) {
             decision = decision.with_descent(Sides::TARGET_ONLY, *lane);
@@ -712,7 +795,9 @@ impl ObservationPolicy for ContestedExactPolicy {
 
     fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
         if root.source_kind != Some(Kind::Directory) || root.target_kind != Some(Kind::Directory) {
-            return Err(PolicyError::new("contested Round 2 requires real directory roots"));
+            return Err(PolicyError::new(
+                "contested Round 2 requires real directory roots",
+            ));
         }
         Ok(RootAdmission::Enter {
             context: (),
@@ -734,21 +819,25 @@ impl ObservationPolicy for ContestedExactPolicy {
             (Some(Kind::Directory), Available::Present(Kind::Directory)) => {
                 Ok(ShapeDecision::omit().with_descent(Sides::BOTH, ()))
             }
-            (Some(Kind::File), Available::Present(Kind::File)) if self.target_leaves.contains(&rel) => Ok(ShapeDecision::compare(
-                ComparisonRecipe::exact_bytes(),
-                SideDemands {
-                    source: Demand {
-                        attributes: true,
-                        literal_link: false,
-                        xattrs: None,
+            (Some(Kind::File), Available::Present(Kind::File))
+                if self.target_leaves.contains(&rel) =>
+            {
+                Ok(ShapeDecision::compare(
+                    ComparisonRecipe::exact_bytes(),
+                    SideDemands {
+                        source: Demand {
+                            attributes: true,
+                            literal_link: false,
+                            xattrs: None,
+                        },
+                        target: Demand {
+                            attributes: true,
+                            literal_link: false,
+                            xattrs: None,
+                        },
                     },
-                    target: Demand {
-                        attributes: true,
-                        literal_link: false,
-                        xattrs: None,
-                    },
-                },
-            )),
+                ))
+            }
             _ => Ok(ShapeDecision::omit()),
         }
     }

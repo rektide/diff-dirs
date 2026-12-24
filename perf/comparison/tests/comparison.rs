@@ -1,6 +1,8 @@
 use diff_dirs_perf_comparison::{
     campaign::ComparisonWorkload,
-    config::{Coverage, Inspection, Matrix, Measurement, Regime, ResolvedCell, RunSpec, SourceMode},
+    config::{
+        Coverage, Inspection, Matrix, Measurement, Regime, ResolvedCell, RunSpec, SourceMode,
+    },
     diagnostics::Recorder,
     inspect::Prepared,
     oracle,
@@ -26,7 +28,10 @@ fn scratch(name: &str) -> PathBuf {
     let path = root.join(format!(
         "{name}-{}-{}",
         std::process::id(),
-        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     fs::create_dir(&path).unwrap();
     path
@@ -46,10 +51,21 @@ fn criterion_cases_require_the_promised_realized_relation() {
         let plan = generate(spec).unwrap();
         let ready = materialize(&plan, &scratch.join("fixture")).unwrap();
         let selection = diff_dirs_perf_comparison::cases::select(&ready.root, &plan).unwrap();
-        let long = selection.cases.iter().find(|c| c.name == "equal-long").unwrap();
+        let long = selection
+            .cases
+            .iter()
+            .find(|c| c.name == "equal-long")
+            .unwrap();
         if dense_only {
-            let formerly_selected = plan.entries.iter().find(|e| e.size().is_some_and(|s| s > 65536)).unwrap();
-            assert_ne!(long.path, formerly_selected.path, "resized first long file must not be labelled equal");
+            let formerly_selected = plan
+                .entries
+                .iter()
+                .find(|e| e.size().is_some_and(|s| s > 65536))
+                .unwrap();
+            assert_ne!(
+                long.path, formerly_selected.path,
+                "resized first long file must not be labelled equal"
+            );
         } else {
             assert_eq!(selection.cases.len(), 11);
             assert!(selection.skipped.is_empty());
@@ -57,7 +73,11 @@ fn criterion_cases_require_the_promised_realized_relation() {
         }
         for case in selection.cases {
             assert_eq!(case.source_size, case.target_size);
-            let mut run = self::spec("content-sampled-16k", Inspection::Declared, SourceMode::Joined);
+            let mut run = self::spec(
+                "content-sampled-16k",
+                Inspection::Declared,
+                SourceMode::Joined,
+            );
             run.destination_ids = vec![case.destination.clone()];
             run.coverage = Coverage::Paths {
                 paths: vec![case.path.clone()],
@@ -68,18 +88,23 @@ fn criterion_cases_require_the_promised_realized_relation() {
             diff_dirs_perf_comparison::cases::validate(&case, &row.outcomes).unwrap();
             let mut wrong = row.outcomes;
             let selected = wrong.iter_mut().find(|o| o.selected).unwrap();
-            selected.verdict = if case.expected == diff_dirs_perf_comparison::inspect::Verdict::Equal {
-                diff_dirs_perf_comparison::inspect::Verdict::Different
-            } else {
-                diff_dirs_perf_comparison::inspect::Verdict::Equal
-            };
+            selected.verdict =
+                if case.expected == diff_dirs_perf_comparison::inspect::Verdict::Equal {
+                    diff_dirs_perf_comparison::inspect::Verdict::Different
+                } else {
+                    diff_dirs_perf_comparison::inspect::Verdict::Equal
+                };
             assert!(diff_dirs_perf_comparison::cases::validate(&case, &wrong).is_err());
         }
         if !dense_only {
             let mut clean_plan = plan.clone();
             clean_plan.destinations.retain(|d| d.id == "d0");
             let clean = diff_dirs_perf_comparison::cases::select(&ready.root, &clean_plan).unwrap();
-            assert_eq!(clean.skipped.len(), 3, "missing mutation-region cases must have explicit skips");
+            assert_eq!(
+                clean.skipped.len(),
+                3,
+                "missing mutation-region cases must have explicit skips"
+            );
         }
     }
 }
@@ -98,7 +123,10 @@ fn spec(recipe: &str, inspection: Inspection, source_mode: SourceMode) -> RunSpe
 }
 fn counters(p: &Prepared) -> (diff_dirs_perf_comparison::inspect::Measured, Value) {
     let recorder = Recorder::new(p.spec.threads).unwrap();
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(p.spec.threads.max(1)).build().unwrap();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(p.spec.threads.max(1))
+        .build()
+        .unwrap();
     let row = p.run(&recorder, &pool).unwrap();
     (row, recorder.snapshot().unwrap())
 }
@@ -107,11 +135,17 @@ fn actual_adapters_match_exact_independent_predicates_and_reuse() {
     let scratch = scratch("adapters");
     let ready = fixture(&scratch);
     let layout_spec = spec("layout-full", Inspection::Enumerated, SourceMode::Joined);
-    let maps = sample::maps(&ready.root, &ready, &layout_spec).unwrap().unwrap();
+    let maps = sample::maps(&ready.root, &ready, &layout_spec)
+        .unwrap()
+        .unwrap();
     let original = ready.identity().unwrap();
     let mut content_joined = None;
     let mut content_separate = None;
-    for inspection in [Inspection::Immediate, Inspection::Enumerated, Inspection::Declared] {
+    for inspection in [
+        Inspection::Immediate,
+        Inspection::Enumerated,
+        Inspection::Declared,
+    ] {
         for source_mode in [SourceMode::Joined, SourceMode::SeparateSessions] {
             for name in [
                 "stat",
@@ -133,7 +167,11 @@ fn actual_adapters_match_exact_independent_predicates_and_reuse() {
                 assert_ne!(owned, desired);
                 let (mut row, work) = counters(&prepared);
                 let valid = oracle::validate(&prepared, Some(&maps), &row.outcomes).unwrap();
-                assert!(valid.valid, "{name} {inspection:?} {source_mode:?}: {:?}", valid.mismatches);
+                assert!(
+                    valid.valid,
+                    "{name} {inspection:?} {source_mode:?}: {:?}",
+                    valid.mismatches
+                );
                 if inspection == Inspection::Declared {
                     assert!(
                         row.source_diagnostics
@@ -142,12 +180,21 @@ fn actual_adapters_match_exact_independent_predicates_and_reuse() {
                         "exact names listed source"
                     );
                     #[cfg(feature = "phase-diagnostics")]
-                    assert_eq!(work["classes"]["observe.list"]["count"], 0, "exact names listed a target");
+                    assert_eq!(
+                        work["classes"]["observe.list"]["count"], 0,
+                        "exact names listed a target"
+                    );
                 }
                 #[cfg(feature = "phase-diagnostics")]
-                diff_dirs_perf_comparison::diagnostics::validate(&work, spec.recipe.content.is_some(), spec.recipe.layout.is_some()).unwrap();
+                diff_dirs_perf_comparison::diagnostics::validate(
+                    &work,
+                    spec.recipe.content.is_some(),
+                    spec.recipe.layout.is_some(),
+                )
+                .unwrap();
                 if name == "content-full" && inspection == Inspection::Enumerated {
-                    row.outcomes.sort_by(|a, b| (&a.destination, &a.path).cmp(&(&b.destination, &b.path)));
+                    row.outcomes
+                        .sort_by(|a, b| (&a.destination, &a.path).cmp(&(&b.destination, &b.path)));
                     match source_mode {
                         SourceMode::Joined => content_joined = Some((row, work)),
                         SourceMode::SeparateSessions => content_separate = Some((row, work)),
@@ -175,14 +222,27 @@ fn actual_adapters_match_exact_independent_predicates_and_reuse() {
     {
         assert!(jwork["work"]["source.content_full_hits"].as_u64().unwrap() > 0);
         assert_eq!(swork["work"]["source.content_full_hits"], 0);
-        assert!(jwork["work"]["content.bytes"].as_u64().unwrap() < swork["work"]["content.bytes"].as_u64().unwrap());
+        assert!(
+            jwork["work"]["content.bytes"].as_u64().unwrap()
+                < swork["work"]["content.bytes"].as_u64().unwrap()
+        );
     }
     #[cfg(not(feature = "phase-diagnostics"))]
-    assert!(jwork.is_null() && swork.is_null(), "unavailable diagnostics are not zeros");
+    assert!(
+        jwork.is_null() && swork.is_null(),
+        "unavailable diagnostics are not zeros"
+    );
     for coverage in [
         Coverage::SupportedLayout,
         Coverage::Paths {
-            paths: vec![maps.references.iter().find(|r| r.full.is_some()).unwrap().path.clone()],
+            paths: vec![
+                maps.references
+                    .iter()
+                    .find(|r| r.full.is_some())
+                    .unwrap()
+                    .path
+                    .clone(),
+            ],
         },
     ] {
         for inspection in [Inspection::Enumerated, Inspection::Declared] {
@@ -190,7 +250,11 @@ fn actual_adapters_match_exact_independent_predicates_and_reuse() {
             spec.coverage = coverage.clone();
             let prepared = Prepared::new(&ready.root, &ready, &spec, Some(&maps)).unwrap();
             let (row, _) = counters(&prepared);
-            assert!(oracle::validate(&prepared, Some(&maps), &row.outcomes).unwrap().valid);
+            assert!(
+                oracle::validate(&prepared, Some(&maps), &row.outcomes)
+                    .unwrap()
+                    .valid
+            );
             if inspection == Inspection::Declared && matches!(coverage, Coverage::Paths { .. }) {
                 assert!(row.outcomes.len() <= 24);
             }
@@ -201,8 +265,16 @@ fn actual_adapters_match_exact_independent_predicates_and_reuse() {
     compound.recipe.stat = Some(diff_dirs_perf_comparison::recipes::StatPredicate::SizeMtimeMode);
     let prepared = Prepared::new(&ready.root, &ready, &compound, Some(&maps)).unwrap();
     let (row, _) = counters(&prepared);
-    assert!(oracle::validate(&prepared, Some(&maps), &row.outcomes).unwrap().valid);
-    let mut parallel = spec("content-sampled-16k", Inspection::Enumerated, SourceMode::Joined);
+    assert!(
+        oracle::validate(&prepared, Some(&maps), &row.outcomes)
+            .unwrap()
+            .valid
+    );
+    let mut parallel = spec(
+        "content-sampled-16k",
+        Inspection::Enumerated,
+        SourceMode::Joined,
+    );
     parallel.threads = 2;
     let p = Prepared::new(&ready.root, &ready, &parallel, None).unwrap();
     let (row, _) = counters(&p);
@@ -253,15 +325,26 @@ fn pairing_requires_semantics_coverage_resources_and_timing_not_unsupported_wins
     }
     let mut unsupported = key.clone();
     unsupported["layout_certified"] = json!(false);
-    assert!(!report::eligible(&sample_row(unsupported.clone()), &sample_row(unsupported)));
-    assert!(!report::eligible(&sample_row(Value::Null), &sample_row(Value::Null)));
+    assert!(!report::eligible(
+        &sample_row(unsupported.clone()),
+        &sample_row(unsupported)
+    ));
+    assert!(!report::eligible(
+        &sample_row(Value::Null),
+        &sample_row(Value::Null)
+    ));
 }
 #[test]
 fn matrices_reject_weaker_predicates_unknown_fields_and_bad_bounds() {
     let matrix = json!({"schema":"diff-dirs.comparison-matrix/v1","cells":[{"id":"bad","inspection":"enumerated","directory":"","destination_ids":["d0"],"coverage":{"kind":"union"},
         "threads":0,"max_outcomes":10000,"max_outcome_bytes":1048576,"homogeneous":false,"baseline":"full","controls":[
             {"id":"full","recipe":"content-full","source_mode":"joined"},{"id":"stat","recipe":"stat","source_mode":"joined"}]}]});
-    assert!(serde_json::from_value::<Matrix>(matrix.clone()).unwrap().resolve().is_err());
+    assert!(
+        serde_json::from_value::<Matrix>(matrix.clone())
+            .unwrap()
+            .resolve()
+            .is_err()
+    );
     let mut wrong = matrix;
     wrong["invented"] = json!(1);
     assert!(serde_json::from_value::<Matrix>(wrong).is_err());
@@ -274,14 +357,22 @@ fn matrices_reject_weaker_predicates_unknown_fields_and_bad_bounds() {
 fn shipped_matrices_and_budgeted_specs_are_runnable() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for name in ["content", "layout", "work", "mixed"] {
-        let m: Matrix = serde_json::from_slice(&fs::read(root.join(format!("matrices/{name}.json"))).unwrap()).unwrap();
+        let m: Matrix =
+            serde_json::from_slice(&fs::read(root.join(format!("matrices/{name}.json"))).unwrap())
+                .unwrap();
         assert!(!m.resolve().unwrap().is_empty());
     }
     for name in ["scaling-1701", "mixed-1701"] {
-        let spec: FixtureSpec = serde_json::from_slice(&fs::read(root.join(format!("specs/{name}.json"))).unwrap()).unwrap();
+        let spec: FixtureSpec =
+            serde_json::from_slice(&fs::read(root.join(format!("specs/{name}.json"))).unwrap())
+                .unwrap();
         let p = generate(spec).unwrap();
         assert_eq!(p.entries.iter().filter(|e| e.size().is_some()).count(), 256);
-        assert!(p.entries.iter().any(|e| diff_dirs_perf_fixture::plan::depth(&e.path) == 16));
+        assert!(
+            p.entries
+                .iter()
+                .any(|e| diff_dirs_perf_fixture::plan::depth(&e.path) == 16)
+        );
     }
 }
 
@@ -289,7 +380,10 @@ fn shipped_matrices_and_budgeted_specs_are_runnable() {
 fn compiled_benchmark_identity_binds_lock_sources_and_feature_mode() {
     let id: Value = serde_json::from_str(diff_dirs_perf_comparison::BUILD_IDENTITY).unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    assert_eq!(id["sources"]["Cargo.lock"], artifacts::sha256(&root.join("Cargo.lock")).unwrap());
+    assert_eq!(
+        id["sources"]["Cargo.lock"],
+        artifacts::sha256(&root.join("Cargo.lock")).unwrap()
+    );
     assert!(id["sources"]["tree/inspect/src/recipe_acquire.rs"].is_string());
     assert!(id["sources"]["perf/comparison/benches/comparison.rs"].is_string());
     assert_eq!(id["phase_diagnostics"], cfg!(feature = "phase-diagnostics"));
@@ -318,7 +412,14 @@ fn malformed_failing_children_retained_and_changed_fixture_poison_prevents_launc
         let ready = fixture(&scratch);
         let launch = scratch.join("launches");
         let plan = diff_dirs_perf_fixture::Plan::read(&ready.root.join("plan.json")).unwrap();
-        let path = ready.root.join("source").join(&plan.entries.iter().find(|e| e.size().is_some()).unwrap().path);
+        let path = ready.root.join("source").join(
+            &plan
+                .entries
+                .iter()
+                .find(|e| e.size().is_some())
+                .unwrap()
+                .path,
+        );
         let control = fake(
             &scratch,
             &format!(
@@ -341,7 +442,10 @@ fn malformed_failing_children_retained_and_changed_fixture_poison_prevents_launc
             cell: ResolvedCell {
                 id: "malformed".into(),
                 homogeneous: false,
-                controls: vec![("candidate".into(), spec("content-full", Inspection::Enumerated, SourceMode::Joined))],
+                controls: vec![(
+                    "candidate".into(),
+                    spec("content-full", Inspection::Enumerated, SourceMode::Joined),
+                )],
             },
             kind: Measurement::Timing,
             regime: Regime::Preverified,
@@ -360,13 +464,25 @@ fn malformed_failing_children_retained_and_changed_fixture_poison_prevents_launc
         assert_eq!(launched, if mutate { 1 } else { 3 });
         assert_eq!(poison.is_some(), mutate);
         let first = &rows[0];
-        let stem = output.join(format!("sample-{:04}-candidate", first["sequence"].as_u64().unwrap()));
-        assert_eq!(fs::read_to_string(stem.with_extension("stdout")).unwrap(), "{malformed\n");
+        let stem = output.join(format!(
+            "sample-{:04}-candidate",
+            first["sequence"].as_u64().unwrap()
+        ));
+        assert_eq!(
+            fs::read_to_string(stem.with_extension("stdout")).unwrap(),
+            "{malformed\n"
+        );
         if mutate {
-            assert!(rows[1]["error"].as_str().unwrap().contains("poisoned fixture"));
+            assert!(
+                rows[1]["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("poisoned fixture")
+            );
             assert!(verify(&ready.root).is_err());
         }
-        let summary: Value = serde_json::from_slice(&fs::read(output.join("summary.json")).unwrap()).unwrap();
+        let summary: Value =
+            serde_json::from_slice(&fs::read(output.join("summary.json")).unwrap()).unwrap();
         assert_eq!(summary["pairs"], json!([]));
         assert_eq!(summary["passed"], false);
     }

@@ -24,10 +24,15 @@ pub struct Expected {
 }
 impl Expected {
     pub fn render(&self, offset: u64, out: &mut [u8]) -> Result<()> {
-        self.entry.payload().ok_or("not a regular-file recipe")?.render(offset, out);
+        self.entry
+            .payload()
+            .ok_or("not a regular-file recipe")?
+            .render(offset, out);
         for patch in &self.patches {
             match patch {
-                Patch::Xor(at, mask) if *at >= offset && *at - offset < out.len() as u64 => out[(*at - offset) as usize] ^= mask,
+                Patch::Xor(at, mask) if *at >= offset && *at - offset < out.len() as u64 => {
+                    out[(*at - offset) as usize] ^= mask
+                }
                 Patch::Append(start, byte) => {
                     let begin = start.saturating_sub(offset).min(out.len() as u64) as usize;
                     out[begin..].fill(*byte);
@@ -54,7 +59,11 @@ pub fn source_entries(entries: &[Entry]) -> BTreeMap<String, Expected> {
         .collect()
 }
 
-pub fn expected_entries(entries: &[Entry], destination: &DestinationPlan, skipped: &BTreeSet<String>) -> Result<BTreeMap<String, Expected>> {
+pub fn expected_entries(
+    entries: &[Entry],
+    destination: &DestinationPlan,
+    skipped: &BTreeSet<String>,
+) -> Result<BTreeMap<String, Expected>> {
     let mut out = source_entries(entries);
     for mutation in &destination.mutations {
         if skipped.contains(&mutation.id) {
@@ -100,10 +109,15 @@ pub fn expected_entries(entries: &[Entry], destination: &DestinationPlan, skippe
                 }
             }
             op => {
-                let e = out.get_mut(&mutation.path).ok_or("mutation source absent")?;
+                let e = out
+                    .get_mut(&mutation.path)
+                    .ok_or("mutation source absent")?;
                 match op {
                     Operation::Xor { offset, mask } => e.patches.push(Patch::Xor(*offset, *mask)),
-                    Operation::Resize { new_size, append_byte } => {
+                    Operation::Resize {
+                        new_size,
+                        append_byte,
+                    } => {
                         let EntryKind::File { size, payload } = &mut e.entry.entry else {
                             return Err("resize non-file".into());
                         };
@@ -120,12 +134,24 @@ pub fn expected_entries(entries: &[Entry], destination: &DestinationPlan, skippe
                     Operation::Mtime { seconds } => e.entry.mtime_seconds = *seconds,
                     Operation::Mode { mode } => e.entry.mode = *mode,
                     Operation::TypeToLink { target } => {
-                        e.entry.entry = EntryKind::Link { target: target.clone() };
+                        e.entry.entry = EntryKind::Link {
+                            target: target.clone(),
+                        };
                         e.entry.mode = 0o777;
                     }
-                    Operation::LinkTarget { target } => e.entry.entry = EntryKind::Link { target: target.clone() },
-                    Operation::Cow { xor: Some((offset, mask)), .. } => e.patches.push(Patch::Xor(*offset, *mask)),
-                    Operation::EqualIndependent | Operation::Cow { .. } | Operation::HolePunch { .. } | Operation::HoleFill { .. } => {}
+                    Operation::LinkTarget { target } => {
+                        e.entry.entry = EntryKind::Link {
+                            target: target.clone(),
+                        }
+                    }
+                    Operation::Cow {
+                        xor: Some((offset, mask)),
+                        ..
+                    } => e.patches.push(Patch::Xor(*offset, *mask)),
+                    Operation::EqualIndependent
+                    | Operation::Cow { .. }
+                    | Operation::HolePunch { .. }
+                    | Operation::HoleFill { .. } => {}
                     _ => unreachable!(),
                 }
             }
@@ -200,7 +226,9 @@ pub fn enumerate(root: &Path) -> Result<BTreeMap<String, Binding>> {
             },
         );
         if m.is_dir() {
-            let mut names = fs::read_dir(&path)?.map(|e| Ok(e?.file_name())).collect::<std::io::Result<Vec<_>>>()?;
+            let mut names = fs::read_dir(&path)?
+                .map(|e| Ok(e?.file_name()))
+                .collect::<std::io::Result<Vec<_>>>()?;
             names.sort();
             for name in names {
                 let name = name.to_str().ok_or("non-UTF8 fixture entry")?;
@@ -269,14 +297,22 @@ pub fn exact_recipe(path: &Path, expected: &Expected) -> Result<()> {
         file.read_exact(&mut actual[..count])?;
         expected.render(at, &mut wanted[..count])?;
         if actual[..count] != wanted[..count] {
-            return Err(format!("exact recipe bytes mismatch at {} offset {at}", path.display()).into());
+            return Err(format!(
+                "exact recipe bytes mismatch at {} offset {at}",
+                path.display()
+            )
+            .into());
         }
         at += count as u64;
     }
     check_stable(&file, path, &before)
 }
 
-pub fn verify_tree(root: &Path, expected: &BTreeMap<String, Expected>, ignore_link_mtime: bool) -> Result<Inventory> {
+pub fn verify_tree(
+    root: &Path,
+    expected: &BTreeMap<String, Expected>,
+    ignore_link_mtime: bool,
+) -> Result<Inventory> {
     let observed = enumerate(root)?;
     if observed.len() != expected.len() || observed.keys().ne(expected.keys()) {
         return Err(format!("exact namespace mismatch: {}", root.display()).into());
@@ -293,7 +329,8 @@ pub fn verify_tree(root: &Path, expected: &BTreeMap<String, Expected>, ignore_li
         };
         if actual.kind != kind
             || actual.mode != entry.mode
-            || (!(ignore_link_mtime && kind == "link") && (actual.mtime_seconds != entry.mtime_seconds || actual.mtime_nanoseconds != 0))
+            || (!(ignore_link_mtime && kind == "link")
+                && (actual.mtime_seconds != entry.mtime_seconds || actual.mtime_nanoseconds != 0))
         {
             return Err(format!("kind/mode/mtime mismatch: {}", root.join(path).display()).into());
         }
@@ -367,7 +404,11 @@ pub struct ReferenceRow {
 
 /// Canonical union including added/removed/renamed coordinates. Full logical
 /// comparisons are direct reads, not equality inferred from SHA-256 witnesses.
-pub fn reference_rows(source: &Path, target: &Path, destination: &DestinationPlan) -> Result<Vec<ReferenceRow>> {
+pub fn reference_rows(
+    source: &Path,
+    target: &Path,
+    destination: &DestinationPlan,
+) -> Result<Vec<ReferenceRow>> {
     let a = enumerate(source)?;
     let b = enumerate(target)?;
     let paths: BTreeSet<_> = a.keys().chain(b.keys()).collect();
@@ -412,7 +453,9 @@ pub fn reference_rows(source: &Path, target: &Path, destination: &DestinationPla
             target_kind: sb.map(|s| s.kind.clone()),
             kind_equal,
             size_equal: both.map(|(a, b)| a.size == b.size),
-            mtime_equal: both.map(|(a, b)| (a.mtime_seconds, a.mtime_nanoseconds) == (b.mtime_seconds, b.mtime_nanoseconds)),
+            mtime_equal: both.map(|(a, b)| {
+                (a.mtime_seconds, a.mtime_nanoseconds) == (b.mtime_seconds, b.mtime_nanoseconds)
+            }),
             mode_equal: both.map(|(a, b)| a.mode == b.mode),
             bytes_equal,
             link_equal,

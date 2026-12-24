@@ -60,7 +60,13 @@ fn one(eof: u64, extents: Vec<RawExtent>) -> Observation {
 
 #[test]
 fn layout_reference_ignores_segmentation_pages_and_incidental_flags() {
-    let a = one(5 * S - 7, vec![extent(0, 100 * S, 3 * S, 0), extent(4 * S, 200 * S, S, LAST)]);
+    let a = one(
+        5 * S - 7,
+        vec![
+            extent(0, 100 * S, 3 * S, 0),
+            extent(4 * S, 200 * S, S, LAST),
+        ],
+    );
     let mut b = observation(
         5 * S - 7,
         Scope::Full,
@@ -82,9 +88,17 @@ fn layout_reference_ignores_segmentation_pages_and_incidental_flags() {
             full_follow_up_required: true
         }
     );
-    assert_eq!(relation(&a, &b, Scope::Prefix { end: 8 * S }), Relation::Equal);
+    assert_eq!(
+        relation(&a, &b, Scope::Prefix { end: 8 * S }),
+        Relation::Equal
+    );
     let mut changed_domain = b.clone();
-    changed_domain.before.as_mut().unwrap().domain.unique_mount_id += 1;
+    changed_domain
+        .before
+        .as_mut()
+        .unwrap()
+        .domain
+        .unique_mount_id += 1;
     changed_domain.after = changed_domain.before.clone();
     assert!(matches!(
         relation(&a, &changed_domain, Scope::Full),
@@ -98,7 +112,10 @@ fn layout_reference_ignores_segmentation_pages_and_incidental_flags() {
     changed_domain = b;
     changed_domain.before.as_mut().unwrap().domain.boot_id = "other-boot".into();
     changed_domain.after = changed_domain.before.clone();
-    assert!(matches!(relation(&a, &changed_domain, Scope::Full), Relation::Unsupported { .. }));
+    assert!(matches!(
+        relation(&a, &changed_domain, Scope::Full),
+        Relation::Unsupported { .. }
+    ));
 }
 
 #[test]
@@ -137,8 +154,20 @@ fn layout_reference_holes_eof_and_empty_are_explicit() {
 
 #[test]
 fn layout_reference_partial_observation_never_upgrades_prefix_match() {
-    let a = one(16 * S, vec![extent(0, 100 * S, 4 * S, 0), extent(8 * S, 200 * S, 8 * S, LAST)]);
-    let b = one(16 * S, vec![extent(0, 100 * S, 4 * S, SHARED), extent(8 * S, 300 * S, 8 * S, LAST)]);
+    let a = one(
+        16 * S,
+        vec![
+            extent(0, 100 * S, 4 * S, 0),
+            extent(8 * S, 200 * S, 8 * S, LAST),
+        ],
+    );
+    let b = one(
+        16 * S,
+        vec![
+            extent(0, 100 * S, 4 * S, SHARED),
+            extent(8 * S, 300 * S, 8 * S, LAST),
+        ],
+    );
     assert_eq!(
         relation(&a, &b, Scope::Prefix { end: 4 * S }),
         Relation::PrefixMatch {
@@ -154,7 +183,11 @@ fn layout_reference_partial_observation_never_upgrades_prefix_match() {
         }
     );
     // A single returned extent can straddle a requested prefix by a long way.
-    let prefix = observation(16 * S, Scope::Prefix { end: 4 * S }, vec![vec![extent(0, 100 * S, 16 * S, LAST)]]);
+    let prefix = observation(
+        16 * S,
+        Scope::Prefix { end: 4 * S },
+        vec![vec![extent(0, 100 * S, 16 * S, LAST)]],
+    );
     assert_eq!(prefix.coverage_end, 4 * S);
     assert_eq!(
         relation(&prefix, &prefix, Scope::Prefix { end: 4 * S }),
@@ -163,13 +196,23 @@ fn layout_reference_partial_observation_never_upgrades_prefix_match() {
             full_follow_up_required: true
         }
     );
-    assert!(matches!(relation(&prefix, &prefix, Scope::Full), Relation::Unresolved { .. }));
-    let mut bounded = observation(16 * S, Scope::Full, vec![vec![extent(0, 100 * S, 4 * S, 0)]]);
+    assert!(matches!(
+        relation(&prefix, &prefix, Scope::Full),
+        Relation::Unresolved { .. }
+    ));
+    let mut bounded = observation(
+        16 * S,
+        Scope::Full,
+        vec![vec![extent(0, 100 * S, 4 * S, 0)]],
+    );
     bounded.terminal = Some(Issue::unresolved(Reason::PageLimit, 4 * S, "bounded test"));
     assert!(matches!(
         relation(&bounded, &bounded, Scope::Full),
         Relation::Unresolved {
-            issue: Issue { reason: Reason::PageLimit, .. }
+            issue: Issue {
+                reason: Reason::PageLimit,
+                ..
+            }
         }
     ));
     assert!(matches!(
@@ -188,8 +231,16 @@ fn layout_reference_partial_observation_never_upgrades_prefix_match() {
 
 #[test]
 fn layout_reference_flags_and_unsupported_suffix_keep_ordered_meaning() {
-    for flag in [ENCODED, 0x80, 0x100, 0x200, 0x400, 0x800, 0x1000, 0x40000000] {
-        let a = one(16 * S, vec![extent(0, 100 * S, 4 * S, 0), extent(4 * S, 200 * S, 12 * S, flag | LAST)]);
+    for flag in [
+        ENCODED, 0x80, 0x100, 0x200, 0x400, 0x800, 0x1000, 0x40000000,
+    ] {
+        let a = one(
+            16 * S,
+            vec![
+                extent(0, 100 * S, 4 * S, 0),
+                extent(4 * S, 200 * S, 12 * S, flag | LAST),
+            ],
+        );
         assert!(matches!(
             relation(&a, &a, Scope::Full),
             Relation::Unsupported {
@@ -199,7 +250,10 @@ fn layout_reference_flags_and_unsupported_suffix_keep_ordered_meaning() {
                 }
             }
         ));
-        assert!(matches!(relation(&a, &a, Scope::Prefix { end: 4 * S }), Relation::PrefixMatch { .. }));
+        assert!(matches!(
+            relation(&a, &a, Scope::Prefix { end: 4 * S }),
+            Relation::PrefixMatch { .. }
+        ));
         let mut b = a.clone();
         b.pages[0].extents[0].physical += S;
         assert!(matches!(
@@ -243,11 +297,18 @@ fn layout_reference_malformed_ranges_and_observed_changes_are_not_equal() {
         vec![extent(0, u64::MAX - (S - 1), S, LAST)],
     ] {
         let a = one(2 * S, raw);
-        assert!(matches!(relation(&a, &a, Scope::Full), Relation::Unresolved { .. }));
+        assert!(matches!(
+            relation(&a, &a, Scope::Full),
+            Relation::Unresolved { .. }
+        ));
     }
     let mut a = one(S, vec![extent(0, S, S, LAST)]);
     a.after.as_mut().unwrap().inode += 1;
-    a.terminal = Some(Issue::unresolved(Reason::ObservedChange, 0, "test replacement"));
+    a.terminal = Some(Issue::unresolved(
+        Reason::ObservedChange,
+        0,
+        "test replacement",
+    ));
     assert!(matches!(
         relation(&a, &a, Scope::Full),
         Relation::Unresolved {
@@ -260,8 +321,15 @@ fn layout_reference_malformed_ranges_and_observed_changes_are_not_equal() {
     let mut a = one(S, vec![extent(0, S, S, LAST)]);
     a.pages[0].reported_extents = 257;
     a.coverage_end = 0;
-    assert!(matches!(relation(&a, &a, Scope::Full), Relation::Unresolved { .. }));
-    let mut a = observation(4 * S, Scope::Full, vec![vec![extent(0, S, S, 0)], vec![extent(0, S, S, LAST)]]);
+    assert!(matches!(
+        relation(&a, &a, Scope::Full),
+        Relation::Unresolved { .. }
+    ));
+    let mut a = observation(
+        4 * S,
+        Scope::Full,
+        vec![vec![extent(0, S, S, 0)], vec![extent(0, S, S, LAST)]],
+    );
     a.coverage_end = S;
     assert!(matches!(
         relation(&a, &a, Scope::Full),
@@ -284,7 +352,12 @@ fn inventory(o: Observation) -> Inventory {
         kernel: "test".into(),
         mount_namespace: "test".into(),
         options: Options::default(),
-        files: BTreeMap::from([("source/file".into(), FileEvidence::Observed { observation: Box::new(o) })]),
+        files: BTreeMap::from([(
+            "source/file".into(),
+            FileEvidence::Observed {
+                observation: Box::new(o),
+            },
+        )]),
         references: vec![],
         coverage: Default::default(),
         acquisition_ns: 0,
@@ -303,11 +376,18 @@ fn layout_stable_starts_require_domain_and_supported_mapping_not_only_ready() {
     assert_eq!(a.ready_identity, b.ready_identity);
     assert_eq!(inventory::stable(&a, &b).unwrap().changed.len(), 1);
     let mut changing = a.clone();
-    let FileEvidence::Observed { observation: observed } = changing.files.get_mut("source/file").unwrap() else {
+    let FileEvidence::Observed {
+        observation: observed,
+    } = changing.files.get_mut("source/file").unwrap()
+    else {
         unreachable!()
     };
     observed.after.as_mut().unwrap().inode += 1;
-    observed.terminal = Some(Issue::unresolved(Reason::ObservedChange, 0, "detected during acquisition"));
+    observed.terminal = Some(Issue::unresolved(
+        Reason::ObservedChange,
+        0,
+        "detected during acquisition",
+    ));
     assert_eq!(inventory::stable(&a, &changing).unwrap().changed.len(), 1);
     let mut b = a.clone();
     let FileEvidence::Observed { observation } = b.files.get_mut("source/file").unwrap() else {
@@ -316,7 +396,10 @@ fn layout_stable_starts_require_domain_and_supported_mapping_not_only_ready() {
     observation.before.as_mut().unwrap().domain.unique_mount_id += 1;
     observation.after = observation.before.clone();
     assert_eq!(inventory::stable(&a, &b).unwrap().changed.len(), 1);
-    let b = inventory(one(16 * S, vec![extent(0, 100 * S, 16 * S, LAST | ENCODED)]));
+    let b = inventory(one(
+        16 * S,
+        vec![extent(0, 100 * S, 16 * S, LAST | ENCODED)],
+    ));
     assert_eq!(inventory::stable(&b, &b).unwrap().uncertified.len(), 1);
     let b = inventory(self::observation(
         16 * S,
@@ -354,7 +437,9 @@ fn global_proof_failures_after_pages_never_certify_equality_or_stability() {
                 detail: "global proof unavailable after complete requested pages".into(),
             });
             for (a, b) in [(&good, &bad), (&bad, &good), (&bad, &bad)] {
-                assert!(matches!(relation(a,b,scope), Relation::Unsupported { issue } if issue.reason == reason));
+                assert!(
+                    matches!(relation(a,b,scope), Relation::Unsupported { issue } if issue.reason == reason)
+                );
             }
             let inventory = inventory(bad);
             let coverage = inventory::coverage(&inventory.files, scope);
@@ -369,11 +454,26 @@ fn global_proof_failures_after_pages_never_certify_equality_or_stability() {
     // or a matching requested prefix, but never a matching complete conclusion.
     let mut partial = observation(4 * S, Scope::Full, vec![vec![extent(0, 100 * S, S, 0)]]);
     partial.terminal = Some(Issue::unresolved(Reason::PageLimit, S, "later map stop"));
-    assert!(matches!(relation(&partial, &good, Scope::Prefix { end: S }), Relation::PrefixMatch { .. }));
-    assert!(matches!(relation(&partial, &good, Scope::Full), Relation::Unresolved { .. }));
+    assert!(matches!(
+        relation(&partial, &good, Scope::Prefix { end: S }),
+        Relation::PrefixMatch { .. }
+    ));
+    assert!(matches!(
+        relation(&partial, &good, Scope::Full),
+        Relation::Unresolved { .. }
+    ));
     partial.pages[0].extents[0].physical += S;
-    assert!(matches!(relation(&partial, &good, Scope::Full), Relation::Different { offset: 0, .. }));
-    let unsupported_suffix = one(4 * S, vec![extent(0, 100 * S, S, 0), extent(S, 200 * S, 3 * S, ENCODED | LAST)]);
+    assert!(matches!(
+        relation(&partial, &good, Scope::Full),
+        Relation::Different { offset: 0, .. }
+    ));
+    let unsupported_suffix = one(
+        4 * S,
+        vec![
+            extent(0, 100 * S, S, 0),
+            extent(S, 200 * S, 3 * S, ENCODED | LAST),
+        ],
+    );
     assert!(matches!(
         relation(&unsupported_suffix, &good, Scope::Prefix { end: S }),
         Relation::PrefixMatch { .. }

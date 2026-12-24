@@ -8,7 +8,10 @@ use diff_dirs_perf_runner::{
     host_lock, process,
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::Path, process::Command, time::Duration};
+use std::{
+    collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::Path, process::Command,
+    time::Duration,
+};
 
 fn command(command: &mut Command, stem: &Path) -> Result<String> {
     let result = process::run(command, stem, Duration::from_secs(3600))?;
@@ -28,7 +31,10 @@ fn inputs(root: &Path) -> Result<BTreeMap<String, String>> {
                 walk(root, &path, out)?;
             } else {
                 let bytes = if meta.is_symlink() {
-                    fs::read_link(&path)?.as_os_str().as_encoded_bytes().to_vec()
+                    fs::read_link(&path)?
+                        .as_os_str()
+                        .as_encoded_bytes()
+                        .to_vec()
                 } else {
                     fs::read(&path)?
                 };
@@ -45,7 +51,12 @@ fn inputs(root: &Path) -> Result<BTreeMap<String, String>> {
     walk(root, root, &mut out)?;
     Ok(out)
 }
-pub fn build(repository: &Path, revision: &str, output: &Path, measurement: Measurement) -> Result<()> {
+pub fn build(
+    repository: &Path,
+    revision: &str,
+    output: &Path,
+    measurement: Measurement,
+) -> Result<()> {
     crate::require_no_profile_instrumentation()?;
     let _lock = host_lock()?;
     if ![40, 64].contains(&revision.len()) || !revision.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -56,10 +67,11 @@ pub fn build(repository: &Path, revision: &str, output: &Path, measurement: Meas
     let result = (|| -> Result<()> {
         let repository = fs::canonicalize(repository)?;
         let actual = command(
-            Command::new("git")
-                .arg("-C")
-                .arg(&repository)
-                .args(["rev-parse", "--verify", &format!("{revision}^{{commit}}")]),
+            Command::new("git").arg("-C").arg(&repository).args([
+                "rev-parse",
+                "--verify",
+                &format!("{revision}^{{commit}}"),
+            ]),
             &output.join("revision"),
         )?;
         if actual.trim() != revision {
@@ -77,11 +89,18 @@ pub fn build(repository: &Path, revision: &str, output: &Path, measurement: Meas
         let source = output.join("source");
         fs::create_dir(&source)?;
         command(
-            Command::new("tar").arg("-xf").arg(output.join("source.tar")).arg("-C").arg(&source),
+            Command::new("tar")
+                .arg("-xf")
+                .arg(output.join("source.tar"))
+                .arg("-C")
+                .arg(&source),
             &output.join("extract"),
         )?;
         if !source.join("perf/comparison/Cargo.toml").is_file() {
-            return Err("revision predates this comparison instrument; historical layouts are unsupported".into());
+            return Err(
+                "revision predates this comparison instrument; historical layouts are unsupported"
+                    .into(),
+            );
         }
         let before = inputs(&source)?;
         let lock_sha = artifacts::sha256(&source.join("Cargo.lock"))?;
@@ -92,7 +111,9 @@ pub fn build(repository: &Path, revision: &str, output: &Path, measurement: Meas
             &output.join("compiler"),
         )?;
         let cargo_version = command(
-            Command::new("cargo").args(["--version", "--verbose"]).current_dir(&source),
+            Command::new("cargo")
+                .args(["--version", "--verbose"])
+                .current_dir(&source),
             &output.join("cargo-version"),
         )?;
         let features = if measurement == Measurement::Diagnostic {
@@ -141,7 +162,11 @@ pub fn build(repository: &Path, revision: &str, output: &Path, measurement: Meas
         let has = |package: &str, feature: &str| {
             resolved.lines().any(|line| {
                 line.split_once('\t').is_some_and(|(name, list)| {
-                    name.split_ascii_whitespace().next() == Some(package) && list.trim_end_matches(" (*)").split(',').any(|f| f == feature)
+                    name.split_ascii_whitespace().next() == Some(package)
+                        && list
+                            .trim_end_matches(" (*)")
+                            .split(',')
+                            .any(|f| f == feature)
                 })
             })
         };
@@ -152,19 +177,27 @@ pub fn build(repository: &Path, revision: &str, output: &Path, measurement: Meas
         });
         require_native_provenance(&json!({"tracy": tracy, "profile_zones": profile_zones}))?;
         let mut metadata = Command::new("cargo");
-        metadata
-            .current_dir(&source)
-            .args(["metadata", "--format-version", "1", "--locked", "--no-default-features"]);
+        metadata.current_dir(&source).args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--locked",
+            "--no-default-features",
+        ]);
         if !features.is_empty() {
             metadata.args(["--features", &features.join(",")]);
         }
         let metadata_argv = format!("{metadata:?}");
         command(&mut metadata, &output.join("dependency-graph"))?;
-        if inputs(&source)? != before || artifacts::sha256(&source.join("Cargo.lock"))? != lock_sha {
+        if inputs(&source)? != before || artifacts::sha256(&source.join("Cargo.lock"))? != lock_sha
+        {
             return Err("archived source/lock changed during locked build".into());
         }
         let binary = output.join("comparison");
-        fs::copy(output.join("target/release/diff-dirs-perf-comparison"), &binary)?;
+        fs::copy(
+            output.join("target/release/diff-dirs-perf-comparison"),
+            &binary,
+        )?;
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o555))?;
         let flags = [
             "RUSTFLAGS",
@@ -180,11 +213,20 @@ pub fn build(repository: &Path, revision: &str, output: &Path, measurement: Meas
             "CARGO_PROFILE_RELEASE_PANIC",
         ]
         .into_iter()
-        .map(|key| (key, std::env::var_os(key).map(|v| v.to_string_lossy().into_owned())))
+        .map(|key| {
+            (
+                key,
+                std::env::var_os(key).map(|v| v.to_string_lossy().into_owned()),
+            )
+        })
         .collect::<BTreeMap<_, _>>();
         let instrument = before
             .iter()
-            .filter(|(k, _)| k.starts_with("perf/comparison/") || k.starts_with("perf/fixture/") || k.starts_with("perf/runner/"))
+            .filter(|(k, _)| {
+                k.starts_with("perf/comparison/")
+                    || k.starts_with("perf/fixture/")
+                    || k.starts_with("perf/runner/")
+            })
             .collect::<BTreeMap<_, _>>();
         let provenance = json!({"schema":"diff-dirs.comparison-build/v1","source_revision":revision,"repository":repository,
             "archive_sha256":artifacts::sha256(&output.join("source.tar"))?,"source_inputs":before,"source_input_scheme":"SHA-256 canonical(mode,SHA-256 bytes or symlink target); archive-relative names",
@@ -207,7 +249,10 @@ pub fn build(repository: &Path, revision: &str, output: &Path, measurement: Meas
         Ok(())
     })();
     if let Err(e) = &result {
-        write_record(&output.join("failure.json"), &json!({"error":e.to_string(),"cleanup":"none"}))?;
+        write_record(
+            &output.join("failure.json"),
+            &json!({"error":e.to_string(),"cleanup":"none"}),
+        )?;
     }
     result
 }
@@ -232,7 +277,11 @@ pub fn read(root: &Path) -> Result<Control> {
 pub(crate) fn require_native_provenance(value: &Value) -> Result<()> {
     // Existing archived controls predate these keys. New controls declare both
     // owner bits, which may be enabled without the instrument's feature.
-    if value.get("tracy").is_some_and(|v| v != false) || value.get("profile_zones").is_some_and(|v| v != &json!({"inspect":false,"compare":false})) {
+    if value.get("tracy").is_some_and(|v| v != false)
+        || value
+            .get("profile_zones")
+            .is_some_and(|v| v != &json!({"inspect":false,"compare":false}))
+    {
         return Err("instrumented build provenance cannot supply native controls".into());
     }
     Ok(())

@@ -51,7 +51,13 @@ pub trait Workload {
     }
 }
 
-pub fn balanced(output: &Path, controls: &[Control], blocks: usize, seed: u64, workload: &mut impl Workload) -> Result<bool> {
+pub fn balanced(
+    output: &Path,
+    controls: &[Control],
+    blocks: usize,
+    seed: u64,
+    workload: &mut impl Workload,
+) -> Result<bool> {
     let _lock = host_lock()?;
     let order = schedule(controls.len(), blocks, seed)?;
     execute_order(
@@ -66,7 +72,13 @@ pub fn balanced(output: &Path, controls: &[Control], blocks: usize, seed: u64, w
 
 /// Isolated observations have no invented twin and no comparative ratios.
 /// This deliberately does not relax schedule()'s mirrored multi-control contract.
-pub fn single(output: &Path, control: &Control, repeats: usize, seed: u64, workload: &mut impl Workload) -> Result<bool> {
+pub fn single(
+    output: &Path,
+    control: &Control,
+    repeats: usize,
+    seed: u64,
+    workload: &mut impl Workload,
+) -> Result<bool> {
     let _lock = host_lock()?;
     if repeats == 0 {
         return Err("single-control repeats must be positive".into());
@@ -81,7 +93,14 @@ pub fn single(output: &Path, control: &Control, repeats: usize, seed: u64, workl
     )
 }
 
-fn execute_order(output: &Path, controls: &[Control], order: Vec<Vec<usize>>, seed: u64, sampling: &str, workload: &mut impl Workload) -> Result<bool> {
+fn execute_order(
+    output: &Path,
+    controls: &[Control],
+    order: Vec<Vec<usize>>,
+    seed: u64,
+    sampling: &str,
+    workload: &mut impl Workload,
+) -> Result<bool> {
     fs::create_dir(output)?;
     let output = fs::canonicalize(output)?;
     let start = Instant::now();
@@ -97,7 +116,10 @@ fn execute_order(output: &Path, controls: &[Control], order: Vec<Vec<usize>>, se
         "sampling":sampling}),
     )?;
     initialized.map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
-    let mut raw = OpenOptions::new().write(true).create_new(true).open(output.join("samples.jsonl"))?;
+    let mut raw = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output.join("samples.jsonl"))?;
     let mut samples = Vec::new();
     for (block, indices) in order.iter().enumerate() {
         for (position, &index) in indices.iter().enumerate() {
@@ -131,7 +153,8 @@ fn execute_order(output: &Path, controls: &[Control], order: Vec<Vec<usize>>, se
                 sample.api_ns = None;
                 sample.native_ns = None;
             }
-            sample.details["io_pressure_after"] = json!(fs::read_to_string("/proc/pressure/io").ok());
+            sample.details["io_pressure_after"] =
+                json!(fs::read_to_string("/proc/pressure/io").ok());
             serde_json::to_writer(&mut raw, &sample)?;
             raw.write_all(b"\n")?;
             raw.flush()?;
@@ -160,7 +183,10 @@ fn execute_order(output: &Path, controls: &[Control], order: Vec<Vec<usize>>, se
 #[derive(Clone, Copy, Debug, Serialize)]
 pub enum Task {
     FrozenClean,
-    Operation { scenario: Scenario, destinations: usize },
+    Operation {
+        scenario: Scenario,
+        destinations: usize,
+    },
 }
 
 struct LibraryWorkload {
@@ -171,10 +197,33 @@ struct LibraryWorkload {
     starting: Option<Vec<Option<String>>>,
 }
 
-pub fn run(root: &Path, output: &Path, controls: &[Control], blocks: usize, seed: u64, threads: usize) -> Result<bool> {
-    run_task(root, output, controls, blocks, seed, threads, Task::FrozenClean)
+pub fn run(
+    root: &Path,
+    output: &Path,
+    controls: &[Control],
+    blocks: usize,
+    seed: u64,
+    threads: usize,
+) -> Result<bool> {
+    run_task(
+        root,
+        output,
+        controls,
+        blocks,
+        seed,
+        threads,
+        Task::FrozenClean,
+    )
 }
-pub fn run_task(root: &Path, output: &Path, controls: &[Control], blocks: usize, seed: u64, threads: usize, task: Task) -> Result<bool> {
+pub fn run_task(
+    root: &Path,
+    output: &Path,
+    controls: &[Control],
+    blocks: usize,
+    seed: u64,
+    threads: usize,
+    task: Task,
+) -> Result<bool> {
     if fixture::fresh_path(output)?.starts_with(fs::canonicalize(root)?) {
         return Err("campaign output must be outside immutable fixture".into());
     }
@@ -207,8 +256,17 @@ impl Workload for LibraryWorkload {
         let start = Instant::now();
         let prepared = (|| -> Result<Option<scenario::Case>> {
             fixture::verify(&self.root, fixture, false)?;
-            if let Task::Operation { scenario, destinations } = self.task {
-                let case = scenario::prepare(fixture, &stem.with_extension("case"), scenario, destinations)?;
+            if let Task::Operation {
+                scenario,
+                destinations,
+            } = self.task
+            {
+                let case = scenario::prepare(
+                    fixture,
+                    &stem.with_extension("case"),
+                    scenario,
+                    destinations,
+                )?;
                 if let Some(expected) = &self.starting {
                     if expected != &case.starting_equivalence {
                         return Err("unmatched reset starting state".into());
@@ -216,7 +274,12 @@ impl Workload for LibraryWorkload {
                 } else {
                     self.starting = Some(case.starting_equivalence.clone());
                 }
-                sample.argv = vec!["sample".into(), case.root.display().to_string(), control.mode.clone(), self.threads.to_string()];
+                sample.argv = vec![
+                    "sample".into(),
+                    case.root.display().to_string(),
+                    control.mode.clone(),
+                    self.threads.to_string(),
+                ];
                 sample.details["reset"] = json!(case);
                 Ok(Some(case))
             } else {
@@ -234,7 +297,11 @@ impl Workload for LibraryWorkload {
         })();
         sample.preparation_ns += start.elapsed().as_nanos();
         let case = prepared?;
-        let child = process::run(Command::new(&control.binary).args(&sample.argv), stem, Duration::from_secs(1800))?;
+        let child = process::run(
+            Command::new(&control.binary).args(&sample.argv),
+            stem,
+            Duration::from_secs(1800),
+        )?;
         sample.process_ns = child.elapsed_ns;
         sample.exit_code = child.code;
         let success = child.code == Some(0) && !child.timed_out;
@@ -251,7 +318,13 @@ impl Workload for LibraryWorkload {
                 // Retain the raw row before validation so rejected evidence is
                 // not lost with the sample error.
                 sample.details["observation"] = row.clone();
-                validate_operation_row(&row, control, self.threads, case.destinations, case.scenario)?;
+                validate_operation_row(
+                    &row,
+                    control,
+                    self.threads,
+                    case.destinations,
+                    case.scenario,
+                )?;
                 case.verify()?;
                 ns
             } else {
@@ -265,7 +338,11 @@ impl Workload for LibraryWorkload {
         Ok(())
     }
     fn finish(&mut self) -> Result<Value> {
-        fixture::verify(&self.root, self.fixture.as_ref().ok_or("uninitialized workload")?, true)?;
+        fixture::verify(
+            &self.root,
+            self.fixture.as_ref().ok_or("uninitialized workload")?,
+            true,
+        )?;
         Ok(json!({"fixture_unchanged":true}))
     }
 }
@@ -311,10 +388,20 @@ fn parser_refuses_dirty_or_extra_rows() {
 /// here — the child's own `valid: true` is never trusted. A phase-enabled
 /// control cannot be satisfied by a legacy or timing row, and a diagnostic
 /// row cannot enter a timing campaign.
-pub fn validate_operation_row(row: &Value, control: &Control, threads: usize, destinations: usize, scenario: Scenario) -> Result<()> {
+pub fn validate_operation_row(
+    row: &Value,
+    control: &Control,
+    threads: usize,
+    destinations: usize,
+    scenario: Scenario,
+) -> Result<()> {
     let phase_control = control.provenance["library_features"]
         .as_array()
-        .is_some_and(|features| features.iter().any(|feature| feature == "phase-diagnostics"));
+        .is_some_and(|features| {
+            features
+                .iter()
+                .any(|feature| feature == "phase-diagnostics")
+        });
     let identity = |row: &Value| -> Result<()> {
         let ns = row["api_ns"].as_u64().ok_or("missing API time")?;
         if row["mode"] != control.mode
@@ -335,31 +422,34 @@ pub fn validate_operation_row(row: &Value, control: &Control, threads: usize, de
             }
             identity(row)
         }
-        Some(2) => match row["measurement"].as_str() {
-            Some("timing") => {
-                if row["phase_counters"] != Value::Null {
-                    return Err("timing rows must not carry phase counters".into());
+        Some(2) => {
+            match row["measurement"].as_str() {
+                Some("timing") => {
+                    if row["phase_counters"] != Value::Null {
+                        return Err("timing rows must not carry phase counters".into());
+                    }
+                    if phase_control {
+                        return Err("phase-enabled campaign requires diagnostic rows".into());
+                    }
+                    identity(row)
                 }
-                if phase_control {
-                    return Err("phase-enabled campaign requires diagnostic rows".into());
+                Some("phase-diagnostic") => {
+                    if !phase_control {
+                        return Err("diagnostic rows cannot enter a timing campaign; check artifact provenance".into());
+                    }
+                    identity(row)?;
+                    validate_phase_counters(&row["phase_counters"], destinations)
                 }
-                identity(row)
+                _ => Err("unknown measurement kind".into()),
             }
-            Some("phase-diagnostic") => {
-                if !phase_control {
-                    return Err("diagnostic rows cannot enter a timing campaign; check artifact provenance".into());
-                }
-                identity(row)?;
-                validate_phase_counters(&row["phase_counters"], destinations)
-            }
-            _ => Err("unknown measurement kind".into()),
-        },
+        }
         _ => Err("unsupported operation observation schema".into()),
     }
 }
 
 fn validate_phase_counters(counters: &Value, destinations: usize) -> Result<()> {
-    let bad = |message: &str| -> Result<()> { Err(format!("invalid phase counters: {message}").into()) };
+    let bad =
+        |message: &str| -> Result<()> { Err(format!("invalid phase counters: {message}").into()) };
     if counters["schema"] != 1
         || counters["class_table"] != "diff-dirs.phases-v2"
         || counters["duration_scope"] != "summed-elapsed-library-primitive-ns"
@@ -378,10 +468,16 @@ fn validate_phase_counters(counters: &Value, destinations: usize) -> Result<()> 
         if destination["valid"] != true {
             return bad("destination validity");
         }
-        let classes = destination["classes"].as_object().ok_or("invalid phase counters: classes must be an object")?;
+        let classes = destination["classes"]
+            .as_object()
+            .ok_or("invalid phase counters: classes must be an object")?;
         for (name, class) in classes {
-            let count = class["count"].as_u64().ok_or("invalid phase counters: class count")?;
-            let duration = class["duration_ns"].as_u64().ok_or("invalid phase counters: class duration")?;
+            let count = class["count"]
+                .as_u64()
+                .ok_or("invalid phase counters: class count")?;
+            let duration = class["duration_ns"]
+                .as_u64()
+                .ok_or("invalid phase counters: class duration")?;
             let outcomes: u64 = class["outcomes"]
                 .as_object()
                 .ok_or("invalid phase counters: outcomes must be an object")?
@@ -424,9 +520,15 @@ fn validate_phase_counters(counters: &Value, destinations: usize) -> Result<()> 
     if total["valid"] != true {
         return bad("total validity");
     }
-    let total_classes = total["classes"].as_object().ok_or("invalid phase counters: total classes")?;
+    let total_classes = total["classes"]
+        .as_object()
+        .ok_or("invalid phase counters: total classes")?;
     for (name, count) in &total_counts {
-        if total_classes.get(name).and_then(|class| class["count"].as_u64()) != Some(*count) {
+        if total_classes
+            .get(name)
+            .and_then(|class| class["count"].as_u64())
+            != Some(*count)
+        {
             return bad("total equals per-destination sums");
         }
     }
@@ -480,27 +582,75 @@ mod operation_row_tests {
 
     #[test]
     fn schema_one_keeps_its_legacy_contract_for_timing_controls() {
-        assert!(validate_operation_row(&schema1(), &control(&["parallel"]), 0, 1, Scenario::Clean).is_ok());
+        assert!(
+            validate_operation_row(&schema1(), &control(&["parallel"]), 0, 1, Scenario::Clean)
+                .is_ok()
+        );
     }
 
     #[test]
     fn schema_two_timing_is_the_feature_off_contract() {
-        assert!(validate_operation_row(&schema2("timing", Value::Null), &control(&["parallel"]), 0, 1, Scenario::Clean).is_ok());
+        assert!(
+            validate_operation_row(
+                &schema2("timing", Value::Null),
+                &control(&["parallel"]),
+                0,
+                1,
+                Scenario::Clean
+            )
+            .is_ok()
+        );
     }
 
     #[test]
     fn phase_enabled_campaigns_require_schema_two_diagnostic_rows() {
         let phase = control(&["parallel", "phase-diagnostics"]);
         assert!(validate_operation_row(&schema1(), &phase, 0, 1, Scenario::Clean).is_err());
-        assert!(validate_operation_row(&schema2("timing", Value::Null), &phase, 0, 1, Scenario::Clean).is_err());
-        assert!(validate_operation_row(&schema2("phase-diagnostic", counters()), &phase, 0, 1, Scenario::Clean).is_ok());
+        assert!(
+            validate_operation_row(
+                &schema2("timing", Value::Null),
+                &phase,
+                0,
+                1,
+                Scenario::Clean
+            )
+            .is_err()
+        );
+        assert!(
+            validate_operation_row(
+                &schema2("phase-diagnostic", counters()),
+                &phase,
+                0,
+                1,
+                Scenario::Clean
+            )
+            .is_ok()
+        );
     }
 
     #[test]
     fn diagnostic_rows_cannot_enter_timing_campaigns() {
         let timing = control(&["parallel"]);
-        assert!(validate_operation_row(&schema2("phase-diagnostic", counters()), &timing, 0, 1, Scenario::Clean).is_err());
-        assert!(validate_operation_row(&schema2("timing", counters()), &timing, 0, 1, Scenario::Clean).is_err());
+        assert!(
+            validate_operation_row(
+                &schema2("phase-diagnostic", counters()),
+                &timing,
+                0,
+                1,
+                Scenario::Clean
+            )
+            .is_err()
+        );
+        assert!(
+            validate_operation_row(
+                &schema2("timing", counters()),
+                &timing,
+                0,
+                1,
+                Scenario::Clean
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -528,7 +678,9 @@ mod operation_row_tests {
         // total != per-destination sums
         let mut corrupted = counters();
         corrupted["total"]["classes"]["compare.size"]["count"] = json!(5);
-        assert!(identity_error(&schema2("phase-diagnostic", corrupted)).contains("per-destination"));
+        assert!(
+            identity_error(&schema2("phase-diagnostic", corrupted)).contains("per-destination")
+        );
         // child claims valid despite a broken destination
         let mut corrupted = counters();
         corrupted["destinations"][0]["valid"] = json!(false);
@@ -609,11 +761,20 @@ fn identity_mismatch_retains_the_invalid_child_row_before_failing() {
     assert!(!campaign.unwrap().unwrap());
     let raw = fs::read_to_string(output.join("samples.jsonl")).unwrap();
     let sample: serde_json::Value = serde_json::from_str(raw.lines().next().unwrap()).unwrap();
-    assert!(sample["error"].as_str().unwrap().contains("identity"), "{}", sample["error"]);
+    assert!(
+        sample["error"].as_str().unwrap().contains("identity"),
+        "{}",
+        sample["error"]
+    );
     assert_eq!(sample["details"]["observation"]["schema"], json!(2));
     assert_eq!(sample["details"]["observation"]["api_ns"], json!(5));
-    let summary: serde_json::Value = serde_json::from_slice(&fs::read(output.join("summary.json")).unwrap()).unwrap();
-    assert_eq!(summary["pairs"], json!([]), "rejected samples are not paired");
+    let summary: serde_json::Value =
+        serde_json::from_slice(&fs::read(output.join("summary.json")).unwrap()).unwrap();
+    assert_eq!(
+        summary["pairs"],
+        json!([]),
+        "rejected samples are not paired"
+    );
 }
 
 #[cfg(test)]
@@ -621,7 +782,9 @@ fn wait_host_lock(campaign: impl Fn() -> Result<bool>) -> Result<bool> {
     for _ in 0..200 {
         match campaign() {
             Ok(passed) => return Ok(passed),
-            Err(error) if busy(error.as_ref()) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(error) if busy(error.as_ref()) => {
+                std::thread::sleep(std::time::Duration::from_millis(50))
+            }
             Err(error) => return Err(error),
         }
     }
@@ -632,7 +795,11 @@ fn wait_host_lock(campaign: impl Fn() -> Result<bool>) -> Result<bool> {
 /// while its Debug prints `WouldBlock`; match both spellings.
 #[cfg(test)]
 fn busy(error: &(dyn std::error::Error + '_)) -> bool {
-    error.to_string().to_ascii_lowercase().contains("would block") || format!("{error:?}").contains("WouldBlock")
+    error
+        .to_string()
+        .to_ascii_lowercase()
+        .contains("would block")
+        || format!("{error:?}").contains("WouldBlock")
 }
 
 #[test]
@@ -659,7 +826,8 @@ fn artifact_corruption_is_retained_and_not_paired() {
     let raw = fs::read_to_string(output.join("samples.jsonl")).unwrap();
     assert_eq!(raw.lines().count(), 4);
     assert!(raw.lines().all(|line| line.contains("SHA-256 mismatch")));
-    let summary: Value = serde_json::from_slice(&fs::read(output.join("summary.json")).unwrap()).unwrap();
+    let summary: Value =
+        serde_json::from_slice(&fs::read(output.join("summary.json")).unwrap()).unwrap();
     assert_eq!(summary["failed_samples"], 4);
     assert_eq!(summary["pairs"], json!([]));
 }
@@ -708,7 +876,8 @@ fn single_control_shares_chronology_without_relaxing_mirrored_scheduling_or_pair
         assert_eq!((s.sequence, s.block, s.position), (i, i, 0));
         assert_eq!(s.label, "only");
     }
-    let summary: Value = serde_json::from_slice(&fs::read(output.join("summary.json")).unwrap()).unwrap();
+    let summary: Value =
+        serde_json::from_slice(&fs::read(output.join("summary.json")).unwrap()).unwrap();
     assert_eq!(summary["pairs"], json!([]));
     assert_eq!(summary["final_checks"]["attempts"], 3);
 }

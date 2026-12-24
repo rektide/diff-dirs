@@ -29,7 +29,11 @@ mod backend {
 
     impl Handle {
         pub(super) fn name(&self) -> &OsStr {
-            self.parent.names.get().expect("completed native listing").get(self.name)
+            self.parent
+                .names
+                .get()
+                .expect("completed native listing")
+                .get(self.name)
         }
         pub(super) fn path(&self) -> PathBuf {
             self.parent.path.join(self.name())
@@ -58,9 +62,17 @@ mod backend {
     // mean "buffer too small", so do not keep allocating after this limit.
     const MAX_BUFFER: usize = 2 * (u16::MAX as usize + 1);
 
-    fn grow_buffer(buffer: &mut Vec<MaybeUninit<u8>>, path: &Path, error: rustix::io::Errno) -> Result<(), Error> {
+    fn grow_buffer(
+        buffer: &mut Vec<MaybeUninit<u8>>,
+        path: &Path,
+        error: rustix::io::Errno,
+    ) -> Result<(), Error> {
         if buffer.len() >= MAX_BUFFER {
-            return Err(Error::io(path.to_path_buf(), "read directory entry", error.into()));
+            return Err(Error::io(
+                path.to_path_buf(),
+                "read directory entry",
+                error.into(),
+            ));
         }
         buffer.resize((buffer.len() * 2).min(MAX_BUFFER), MaybeUninit::uninit());
         Ok(())
@@ -83,12 +95,21 @@ mod backend {
             let error = loop {
                 let entry = match raw.next() {
                     None => {
-                        parent.names.set(names).expect("native listing finalized once");
+                        parent
+                            .names
+                            .set(names)
+                            .expect("native listing finalized once");
                         return Ok(entries);
                     }
                     Some(Err(rustix::io::Errno::INTR)) => continue,
                     Some(Err(e @ rustix::io::Errno::INVAL)) => break e,
-                    Some(Err(e)) => return Err(Error::io(path.to_path_buf(), "read directory entry", e.into())),
+                    Some(Err(e)) => {
+                        return Err(Error::io(
+                            path.to_path_buf(),
+                            "read directory entry",
+                            e.into(),
+                        ));
+                    }
                     Some(Ok(entry)) => entry,
                 };
                 if matches!(entry.file_name().to_bytes(), b"." | b"..") {
@@ -120,7 +141,12 @@ mod backend {
             // Simulate a backend rejecting buffers smaller than its record.
             // No filesystem or large fixture is involved.
             while buffer.len() < usize::from(u16::MAX) {
-                grow_buffer(&mut buffer, Path::new("owned-directory"), rustix::io::Errno::INVAL).unwrap();
+                grow_buffer(
+                    &mut buffer,
+                    Path::new("owned-directory"),
+                    rustix::io::Errno::INVAL,
+                )
+                .unwrap();
             }
             assert_eq!(buffer.len(), 65536);
             assert!(buffer.len() <= MAX_BUFFER);
@@ -143,7 +169,10 @@ mod backend {
             let (actual, operation, source) = error.into_parts();
             assert_eq!(actual, path);
             assert_eq!(operation, "read directory entry");
-            assert_eq!(source.raw_os_error(), Some(rustix::io::Errno::INVAL.raw_os_error()));
+            assert_eq!(
+                source.raw_os_error(),
+                Some(rustix::io::Errno::INVAL.raw_os_error())
+            );
         }
     }
 }
@@ -174,11 +203,15 @@ mod backend {
         }
     }
 
-    pub(super) fn read(path: &Path, _resources: &ObservationResources) -> Result<Vec<Entry>, Error> {
+    pub(super) fn read(
+        path: &Path,
+        _resources: &ObservationResources,
+    ) -> Result<Vec<Entry>, Error> {
         fs::read_dir(path)
             .map_err(|e| Error::io(path.to_path_buf(), "read directory", e))?
             .map(|entry| {
-                let entry = entry.map_err(|e| Error::io(path.to_path_buf(), "read directory entry", e))?;
+                let entry =
+                    entry.map_err(|e| Error::io(path.to_path_buf(), "read directory entry", e))?;
                 // Unix ino() reads d_ino, with no observation fallback. Never use
                 // std file_type() here: DT_UNKNOWN may silently call metadata().
                 #[cfg(unix)]
@@ -194,7 +227,9 @@ mod backend {
                 // std documents Windows DirEntry::metadata as using the cached
                 // enumeration data, without a syscall. Reuse that value late.
                 #[cfg(windows)]
-                let cached = entry.metadata().map_err(|e| Error::io(entry.path(), "inspect entry", e))?;
+                let cached = entry
+                    .metadata()
+                    .map_err(|e| Error::io(entry.path(), "inspect entry", e))?;
                 #[cfg(windows)]
                 let hints = EarlyFacts {
                     kind: FileKind::from_metadata(&cached),
@@ -246,7 +281,9 @@ impl Entry {
     /// uses its held parent directory; Windows reuses cached enumeration data.
     pub fn metadata(self) -> Result<Metadata, Error> {
         let path = self.path();
-        self.handle.metadata().map_err(|source| Error::io(path, "inspect entry", source))
+        self.handle
+            .metadata()
+            .map_err(|source| Error::io(path, "inspect entry", source))
     }
 }
 
@@ -258,6 +295,9 @@ pub fn read_directory(path: &Path) -> Result<Vec<Entry>, Error> {
 }
 
 /// Enumerate using caller-owned buffers. Leases end on EOF and every error path.
-pub fn read_directory_with(path: &Path, resources: &ObservationResources) -> Result<Vec<Entry>, Error> {
+pub fn read_directory_with(
+    path: &Path,
+    resources: &ObservationResources,
+) -> Result<Vec<Entry>, Error> {
     backend::read(path, resources)
 }

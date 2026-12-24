@@ -6,11 +6,15 @@ use std::{
     sync::Mutex,
 };
 
-use diff_dirs_tree_inspect::{Check, CheckError, Demand, Entry, Kind, Purpose, RouteValidator, Side, SideDemands, SourceSession};
+use diff_dirs_tree_inspect::{
+    Check, CheckError, Demand, Entry, Kind, Purpose, RouteValidator, Side, SideDemands,
+    SourceSession,
+};
 
 use crate::{
-    CopyPolicy, EffectBinding, Failure, ListedCandidate, ListedFacts, ListedGuard, ListedIntent, ListedObserved, ListedTarget, OwnedLeafSet,
-    PreparedLeafList, Progress, TargetId, reconcile_listed,
+    CopyPolicy, EffectBinding, Failure, ListedCandidate, ListedFacts, ListedGuard, ListedIntent,
+    ListedObserved, ListedTarget, OwnedLeafSet, PreparedLeafList, Progress, TargetId,
+    reconcile_listed,
 };
 
 struct CheckedListedGuard<C> {
@@ -19,7 +23,14 @@ struct CheckedListedGuard<C> {
 }
 
 impl<C: Check> CheckedListedGuard<C> {
-    fn visit(&self, root: &Path, relative: &Path, side: Side, metadata: &Metadata, link: Option<&Path>) -> Result<(), CheckError> {
+    fn visit(
+        &self,
+        root: &Path,
+        relative: &Path,
+        side: Side,
+        metadata: &Metadata,
+        link: Option<&Path>,
+    ) -> Result<(), CheckError> {
         if !C::ENABLED {
             return Ok(());
         }
@@ -38,7 +49,12 @@ impl<C: Check> CheckedListedGuard<C> {
                 metadata,
                 link_target: link,
             })
-            .map_err(|source| -> CheckError { Box::new(diff_dirs_tree_inspect::Error::Refused { path: path.clone(), source }) })?;
+            .map_err(|source| -> CheckError {
+                Box::new(diff_dirs_tree_inspect::Error::Refused {
+                    path: path.clone(),
+                    source,
+                })
+            })?;
         if metadata.is_dir() {
             self.directories.lock().unwrap().insert(key);
         }
@@ -74,7 +90,11 @@ impl<C: Check> ListedGuard for CheckedListedGuard<C> {
                 }
             }
             ListedObserved::Entry(entry) => SideDemands {
-                source: if entry.desired.is_some() { Demand::FULL } else { Demand::NONE },
+                source: if entry.desired.is_some() {
+                    Demand::FULL
+                } else {
+                    Demand::NONE
+                },
                 target: Demand {
                     attributes: entry.target_kind.present() == Some(Kind::Directory),
                     literal_link: false,
@@ -84,7 +104,11 @@ impl<C: Check> ListedGuard for CheckedListedGuard<C> {
         }
     }
 
-    fn check(&self, candidate: ListedCandidate<'_>, facts: ListedFacts<'_>) -> Result<(), CheckError> {
+    fn check(
+        &self,
+        candidate: ListedCandidate<'_>,
+        facts: ListedFacts<'_>,
+    ) -> Result<(), CheckError> {
         if !C::ENABLED {
             return Ok(());
         }
@@ -95,7 +119,13 @@ impl<C: Check> ListedGuard for CheckedListedGuard<C> {
                 } else {
                     (route.target_root, facts.target)
                 };
-                self.visit(root, route.relative, route.side, side_facts.unwrap().attributes.present().unwrap(), None)
+                self.visit(
+                    root,
+                    route.relative,
+                    route.side,
+                    side_facts.unwrap().attributes.present().unwrap(),
+                    None,
+                )
             }
             ListedObserved::Entry(entry) => {
                 let relative = entry.relative();
@@ -111,7 +141,13 @@ impl<C: Check> ListedGuard for CheckedListedGuard<C> {
                 if let Some(target) = facts.target
                     && target.kind == Kind::Directory
                 {
-                    self.visit(entry.target_root, &relative, Side::Target, target.attributes.present().unwrap(), None)?;
+                    self.visit(
+                        entry.target_root,
+                        &relative,
+                        Side::Target,
+                        target.attributes.present().unwrap(),
+                        None,
+                    )?;
                 }
                 Ok(())
             }
@@ -127,7 +163,13 @@ impl<C: Check> ListedGuard for CheckedListedGuard<C> {
 /// leaf prefix within that batch. Earlier completed batches remain visible.
 /// Compatibility Check still sees actual full source facts/literal links and
 /// actual source/existing-target routing directories once in this coarse call.
-pub fn seed_leaves<I, P, C>(original: impl AsRef<Path>, target: impl AsRef<Path>, leaves: I, policy: CopyPolicy, checker: C) -> Result<Progress, Failure>
+pub fn seed_leaves<I, P, C>(
+    original: impl AsRef<Path>,
+    target: impl AsRef<Path>,
+    leaves: I,
+    policy: CopyPolicy,
+    checker: C,
+) -> Result<Progress, Failure>
 where
     I: IntoIterator<Item = P>,
     P: AsRef<Path>,
@@ -142,11 +184,21 @@ where
     };
     // Retain seed's existing real-root/check semantics even for an empty list.
     let validator = RouteValidator::new();
-    for (root, side) in [(binding.source(), Side::Original), (binding.target(), Side::Target)] {
-        let metadata = validator.validate_directory(root).map_err(Failure::checked)?;
+    for (root, side) in [
+        (binding.source(), Side::Original),
+        (binding.target(), Side::Target),
+    ] {
+        let metadata = validator
+            .validate_directory(root)
+            .map_err(Failure::checked)?;
         guard
             .visit(root, Path::new(""), side, &metadata, None)
-            .map_err(|source| Failure::checked(diff_dirs_tree_inspect::Error::Refused { path: root.to_owned(), source }))?;
+            .map_err(|source| {
+                Failure::checked(diff_dirs_tree_inspect::Error::Refused {
+                    path: root.to_owned(),
+                    source,
+                })
+            })?;
     }
     let id = TargetId("seed".into());
     let report = reconcile_listed(
@@ -168,5 +220,11 @@ where
             std::io::Error::new(std::io::ErrorKind::InvalidInput, error),
         )
     })?;
-    report.outcomes.into_iter().next().unwrap().outcome.map(|r| r.completed)
+    report
+        .outcomes
+        .into_iter()
+        .next()
+        .unwrap()
+        .outcome
+        .map(|r| r.completed)
 }

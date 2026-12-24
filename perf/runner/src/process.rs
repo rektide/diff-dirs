@@ -32,20 +32,39 @@ pub fn run(command: &mut Command, stem: &Path, timeout: Duration) -> Result<Outc
     run_input(command, stem, timeout, None)
 }
 
-pub fn run_input(command: &mut Command, stem: &Path, timeout: Duration, input: Option<&Path>) -> Result<Outcome> {
-    let stdout = OpenOptions::new().write(true).create_new(true).open(stem.with_extension("stdout"))?;
-    let stderr = OpenOptions::new().write(true).create_new(true).open(stem.with_extension("stderr"))?;
+pub fn run_input(
+    command: &mut Command,
+    stem: &Path,
+    timeout: Duration,
+    input: Option<&Path>,
+) -> Result<Outcome> {
+    let stdout = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(stem.with_extension("stdout"))?;
+    let stderr = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(stem.with_extension("stderr"))?;
     let argv = std::iter::once(command.get_program())
         .chain(command.get_args())
         .map(|s| s.to_string_lossy().into_owned())
         .collect();
-    let cwd = command.get_current_dir().unwrap_or(&std::env::current_dir()?).display().to_string();
+    let cwd = command
+        .get_current_dir()
+        .unwrap_or(&std::env::current_dir()?)
+        .display()
+        .to_string();
     let stdin = if let Some(input) = input {
         Stdio::from(std::fs::File::open(input)?)
     } else {
         Stdio::null()
     };
-    command.stdin(stdin).stdout(stdout).stderr(stderr).process_group(0);
+    command
+        .stdin(stdin)
+        .stdout(stdout)
+        .stderr(stderr)
+        .process_group(0);
     let started_unix_ns = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let start = Instant::now();
     let child = command.spawn()?;
@@ -54,7 +73,10 @@ pub fn run_input(command: &mut Command, stem: &Path, timeout: Duration, input: O
     let mark = Arc::clone(&expired);
     let (send, recv) = mpsc::channel();
     let watchdog = std::thread::spawn(move || {
-        if matches!(recv.recv_timeout(timeout), Err(mpsc::RecvTimeoutError::Timeout)) {
+        if matches!(
+            recv.recv_timeout(timeout),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ) {
             mark.store(true, Ordering::SeqCst);
             // The child owns its process group; kill ordinary descendants on timeout.
             unsafe {
@@ -85,8 +107,16 @@ pub fn run_input(command: &mut Command, stem: &Path, timeout: Duration, input: O
         cwd,
         started_unix_ns,
         elapsed_ns,
-        code: if libc::WIFEXITED(status) { Some(libc::WEXITSTATUS(status)) } else { None },
-        signal: if libc::WIFSIGNALED(status) { Some(libc::WTERMSIG(status)) } else { None },
+        code: if libc::WIFEXITED(status) {
+            Some(libc::WEXITSTATUS(status))
+        } else {
+            None
+        },
+        signal: if libc::WIFSIGNALED(status) {
+            Some(libc::WTERMSIG(status))
+        } else {
+            None
+        },
         timed_out: expired.load(Ordering::SeqCst),
         user_seconds: seconds(usage.ru_utime),
         system_seconds: seconds(usage.ru_stime),
@@ -106,7 +136,10 @@ fn nonzero_and_timeout_keep_outputs_and_status() {
     )
     .unwrap();
     assert_eq!(outcome.code, Some(7));
-    assert_eq!(std::fs::read_to_string(root.path().join("fail.stdout")).unwrap(), "retained\n");
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("fail.stdout")).unwrap(),
+        "retained\n"
+    );
     let timeout = run(
         Command::new("sh").args(["-c", "sleep 30 & wait"]),
         &root.path().join("timeout"),

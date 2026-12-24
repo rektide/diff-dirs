@@ -218,15 +218,31 @@ unsafe fn run_inner(request: &Request, output: &Path, capture: Option<&Path>) ->
     write_record(&temp, &receipt)?;
     fs::rename(&temp, &final_path)?;
     if let Some(error) = receipt.error {
-        return Err(format!("{}: {}; retained {}", error.stage, error.message, final_path.display()).into());
+        return Err(format!(
+            "{}: {}; retained {}",
+            error.stage,
+            error.message,
+            final_path.display()
+        )
+        .into());
     }
-    println!("{}", json!({"profile_receipt":final_path.display().to_string(),"status":receipt.status}));
+    println!(
+        "{}",
+        json!({"profile_receipt":final_path.display().to_string(),"status":receipt.status})
+    );
     Ok(())
 }
 
 fn create_output(fixture: &Path, output: &Path) -> Result<PathBuf> {
-    let name = output.file_name().ok_or("profile output must name a new directory")?;
-    let parent = fs::canonicalize(output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")))?;
+    let name = output
+        .file_name()
+        .ok_or("profile output must name a new directory")?;
+    let parent = fs::canonicalize(
+        output
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new(".")),
+    )?;
     if fs::canonicalize(fixture).is_ok_and(|root| parent.starts_with(root)) {
         return Err("profile output must be outside the fixture".into());
     }
@@ -249,7 +265,9 @@ fn replay(
         let prepare = tracing::info_span!("comparison.prepare").entered();
         let (spec, exact) = match &receipt.request.workload {
             Workload::Run { file } => (serde_json::from_slice::<RunSpec>(&fs::read(file)?)?, None),
-            Workload::Case { id } => cases::resolve(id, &ready.root, &Plan::read(&ready.root.join("plan.json"))?)?,
+            Workload::Case { id } => {
+                cases::resolve(id, &ready.root, &Plan::read(&ready.root.join("plan.json"))?)?
+            }
         };
         spec.validate()?;
         *baseline = sample::maps(&ready.root, ready, &spec)?.map(|inventory| LayoutBaseline {
@@ -259,13 +277,20 @@ fn replay(
         if let Some(baseline) = baseline.as_ref() {
             write_record(&output.join("layout-before.json"), &baseline.inventory)?;
         }
-        let prepared = Prepared::new(&ready.root, ready, &spec, baseline.as_ref().map(|b| &b.inventory))?;
+        let prepared = Prepared::new(
+            &ready.root,
+            ready,
+            &spec,
+            baseline.as_ref().map(|b| &b.inventory),
+        )?;
         if let Some(baseline) = baseline.as_mut() {
             baseline.required_keys = oracle::required_layout_keys(&prepared);
         }
         let before = baseline.as_ref().map(|b| &b.inventory);
         let wide = match (&receipt.request.workload, &exact) {
-            (Workload::Case { .. }, None) => Some(cases::wide_group(&prepared).ok_or(cases::NO_WIDE_GROUP)?),
+            (Workload::Case { .. }, None) => {
+                Some(cases::wide_group(&prepared).ok_or(cases::NO_WIDE_GROUP)?)
+            }
             _ => None,
         };
         let expected = oracle::expected(&prepared, before)?;
@@ -287,46 +312,56 @@ fn replay(
         #[cfg(feature = "tracy")]
         let dispatch = capture.as_ref().map(|active| active.dispatch().clone());
         let inputs = prepared.inputs()?;
-        let one = |pool: &rayon::ThreadPool, receipt: &mut Receipt<'_>, warmup: bool| -> Result<()> {
-            let mut outcomes = {
+        let one =
+            |pool: &rayon::ThreadPool, receipt: &mut Receipt<'_>, warmup: bool| -> Result<()> {
+                let mut outcomes = {
+                    #[cfg(feature = "tracy")]
+                    let _zone = if warmup {
+                        tracing::info_span!("comparison.warmup")
+                    } else {
+                        tracing::info_span!("comparison.run")
+                    }
+                    .entered();
+                    #[cfg(not(feature = "tracy"))]
+                    let _ = warmup;
+                    prepared
+                        .run_with_inputs(&Recorder::new(prepared.spec.threads)?, pool, &inputs)?
+                        .outcomes
+                };
                 #[cfg(feature = "tracy")]
-                let _zone = if warmup {
-                    tracing::info_span!("comparison.warmup")
-                } else {
-                    tracing::info_span!("comparison.run")
+                let _zone = tracing::info_span!("comparison.verify").entered();
+                let summary = summarize(&prepared, &expected, exact.as_ref(), &mut outcomes)?;
+                if let Some(before) = before {
+                    let (after, stable) = check_layout(ready, before)?;
+                    if !stable.changed.is_empty() {
+                        receipt.layout_certified = Some(false);
+                        write_record(&output.join("layout-changed.json"), &after)?;
+                        return Err("physical fixture layout/binding changed during profile".into());
+                    }
+                    receipt.layout_checked_operations += 1;
+                    let stable = sample::certified(&prepared, &stable);
+                    receipt.layout_certified =
+                        Some(receipt.layout_certified.unwrap_or(true) && stable);
                 }
-                .entered();
-                #[cfg(not(feature = "tracy"))]
-                let _ = warmup;
-                prepared.run_with_inputs(&Recorder::new(prepared.spec.threads)?, pool, &inputs)?.outcomes
+                match &receipt.outcome {
+                    Some(first) if first.sha256 != summary.sha256 => {
+                        return Err("outcome digest changed between profile operations".into());
+                    }
+                    None => receipt.outcome = Some(summary),
+                    _ => (),
+                }
+                Ok(())
             };
-            #[cfg(feature = "tracy")]
-            let _zone = tracing::info_span!("comparison.verify").entered();
-            let summary = summarize(&prepared, &expected, exact.as_ref(), &mut outcomes)?;
-            if let Some(before) = before {
-                let (after, stable) = check_layout(ready, before)?;
-                if !stable.changed.is_empty() {
-                    receipt.layout_certified = Some(false);
-                    write_record(&output.join("layout-changed.json"), &after)?;
-                    return Err("physical fixture layout/binding changed during profile".into());
-                }
-                receipt.layout_checked_operations += 1;
-                let stable = sample::certified(&prepared, &stable);
-                receipt.layout_certified = Some(receipt.layout_certified.unwrap_or(true) && stable);
-            }
-            match &receipt.outcome {
-                Some(first) if first.sha256 != summary.sha256 => return Err("outcome digest changed between profile operations".into()),
-                None => receipt.outcome = Some(summary),
-                _ => (),
-            }
-            Ok(())
-        };
         #[allow(unused_mut)] // With Tracy `prepare` is consumed; without it this is FnMut.
         let mut execute = |pool: &rayon::ThreadPool| -> Result<()> {
             #[cfg(feature = "tracy")]
             drop(prepare);
             #[allow(unused_mut)] // Only capture mode updates the collector status.
-            let mut checked = |receipt: &mut Receipt<'_>, stage: &mut &'static str, phase, warmup| -> Result<()> {
+            let mut checked = |receipt: &mut Receipt<'_>,
+                               stage: &mut &'static str,
+                               phase,
+                               warmup|
+             -> Result<()> {
                 #[cfg(feature = "tracy")]
                 if let Some(active) = capture.as_mut() {
                     *stage = "capture";
@@ -353,7 +388,9 @@ fn replay(
                     tracing::dispatcher::with_default(&dispatch, || {
                         // Use the actual worker configured by the unchanged pool builder.
                         if let Some(name) = thread.name() {
-                            tracy_client::Client::running().expect("active Tracy driver").set_thread_name(name);
+                            tracy_client::Client::running()
+                                .expect("active Tracy driver")
+                                .set_thread_name(name);
                         }
                         thread.run();
                     })
@@ -373,10 +410,20 @@ fn replay(
     result
 }
 
-fn summarize(p: &Prepared, expected: &[Outcome], exact: Option<&cases::Case>, outcomes: &mut Vec<Outcome>) -> Result<OutcomeSummary> {
+fn summarize(
+    p: &Prepared,
+    expected: &[Outcome],
+    exact: Option<&cases::Case>,
+    outcomes: &mut Vec<Outcome>,
+) -> Result<OutcomeSummary> {
     let validation = oracle::validate_expected(p, expected, outcomes)?;
     if !validation.valid {
-        return Err(format!("independent oracle mismatch ({}): {}", validation.mismatches.len(), validation.mismatches[0]).into());
+        return Err(format!(
+            "independent oracle mismatch ({}): {}",
+            validation.mismatches.len(),
+            validation.mismatches[0]
+        )
+        .into());
     }
     if let Some(exact) = exact {
         cases::validate(exact, outcomes)?;
@@ -396,7 +443,12 @@ fn check_layout(ready: &Ready, before: &Inventory) -> Result<(Inventory, Stabili
     Ok((after, stable))
 }
 
-fn postcheck(ready: &Ready, output: &Path, baseline: Option<&LayoutBaseline>, receipt: &mut Receipt<'_>) -> Result<()> {
+fn postcheck(
+    ready: &Ready,
+    output: &Path,
+    baseline: Option<&LayoutBaseline>,
+    receipt: &mut Receipt<'_>,
+) -> Result<()> {
     let after_ready = sample::verify_unchanged(&receipt.request.fixture, ready)?;
     receipt.fixture_postverified = true;
     if let Some(baseline) = baseline {
@@ -405,7 +457,11 @@ fn postcheck(ready: &Ready, output: &Path, baseline: Option<&LayoutBaseline>, re
         let changed = !stable.changed.is_empty();
         // Any key certified through the loop must still be supported at the end.
         if let Some(certified) = &mut receipt.layout_certified {
-            *certified &= !changed && baseline.required_keys.iter().all(|k| stable.stable_supported.contains(k));
+            *certified &= !changed
+                && baseline
+                    .required_keys
+                    .iter()
+                    .all(|k| stable.stable_supported.contains(k));
         }
         receipt.layout_stability = Some(stable);
         if changed {

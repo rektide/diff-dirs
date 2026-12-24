@@ -57,7 +57,12 @@ pub fn preserve(controls: &[Control], output: &Path) -> Result<Vec<Control>> {
 pub fn controls(tokens: &[String]) -> Result<Vec<Control>> {
     let mut result = Vec::new();
     for chunk in tokens.as_chunks::<5>().0 {
-        if chunk[0].is_empty() || !chunk[0].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') || result.iter().any(|c: &Control| c.label == chunk[0]) {
+        if chunk[0].is_empty()
+            || !chunk[0]
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            || result.iter().any(|c: &Control| c.label == chunk[0])
+        {
             return Err("control labels must be unique simple identifiers".into());
         }
         if !["none", "noop", "admin"].contains(&chunk[3].as_str()) {

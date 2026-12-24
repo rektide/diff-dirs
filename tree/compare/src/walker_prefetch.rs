@@ -23,14 +23,20 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use diff_dirs_tree_inspect::observation::{
+    DirectoryInput, GroupLaneRequest, GroupObservation, ObservationCounters, ObservationPolicy,
+    Sides,
+};
 #[cfg(not(feature = "phase-diagnostics"))]
 use diff_dirs_tree_inspect::observation::{observe_group, observe_peer_group};
 #[cfg(feature = "phase-diagnostics")]
-use diff_dirs_tree_inspect::observation::{observe_group_with_phases, observe_peer_group_with_phases};
 use diff_dirs_tree_inspect::observation::{
-    DirectoryInput, GroupLaneRequest, GroupObservation, ObservationCounters, ObservationPolicy, Sides,
+    observe_group_with_phases, observe_peer_group_with_phases,
 };
-use diff_dirs_tree_inspect::{AdmittedRoute, Comparison, Error, Execution, ObservationResources, RouteValidation, RouteValidator};
+use diff_dirs_tree_inspect::{
+    AdmittedRoute, Comparison, Error, Execution, ObservationResources, RouteValidation,
+    RouteValidator,
+};
 
 use crate::parallel::ParallelLimits;
 use crate::walker::{LaneError, PrefetchMetrics};
@@ -127,7 +133,11 @@ pub(crate) struct WalkerPrefetch<C> {
 }
 
 impl<C: Clone + Eq + Send + Sync> WalkerPrefetch<C> {
-    pub(crate) fn new(limits: ParallelLimits, pool: Option<Arc<rayon::ThreadPool>>, seal_target_prefetch: bool) -> Self {
+    pub(crate) fn new(
+        limits: ParallelLimits,
+        pool: Option<Arc<rayon::ThreadPool>>,
+        seal_target_prefetch: bool,
+    ) -> Self {
         Self {
             limits,
             pool,
@@ -162,7 +172,11 @@ impl<C: Clone + Eq + Send + Sync> WalkerPrefetch<C> {
 
     /// O(K) commit-boundary pruning: for any buffered speculative entry strictly below `parent_rel`,
     /// keep it ONLY if its immediate child component below `parent_rel` is in `committed_child_names`.
-    pub(crate) fn retain_matching_commit(&mut self, parent_rel: &Path, committed_child_names: &BTreeSet<Vec<u8>>) {
+    pub(crate) fn retain_matching_commit(
+        &mut self,
+        parent_rel: &Path,
+        committed_child_names: &BTreeSet<Vec<u8>>,
+    ) {
         if self.buffer.is_empty() {
             return;
         }
@@ -210,7 +224,9 @@ impl<C: Clone + Eq + Send + Sync> WalkerPrefetch<C> {
 
     /// Number of remaining speculative slots available (`K - buffer.len()`).
     pub(crate) fn remaining_speculative_capacity(&self) -> usize {
-        self.limits.max_speculative_directories.saturating_sub(self.buffer.len())
+        self.limits
+            .max_speculative_directories
+            .saturating_sub(self.buffer.len())
     }
 
     /// Run one joined `rayon::scope` epoch to fulfill `demand_job` (using the `+1` dedicated
@@ -297,9 +313,18 @@ impl<C: Clone + Eq + Send + Sync> WalkerPrefetch<C> {
             run_scoped();
         }
 
-        debug_assert_eq!(state.outstanding, 0, "joined prefetch epoch returned with outstanding jobs");
-        debug_assert!(!state.demand_inflight, "demand job must finish before epoch exit");
-        debug_assert_eq!(state.speculative_inflight, 0, "speculative jobs must drain before epoch exit");
+        debug_assert_eq!(
+            state.outstanding, 0,
+            "joined prefetch epoch returned with outstanding jobs"
+        );
+        debug_assert!(
+            !state.demand_inflight,
+            "demand job must finish before epoch exit"
+        );
+        debug_assert_eq!(
+            state.speculative_inflight, 0,
+            "speculative jobs must drain before epoch exit"
+        );
         debug_assert!(
             state.ready_speculative.len() <= self.limits.max_speculative_directories,
             "buffered speculative count {} exceeded K={}",
@@ -310,7 +335,9 @@ impl<C: Clone + Eq + Send + Sync> WalkerPrefetch<C> {
         self.metrics = state.metrics;
         self.buffer.extend(state.ready_speculative);
 
-        let demand_entry = state.demand_result.expect("demand job must always complete");
+        let demand_entry = state
+            .demand_result
+            .expect("demand job must always complete");
         demand_entry
             .observation
             .expect("demand frame already had admitted routes and must produce a GroupObservation")
@@ -516,7 +543,10 @@ fn dispatch<'scope, P: ObservationPolicy>(
                 ScheduledJob::Speculative(j) => (false, j),
             };
             let entry = execute_job(ctx, payload);
-            let successors = shared.lock().expect("prefetch lock").complete(is_demand, entry);
+            let successors = shared
+                .lock()
+                .expect("prefetch lock")
+                .complete(is_demand, entry);
             if !successors.is_empty() {
                 dispatch(scope, shared, ctx, successors);
             }
@@ -524,65 +554,85 @@ fn dispatch<'scope, P: ObservationPolicy>(
     }
 }
 
-fn execute_job<P: ObservationPolicy>(ctx: &ExecContext<'_, P>, job: PrefetchJob<P::Context>) -> PrefetchedEntry<P::Context> {
+fn execute_job<P: ObservationPolicy>(
+    ctx: &ExecContext<'_, P>,
+    job: PrefetchJob<P::Context>,
+) -> PrefetchedEntry<P::Context> {
     let key = job.key();
     let mut route_errors: Vec<(usize, LaneError)> = Vec::new();
 
     // 1. Admit routes for speculative children (demand job already has admitted routes!).
     type LaneTargetRoutes = Vec<(usize, Option<Arc<AdmittedRoute>>)>;
-    let (source_route, lane_routes): (Option<Arc<AdmittedRoute>>, LaneTargetRoutes) = if let Some(child_name) = &job.name {
-        let any_source = job.lanes.iter().any(|l| l.sides.source);
-        let src_res: Option<Result<Arc<AdmittedRoute>, Arc<Error>>> = if any_source {
-            let admitted = match &job.parent_source_route {
-                Some(parent_route) => ctx.route_validator.admit_child(parent_route, child_name),
-                None => ctx.route_validator.admit_root(
-                    &join_rel(
-                        ctx.source_root.expect("source_root must exist when sides.source is true"),
-                        &job.relative,
-                    ),
-                    ctx.route_validation,
-                ),
-            };
-            Some(admitted.map_err(Arc::new))
-        } else {
-            None
-        };
-        let src_route = src_res.as_ref().and_then(|r| r.as_ref().ok()).cloned();
-
-        let mut targets = Vec::with_capacity(job.lanes.len());
-        for lane in &job.lanes {
-            let mut tgt_route = None;
-            if lane.sides.source
-                && let Some(Err(err)) = &src_res
-            {
-                route_errors.push((
-                    lane.lane,
-                    LaneError::from_inspect("admit_route(donor)", &job.relative, Arc::clone(err)),
-                ));
-            } else if lane.sides.target {
-                let admitted = match &lane.parent_target_route {
+    let (source_route, lane_routes): (Option<Arc<AdmittedRoute>>, LaneTargetRoutes) =
+        if let Some(child_name) = &job.name {
+            let any_source = job.lanes.iter().any(|l| l.sides.source);
+            let src_res: Option<Result<Arc<AdmittedRoute>, Arc<Error>>> = if any_source {
+                let admitted = match &job.parent_source_route {
                     Some(parent_route) => ctx.route_validator.admit_child(parent_route, child_name),
-                    None => ctx
-                        .route_validator
-                        .admit_root(&join_rel(&ctx.target_roots[lane.lane], &job.relative), ctx.route_validation),
+                    None => ctx.route_validator.admit_root(
+                        &join_rel(
+                            ctx.source_root
+                                .expect("source_root must exist when sides.source is true"),
+                            &job.relative,
+                        ),
+                        ctx.route_validation,
+                    ),
                 };
-                match admitted {
-                    Ok(route) => tgt_route = Some(route),
-                    Err(err) => {
-                        route_errors.push((
-                            lane.lane,
-                            LaneError::from_inspect("admit_route(target)", &job.relative, Arc::new(err)),
-                        ));
+                Some(admitted.map_err(Arc::new))
+            } else {
+                None
+            };
+            let src_route = src_res.as_ref().and_then(|r| r.as_ref().ok()).cloned();
+
+            let mut targets = Vec::with_capacity(job.lanes.len());
+            for lane in &job.lanes {
+                let mut tgt_route = None;
+                if lane.sides.source
+                    && let Some(Err(err)) = &src_res
+                {
+                    route_errors.push((
+                        lane.lane,
+                        LaneError::from_inspect(
+                            "admit_route(donor)",
+                            &job.relative,
+                            Arc::clone(err),
+                        ),
+                    ));
+                } else if lane.sides.target {
+                    let admitted = match &lane.parent_target_route {
+                        Some(parent_route) => {
+                            ctx.route_validator.admit_child(parent_route, child_name)
+                        }
+                        None => ctx.route_validator.admit_root(
+                            &join_rel(&ctx.target_roots[lane.lane], &job.relative),
+                            ctx.route_validation,
+                        ),
+                    };
+                    match admitted {
+                        Ok(route) => tgt_route = Some(route),
+                        Err(err) => {
+                            route_errors.push((
+                                lane.lane,
+                                LaneError::from_inspect(
+                                    "admit_route(target)",
+                                    &job.relative,
+                                    Arc::new(err),
+                                ),
+                            ));
+                        }
                     }
                 }
+                targets.push((lane.lane, tgt_route));
             }
-            targets.push((lane.lane, tgt_route));
-        }
-        (src_route, targets)
-    } else {
-        let targets = job.lanes.iter().map(|l| (l.lane, l.target_route.clone())).collect();
-        (job.source_route.clone(), targets)
-    };
+            (src_route, targets)
+        } else {
+            let targets = job
+                .lanes
+                .iter()
+                .map(|l| (l.lane, l.target_route.clone()))
+                .collect();
+            (job.source_route.clone(), targets)
+        };
 
     // 2. Build GroupLaneRequest list for healthy lanes.
     let failed_set: BTreeSet<usize> = route_errors.iter().map(|(l, _)| *l).collect();
@@ -665,7 +715,8 @@ fn execute_job<P: ObservationPolicy>(ctx: &ExecContext<'_, P>, job: PrefetchJob<
     };
 
     // 4. Divergence seal: only clean, failure-free directories expose predicted default children!
-    let clean_unsealed = route_errors.is_empty() && obs.failed_lanes.is_empty() && is_observation_clean(&obs);
+    let clean_unsealed =
+        route_errors.is_empty() && obs.failed_lanes.is_empty() && is_observation_clean(&obs);
     let predicted_children = if clean_unsealed {
         derive_predicted_children(
             &job.relative,
@@ -736,7 +787,9 @@ fn derive_predicted_children<C: Clone>(
             }
             let name = lane.entry(idx).name;
             let key = name.as_encoded_bytes().to_vec();
-            let entry = grouped.entry(key).or_insert_with(|| (name.to_os_string(), Vec::new()));
+            let entry = grouped
+                .entry(key)
+                .or_insert_with(|| (name.to_os_string(), Vec::new()));
             entry.1.push(PrefetchJobLane {
                 lane: lane_id,
                 sides: descent.sides,

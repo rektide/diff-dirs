@@ -9,11 +9,13 @@ use std::sync::Arc;
 
 use diff_dirs_tree_compare::LaneError;
 use diff_dirs_tree_inspect::observation::{
-    Available, ChildDescent, DeclaredRole, EnrichableLane, EntrySummary, EntryView, ObservedLane, Sides, SourceObservation,
+    Available, ChildDescent, DeclaredRole, EnrichableLane, EntrySummary, EntryView, ObservedLane,
+    Sides, SourceObservation,
 };
 use diff_dirs_tree_inspect::{
-    Comparison, Error as InspectError, InodeRelation, Kind, PairSharing, SharingUnknownReason, SharingVerdict, XattrNamespace, XattrObservation, XattrSet,
-    pair_sharing_backend_available, xattrs_equal,
+    Comparison, Error as InspectError, InodeRelation, Kind, PairSharing, SharingUnknownReason,
+    SharingVerdict, XattrNamespace, XattrObservation, XattrSet, pair_sharing_backend_available,
+    xattrs_equal,
 };
 use serde::{Deserialize, Serialize};
 
@@ -144,13 +146,19 @@ impl SharingPolicy {
     /// Returns `true` when this policy requires the Linux `file-comparison` FIEMAP backend.
     #[inline]
     pub const fn requires_extent_backend(self) -> bool {
-        matches!(self, Self::BestEffortShared { .. } | Self::EnsureShared { .. })
+        matches!(
+            self,
+            Self::BestEffortShared { .. } | Self::EnsureShared { .. }
+        )
     }
 
     /// Returns `true` when this policy requires [`CopyPolicy::ReflinkRequired`] for renewals.
     #[inline]
     pub const fn requires_reflink(self) -> bool {
-        matches!(self, Self::BestEffortShared { .. } | Self::EnsureShared { .. })
+        matches!(
+            self,
+            Self::BestEffortShared { .. } | Self::EnsureShared { .. }
+        )
     }
 
     /// Returns `true` when repaired files undergo post-repair verification (`VerifyRepairs`
@@ -166,9 +174,14 @@ impl SharingPolicy {
         match self {
             Self::Disabled => false,
             Self::EnsurePrivateInode => true,
-            Self::BestEffortShared { require_private_inode, .. } | Self::EnsureShared { require_private_inode, .. } => {
-                require_private_inode
+            Self::BestEffortShared {
+                require_private_inode,
+                ..
             }
+            | Self::EnsureShared {
+                require_private_inode,
+                ..
+            } => require_private_inode,
         }
     }
 
@@ -176,7 +189,9 @@ impl SharingPolicy {
     pub const fn on_unknown(self) -> UnknownSharingAction {
         match self {
             Self::Disabled | Self::EnsurePrivateInode => UnknownSharingAction::Keep,
-            Self::BestEffortShared { on_unknown, .. } | Self::EnsureShared { on_unknown, .. } => on_unknown,
+            Self::BestEffortShared { on_unknown, .. } | Self::EnsureShared { on_unknown, .. } => {
+                on_unknown
+            }
         }
     }
 
@@ -371,8 +386,14 @@ impl EqualFileSharingDecision {
 #[inline]
 pub const fn evaluate_inode_privacy(inode: InodeRelation) -> EqualFileSharingDecision {
     let (privacy_unsatisfied, action) = match inode {
-        InodeRelation::SameInode => (true, SharingSlotAction::Renew(SharingRenewalTrigger::SameInode)),
-        InodeRelation::DistinctMultiplyLinkedInode => (true, SharingSlotAction::Renew(SharingRenewalTrigger::LinkedTarget)),
+        InodeRelation::SameInode => (
+            true,
+            SharingSlotAction::Renew(SharingRenewalTrigger::SameInode),
+        ),
+        InodeRelation::DistinctMultiplyLinkedInode => (
+            true,
+            SharingSlotAction::Renew(SharingRenewalTrigger::LinkedTarget),
+        ),
         InodeRelation::DistinctPrivateInode => (false, SharingSlotAction::Keep),
     };
     EqualFileSharingDecision::PrivacyEvaluated {
@@ -475,18 +496,23 @@ pub fn evaluate_pair_sharing(
         ));
     }
 
-    let privacy_unsatisfied = require_private_inode && pair.inode != InodeRelation::DistinctPrivateInode;
+    let privacy_unsatisfied =
+        require_private_inode && pair.inode != InodeRelation::DistinctPrivateInode;
     let action = if privacy_unsatisfied {
         match pair.inode {
             InodeRelation::SameInode => SharingSlotAction::Renew(SharingRenewalTrigger::SameInode),
-            InodeRelation::DistinctMultiplyLinkedInode => SharingSlotAction::Renew(SharingRenewalTrigger::LinkedTarget),
-            InodeRelation::DistinctPrivateInode => unreachable!("privacy_unsatisfied is false for DistinctPrivateInode"),
+            InodeRelation::DistinctMultiplyLinkedInode => {
+                SharingSlotAction::Renew(SharingRenewalTrigger::LinkedTarget)
+            }
+            InodeRelation::DistinctPrivateInode => {
+                unreachable!("privacy_unsatisfied is false for DistinctPrivateInode")
+            }
         }
     } else {
         match pair.verdict {
-            SharingVerdict::FullyShared { .. } | SharingVerdict::VacuousEmpty | SharingVerdict::VacuousSparseHoles => {
-                SharingSlotAction::Keep
-            }
+            SharingVerdict::FullyShared { .. }
+            | SharingVerdict::VacuousEmpty
+            | SharingVerdict::VacuousSparseHoles => SharingSlotAction::Keep,
             SharingVerdict::NotFullyShared {
                 shared_bytes,
                 unshared_bytes,
@@ -496,7 +522,9 @@ pub fn evaluate_pair_sharing(
             }),
             SharingVerdict::Unknown(reason) => match on_unknown {
                 UnknownSharingAction::Keep => SharingSlotAction::Keep,
-                UnknownSharingAction::Renew => SharingSlotAction::Renew(SharingRenewalTrigger::Unknown(reason)),
+                UnknownSharingAction::Renew => {
+                    SharingSlotAction::Renew(SharingRenewalTrigger::Unknown(reason))
+                }
             },
         }
     };
@@ -553,7 +581,9 @@ impl SharingUnknownBreakdown {
             SharingUnknownReason::Inline => self.inline.record(bytes),
             SharingUnknownReason::EncodedOrCompressed => self.encoded_or_compressed.record(bytes),
             SharingUnknownReason::DelallocOrUnwritten => self.delalloc_or_unwritten.record(bytes),
-            SharingUnknownReason::DifferentLayoutDomain => self.different_layout_domain.record(bytes),
+            SharingUnknownReason::DifferentLayoutDomain => {
+                self.different_layout_domain.record(bytes)
+            }
             SharingUnknownReason::UnsupportedMapping => self.unsupported_mapping.record(bytes),
             SharingUnknownReason::UnresolvedMapping => self.unresolved_mapping.record(bytes),
             SharingUnknownReason::BackendUnavailable => self.backend_unavailable.record(bytes),
@@ -563,12 +593,18 @@ impl SharingUnknownBreakdown {
     #[inline]
     pub fn merge_from(&mut self, other: &Self) {
         self.inline.merge_from(&other.inline);
-        self.encoded_or_compressed.merge_from(&other.encoded_or_compressed);
-        self.delalloc_or_unwritten.merge_from(&other.delalloc_or_unwritten);
-        self.different_layout_domain.merge_from(&other.different_layout_domain);
-        self.unsupported_mapping.merge_from(&other.unsupported_mapping);
-        self.unresolved_mapping.merge_from(&other.unresolved_mapping);
-        self.backend_unavailable.merge_from(&other.backend_unavailable);
+        self.encoded_or_compressed
+            .merge_from(&other.encoded_or_compressed);
+        self.delalloc_or_unwritten
+            .merge_from(&other.delalloc_or_unwritten);
+        self.different_layout_domain
+            .merge_from(&other.different_layout_domain);
+        self.unsupported_mapping
+            .merge_from(&other.unsupported_mapping);
+        self.unresolved_mapping
+            .merge_from(&other.unresolved_mapping);
+        self.backend_unavailable
+            .merge_from(&other.backend_unavailable);
     }
 }
 
@@ -634,14 +670,20 @@ impl SharingAccounting {
             EqualFileSharingDecision::Disabled | EqualFileSharingDecision::NotApplicable => {}
             EqualFileSharingDecision::PrivacyEvaluated { inode, .. } => match inode {
                 InodeRelation::SameInode => self.observed_same_inode_files += 1,
-                InodeRelation::DistinctMultiplyLinkedInode => self.observed_linked_target_files += 1,
+                InodeRelation::DistinctMultiplyLinkedInode => {
+                    self.observed_linked_target_files += 1
+                }
                 InodeRelation::DistinctPrivateInode => {}
             },
-            EqualFileSharingDecision::Evaluated { observed, action, .. } => {
+            EqualFileSharingDecision::Evaluated {
+                observed, action, ..
+            } => {
                 self.observation_probes += 1;
                 match observed.inode {
                     InodeRelation::SameInode => self.observed_same_inode_files += 1,
-                    InodeRelation::DistinctMultiplyLinkedInode => self.observed_linked_target_files += 1,
+                    InodeRelation::DistinctMultiplyLinkedInode => {
+                        self.observed_linked_target_files += 1
+                    }
                     InodeRelation::DistinctPrivateInode => {}
                 }
                 match observed.verdict {
@@ -687,14 +729,16 @@ impl SharingAccounting {
         self.observed_fully_shared_bytes += other.observed_fully_shared_bytes;
         self.observed_not_fully_shared_files += other.observed_not_fully_shared_files;
         self.observed_not_fully_shared_shared_bytes += other.observed_not_fully_shared_shared_bytes;
-        self.observed_not_fully_shared_unshared_bytes += other.observed_not_fully_shared_unshared_bytes;
+        self.observed_not_fully_shared_unshared_bytes +=
+            other.observed_not_fully_shared_unshared_bytes;
         self.observed_vacuous_files += other.observed_vacuous_files;
         self.observed_vacuous_empty_files += other.observed_vacuous_empty_files;
         self.observed_vacuous_sparse_files += other.observed_vacuous_sparse_files;
         self.observed_vacuous_sparse_bytes += other.observed_vacuous_sparse_bytes;
         self.observed_unknown_files += other.observed_unknown_files;
         self.observed_unknown_bytes += other.observed_unknown_bytes;
-        self.observed_unknown_by_reason.merge_from(&other.observed_unknown_by_reason);
+        self.observed_unknown_by_reason
+            .merge_from(&other.observed_unknown_by_reason);
         self.unknown_kept_files += other.unknown_kept_files;
         self.unknown_kept_bytes += other.unknown_kept_bytes;
         self.observed_same_inode_files += other.observed_same_inode_files;
@@ -736,7 +780,10 @@ pub(crate) struct SharingRenewalPlan {
 }
 
 impl SharingRenewalPlan {
-    pub(crate) fn from_decision(decision: EqualFileSharingDecision, sharing_policy: SharingPolicy) -> Option<Self> {
+    pub(crate) fn from_decision(
+        decision: EqualFileSharingDecision,
+        sharing_policy: SharingPolicy,
+    ) -> Option<Self> {
         match decision {
             EqualFileSharingDecision::PrivacyEvaluated {
                 privacy_unsatisfied,
@@ -783,7 +830,8 @@ impl SharingRenewalPlan {
                 privacy_unsatisfied,
                 action: SharingSlotAction::Renew(_),
             } => {
-                let (require_private_inode, on_unknown, verify_after_install) = match sharing_policy {
+                let (require_private_inode, on_unknown, verify_after_install) = match sharing_policy
+                {
                     SharingPolicy::Disabled => return None,
                     SharingPolicy::EnsurePrivateInode => {
                         return Some(Self {
@@ -805,10 +853,13 @@ impl SharingRenewalPlan {
                         on_unknown,
                     } => (require_private_inode, on_unknown, true),
                 };
-                let sharing_repair = matches!(observed.verdict, SharingVerdict::NotFullyShared { .. })
-                    || (matches!(observed.verdict, SharingVerdict::Unknown(_)) && on_unknown == UnknownSharingAction::Renew);
+                let sharing_repair =
+                    matches!(observed.verdict, SharingVerdict::NotFullyShared { .. })
+                        || (matches!(observed.verdict, SharingVerdict::Unknown(_))
+                            && on_unknown == UnknownSharingAction::Renew);
                 let require_shared_extents =
-                    !matches!(observed.verdict, SharingVerdict::Unknown(_)) || on_unknown == UnknownSharingAction::Renew;
+                    !matches!(observed.verdict, SharingVerdict::Unknown(_))
+                        || on_unknown == UnknownSharingAction::Renew;
                 Some(Self {
                     privacy_repair: privacy_unsatisfied,
                     sharing_repair,
@@ -867,7 +918,10 @@ pub fn decide_equal_file_sharing<C>(
         return Err(EffectError::invalid_choice(
             "select",
             builder.relative(),
-            format!("slot index {slot_idx} out of bounds (len={})", builder.len()),
+            format!(
+                "slot index {slot_idx} out of bounds (len={})",
+                builder.len()
+            ),
         ));
     }
     if sharing_policy.requires_reflink()
@@ -910,7 +964,10 @@ pub fn decide_equal_file_sharing<C>(
         let decision = evaluate_inode_privacy(inode);
         let logical_len = builder.slot_logical_len(slot_idx);
         builder.record_sharing_observation(decision, logical_len);
-        builder.set_pending_sharing_plan(slot_idx, SharingRenewalPlan::from_decision(decision, sharing_policy));
+        builder.set_pending_sharing_plan(
+            slot_idx,
+            SharingRenewalPlan::from_decision(decision, sharing_policy),
+        );
         return Ok(decision);
     }
 
@@ -926,9 +983,13 @@ pub fn decide_equal_file_sharing<C>(
     match builder.probe_pair_sharing(slot_idx)? {
         Some(pair) => {
             let logical_len = builder.slot_logical_len(slot_idx);
-            let decision = evaluate_pair_sharing(pair, sharing_policy, builder.entry(slot_idx).rel)?;
+            let decision =
+                evaluate_pair_sharing(pair, sharing_policy, builder.entry(slot_idx).rel)?;
             builder.record_sharing_observation(decision, logical_len);
-            builder.set_pending_sharing_plan(slot_idx, SharingRenewalPlan::from_decision(decision, sharing_policy));
+            builder.set_pending_sharing_plan(
+                slot_idx,
+                SharingRenewalPlan::from_decision(decision, sharing_policy),
+            );
             Ok(decision)
         }
         None => {
@@ -938,7 +999,10 @@ pub fn decide_equal_file_sharing<C>(
                 let decision = evaluate_inode_privacy(inode);
                 let logical_len = builder.slot_logical_len(slot_idx);
                 builder.record_sharing_observation(decision, logical_len);
-                builder.set_pending_sharing_plan(slot_idx, SharingRenewalPlan::from_decision(decision, sharing_policy));
+                builder.set_pending_sharing_plan(
+                    slot_idx,
+                    SharingRenewalPlan::from_decision(decision, sharing_policy),
+                );
                 Ok(decision)
             } else {
                 builder.clear_pending_sharing_plan(slot_idx);
@@ -1042,7 +1106,10 @@ impl CreateMode {
     }
 
     /// Resolve this [`CreateMode`] against the lane's [`ScopeOptions::publication`](super::ScopeOptions::publication) default.
-    pub const fn resolve_publication_policy(self, scope_default: PublicationPolicy) -> PublicationPolicy {
+    pub const fn resolve_publication_policy(
+        self,
+        scope_default: PublicationPolicy,
+    ) -> PublicationPolicy {
         match self {
             Self::Default => scope_default,
             Self::VisibleDirect => PublicationPolicy::VisibleDirect,
@@ -1178,11 +1245,20 @@ pub struct EffectError {
 }
 
 impl EffectError {
-    pub fn new(stage: &'static str, relative: impl Into<PathBuf>, message: impl Into<String>) -> Self {
+    pub fn new(
+        stage: &'static str,
+        relative: impl Into<PathBuf>,
+        message: impl Into<String>,
+    ) -> Self {
         Self::with_kind(EffectErrorKind::Other, stage, relative, message)
     }
 
-    pub fn with_kind(kind: EffectErrorKind, stage: &'static str, relative: impl Into<PathBuf>, message: impl Into<String>) -> Self {
+    pub fn with_kind(
+        kind: EffectErrorKind,
+        stage: &'static str,
+        relative: impl Into<PathBuf>,
+        message: impl Into<String>,
+    ) -> Self {
         Self {
             kind,
             stage,
@@ -1217,34 +1293,60 @@ impl EffectError {
         self
     }
 
-    pub fn refused(stage: &'static str, relative: impl Into<PathBuf>, message: impl Into<String>) -> Self {
+    pub fn refused(
+        stage: &'static str,
+        relative: impl Into<PathBuf>,
+        message: impl Into<String>,
+    ) -> Self {
         Self::with_kind(EffectErrorKind::Refused, stage, relative, message)
     }
 
-    pub fn unsupported(stage: &'static str, relative: impl Into<PathBuf>, message: impl Into<String>) -> Self {
+    pub fn unsupported(
+        stage: &'static str,
+        relative: impl Into<PathBuf>,
+        message: impl Into<String>,
+    ) -> Self {
         Self::with_kind(EffectErrorKind::Unsupported, stage, relative, message)
     }
 
-    pub fn collision(stage: &'static str, relative: impl Into<PathBuf>, message: impl Into<String>) -> Self {
+    pub fn collision(
+        stage: &'static str,
+        relative: impl Into<PathBuf>,
+        message: impl Into<String>,
+    ) -> Self {
         Self::with_kind(EffectErrorKind::Collision, stage, relative, message)
     }
 
-    pub fn invalid_choice(stage: &'static str, relative: impl Into<PathBuf>, message: impl Into<String>) -> Self {
+    pub fn invalid_choice(
+        stage: &'static str,
+        relative: impl Into<PathBuf>,
+        message: impl Into<String>,
+    ) -> Self {
         Self::with_kind(EffectErrorKind::InvalidChoice, stage, relative, message)
     }
 
-    pub fn injected(stage: &'static str, relative: impl Into<PathBuf>, message: impl Into<String>) -> Self {
+    pub fn injected(
+        stage: &'static str,
+        relative: impl Into<PathBuf>,
+        message: impl Into<String>,
+    ) -> Self {
         Self::with_kind(EffectErrorKind::InjectedFault, stage, relative, message)
     }
 
-    pub fn from_inspect(stage: &'static str, relative: impl Into<PathBuf>, err: &InspectError) -> Self {
+    pub fn from_inspect(
+        stage: &'static str,
+        relative: impl Into<PathBuf>,
+        err: &InspectError,
+    ) -> Self {
         let kind = match err {
             InspectError::Io { source, .. } => EffectErrorKind::Io {
                 kind: source.kind(),
                 raw_os_error: source.raw_os_error(),
             },
             InspectError::Refused { .. } => EffectErrorKind::Refused,
-            InspectError::UnsupportedEntry { .. } | InspectError::NotDirectory { .. } => EffectErrorKind::Unsupported,
+            InspectError::UnsupportedEntry { .. } | InspectError::NotDirectory { .. } => {
+                EffectErrorKind::Unsupported
+            }
         };
         Self::with_kind(kind, stage, relative, err.to_string())
     }
@@ -1253,9 +1355,12 @@ impl EffectError {
         let kind = if err.kind() == io::ErrorKind::AlreadyExists
             && matches!(
                 stage,
-                "create_file_excl" | "reflink_file" | "mkdir" | "create_symlink" | "publish_private_noreplace"
-            )
-        {
+                "create_file_excl"
+                    | "reflink_file"
+                    | "mkdir"
+                    | "create_symlink"
+                    | "publish_private_noreplace"
+            ) {
             EffectErrorKind::Collision
         } else {
             EffectErrorKind::Io {
@@ -1270,7 +1375,10 @@ impl EffectError {
         let message = match self.disposition {
             FailureDisposition::PreRetirement => self.message,
             FailureDisposition::RetiredUnfilled => {
-                format!("old target retired, installation incomplete: {}", self.message)
+                format!(
+                    "old target retired, installation incomplete: {}",
+                    self.message
+                )
             }
             FailureDisposition::InstalledVerificationUnmet => {
                 format!("installed, verification unmet: {}", self.message)
@@ -1286,7 +1394,9 @@ impl EffectError {
 impl std::fmt::Display for EffectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.disposition {
-            FailureDisposition::PreRetirement => write!(f, "{} {:?}: {}", self.stage, self.relative, self.message),
+            FailureDisposition::PreRetirement => {
+                write!(f, "{} {:?}: {}", self.stage, self.relative, self.message)
+            }
             FailureDisposition::RetiredUnfilled => {
                 write!(
                     f,
@@ -1466,8 +1576,12 @@ impl<C> SealedLaneSelection<C> {
     /// Lend a zero-allocation iterator of `(slot_idx, PlannedAction)` directly over the
     /// live sealed `BoundSlotOp`s (zero second `Vec<(usize, PlannedAction)>` allocation!).
     #[inline]
-    pub(crate) fn planned_actions(&self) -> impl ExactSizeIterator<Item = (usize, PlannedAction)> + '_ {
-        self.ops.iter().map(|op| (op.slot_idx, op.action.planned_action()))
+    pub(crate) fn planned_actions(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (usize, PlannedAction)> + '_ {
+        self.ops
+            .iter()
+            .map(|op| (op.slot_idx, op.action.planned_action()))
     }
 }
 
@@ -1482,7 +1596,10 @@ pub(crate) struct SelectionReceipt {
 }
 
 impl SelectionReceipt {
-    pub(crate) fn from_sealed<C>(obs: &ObservedLane<'_, C>, sealed: &SealedLaneSelection<C>) -> Self {
+    pub(crate) fn from_sealed<C>(
+        obs: &ObservedLane<'_, C>,
+        sealed: &SealedLaneSelection<C>,
+    ) -> Self {
         let mut receipt = Self {
             planned: 0,
             deviated: 0,
@@ -1529,8 +1646,13 @@ impl SelectionReceipt {
 pub enum PlannedAction {
     CreateLeaf,
     ReplaceLeaf(ReplaceMode),
-    RenewOwned { mode: ReplaceMode, reason: &'static str },
-    ConformMetadata { executable: bool },
+    RenewOwned {
+        mode: ReplaceMode,
+        reason: &'static str,
+    },
+    ConformMetadata {
+        executable: bool,
+    },
     ConformXattrs(XattrNamespace),
     RemoveLeaf,
     /// Traverse an existing target directory strictly as a routing ancestor without
@@ -1654,7 +1776,11 @@ pub struct SelectionBuilder<'a, C> {
 }
 
 impl<'a, C> SelectionBuilder<'a, C> {
-    pub(crate) fn new_with_options(lane: EnrichableLane<'a, C>, xattr_policy: XattrSyncPolicy, copy_policy: CopyPolicy) -> Self {
+    pub(crate) fn new_with_options(
+        lane: EnrichableLane<'a, C>,
+        xattr_policy: XattrSyncPolicy,
+        copy_policy: CopyPolicy,
+    ) -> Self {
         let len = lane.len();
         Self {
             lane,
@@ -1685,7 +1811,10 @@ impl<'a, C> SelectionBuilder<'a, C> {
     /// execution. When [`SharingPolicy::EnsureShared`] is previewed without an execution
     /// [`CopyPolicy`], [`LanePreview::sharing_validation`] records
     /// [`SharingValidation::ConditionalCopyPolicy`].
-    pub fn preview<E: EffectPolicy<C>>(lane: EnrichableLane<'a, C>, policy: &E) -> Result<LanePreview<C>, EffectError> {
+    pub fn preview<E: EffectPolicy<C>>(
+        lane: EnrichableLane<'a, C>,
+        policy: &E,
+    ) -> Result<LanePreview<C>, EffectError> {
         Self::preview_with_options(lane, policy, XattrSyncPolicy::Disabled, None)
     }
 
@@ -1731,7 +1860,11 @@ impl<'a, C> SelectionBuilder<'a, C> {
     /// this lane's structured [`SharingAccounting`] (no-op with zero allocations for
     /// [`EqualFileSharingDecision::Disabled`], [`EqualFileSharingDecision::NotApplicable`], and
     /// already-private [`EqualFileSharingDecision::PrivacyEvaluated`] observations).
-    pub fn record_sharing_observation(&mut self, decision: EqualFileSharingDecision, logical_len: u64) {
+    pub fn record_sharing_observation(
+        &mut self,
+        decision: EqualFileSharingDecision,
+        logical_len: u64,
+    ) {
         let should_record = matches!(
             decision,
             EqualFileSharingDecision::Evaluated { .. }
@@ -1748,7 +1881,11 @@ impl<'a, C> SelectionBuilder<'a, C> {
     }
 
     fn clear_pending_sharing_plan(&mut self, slot_idx: usize) {
-        if let Some(pos) = self.pending_sharing_plans.iter().position(|(idx, _)| *idx == slot_idx) {
+        if let Some(pos) = self
+            .pending_sharing_plans
+            .iter()
+            .position(|(idx, _)| *idx == slot_idx)
+        {
             self.pending_sharing_plans.swap_remove(pos);
         }
     }
@@ -1756,7 +1893,11 @@ impl<'a, C> SelectionBuilder<'a, C> {
     fn set_pending_sharing_plan(&mut self, slot_idx: usize, plan: Option<SharingRenewalPlan>) {
         match plan {
             Some(plan) => {
-                if let Some((_, existing)) = self.pending_sharing_plans.iter_mut().find(|(idx, _)| *idx == slot_idx) {
+                if let Some((_, existing)) = self
+                    .pending_sharing_plans
+                    .iter_mut()
+                    .find(|(idx, _)| *idx == slot_idx)
+                {
                     *existing = plan;
                 } else {
                     self.pending_sharing_plans.push((slot_idx, plan));
@@ -1779,7 +1920,12 @@ impl<'a, C> SelectionBuilder<'a, C> {
             SourceObservation::Observed(Some(s)) => s.attributes.present().map(|m| m.len()),
             _ => None,
         }
-        .or_else(|| entry.target.and_then(|t| t.attributes.present()).map(|m| m.len()))
+        .or_else(|| {
+            entry
+                .target
+                .and_then(|t| t.attributes.present())
+                .map(|m| m.len())
+        })
         .unwrap_or(0)
     }
 
@@ -1791,7 +1937,12 @@ impl<'a, C> SelectionBuilder<'a, C> {
         sharing_policy: SharingPolicy,
         renew_equal_files: bool,
     ) -> Result<SharingValidation, EffectError> {
-        let status = validate_sharing_policy(sharing_policy, renew_equal_files, self.copy_policy, self.lane.relative())?;
+        let status = validate_sharing_policy(
+            sharing_policy,
+            renew_equal_files,
+            self.copy_policy,
+            self.lane.relative(),
+        )?;
         self.sharing_validation = status;
         Ok(status)
     }
@@ -1892,7 +2043,10 @@ impl<'a, C> SelectionBuilder<'a, C> {
         self.lane.slot_has_requested_descendants(slot_idx)
     }
 
-    pub fn enrich_donor_attributes(&mut self, slot_idx: usize) -> Result<Option<Arc<Metadata>>, EffectError> {
+    pub fn enrich_donor_attributes(
+        &mut self,
+        slot_idx: usize,
+    ) -> Result<Option<Arc<Metadata>>, EffectError> {
         let rel = self.slot_rel(slot_idx)?;
         self.lane
             .enrich_donor_attributes(slot_idx)
@@ -1906,7 +2060,10 @@ impl<'a, C> SelectionBuilder<'a, C> {
             .map_err(|e| EffectError::from_inspect("enrich_donor_link", rel, &e).on_donor())
     }
 
-    pub fn enrich_target_attributes(&mut self, slot_idx: usize) -> Result<Option<Arc<Metadata>>, EffectError> {
+    pub fn enrich_target_attributes(
+        &mut self,
+        slot_idx: usize,
+    ) -> Result<Option<Arc<Metadata>>, EffectError> {
         let rel = self.slot_rel(slot_idx)?;
         self.lane
             .enrich_target_attributes(slot_idx)
@@ -1920,14 +2077,22 @@ impl<'a, C> SelectionBuilder<'a, C> {
             .map_err(|e| EffectError::from_inspect("enrich_target_link", rel, &e))
     }
 
-    pub fn enrich_donor_xattrs(&mut self, slot_idx: usize, ns: XattrNamespace) -> Result<Option<Arc<XattrObservation>>, EffectError> {
+    pub fn enrich_donor_xattrs(
+        &mut self,
+        slot_idx: usize,
+        ns: XattrNamespace,
+    ) -> Result<Option<Arc<XattrObservation>>, EffectError> {
         let rel = self.slot_rel(slot_idx)?;
         self.lane
             .enrich_donor_xattrs(slot_idx, ns)
             .map_err(|e| EffectError::from_inspect("enrich_donor_xattrs", rel, &e).on_donor())
     }
 
-    pub fn enrich_target_xattrs(&mut self, slot_idx: usize, ns: XattrNamespace) -> Result<Option<Arc<XattrObservation>>, EffectError> {
+    pub fn enrich_target_xattrs(
+        &mut self,
+        slot_idx: usize,
+        ns: XattrNamespace,
+    ) -> Result<Option<Arc<XattrObservation>>, EffectError> {
         let rel = self.slot_rel(slot_idx)?;
         self.lane
             .enrich_target_xattrs(slot_idx, ns)
@@ -1940,7 +2105,10 @@ impl<'a, C> SelectionBuilder<'a, C> {
     /// (`DistinctMultiplyLinkedInode`) strictly from `Metadata`, independent of file length and
     /// without requiring the Linux `file-comparison` backend. Returns `Ok(None)` when the slot
     /// is not a paired regular file. Does not bind a renewal obligation (safe for read-only audit).
-    pub fn classify_pair_inode_relation(&mut self, slot_idx: usize) -> Result<Option<InodeRelation>, EffectError> {
+    pub fn classify_pair_inode_relation(
+        &mut self,
+        slot_idx: usize,
+    ) -> Result<Option<InodeRelation>, EffectError> {
         let rel = self.slot_rel(slot_idx)?;
         self.lane
             .classify_pair_inode_relation(slot_idx)
@@ -1954,7 +2122,10 @@ impl<'a, C> SelectionBuilder<'a, C> {
     /// paired regular file or when donor and target lengths differ. In [`Self::preview`] mode this
     /// runs the same read-only probe so previews accurately project opt-in sharing renewals without
     /// mutating the filesystem.
-    pub fn probe_pair_sharing(&mut self, slot_idx: usize) -> Result<Option<PairSharing>, EffectError> {
+    pub fn probe_pair_sharing(
+        &mut self,
+        slot_idx: usize,
+    ) -> Result<Option<PairSharing>, EffectError> {
         let rel = self.slot_rel(slot_idx)?;
         self.lane
             .probe_pair_sharing(slot_idx)
@@ -1967,7 +2138,10 @@ impl<'a, C> SelectionBuilder<'a, C> {
             return Err(EffectError::invalid_choice(
                 "select",
                 self.lane.relative(),
-                format!("slot index {slot_idx} out of bounds (len={})", self.lane.len()),
+                format!(
+                    "slot index {slot_idx} out of bounds (len={})",
+                    self.lane.len()
+                ),
             ));
         }
         Ok(self.lane.entry(slot_idx).rel.to_path_buf())
@@ -1979,7 +2153,11 @@ impl<'a, C> SelectionBuilder<'a, C> {
     }
 
     #[inline]
-    fn claim_slot_inner(&mut self, slot_idx: usize, allow_omitted: bool) -> Result<EntrySummary, EffectError> {
+    fn claim_slot_inner(
+        &mut self,
+        slot_idx: usize,
+        allow_omitted: bool,
+    ) -> Result<EntrySummary, EffectError> {
         let len = self.lane.len();
         if slot_idx >= len {
             return Err(EffectError::invalid_choice(
@@ -2019,7 +2197,10 @@ impl<'a, C> SelectionBuilder<'a, C> {
         }
     }
 
-    fn enrich_donor_desired_xattrs(&mut self, slot_idx: usize) -> Result<Option<Box<DesiredXattrs>>, EffectError> {
+    fn enrich_donor_desired_xattrs(
+        &mut self,
+        slot_idx: usize,
+    ) -> Result<Option<Box<DesiredXattrs>>, EffectError> {
         let Some(ns) = self.xattr_policy.namespace() else {
             return Ok(None);
         };
@@ -2055,7 +2236,10 @@ impl<'a, C> SelectionBuilder<'a, C> {
         }
     }
 
-    fn enrich_paired_dir_xattrs(&mut self, slot_idx: usize) -> Result<Option<Box<DesiredXattrs>>, EffectError> {
+    fn enrich_paired_dir_xattrs(
+        &mut self,
+        slot_idx: usize,
+    ) -> Result<Option<Box<DesiredXattrs>>, EffectError> {
         let Some(ns) = self.xattr_policy.namespace() else {
             return Ok(None);
         };
@@ -2074,7 +2258,9 @@ impl<'a, C> SelectionBuilder<'a, C> {
         match xattrs_equal(d, t) {
             Some(true) => Ok(None),
             Some(false) => {
-                let set = d.as_set().expect("xattrs_equal Some(false) implies Supported");
+                let set = d
+                    .as_set()
+                    .expect("xattrs_equal Some(false) implies Supported");
                 Ok(Some(Box::new(DesiredXattrs {
                     policy: self.xattr_policy,
                     xattrs: Arc::new(set.clone()),
@@ -2094,7 +2280,11 @@ impl<'a, C> SelectionBuilder<'a, C> {
         }
     }
 
-    fn enrich_donor_leaf_payload(&mut self, slot_idx: usize, kind: Kind) -> Result<LeafPayload, EffectError> {
+    fn enrich_donor_leaf_payload(
+        &mut self,
+        slot_idx: usize,
+        kind: Kind,
+    ) -> Result<LeafPayload, EffectError> {
         let (rel, source_abs) = {
             let view = self.lane.entry(slot_idx);
             let abs = match view.source {
@@ -2117,9 +2307,16 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 let meta = self
                     .lane
                     .enrich_donor_attributes(slot_idx)
-                    .map_err(|e| EffectError::from_inspect("enrich_donor_attributes", &rel, &e).on_donor())?
+                    .map_err(|e| {
+                        EffectError::from_inspect("enrich_donor_attributes", &rel, &e).on_donor()
+                    })?
                     .ok_or_else(|| {
-                        EffectError::invalid_choice("enrich_donor_attributes", &rel, "donor file metadata absent").on_donor()
+                        EffectError::invalid_choice(
+                            "enrich_donor_attributes",
+                            &rel,
+                            "donor file metadata absent",
+                        )
+                        .on_donor()
                     })?;
                 Ok(LeafPayload::File {
                     source_abs,
@@ -2128,14 +2325,13 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 })
             }
             Kind::Symlink => {
-                let link_target = self
-                    .lane
-                    .enrich_donor_link(slot_idx)
-                    .map_err(|e| EffectError::from_inspect("enrich_donor_link", &rel, &e).on_donor())?;
+                let link_target = self.lane.enrich_donor_link(slot_idx).map_err(|e| {
+                    EffectError::from_inspect("enrich_donor_link", &rel, &e).on_donor()
+                })?;
                 let metadata = if cfg!(windows) {
-                    self.lane
-                        .enrich_donor_attributes(slot_idx)
-                        .map_err(|e| EffectError::from_inspect("enrich_donor_attributes", &rel, &e).on_donor())?
+                    self.lane.enrich_donor_attributes(slot_idx).map_err(|e| {
+                        EffectError::from_inspect("enrich_donor_attributes", &rel, &e).on_donor()
+                    })?
                 } else {
                     None
                 };
@@ -2145,7 +2341,11 @@ impl<'a, C> SelectionBuilder<'a, C> {
                     xattrs,
                 })
             }
-            _ => Err(EffectError::unsupported("prepare_leaf", rel, "unsupported donor leaf kind")),
+            _ => Err(EffectError::unsupported(
+                "prepare_leaf",
+                rel,
+                "unsupported donor leaf kind",
+            )),
         }
     }
 
@@ -2188,7 +2388,11 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 {
                     true
                 }
-                (SourceObservation::NotRequested, Available::Present(_)) if self.lane.sides() == Sides::TARGET_ONLY => true,
+                (SourceObservation::NotRequested, Available::Present(_))
+                    if self.lane.sides() == Sides::TARGET_ONLY =>
+                {
+                    true
+                }
                 _ => false,
             };
             if is_preserved_boundary {
@@ -2264,19 +2468,29 @@ impl<'a, C> SelectionBuilder<'a, C> {
         classify_paired_leaf_comparison(summary.comparison, self.lane.entry(slot_idx).rel, true)?;
         if self.preview_mode {
             self.check_donor_leaf_present(slot_idx)?;
-            self.preview_ops.push((slot_idx, PlannedAction::ReplaceLeaf(mode)));
+            self.preview_ops
+                .push((slot_idx, PlannedAction::ReplaceLeaf(mode)));
             return Ok(());
         }
         let payload = self.enrich_donor_leaf_payload(slot_idx, src_kind)?;
         self.ops.push(BoundSlotOp {
             slot_idx,
-            action: BoundAction::ReplaceLeaf { mode, payload, old_kind },
+            action: BoundAction::ReplaceLeaf {
+                mode,
+                payload,
+                old_kind,
+            },
         });
         Ok(())
     }
 
     /// Explicitly renew a `Comparison::Equal` owned leaf without falsifying `Comparison::Equal`.
-    pub fn renew_owned(&mut self, slot_idx: usize, mode: ReplaceMode, reason: &'static str) -> Result<(), EffectError> {
+    pub fn renew_owned(
+        &mut self,
+        slot_idx: usize,
+        mode: ReplaceMode,
+        reason: &'static str,
+    ) -> Result<(), EffectError> {
         self.reject_if_route_only(slot_idx, "renew_owned")?;
         let summary = self.claim_slot(slot_idx)?;
         let src_kind = match summary.source_kind {
@@ -2339,7 +2553,11 @@ impl<'a, C> SelectionBuilder<'a, C> {
     }
 
     /// Conform in-place executable metadata on a retained target regular file.
-    pub fn conform_metadata(&mut self, slot_idx: usize, executable: bool) -> Result<(), EffectError> {
+    pub fn conform_metadata(
+        &mut self,
+        slot_idx: usize,
+        executable: bool,
+    ) -> Result<(), EffectError> {
         self.reject_if_route_only(slot_idx, "conform_metadata")?;
         let summary = self.claim_slot(slot_idx)?;
         if summary.target_kind != Available::Present(Kind::File) {
@@ -2373,7 +2591,11 @@ impl<'a, C> SelectionBuilder<'a, C> {
 
     /// Conform in-place extended attributes in `ns` on a retained matching target entry
     /// without re-cloning or replacing file contents.
-    pub fn conform_xattrs(&mut self, slot_idx: usize, ns: XattrNamespace) -> Result<(), EffectError> {
+    pub fn conform_xattrs(
+        &mut self,
+        slot_idx: usize,
+        ns: XattrNamespace,
+    ) -> Result<(), EffectError> {
         self.reject_if_route_only(slot_idx, "conform_xattrs")?;
         let summary = self.claim_slot(slot_idx)?;
         let matching_kinds = matches!(
@@ -2397,7 +2619,8 @@ impl<'a, C> SelectionBuilder<'a, C> {
             ));
         }
         if self.preview_mode {
-            self.preview_ops.push((slot_idx, PlannedAction::ConformXattrs(ns)));
+            self.preview_ops
+                .push((slot_idx, PlannedAction::ConformXattrs(ns)));
             return Ok(());
         }
         let rel = self.slot_rel(slot_idx)?;
@@ -2442,7 +2665,10 @@ impl<'a, C> SelectionBuilder<'a, C> {
     pub fn remove_leaf(&mut self, slot_idx: usize) -> Result<(), EffectError> {
         self.reject_if_route_only(slot_idx, "remove_leaf")?;
         let summary = self.claim_slot(slot_idx)?;
-        if !matches!(summary.source_kind, SourceObservation::Observed(Available::Absent)) {
+        if !matches!(
+            summary.source_kind,
+            SourceObservation::Observed(Available::Absent)
+        ) {
             return Err(EffectError::invalid_choice(
                 "select",
                 self.lane.entry(slot_idx).rel,
@@ -2477,10 +2703,14 @@ impl<'a, C> SelectionBuilder<'a, C> {
     /// preview and execution. Legal on [`DeclaredRole::RouteOnly`] slots (requiring paired
     /// real directories) as well as ordinary search/container directories.
     pub fn traverse_dir(&mut self, slot_idx: usize, child_context: C) -> Result<(), EffectError> {
-        if slot_idx < self.lane.len() && self.lane.entry_summary(slot_idx).declared_role == Some(DeclaredRole::RouteOnly) {
+        if slot_idx < self.lane.len()
+            && self.lane.entry_summary(slot_idx).declared_role == Some(DeclaredRole::RouteOnly)
+        {
             let summary = self.lane.entry_summary(slot_idx);
-            let paired_dirs = matches!(summary.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory)))
-                && summary.target_kind == Available::Present(Kind::Directory);
+            let paired_dirs = matches!(
+                summary.source_kind,
+                SourceObservation::Observed(Available::Present(Kind::Directory))
+            ) && summary.target_kind == Available::Present(Kind::Directory);
             if !paired_dirs {
                 return Err(EffectError::invalid_choice(
                     "select",
@@ -2499,7 +2729,9 @@ impl<'a, C> SelectionBuilder<'a, C> {
         }
         let sides = match summary.source_kind {
             SourceObservation::Observed(Available::Present(Kind::Directory)) => Sides::BOTH,
-            SourceObservation::Observed(Available::Absent) | SourceObservation::NotRequested => Sides::TARGET_ONLY,
+            SourceObservation::Observed(Available::Absent) | SourceObservation::NotRequested => {
+                Sides::TARGET_ONLY
+            }
             _ => {
                 return Err(EffectError::invalid_choice(
                     "select",
@@ -2509,7 +2741,8 @@ impl<'a, C> SelectionBuilder<'a, C> {
             }
         };
         if self.preview_mode {
-            self.preview_ops.push((slot_idx, PlannedAction::TraverseDir));
+            self.preview_ops
+                .push((slot_idx, PlannedAction::TraverseDir));
             self.preview_descents.push(PlannedDescent {
                 slot_idx,
                 sides,
@@ -2519,7 +2752,10 @@ impl<'a, C> SelectionBuilder<'a, C> {
         }
         self.ops.push(BoundSlotOp {
             slot_idx,
-            action: BoundAction::TraverseDir { sides, child_context },
+            action: BoundAction::TraverseDir {
+                sides,
+                child_context,
+            },
         });
         Ok(())
     }
@@ -2530,7 +2766,12 @@ impl<'a, C> SelectionBuilder<'a, C> {
     ///
     /// Refuses [`DeclaredRole::RouteOnly`] slots; use [`Self::traverse_dir`] to navigate
     /// unselected routing ancestors without acquiring or modifying metadata.
-    pub fn keep_dir(&mut self, slot_idx: usize, child_context: C, desired_mode: Option<u32>) -> Result<(), EffectError> {
+    pub fn keep_dir(
+        &mut self,
+        slot_idx: usize,
+        child_context: C,
+        desired_mode: Option<u32>,
+    ) -> Result<(), EffectError> {
         self.reject_if_route_only(slot_idx, "keep_dir")?;
         let summary = self.claim_slot(slot_idx)?;
         if summary.target_kind != Available::Present(Kind::Directory) {
@@ -2542,7 +2783,9 @@ impl<'a, C> SelectionBuilder<'a, C> {
         }
         let sides = match summary.source_kind {
             SourceObservation::Observed(Available::Present(Kind::Directory)) => Sides::BOTH,
-            SourceObservation::Observed(Available::Absent) | SourceObservation::NotRequested => Sides::TARGET_ONLY,
+            SourceObservation::Observed(Available::Absent) | SourceObservation::NotRequested => {
+                Sides::TARGET_ONLY
+            }
             _ => {
                 return Err(EffectError::invalid_choice(
                     "select",
@@ -2585,10 +2828,18 @@ impl<'a, C> SelectionBuilder<'a, C> {
     }
 
     /// Create an absent donor directory subtree (`Default`, `VisibleDirect`, `PrivateStaged`, or `RequirePrivate`).
-    pub fn create_dir(&mut self, slot_idx: usize, mode: CreateMode, child_context: C) -> Result<(), EffectError> {
+    pub fn create_dir(
+        &mut self,
+        slot_idx: usize,
+        mode: CreateMode,
+        child_context: C,
+    ) -> Result<(), EffectError> {
         self.reject_if_route_only(slot_idx, "create_dir")?;
         let summary = self.claim_slot(slot_idx)?;
-        if !matches!(summary.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory))) {
+        if !matches!(
+            summary.source_kind,
+            SourceObservation::Observed(Available::Present(Kind::Directory))
+        ) {
             return Err(EffectError::invalid_choice(
                 "select",
                 self.lane.entry(slot_idx).rel,
@@ -2603,7 +2854,8 @@ impl<'a, C> SelectionBuilder<'a, C> {
             ));
         }
         if self.preview_mode {
-            self.preview_ops.push((slot_idx, PlannedAction::CreateDir(mode)));
+            self.preview_ops
+                .push((slot_idx, PlannedAction::CreateDir(mode)));
             self.preview_descents.push(PlannedDescent {
                 slot_idx,
                 sides: Sides::SOURCE_ONLY,
@@ -2633,9 +2885,16 @@ impl<'a, C> SelectionBuilder<'a, C> {
     /// materialized, creates a standard umask-respecting directory (`fs::create_dir`) with
     /// zero chmods and zero xattr writes. Legal on [`DeclaredRole::RouteOnly`] slots as well
     /// as ordinary search/container routes.
-    pub fn create_route_if_needed(&mut self, slot_idx: usize, child_context: C) -> Result<(), EffectError> {
+    pub fn create_route_if_needed(
+        &mut self,
+        slot_idx: usize,
+        child_context: C,
+    ) -> Result<(), EffectError> {
         let summary = self.claim_slot(slot_idx)?;
-        if !matches!(summary.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory))) {
+        if !matches!(
+            summary.source_kind,
+            SourceObservation::Observed(Available::Present(Kind::Directory))
+        ) {
             return Err(EffectError::invalid_choice(
                 "select",
                 self.lane.entry(slot_idx).rel,
@@ -2650,7 +2909,8 @@ impl<'a, C> SelectionBuilder<'a, C> {
             ));
         }
         if self.preview_mode {
-            self.preview_ops.push((slot_idx, PlannedAction::CreateRouteIfNeeded));
+            self.preview_ops
+                .push((slot_idx, PlannedAction::CreateRouteIfNeeded));
             self.preview_descents.push(PlannedDescent {
                 slot_idx,
                 sides: Sides::SOURCE_ONLY,
@@ -2673,10 +2933,17 @@ impl<'a, C> SelectionBuilder<'a, C> {
     ///
     /// Refuses [`DeclaredRole::RouteOnly`] slots; use [`Self::create_route_if_needed`] for
     /// unselected routing ancestors that must not acquire or copy donor metadata.
-    pub fn create_if_needed(&mut self, slot_idx: usize, child_context: C) -> Result<(), EffectError> {
+    pub fn create_if_needed(
+        &mut self,
+        slot_idx: usize,
+        child_context: C,
+    ) -> Result<(), EffectError> {
         self.reject_if_route_only(slot_idx, "create_if_needed")?;
         let summary = self.claim_slot(slot_idx)?;
-        if !matches!(summary.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory))) {
+        if !matches!(
+            summary.source_kind,
+            SourceObservation::Observed(Available::Present(Kind::Directory))
+        ) {
             return Err(EffectError::invalid_choice(
                 "select",
                 self.lane.entry(slot_idx).rel,
@@ -2719,7 +2986,10 @@ impl<'a, C> SelectionBuilder<'a, C> {
     pub fn remove_dir(&mut self, slot_idx: usize, child_context: C) -> Result<(), EffectError> {
         self.reject_if_route_only(slot_idx, "remove_dir")?;
         let summary = self.claim_slot(slot_idx)?;
-        if !matches!(summary.source_kind, SourceObservation::Observed(Available::Absent)) {
+        if !matches!(
+            summary.source_kind,
+            SourceObservation::Observed(Available::Absent)
+        ) {
             return Err(EffectError::invalid_choice(
                 "select",
                 self.lane.entry(slot_idx).rel,
@@ -2756,7 +3026,10 @@ impl<'a, C> SelectionBuilder<'a, C> {
     pub fn expand(&mut self, slot_idx: usize, child_context: C) -> Result<(), EffectError> {
         self.reject_if_route_only(slot_idx, "expand")?;
         let summary = self.claim_slot(slot_idx)?;
-        if !matches!(summary.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory))) {
+        if !matches!(
+            summary.source_kind,
+            SourceObservation::Observed(Available::Present(Kind::Directory))
+        ) {
             return Err(EffectError::invalid_choice(
                 "select",
                 self.lane.entry(slot_idx).rel,
@@ -2800,7 +3073,10 @@ impl<'a, C> SelectionBuilder<'a, C> {
     /// Directory -> leaf replacement guarded by a bounded read-only preflight on `Walker`.
     pub fn collapse(&mut self, slot_idx: usize, child_context: C) -> Result<(), EffectError> {
         self.reject_if_route_only(slot_idx, "collapse")?;
-        if !self.lane.slot_allows_unrestricted_subtree_collapse(slot_idx) {
+        if !self
+            .lane
+            .slot_allows_unrestricted_subtree_collapse(slot_idx)
+        {
             return Err(EffectError::refused(
                 "collapse",
                 self.lane.entry(slot_idx).rel,
@@ -2834,7 +3110,10 @@ impl<'a, C> SelectionBuilder<'a, C> {
         let payload = self.enrich_donor_leaf_payload(slot_idx, src_kind)?;
         self.ops.push(BoundSlotOp {
             slot_idx,
-            action: BoundAction::Collapse { payload, child_context },
+            action: BoundAction::Collapse {
+                payload,
+                child_context,
+            },
         });
         Ok(())
     }
@@ -3062,7 +3341,10 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
             let summary = builder.entry_summary(idx);
             if summary.declared_role == Some(DeclaredRole::RouteOnly) {
                 if summary.omitted {
-                    if matches!(summary.target_kind, Available::Present(Kind::File | Kind::Symlink | Kind::Other)) {
+                    if matches!(
+                        summary.target_kind,
+                        Available::Present(Kind::File | Kind::Symlink | Kind::Other)
+                    ) {
                         return Err(EffectError::refused(
                             "prepare",
                             builder.entry(idx).rel,
@@ -3093,7 +3375,8 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
                         builder.create_route_if_needed(idx, child_context)?;
                     }
                     (
-                        SourceObservation::Observed(Available::Absent) | SourceObservation::NotRequested,
+                        SourceObservation::Observed(Available::Absent)
+                        | SourceObservation::NotRequested,
                         Available::Present(Kind::Directory),
                     ) if builder.slot_has_requested_descendants(idx) => {
                         // Missing or unrequested donor prefix while the target directory exists
@@ -3116,8 +3399,11 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
                         ));
                     }
                     (
-                        SourceObservation::Observed(Available::Absent) | SourceObservation::NotRequested,
-                        Available::Absent | Available::NotRequested | Available::Present(Kind::Directory),
+                        SourceObservation::Observed(Available::Absent)
+                        | SourceObservation::NotRequested,
+                        Available::Absent
+                        | Available::NotRequested
+                        | Available::Present(Kind::Directory),
                     )
                     | (
                         SourceObservation::Observed(Available::Present(Kind::Directory)),
@@ -3134,7 +3420,12 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
                             "routing-only prefix blocked by non-directory target entry",
                         ));
                     }
-                    (SourceObservation::Observed(Available::Present(Kind::File | Kind::Symlink | Kind::Other)), _) => {
+                    (
+                        SourceObservation::Observed(Available::Present(
+                            Kind::File | Kind::Symlink | Kind::Other,
+                        )),
+                        _,
+                    ) => {
                         return Err(EffectError::refused(
                             "prepare",
                             builder.entry(idx).rel,
@@ -3167,7 +3458,10 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
                     continue;
                 }
             }
-            if matches!(summary.source_kind, SourceObservation::Observed(Available::Present(Kind::Other))) {
+            if matches!(
+                summary.source_kind,
+                SourceObservation::Observed(Available::Present(Kind::Other))
+            ) {
                 return Err(EffectError::unsupported(
                     "prepare",
                     builder.entry(idx).rel,
@@ -3191,7 +3485,9 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
                         builder.keep(idx)?;
                     } else {
                         match summary.target_kind {
-                            Available::Present(Kind::File | Kind::Symlink) => builder.remove_leaf(idx)?,
+                            Available::Present(Kind::File | Kind::Symlink) => {
+                                builder.remove_leaf(idx)?
+                            }
                             Available::Present(Kind::Directory) => {
                                 let child_context = builder
                                     .default_descent(idx)
@@ -3210,7 +3506,9 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
                         }
                     }
                 }
-                SourceObservation::Observed(Available::Present(src_kind @ (Kind::File | Kind::Symlink))) => match summary.target_kind {
+                SourceObservation::Observed(Available::Present(
+                    src_kind @ (Kind::File | Kind::Symlink),
+                )) => match summary.target_kind {
                     Available::Absent => builder.create_leaf(idx)?,
                     Available::NotRequested => builder.keep(idx)?,
                     Available::Present(Kind::File | Kind::Symlink) => {
@@ -3223,13 +3521,18 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
                                 if self.renew_equal_files && src_kind == Kind::File {
                                     builder.renew_owned(idx, self.replace_mode, "renew_equal")?;
                                 } else {
-                                    let sharing_decision = builder.select_equal_file_sharing(idx, self.sharing_policy, self.replace_mode)?;
+                                    let sharing_decision = builder.select_equal_file_sharing(
+                                        idx,
+                                        self.sharing_policy,
+                                        self.replace_mode,
+                                    )?;
                                     if sharing_decision.renew_reason().is_some() {
                                         // Already claimed and bound with SharingRenewalPlan.
                                     } else if let Some(ns) = effective_xattr.namespace() {
                                         let donor_obs = builder.enrich_donor_xattrs(idx, ns)?;
                                         let target_obs = builder.enrich_target_xattrs(idx, ns)?;
-                                        let eq = match (donor_obs.as_deref(), target_obs.as_deref()) {
+                                        let eq = match (donor_obs.as_deref(), target_obs.as_deref())
+                                        {
                                             (Some(d), Some(t)) => xattrs_equal(d, t),
                                             _ => Some(true),
                                         };
@@ -3273,37 +3576,39 @@ impl<C: Clone> EffectPolicy<C> for MirrorEffectPolicy {
                         ));
                     }
                 },
-                SourceObservation::Observed(Available::Present(Kind::Directory)) => match summary.target_kind {
-                    Available::Absent => {
-                        let child_context = builder
-                            .default_descent(idx)
-                            .map(|d| d.context.clone())
-                            .unwrap_or_else(|| builder.context().clone());
-                        builder.create_dir(idx, self.create_mode, child_context)?;
+                SourceObservation::Observed(Available::Present(Kind::Directory)) => {
+                    match summary.target_kind {
+                        Available::Absent => {
+                            let child_context = builder
+                                .default_descent(idx)
+                                .map(|d| d.context.clone())
+                                .unwrap_or_else(|| builder.context().clone());
+                            builder.create_dir(idx, self.create_mode, child_context)?;
+                        }
+                        Available::NotRequested => builder.keep(idx)?,
+                        Available::Present(Kind::Directory) => {
+                            let child_context = builder
+                                .default_descent(idx)
+                                .map(|d| d.context.clone())
+                                .unwrap_or_else(|| builder.context().clone());
+                            builder.keep_dir(idx, child_context, None)?;
+                        }
+                        Available::Present(Kind::File | Kind::Symlink) => {
+                            let child_context = builder
+                                .default_descent(idx)
+                                .map(|d| d.context.clone())
+                                .unwrap_or_else(|| builder.context().clone());
+                            builder.expand(idx, child_context)?;
+                        }
+                        _ => {
+                            return Err(EffectError::unsupported(
+                                "prepare",
+                                builder.entry(idx).rel,
+                                "unsupported target kind for donor directory",
+                            ));
+                        }
                     }
-                    Available::NotRequested => builder.keep(idx)?,
-                    Available::Present(Kind::Directory) => {
-                        let child_context = builder
-                            .default_descent(idx)
-                            .map(|d| d.context.clone())
-                            .unwrap_or_else(|| builder.context().clone());
-                        builder.keep_dir(idx, child_context, None)?;
-                    }
-                    Available::Present(Kind::File | Kind::Symlink) => {
-                        let child_context = builder
-                            .default_descent(idx)
-                            .map(|d| d.context.clone())
-                            .unwrap_or_else(|| builder.context().clone());
-                        builder.expand(idx, child_context)?;
-                    }
-                    _ => {
-                        return Err(EffectError::unsupported(
-                            "prepare",
-                            builder.entry(idx).rel,
-                            "unsupported target kind for donor directory",
-                        ));
-                    }
-                },
+                }
                 SourceObservation::Observed(Available::Present(Kind::Other)) => {
                     return Err(EffectError::unsupported(
                         "prepare",
@@ -3417,28 +3722,44 @@ mod tests {
         );
 
         for (verdict, needle) in [
-            (Comparison::Unsupported { code: 42 }, "unsupported comparison"),
+            (
+                Comparison::Unsupported { code: 42 },
+                "unsupported comparison",
+            ),
             (Comparison::Unresolved { code: 7 }, "unresolved comparison"),
             (Comparison::NotAssessed, "not assessed"),
         ] {
-            let err = classify_paired_leaf_comparison(verdict, rel, false).expect_err("must fail closed");
+            let err =
+                classify_paired_leaf_comparison(verdict, rel, false).expect_err("must fail closed");
             assert_eq!(err.kind, EffectErrorKind::Unsupported);
             assert_eq!(err.stage, "prepare");
             assert_eq!(err.relative, rel);
-            assert!(err.message.contains(needle), "unexpected message: {}", err.message);
+            assert!(
+                err.message.contains(needle),
+                "unexpected message: {}",
+                err.message
+            );
         }
 
         // Unsupported and Unresolved MUST remain strictly fail-closed even when allow_not_assessed == true!
         for (verdict, needle) in [
-            (Comparison::Unsupported { code: 42 }, "unsupported comparison"),
+            (
+                Comparison::Unsupported { code: 42 },
+                "unsupported comparison",
+            ),
             (Comparison::Unresolved { code: 7 }, "unresolved comparison"),
         ] {
-            let err = classify_paired_leaf_comparison(verdict, rel, true)
-                .expect_err("Unsupported/Unresolved must fail closed even when allow_not_assessed is true");
+            let err = classify_paired_leaf_comparison(verdict, rel, true).expect_err(
+                "Unsupported/Unresolved must fail closed even when allow_not_assessed is true",
+            );
             assert_eq!(err.kind, EffectErrorKind::Unsupported);
             assert_eq!(err.stage, "prepare");
             assert_eq!(err.relative, rel);
-            assert!(err.message.contains(needle), "unexpected message: {}", err.message);
+            assert!(
+                err.message.contains(needle),
+                "unexpected message: {}",
+                err.message
+            );
         }
     }
 
@@ -3471,7 +3792,8 @@ mod tests {
                 Some(CopyPolicy::ReflinkOrCopy),
                 Some(CopyPolicy::ReflinkRequired),
             ] {
-                let status = validate_sharing_policy(SharingPolicy::Disabled, renew, cp, rel).unwrap();
+                let status =
+                    validate_sharing_policy(SharingPolicy::Disabled, renew, cp, rel).unwrap();
                 assert_eq!(status, SharingValidation::Disabled);
                 assert!(!status.is_conditional());
                 assert!(status.conditional_note().is_none());
@@ -3485,8 +3807,17 @@ mod tests {
         assert!(!SharingPolicy::EnsurePrivateInode.requires_reflink());
         assert!(SharingPolicy::EnsurePrivateInode.verifies_repairs());
         assert!(SharingPolicy::EnsurePrivateInode.require_private_inode());
-        assert_eq!(SharingPolicy::EnsurePrivateInode.mode_label(), "ensure-private-inode");
-        let err = validate_sharing_policy(SharingPolicy::EnsurePrivateInode, true, Some(CopyPolicy::Copy), rel).unwrap_err();
+        assert_eq!(
+            SharingPolicy::EnsurePrivateInode.mode_label(),
+            "ensure-private-inode"
+        );
+        let err = validate_sharing_policy(
+            SharingPolicy::EnsurePrivateInode,
+            true,
+            Some(CopyPolicy::Copy),
+            rel,
+        )
+        .unwrap_err();
         assert_eq!(err.kind, EffectErrorKind::InvalidChoice);
         for cp in [
             None,
@@ -3494,7 +3825,8 @@ mod tests {
             Some(CopyPolicy::ReflinkOrCopy),
             Some(CopyPolicy::ReflinkRequired),
         ] {
-            let status = validate_sharing_policy(SharingPolicy::EnsurePrivateInode, false, cp, rel).unwrap();
+            let status =
+                validate_sharing_policy(SharingPolicy::EnsurePrivateInode, false, cp, rel).unwrap();
             assert_eq!(status, SharingValidation::Ready, "{cp:?}");
             assert!(!status.is_conditional(), "{cp:?}");
             assert!(status.conditional_note().is_none(), "{cp:?}");
@@ -3502,26 +3834,37 @@ mod tests {
 
         for policy in active_policies {
             // renew_equal_files + active SharingPolicy -> InvalidChoice (checked before backend availability).
-            let err = validate_sharing_policy(policy, true, Some(CopyPolicy::ReflinkRequired), rel).unwrap_err();
+            let err = validate_sharing_policy(policy, true, Some(CopyPolicy::ReflinkRequired), rel)
+                .unwrap_err();
             assert_eq!(err.kind, EffectErrorKind::InvalidChoice, "{policy:?}");
             assert_eq!(err.stage, "select", "{policy:?}");
 
             // Non-ReflinkRequired copy policies -> InvalidChoice (checked before backend availability).
             for cp in [CopyPolicy::Copy, CopyPolicy::ReflinkOrCopy] {
                 let err = validate_sharing_policy(policy, false, Some(cp), rel).unwrap_err();
-                assert_eq!(err.kind, EffectErrorKind::InvalidChoice, "{policy:?} {cp:?}");
+                assert_eq!(
+                    err.kind,
+                    EffectErrorKind::InvalidChoice,
+                    "{policy:?} {cp:?}"
+                );
                 assert_eq!(err.stage, "select", "{policy:?} {cp:?}");
             }
 
             // Backend availability determines ReflinkRequired / None preview outcomes.
             if pair_sharing_backend_available() {
-                let ready = validate_sharing_policy(policy, false, Some(CopyPolicy::ReflinkRequired), rel).unwrap();
+                let ready =
+                    validate_sharing_policy(policy, false, Some(CopyPolicy::ReflinkRequired), rel)
+                        .unwrap();
                 assert_eq!(ready, SharingValidation::Ready, "{policy:?}");
                 assert!(!ready.is_conditional(), "{policy:?}");
                 assert!(ready.conditional_note().is_none(), "{policy:?}");
 
                 let conditional = validate_sharing_policy(policy, false, None, rel).unwrap();
-                assert_eq!(conditional, SharingValidation::ConditionalCopyPolicy, "{policy:?}");
+                assert_eq!(
+                    conditional,
+                    SharingValidation::ConditionalCopyPolicy,
+                    "{policy:?}"
+                );
                 assert!(conditional.is_conditional(), "{policy:?}");
                 assert!(conditional.conditional_note().is_some(), "{policy:?}");
             } else {
@@ -3535,7 +3878,8 @@ mod tests {
     }
 
     #[test]
-    fn evaluate_pair_sharing_separates_privacy_verdict_unknowns_and_fails_closed_on_unavailable_backend() {
+    fn evaluate_pair_sharing_separates_privacy_verdict_unknowns_and_fails_closed_on_unavailable_backend()
+     {
         let rel = Path::new("cache/item.bin");
 
         // Disabled never renews or fails even if given an unshared/unavailable observation.
@@ -3555,8 +3899,16 @@ mod tests {
 
         // EnsurePrivateInode evaluates inode privacy directly and NEVER fails on BackendUnavailable.
         for (inode, expected_unsat, expected_reason) in [
-            (InodeRelation::SameInode, true, Some("privatize_shared_inode")),
-            (InodeRelation::DistinctMultiplyLinkedInode, true, Some("privatize_shared_inode")),
+            (
+                InodeRelation::SameInode,
+                true,
+                Some("privatize_shared_inode"),
+            ),
+            (
+                InodeRelation::DistinctMultiplyLinkedInode,
+                true,
+                Some("privatize_shared_inode"),
+            ),
             (InodeRelation::DistinctPrivateInode, false, None),
         ] {
             let d_meta = evaluate_inode_privacy(inode);
@@ -3574,7 +3926,9 @@ mod tests {
             assert_eq!(d_pair.observed(), None);
             assert_eq!(d_pair.inode_relation(), Some(inode));
             if expected_unsat {
-                let plan = SharingRenewalPlan::from_decision(d_pair, SharingPolicy::EnsurePrivateInode).unwrap();
+                let plan =
+                    SharingRenewalPlan::from_decision(d_pair, SharingPolicy::EnsurePrivateInode)
+                        .unwrap();
                 assert!(plan.privacy_repair);
                 assert!(!plan.sharing_repair);
                 assert!(plan.require_private_inode);
@@ -3583,7 +3937,10 @@ mod tests {
                 assert!(plan.verify_after_install);
                 assert!(!plan.verify_extents);
             } else {
-                assert!(SharingRenewalPlan::from_decision(d_pair, SharingPolicy::EnsurePrivateInode).is_none());
+                assert!(
+                    SharingRenewalPlan::from_decision(d_pair, SharingPolicy::EnsurePrivateInode)
+                        .is_none()
+                );
             }
         }
 
@@ -3597,7 +3954,9 @@ mod tests {
                 for on_unknown in [UnknownSharingAction::Keep, UnknownSharingAction::Renew] {
                     let err = evaluate_pair_sharing(
                         PairSharing {
-                            verdict: SharingVerdict::Unknown(SharingUnknownReason::BackendUnavailable),
+                            verdict: SharingVerdict::Unknown(
+                                SharingUnknownReason::BackendUnavailable,
+                            ),
                             inode,
                         },
                         SharingPolicy::EnsureShared {
@@ -3667,7 +4026,9 @@ mod tests {
 
         // Private FullyShared and Vacuous verdicts are Kept.
         for verdict in [
-            SharingVerdict::FullyShared { shared_bytes: 16384 },
+            SharingVerdict::FullyShared {
+                shared_bytes: 16384,
+            },
             SharingVerdict::VacuousEmpty,
             SharingVerdict::VacuousSparseHoles,
         ] {
@@ -3769,7 +4130,9 @@ mod tests {
         // 1. FullyShared + DistinctPrivateInode (16 KiB)
         let d1 = evaluate_pair_sharing(
             PairSharing {
-                verdict: SharingVerdict::FullyShared { shared_bytes: 16384 },
+                verdict: SharingVerdict::FullyShared {
+                    shared_bytes: 16384,
+                },
                 inode: InodeRelation::DistinctPrivateInode,
             },
             policy,
@@ -3882,10 +4245,19 @@ mod tests {
         assert_eq!(acc.observed_vacuous_sparse_bytes, 65536);
         assert_eq!(acc.observed_unknown_files, 2);
         assert_eq!(acc.observed_unknown_bytes, 64 + 8192);
-        assert_eq!(acc.observed_unknown_by_reason.inline, SharingUnknownCount { files: 1, bytes: 64 });
+        assert_eq!(
+            acc.observed_unknown_by_reason.inline,
+            SharingUnknownCount {
+                files: 1,
+                bytes: 64
+            }
+        );
         assert_eq!(
             acc.observed_unknown_by_reason.encoded_or_compressed,
-            SharingUnknownCount { files: 1, bytes: 8192 }
+            SharingUnknownCount {
+                files: 1,
+                bytes: 8192
+            }
         );
         assert_eq!(acc.unknown_kept_files, 2);
         assert_eq!(acc.unknown_kept_bytes, 64 + 8192);
@@ -3899,9 +4271,15 @@ mod tests {
         // Pure-metadata PrivacyEvaluated records SameInode / LinkedTarget without incrementing
         // FIEMAP observation_probes, and leaves already-private accounting empty.
         let mut priv_acc = SharingAccounting::default();
-        priv_acc.record_observation(evaluate_inode_privacy(InodeRelation::DistinctPrivateInode), 64);
+        priv_acc.record_observation(
+            evaluate_inode_privacy(InodeRelation::DistinctPrivateInode),
+            64,
+        );
         assert!(priv_acc.is_empty());
-        priv_acc.record_observation(evaluate_inode_privacy(InodeRelation::DistinctMultiplyLinkedInode), 63);
+        priv_acc.record_observation(
+            evaluate_inode_privacy(InodeRelation::DistinctMultiplyLinkedInode),
+            63,
+        );
         priv_acc.record_observation(evaluate_inode_privacy(InodeRelation::SameInode), 64);
         assert!(!priv_acc.is_empty());
         assert_eq!(priv_acc.observation_probes, 0);

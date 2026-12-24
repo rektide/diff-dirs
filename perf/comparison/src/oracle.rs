@@ -66,7 +66,11 @@ fn predicate(row: &ReferenceRow, p: &Prepared, maps: Option<&Inventory>) -> Resu
         return Ok(Verdict::Different);
     }
     if let Some(method) = r.layout {
-        let v = layout_expected(row, method, maps.ok_or("layout recipe needs independent maps")?)?;
+        let v = layout_expected(
+            row,
+            method,
+            maps.ok_or("layout recipe needs independent maps")?,
+        )?;
         if v != Verdict::Equal {
             return Ok(v);
         }
@@ -78,14 +82,21 @@ fn predicate(row: &ReferenceRow, p: &Prepared, maps: Option<&Inventory>) -> Resu
 }
 fn stat_rejects(row: &ReferenceRow, r: &Recipe) -> bool {
     (r.stat.is_some() || r.content.is_some() || r.layout.is_some()) && row.size_equal != Some(true)
-        || matches!(r.stat, Some(StatPredicate::SizeMtime | StatPredicate::SizeMtimeMode)) && row.mtime_equal != Some(true)
+        || matches!(
+            r.stat,
+            Some(StatPredicate::SizeMtime | StatPredicate::SizeMtimeMode)
+        ) && row.mtime_equal != Some(true)
         || r.stat == Some(StatPredicate::SizeMtimeMode) && row.mode_equal != Some(true)
 }
 
 /// Reassess only predicates actually supplied by historical independent evidence.
 /// Exact logical bytes and literal-link targets are not recreated from metadata.
 /// Their original validated verdicts remain bound to the retained child stdout.
-pub fn validate_retained_predicates(p: &Prepared, maps: Option<&Inventory>, actual: &[Outcome]) -> Result<()> {
+pub fn validate_retained_predicates(
+    p: &Prepared,
+    maps: Option<&Inventory>,
+    actual: &[Outcome],
+) -> Result<()> {
     for a in actual
         .iter()
         .filter(|a| a.selected && a.source == "file" && a.target.as_deref() == Some("file"))
@@ -94,13 +105,19 @@ pub fn validate_retained_predicates(p: &Prepared, maps: Option<&Inventory>, actu
         let wanted = if stat_rejects(row, &p.spec.recipe) {
             Some(Verdict::Different)
         } else if let Some(method) = p.spec.recipe.layout {
-            let v = layout_expected(row, method, maps.ok_or("missing retained independent layout predicate evidence")?)?;
+            let v = layout_expected(
+                row,
+                method,
+                maps.ok_or("missing retained independent layout predicate evidence")?,
+            )?;
             (v != Verdict::Equal || p.spec.recipe.content.is_none()).then_some(v)
         } else {
             p.spec.recipe.content.is_none().then_some(Verdict::Equal)
         };
         if wanted.is_some_and(|v| v != a.verdict) {
-            return Err("retained outcome disagrees with independent metadata/layout predicate".into());
+            return Err(
+                "retained outcome disagrees with independent metadata/layout predicate".into(),
+            );
         }
     }
     Ok(())
@@ -110,7 +127,10 @@ pub fn expected(p: &Prepared, maps: Option<&Inventory>) -> Result<Vec<Outcome>> 
     let mut out = coordinates(p);
     for o in &mut out {
         let row = &p.reference[&(o.destination.clone(), o.path.clone())];
-        if o.selected && row.source_kind == row.target_kind && matches!(row.source_kind.as_deref(), Some("file" | "link")) {
+        if o.selected
+            && row.source_kind == row.target_kind
+            && matches!(row.source_kind.as_deref(), Some("file" | "link"))
+        {
             o.verdict = predicate(row, p, maps)?;
         }
     }
@@ -119,12 +139,17 @@ pub fn expected(p: &Prepared, maps: Option<&Inventory>) -> Result<Vec<Outcome>> 
 fn coordinates(p: &Prepared) -> Vec<Outcome> {
     let mut out = Vec::new();
     for ((id, path), row) in &p.reference {
-        if path.is_empty() || !visible(&p.reference, id, path, &p.spec) || p.spec.inspection == Inspection::Declared && !p.declared_contains(id, path) {
+        if path.is_empty()
+            || !visible(&p.reference, id, path, &p.spec)
+            || p.spec.inspection == Inspection::Declared && !p.declared_contains(id, path)
+        {
             continue;
         }
         let declared = p.spec.inspection == Inspection::Declared;
-        let paired_dir = row.source_kind.as_deref() == Some("directory") && row.target_kind.as_deref() == Some("directory");
-        let compatible = row.source_kind.as_ref() == row.target_kind.as_ref() && matches!(row.source_kind.as_deref(), Some("file" | "link"));
+        let paired_dir = row.source_kind.as_deref() == Some("directory")
+            && row.target_kind.as_deref() == Some("directory");
+        let compatible = row.source_kind.as_ref() == row.target_kind.as_ref()
+            && matches!(row.source_kind.as_deref(), Some("file" | "link"));
         let selected = p.selected(path);
         let verdict = if !selected && !paired_dir || declared && !compatible {
             Verdict::NotAssessed
@@ -146,7 +171,9 @@ fn coordinates(p: &Prepared) -> Vec<Outcome> {
             verdict,
             code: None,
             selected,
-            opaque: (row.source_kind.as_deref() == Some("directory") || row.target_kind.as_deref() == Some("directory")) && !paired_dir,
+            opaque: (row.source_kind.as_deref() == Some("directory")
+                || row.target_kind.as_deref() == Some("directory"))
+                && !paired_dir,
         });
     }
     out
@@ -155,18 +182,29 @@ fn coordinates(p: &Prepared) -> Vec<Outcome> {
 pub fn validate_coordinates(p: &Prepared, actual: &[Outcome]) -> Result<()> {
     let mut observed = BTreeMap::new();
     for a in actual {
-        if observed.insert((a.destination.clone(), a.path.clone()), a).is_some() {
+        if observed
+            .insert((a.destination.clone(), a.path.clone()), a)
+            .is_some()
+        {
             return Err("duplicate outcome coordinate".into());
         }
     }
     for e in coordinates(p) {
-        let a = observed.remove(&(e.destination.clone(), e.path.clone())).ok_or("missing outcome coordinate")?;
-        let leaf = e.selected && e.source == e.target.as_deref().unwrap_or("") && matches!(e.source.as_str(), "file" | "link");
+        let a = observed
+            .remove(&(e.destination.clone(), e.path.clone()))
+            .ok_or("missing outcome coordinate")?;
+        let leaf = e.selected
+            && e.source == e.target.as_deref().unwrap_or("")
+            && matches!(e.source.as_str(), "file" | "link");
         if e.source != a.source
             || e.target != a.target
             || e.selected != a.selected
             || e.opaque != a.opaque
-            || (if leaf { a.verdict == Verdict::NotAssessed } else { a.verdict != e.verdict })
+            || (if leaf {
+                a.verdict == Verdict::NotAssessed
+            } else {
+                a.verdict != e.verdict
+            })
             || matches!(a.verdict, Verdict::Unsupported | Verdict::Unresolved) != a.code.is_some()
         {
             return Err("outcome shape/coverage differs from retained realization".into());
@@ -194,10 +232,17 @@ pub fn validate(p: &Prepared, maps: Option<&Inventory>, actual: &[Outcome]) -> R
 }
 
 /// Check each replay against the same precomputed independent predicate oracle.
-pub(crate) fn validate_expected(p: &Prepared, expected: &[Outcome], actual: &[Outcome]) -> Result<Validation> {
+pub(crate) fn validate_expected(
+    p: &Prepared,
+    expected: &[Outcome],
+    actual: &[Outcome],
+) -> Result<Validation> {
     let mut observed = BTreeMap::new();
     for a in actual {
-        if observed.insert((a.destination.clone(), a.path.clone()), a).is_some() {
+        if observed
+            .insert((a.destination.clone(), a.path.clone()), a)
+            .is_some()
+        {
             return Err("duplicate candidate outcome coordinate".into());
         }
     }
@@ -213,10 +258,13 @@ pub(crate) fn validate_expected(p: &Prepared, expected: &[Outcome], actual: &[Ou
         v.selected += usize::from(e.selected);
         let key = (e.destination.clone(), e.path.clone());
         let Some(a) = observed.remove(&key) else {
-            v.mismatches.push(format!("missing {}/{}", e.destination, e.path));
+            v.mismatches
+                .push(format!("missing {}/{}", e.destination, e.path));
             continue;
         };
-        *v.confusion.entry(format!("{:?}/{:?}", e.verdict, a.verdict)).or_default() += 1;
+        *v.confusion
+            .entry(format!("{:?}/{:?}", e.verdict, a.verdict))
+            .or_default() += 1;
         for class in &p.reference[&key].mutation_classes {
             *v.mutation_classes
                 .entry(format!("{class:?}"))
@@ -231,7 +279,10 @@ pub(crate) fn validate_expected(p: &Prepared, expected: &[Outcome], actual: &[Ou
             || e.opaque != a.opaque
             || matches!(a.verdict, Verdict::Unsupported | Verdict::Unresolved) != a.code.is_some()
         {
-            v.mismatches.push(format!("{}/{} expected {e:?}, actual {a:?}", e.destination, e.path));
+            v.mismatches.push(format!(
+                "{}/{} expected {e:?}, actual {a:?}",
+                e.destination, e.path
+            ));
         }
     }
     for ((id, path), _) in observed {
@@ -246,7 +297,10 @@ pub(crate) fn validate_expected(p: &Prepared, expected: &[Outcome], actual: &[Ou
 pub fn required_layout_keys(p: &Prepared) -> Vec<String> {
     let mut out = std::collections::BTreeSet::new();
     for ((id, path), r) in &p.reference {
-        if !p.selected(path) || !visible(&p.reference, id, path, &p.spec) || p.spec.inspection == Inspection::Declared && !p.declared_contains(id, path) {
+        if !p.selected(path)
+            || !visible(&p.reference, id, path, &p.spec)
+            || p.spec.inspection == Inspection::Declared && !p.declared_contains(id, path)
+        {
             continue;
         }
         if r.source_kind.as_deref() == Some("file") && r.target_kind.as_deref() == Some("file") {
@@ -348,9 +402,21 @@ mod tests {
             "size_equal":true,"mtime_equal":true,"mode_equal":true,"bytes_equal":true,"link_equal":null,"mutation_classes":[]}),
         )
         .unwrap();
-        assert_eq!(layout_expected(&row, HashMethod::Full, &maps).unwrap(), Verdict::Unsupported);
-        assert_eq!(layout_expected(&row, HashMethod::Exact, &maps).unwrap(), Verdict::Unsupported);
-        assert_eq!(layout_expected(&row, HashMethod::Sampled { bytes: 4096 }, &maps).unwrap(), Verdict::Different);
-        assert_eq!(layout_expected(&row, HashMethod::Sampled { bytes: 8192 }, &maps).unwrap(), Verdict::Unsupported);
+        assert_eq!(
+            layout_expected(&row, HashMethod::Full, &maps).unwrap(),
+            Verdict::Unsupported
+        );
+        assert_eq!(
+            layout_expected(&row, HashMethod::Exact, &maps).unwrap(),
+            Verdict::Unsupported
+        );
+        assert_eq!(
+            layout_expected(&row, HashMethod::Sampled { bytes: 4096 }, &maps).unwrap(),
+            Verdict::Different
+        );
+        assert_eq!(
+            layout_expected(&row, HashMethod::Sampled { bytes: 8192 }, &maps).unwrap(),
+            Verdict::Unsupported
+        );
     }
 }

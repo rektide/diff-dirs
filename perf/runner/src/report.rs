@@ -18,28 +18,47 @@ pub fn retained(root: &std::path::Path) -> crate::Result<Value> {
     for (sequence, (block, position, index)) in order
         .iter()
         .enumerate()
-        .flat_map(|(block, row)| row.iter().enumerate().map(move |(position, index)| (block, position, *index)))
+        .flat_map(|(block, row)| {
+            row.iter()
+                .enumerate()
+                .map(move |(position, index)| (block, position, *index))
+        })
         .enumerate()
     {
         let sample = &samples[sequence];
         let control = controls.get(index).ok_or("invalid schedule index")?;
-        if sample.sequence != sequence || sample.block != block || sample.position != position || sample.label != control.label {
+        if sample.sequence != sequence
+            || sample.block != block
+            || sample.position != position
+            || sample.label != control.label
+        {
             return Err("sample does not match planned immutable chronology".into());
         }
-        if sample.error.is_none() && (sample.api_ns.is_some() == sample.native_ns.is_some() || sample.api_ns.or(sample.native_ns) == Some(0)) {
+        if sample.error.is_none()
+            && (sample.api_ns.is_some() == sample.native_ns.is_some()
+                || sample.api_ns.or(sample.native_ns) == Some(0))
+        {
             return Err("successful sample needs exactly one positive timing scope".into());
         }
     }
     let pairs = pairs(&samples, &controls);
-    Ok(json!({"campaign_passed":complete["passed"],"pairs":pairs,"paired_spreads":spreads(&pairs),
-        "failed_samples":samples.iter().filter(|s|s.error.is_some()).count(),"limits":"raw descriptive matched blocks; no win/significance/causal correction"}))
+    Ok(
+        json!({"campaign_passed":complete["passed"],"pairs":pairs,"paired_spreads":spreads(&pairs),
+        "failed_samples":samples.iter().filter(|s|s.error.is_some()).count(),"limits":"raw descriptive matched blocks; no win/significance/causal correction"}),
+    )
 }
 
 pub fn pairs(samples: &[Sample], controls: &[Control]) -> Vec<Value> {
     let baseline = &controls[0].label;
     let mut result = Vec::new();
-    for before in samples.iter().filter(|s| &s.label == baseline && s.error.is_none()) {
-        for after in samples.iter().filter(|s| s.block == before.block && &s.label != baseline && s.error.is_none()) {
+    for before in samples
+        .iter()
+        .filter(|s| &s.label == baseline && s.error.is_none())
+    {
+        for after in samples
+            .iter()
+            .filter(|s| s.block == before.block && &s.label != baseline && s.error.is_none())
+        {
             let old = before.api_ns.or(before.native_ns);
             let new = after.api_ns.or(after.native_ns);
             if before.api_ns.is_some() != after.api_ns.is_some() {

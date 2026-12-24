@@ -50,7 +50,15 @@ pub struct Completion {
     pub cells: Vec<String>,
 }
 
-pub fn campaign(root: &Path, output: &Path, build_path: &Path, matrix: &Matrix, blocks: usize, seed: u64, regime: Regime) -> Result<bool> {
+pub fn campaign(
+    root: &Path,
+    output: &Path,
+    build_path: &Path,
+    matrix: &Matrix,
+    blocks: usize,
+    seed: u64,
+    regime: Regime,
+) -> Result<bool> {
     crate::require_no_profile_instrumentation()?;
     let cells = matrix.resolve()?;
     let build = build::read(build_path)?;
@@ -157,7 +165,12 @@ fn validate_strata(cell: &ResolvedCell, plan: &Plan) -> Result<()> {
     let ids = &cell.controls[0].1.destination_ids;
     let mut first = None;
     for id in ids {
-        let d = plan.spec.destinations.iter().find(|d| d.id == *id).ok_or("unknown homogeneous destination")?;
+        let d = plan
+            .spec
+            .destinations
+            .iter()
+            .find(|d| d.id == *id)
+            .ok_or("unknown homogeneous destination")?;
         let definition = canonical(&(&d.profile, &d.quotas, d.structural_subtrees))?;
         if first.as_ref().is_some_and(|f| *f != definition) {
             return Err("homogeneous scaling cell selected heterogeneous mutation strata".into());
@@ -262,7 +275,11 @@ impl Workload for ComparisonWorkload<'_> {
         row.preparation_ns += start.elapsed().as_nanos();
         // Even a failed/malformed/mutating child receives the independent postcheck.
         let attempt = (|| -> Result<Observation> {
-            let child = process::run(Command::new(&control.binary).args(&row.argv), stem, Duration::from_secs(1800))?;
+            let child = process::run(
+                Command::new(&control.binary).args(&row.argv),
+                stem,
+                Duration::from_secs(1800),
+            )?;
             row.process_ns = child.elapsed_ns;
             row.exit_code = child.code;
             let success = child.code == Some(0) && !child.timed_out;
@@ -272,10 +289,14 @@ impl Workload for ComparisonWorkload<'_> {
                 row.details["observation"] = value;
             }
             if !success {
-                return Err("comparison child failed; raw stdout/stderr/process record retained".into());
+                return Err(
+                    "comparison child failed; raw stdout/stderr/process record retained".into(),
+                );
             }
             if text.lines().count() != 1 {
-                return Err("expected exactly one comparison observation; raw stdout retained".into());
+                return Err(
+                    "expected exactly one comparison observation; raw stdout retained".into(),
+                );
             }
             let observed: Observation = serde_json::from_str(&text)?;
             sample::validate(

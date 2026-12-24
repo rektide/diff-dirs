@@ -50,12 +50,18 @@ pub fn host_lock() -> Result<std::fs::File> {
     #[cfg(not(test))]
     let path = std::path::PathBuf::from("/tmp/opencode/matched-performance.lock");
     #[cfg(test)]
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.test-agent/runner-tests/unit.lock");
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.test-agent/runner-tests/unit.lock");
     std::fs::create_dir_all("/tmp/opencode")?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
     lock.try_lock()?;
     Ok(lock)
 }

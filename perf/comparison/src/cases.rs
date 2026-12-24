@@ -7,7 +7,9 @@ use crate::{
     inspect::{Outcome, Prepared, Verdict, visible},
     recipes::Recipe,
 };
-use diff_dirs_perf_fixture::{Plan, mutation::Operation, oracle::ReferenceRow, spec::MutationClass};
+use diff_dirs_perf_fixture::{
+    Plan, mutation::Operation, oracle::ReferenceRow, spec::MutationClass,
+};
 use serde::Serialize;
 use std::{collections::BTreeMap, fs, path::Path};
 
@@ -81,11 +83,20 @@ pub fn wide_group(p: &Prepared) -> Option<WideGroup<'_>> {
             && p.selected(path)
             && visible(&p.reference, id, path, &p.spec)
         {
-            *groups.entry(diff_dirs_perf_fixture::plan::parent(path)).or_default().entry(id).or_default() += 1;
+            *groups
+                .entry(diff_dirs_perf_fixture::plan::parent(path))
+                .or_default()
+                .entry(id)
+                .or_default() += 1;
         }
     }
     groups.into_iter().find_map(|(directory, lanes)| {
-        let counts: Vec<_> = p.spec.destination_ids.iter().map(|id| lanes.get(id.as_str()).copied().unwrap_or(0)).collect();
+        let counts: Vec<_> = p
+            .spec
+            .destination_ids
+            .iter()
+            .map(|id| lanes.get(id.as_str()).copied().unwrap_or(0))
+            .collect();
         counts.iter().all(|&n| n >= 64).then_some(WideGroup {
             directory,
             compatible_files_per_lane: counts,
@@ -104,10 +115,11 @@ pub fn resolve(id: &str, root: &Path, plan: &Plan) -> Result<(RunSpec, Option<Ca
             .ok_or("fixture has no realized early case")?;
         return Ok((exact_run(&case, SAMPLED_16K)?, Some(case)));
     }
-    if let Some((_, threads)) = ENUMERATED_CASES
-        .iter()
-        .find(|(label, _)| id.strip_prefix(ENUMERATED_GROUP).and_then(|s| s.strip_prefix('/')) == Some(label))
-    {
+    if let Some((_, threads)) = ENUMERATED_CASES.iter().find(|(label, _)| {
+        id.strip_prefix(ENUMERATED_GROUP)
+            .and_then(|s| s.strip_prefix('/'))
+            == Some(label)
+    }) {
         return Ok((enumerated_run(*threads)?, None));
     }
     Err(format!("unknown profile case {id:?}; use --help for case IDs or supply --run").into())
@@ -119,7 +131,9 @@ pub fn select(root: &Path, plan: &Plan) -> Result<Selection> {
     for d in &plan.destinations {
         for line in fs::read_to_string(root.join(format!("oracle/{}.jsonl", d.id)))?.lines() {
             let row: ReferenceRow = serde_json::from_str(line)?;
-            if row.destination != d.id || rows.insert((d.id.clone(), row.path.clone()), row).is_some() {
+            if row.destination != d.id
+                || rows.insert((d.id.clone(), row.path.clone()), row).is_some()
+            {
                 return Err("invalid Criterion reference coordinate".into());
             }
         }
@@ -128,14 +142,20 @@ pub fn select(root: &Path, plan: &Plan) -> Result<Selection> {
         let Some(row) = rows.get(&(id.to_string(), path.to_string())) else {
             return Ok(None);
         };
-        if row.source_kind.as_deref() != Some("file") || row.target_kind.as_deref() != Some("file") || row.size_equal != Some(true) {
+        if row.source_kind.as_deref() != Some("file")
+            || row.target_kind.as_deref() != Some("file")
+            || row.size_equal != Some(true)
+        {
             return Ok(None);
         }
         let mut parent = diff_dirs_perf_fixture::plan::parent(path);
         while !parent.is_empty() {
             if !rows
                 .get(&(id.to_string(), parent.to_string()))
-                .is_some_and(|r| r.source_kind.as_deref() == Some("directory") && r.target_kind.as_deref() == Some("directory"))
+                .is_some_and(|r| {
+                    r.source_kind.as_deref() == Some("directory")
+                        && r.target_kind.as_deref() == Some("directory")
+                })
             {
                 return Ok(None);
             }
@@ -162,7 +182,9 @@ pub fn select(root: &Path, plan: &Plan) -> Result<Selection> {
         let mut found = None;
         'destinations: for d in &plan.destinations {
             for e in &plan.entries {
-                if !e.size().is_some_and(|s| size.map_or(s > 65536, |n| s == n)) || rows[&(d.id.clone(), e.path.clone())].bytes_equal != Some(true) {
+                if !e.size().is_some_and(|s| size.map_or(s > 65536, |n| s == n))
+                    || rows[&(d.id.clone(), e.path.clone())].bytes_equal != Some(true)
+                {
                     continue;
                 }
                 if let Some((source_size, target_size)) = compatible(&d.id, &e.path)? {
@@ -195,15 +217,24 @@ pub fn select(root: &Path, plan: &Plan) -> Result<Selection> {
         let mut found = None;
         'destinations: for d in &plan.destinations {
             for m in &d.mutations {
-                let Operation::Xor { offset, mask } = m.op else { continue };
+                let Operation::Xor { offset, mask } = m.op else {
+                    continue;
+                };
                 let in_region = match class {
                     MutationClass::BytesEarly => offset < 16384,
                     MutationClass::BytesBetweenPrefixes => (16384..32768).contains(&offset),
                     MutationClass::BytesLate => offset > 32768,
                     _ => unreachable!(),
                 };
-                let Some(row) = rows.get(&(d.id.clone(), m.path.clone())) else { continue };
-                if m.class != class || mask == 0 || !in_region || row.bytes_equal != Some(false) || !row.mutation_classes.contains(&class) {
+                let Some(row) = rows.get(&(d.id.clone(), m.path.clone())) else {
+                    continue;
+                };
+                if m.class != class
+                    || mask == 0
+                    || !in_region
+                    || row.bytes_equal != Some(false)
+                    || !row.mutation_classes.contains(&class)
+                {
                     continue;
                 }
                 if let Some((source_size, target_size)) = compatible(&d.id, &m.path)?

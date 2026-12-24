@@ -14,15 +14,20 @@ use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-#[cfg(feature = "phase-diagnostics")]
-use diff_dirs_tree_inspect::observation::{observe_group_with_phases, observe_peer_group_with_phases};
+use diff_dirs_tree_inspect::observation::{
+    CorrespondenceScratch, Correspondences, DirectoryInput, EnrichableLane, GroupLaneFailure,
+    GroupLaneRequest, ObservationCounters, ObservationCountersSnapshot, ObservationPolicy,
+    ObservedGroup, ObservedLane, PolicyError, RootAdmission, RootBinding, Sides, SourceObservation,
+};
 #[cfg(not(feature = "phase-diagnostics"))]
 use diff_dirs_tree_inspect::observation::{observe_group, observe_peer_group};
+#[cfg(feature = "phase-diagnostics")]
 use diff_dirs_tree_inspect::observation::{
-    CorrespondenceScratch, Correspondences, DirectoryInput, EnrichableLane, GroupLaneFailure, GroupLaneRequest, ObservationCounters,
-    ObservationCountersSnapshot, ObservationPolicy, ObservedGroup, ObservedLane, PolicyError, RootAdmission, RootBinding, Sides, SourceObservation,
+    observe_group_with_phases, observe_peer_group_with_phases,
 };
-use diff_dirs_tree_inspect::{AdmittedRoute, Error, Execution, Kind, ObservationResources, RouteValidation, RouteValidator};
+use diff_dirs_tree_inspect::{
+    AdmittedRoute, Error, Execution, Kind, ObservationResources, RouteValidation, RouteValidator,
+};
 
 /// Configuration for [`Walker::bind_roots_with_config`].
 #[derive(Clone)]
@@ -92,7 +97,11 @@ impl WalkerConfig {
 
     /// Enable bounded `J`/`K` + demand-reserve read-only directory prefetch using a caller-owned
     /// Rayon thread pool.
-    pub fn with_prefetch_in_pool(mut self, limits: crate::ParallelLimits, pool: Arc<rayon::ThreadPool>) -> Self {
+    pub fn with_prefetch_in_pool(
+        mut self,
+        limits: crate::ParallelLimits,
+        pool: Arc<rayon::ThreadPool>,
+    ) -> Self {
         self.prefetch = Some(limits);
         self.prefetch_pool = Some(pool);
         self
@@ -155,14 +164,20 @@ pub struct LaneError {
 
 impl PartialEq for LaneError {
     fn eq(&self, other: &Self) -> bool {
-        self.stage == other.stage && self.relative == other.relative && self.message == other.message
+        self.stage == other.stage
+            && self.relative == other.relative
+            && self.message == other.message
     }
 }
 
 impl Eq for LaneError {}
 
 impl LaneError {
-    pub fn new(stage: &'static str, relative: impl Into<PathBuf>, message: impl Into<String>) -> Self {
+    pub fn new(
+        stage: &'static str,
+        relative: impl Into<PathBuf>,
+        message: impl Into<String>,
+    ) -> Self {
         Self {
             stage,
             relative: relative.into(),
@@ -171,7 +186,11 @@ impl LaneError {
         }
     }
 
-    pub fn from_inspect(stage: &'static str, relative: impl Into<PathBuf>, error: Arc<Error>) -> Self {
+    pub fn from_inspect(
+        stage: &'static str,
+        relative: impl Into<PathBuf>,
+        error: Arc<Error>,
+    ) -> Self {
         Self {
             stage,
             relative: relative.into(),
@@ -414,23 +433,43 @@ impl<P: ObservationPolicy, S, A> GroupVisit<'_, P, S, A> {
     }
 
     pub fn take_donor_sharing(&mut self) -> diff_dirs_tree_inspect::DonorSharingCache {
-        self.walker.live_group.as_mut().expect("live group").take_donor_sharing()
+        self.walker
+            .live_group
+            .as_mut()
+            .expect("live group")
+            .take_donor_sharing()
     }
 
     pub fn restore_donor_sharing(&mut self, cache: diff_dirs_tree_inspect::DonorSharingCache) {
-        self.walker.live_group.as_mut().expect("live group").restore_donor_sharing(cache);
+        self.walker
+            .live_group
+            .as_mut()
+            .expect("live group")
+            .restore_donor_sharing(cache);
     }
 
     pub fn donor_sharing_stats(&self) -> diff_dirs_tree_inspect::DonorSharingCacheStats {
-        self.walker.live_group.as_ref().expect("live group").donor_sharing_stats()
+        self.walker
+            .live_group
+            .as_ref()
+            .expect("live group")
+            .donor_sharing_stats()
     }
 
     pub fn relative(&self) -> &Path {
-        self.walker.live_group.as_ref().expect("live group").relative()
+        self.walker
+            .live_group
+            .as_ref()
+            .expect("live group")
+            .relative()
     }
 
     pub fn source_route(&self) -> Option<&Arc<AdmittedRoute>> {
-        self.walker.live_group.as_ref().expect("live group").source_route()
+        self.walker
+            .live_group
+            .as_ref()
+            .expect("live group")
+            .source_route()
     }
 
     pub fn target_route(&self, lane: usize) -> Option<&Arc<AdmittedRoute>> {
@@ -444,15 +483,27 @@ impl<P: ObservationPolicy, S, A> GroupVisit<'_, P, S, A> {
     }
 
     pub fn participating_lanes(&self) -> Vec<usize> {
-        self.walker.live_group.as_ref().expect("live group").participating_lanes()
+        self.walker
+            .live_group
+            .as_ref()
+            .expect("live group")
+            .participating_lanes()
     }
 
     pub fn lane(&self, lane: usize) -> Option<ObservedLane<'_, P::Context>> {
-        self.walker.live_group.as_ref().expect("live group").lane(lane)
+        self.walker
+            .live_group
+            .as_ref()
+            .expect("live group")
+            .lane(lane)
     }
 
     pub fn lane_mut(&mut self, lane: usize) -> Option<EnrichableLane<'_, P::Context>> {
-        self.walker.live_group.as_mut().expect("live group").lane_mut(lane)
+        self.walker
+            .live_group
+            .as_mut()
+            .expect("live group")
+            .lane_mut(lane)
     }
 
     /// Iterate sparse integer-slot-ID-merged correspondence rows across `participants`
@@ -473,7 +524,10 @@ impl<P: ObservationPolicy, S, A> GroupVisit<'_, P, S, A> {
 
     /// Convenience sparse correspondence reader allocating a local [`CorrespondenceScratch`].
     /// Prefer [`Self::correspondences_with`] inside traversal loops to reuse scratch across visits.
-    pub fn correspondences<'g>(&'g self, participants: &[usize]) -> Correspondences<'g, 'static, P::Context> {
+    pub fn correspondences<'g>(
+        &'g self,
+        participants: &[usize],
+    ) -> Correspondences<'g, 'static, P::Context> {
         self.walker
             .live_group
             .as_ref()
@@ -562,23 +616,47 @@ impl<P: ObservationPolicy, S, A> GroupVisit<'_, P, S, A> {
     }
 
     /// Late execution enrichment on the shared donor `AcquisitionCell` strictly for `lane`.
-    pub fn enrich_donor_link(&mut self, lane: usize, entry_idx: usize) -> Result<PathBuf, Arc<Error>> {
-        self.lane_mut(lane).expect("valid lane").enrich_donor_link(entry_idx)
+    pub fn enrich_donor_link(
+        &mut self,
+        lane: usize,
+        entry_idx: usize,
+    ) -> Result<PathBuf, Arc<Error>> {
+        self.lane_mut(lane)
+            .expect("valid lane")
+            .enrich_donor_link(entry_idx)
     }
 
     /// Late execution enrichment for donor metadata on the shared donor `AcquisitionCell`.
-    pub fn enrich_donor_attributes(&mut self, lane: usize, entry_idx: usize) -> Result<Option<Arc<Metadata>>, Arc<Error>> {
-        self.lane_mut(lane).expect("valid lane").enrich_donor_attributes(entry_idx)
+    pub fn enrich_donor_attributes(
+        &mut self,
+        lane: usize,
+        entry_idx: usize,
+    ) -> Result<Option<Arc<Metadata>>, Arc<Error>> {
+        self.lane_mut(lane)
+            .expect("valid lane")
+            .enrich_donor_attributes(entry_idx)
     }
 
     /// Late execution enrichment for target symlink target on `lane`'s `AcquisitionCell`.
-    pub fn enrich_target_link(&mut self, lane: usize, entry_idx: usize) -> Result<PathBuf, Arc<Error>> {
-        self.lane_mut(lane).expect("valid lane").enrich_target_link(entry_idx)
+    pub fn enrich_target_link(
+        &mut self,
+        lane: usize,
+        entry_idx: usize,
+    ) -> Result<PathBuf, Arc<Error>> {
+        self.lane_mut(lane)
+            .expect("valid lane")
+            .enrich_target_link(entry_idx)
     }
 
     /// Late execution enrichment for target metadata on `lane`'s `AcquisitionCell`.
-    pub fn enrich_target_attributes(&mut self, lane: usize, entry_idx: usize) -> Result<Option<Arc<Metadata>>, Arc<Error>> {
-        self.lane_mut(lane).expect("valid lane").enrich_target_attributes(entry_idx)
+    pub fn enrich_target_attributes(
+        &mut self,
+        lane: usize,
+        entry_idx: usize,
+    ) -> Result<Option<Arc<Metadata>>, Arc<Error>> {
+        self.lane_mut(lane)
+            .expect("valid lane")
+            .enrich_target_attributes(entry_idx)
     }
 
     /// Mark one lane as failed during this group visit. Its open frames (including this one
@@ -620,7 +698,8 @@ impl<P: ObservationPolicy, S, A> GroupVisit<'_, P, S, A> {
         self.committed = true;
         if let Err(err) = self.walker.validate_peer_commit(&plan) {
             if self.walker.live_group.take().is_some() {
-                self.walker.metrics.active_live_batches = self.walker.metrics.active_live_batches.saturating_sub(1);
+                self.walker.metrics.active_live_batches =
+                    self.walker.metrics.active_live_batches.saturating_sub(1);
             }
             self.walker.pending_commit_error = Some(err);
             return;
@@ -694,7 +773,8 @@ impl<P: ObservationPolicy, S, A> Drop for GroupVisit<'_, P, S, A> {
     fn drop(&mut self) {
         if !self.committed {
             if self.walker.live_group.take().is_some() {
-                self.walker.metrics.active_live_batches = self.walker.metrics.active_live_batches.saturating_sub(1);
+                self.walker.metrics.active_live_batches =
+                    self.walker.metrics.active_live_batches.saturating_sub(1);
             }
             self.walker.metrics.uncommitted_drops += 1;
         }
@@ -751,7 +831,12 @@ impl<C, S, A> DirFinish<'_, C, S, A> {
 
     /// Report finalization failure immediately along with any secondary cleanup errors
     /// encountered while cleaning up the failed frame (including on root finish).
-    pub fn fail_finalization_with_secondary(&mut self, error: LaneError, secondary_errors: Vec<LaneError>, visible_completed: usize) {
+    pub fn fail_finalization_with_secondary(
+        &mut self,
+        error: LaneError,
+        secondary_errors: Vec<LaneError>,
+        visible_completed: usize,
+    ) {
         if !matches!(*self.outcome, LaneOutcome::Failed { .. }) {
             *self.outcome = LaneOutcome::Failed {
                 primary: error,
@@ -761,7 +846,10 @@ impl<C, S, A> DirFinish<'_, C, S, A> {
             if self.has_open_ancestors {
                 self.unwinding_lanes.insert(self.lane);
             }
-        } else if let LaneOutcome::Failed { secondary_cleanup, .. } = self.outcome {
+        } else if let LaneOutcome::Failed {
+            secondary_cleanup, ..
+        } = self.outcome
+        {
             secondary_cleanup.extend(secondary_errors);
         }
     }
@@ -807,7 +895,10 @@ impl<C, S, A> CleanupFrame<'_, C, S, A> {
     }
     /// Preserve a secondary cleanup error alongside the primary failure.
     pub fn record_secondary_error(&mut self, err: LaneError) {
-        if let LaneOutcome::Failed { secondary_cleanup, .. } = self.outcome {
+        if let LaneOutcome::Failed {
+            secondary_cleanup, ..
+        } = self.outcome
+        {
             secondary_cleanup.push(err);
         }
     }
@@ -815,7 +906,10 @@ impl<C, S, A> CleanupFrame<'_, C, S, A> {
     /// Update the lane's honest visible completed count (e.g. `0` for an unpublished
     /// private stage, `> 0` for earlier visible mutations).
     pub fn set_visible_completed(&mut self, count: usize) {
-        if let LaneOutcome::Failed { visible_completed, .. } = self.outcome {
+        if let LaneOutcome::Failed {
+            visible_completed, ..
+        } = self.outcome
+        {
             *visible_completed = count;
         }
     }
@@ -850,7 +944,8 @@ pub struct Walker<P: ObservationPolicy, S = (), A = ()> {
     #[cfg(feature = "parallel")]
     prefetch: Option<crate::walker_prefetch::WalkerPrefetch<P::Context>>,
     #[cfg(feature = "parallel")]
-    pending_prefetched_top: Option<diff_dirs_tree_inspect::observation::GroupObservation<P::Context>>,
+    pending_prefetched_top:
+        Option<diff_dirs_tree_inspect::observation::GroupObservation<P::Context>>,
 }
 
 impl<P: ObservationPolicy, S, A> std::fmt::Debug for Walker<P, S, A> {
@@ -874,7 +969,11 @@ impl<P: ObservationPolicy, S, A> Drop for Walker<P, S, A> {
 
 impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
     /// Explicit root binding before the first directory listing using default [`WalkerConfig`].
-    pub fn bind_roots(policy: P, source_root: impl Into<PathBuf>, lanes: Vec<LaneSpec<S, A>>) -> Result<Self, WalkerError> {
+    pub fn bind_roots(
+        policy: P,
+        source_root: impl Into<PathBuf>,
+        lanes: Vec<LaneSpec<S, A>>,
+    ) -> Result<Self, WalkerError> {
         Self::bind_roots_with_config(policy, source_root, lanes, WalkerConfig::default())
     }
 
@@ -918,10 +1017,15 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             match admission {
                 RootAdmission::Enter { context, sides } => {
                     if sides.source && source_route.is_none() {
-                        source_route = Some(route_validator.admit_root(&source_root, config.route_validation)?);
+                        source_route = Some(
+                            route_validator.admit_root(&source_root, config.route_validation)?,
+                        );
                     }
                     let target_route = if sides.target {
-                        Some(route_validator.admit_root(&target_roots[idx], config.route_validation)?)
+                        Some(
+                            route_validator
+                                .admit_root(&target_roots[idx], config.route_validation)?,
+                        )
                     } else {
                         None
                     };
@@ -959,7 +1063,11 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
 
         #[cfg(feature = "parallel")]
         let prefetch = config.prefetch.map(|limits| {
-            crate::walker_prefetch::WalkerPrefetch::new(limits, config.prefetch_pool.clone(), config.seal_target_prefetch)
+            crate::walker_prefetch::WalkerPrefetch::new(
+                limits,
+                config.prefetch_pool.clone(),
+                config.seal_target_prefetch,
+            )
         });
 
         let mut walker = Self {
@@ -1008,7 +1116,11 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
     /// `RootBinding { source: SourceObservation::NotRequested, source_kind: None, .. }` to
     /// [`ObservationPolicy::bind_root`], and enforces `!sides.source` at both `bind_root`
     /// and `commit`.
-    pub fn bind_peers_with_config(policy: P, peers: Vec<LaneSpec<S, A>>, config: WalkerConfig) -> Result<Self, WalkerError> {
+    pub fn bind_peers_with_config(
+        policy: P,
+        peers: Vec<LaneSpec<S, A>>,
+        config: WalkerConfig,
+    ) -> Result<Self, WalkerError> {
         let resources = config
             .resources
             .clone()
@@ -1042,7 +1154,10 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                         ))));
                     }
                     let target_route = if sides.target {
-                        Some(route_validator.admit_root(&target_roots[idx], config.route_validation)?)
+                        Some(
+                            route_validator
+                                .admit_root(&target_roots[idx], config.route_validation)?,
+                        )
                     } else {
                         None
                     };
@@ -1080,7 +1195,11 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
 
         #[cfg(feature = "parallel")]
         let prefetch = config.prefetch.map(|limits| {
-            crate::walker_prefetch::WalkerPrefetch::new(limits, config.prefetch_pool.clone(), config.seal_target_prefetch)
+            crate::walker_prefetch::WalkerPrefetch::new(
+                limits,
+                config.prefetch_pool.clone(),
+                config.seal_target_prefetch,
+            )
         });
 
         let mut walker = Self {
@@ -1175,7 +1294,9 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
 
     /// Returns `true` if at least one lane is still [`LaneOutcome::Active`].
     pub fn has_active_lanes(&self) -> bool {
-        self.outcomes.iter().any(|o| matches!(o, LaneOutcome::Active))
+        self.outcomes
+            .iter()
+            .any(|o| matches!(o, LaneOutcome::Active))
     }
 
     /// Inspect an open active frame's state at `(frame_idx, lane)` without I/O.
@@ -1189,7 +1310,12 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
     }
 
     /// Inspect a pending unentered child's state at `(frame_idx, child_idx, lane)` without I/O.
-    pub fn pending_child_state(&self, frame_idx: usize, child_idx: usize, lane: usize) -> Option<&S> {
+    pub fn pending_child_state(
+        &self,
+        frame_idx: usize,
+        child_idx: usize,
+        lane: usize,
+    ) -> Option<&S> {
         self.stack
             .get(frame_idx)?
             .pending_children
@@ -1324,7 +1450,9 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         target_roots: Vec<PathBuf>,
         outcomes: Vec<LaneOutcome>,
         frames: Vec<SnapshotFrame<P::Context>>,
-        mut make_pending_state: Option<impl FnMut(usize, usize, usize, &Path, Sides, &P::Context) -> S>,
+        mut make_pending_state: Option<
+            impl FnMut(usize, usize, usize, &Path, Sides, &P::Context) -> S,
+        >,
         make_open_state: &mut impl FnMut(usize, &Path, Sides, &P::Context) -> S,
         mut make_acc: impl FnMut(usize, &Path) -> A,
         config: WalkerConfig,
@@ -1339,10 +1467,9 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
 
         let mut stack: Vec<ActiveFrame<P::Context, S, A>> = Vec::with_capacity(frames.len());
         for (frame_idx, snap) in frames.into_iter().enumerate() {
-            let any_source = snap
-                .lanes
-                .iter()
-                .any(|l| l.sides.source && matches!(outcomes.get(l.lane), Some(LaneOutcome::Active)));
+            let any_source = snap.lanes.iter().any(|l| {
+                l.sides.source && matches!(outcomes.get(l.lane), Some(LaneOutcome::Active))
+            });
             let source_route = if any_source {
                 let parent_frame = stack.last();
                 Some(admit_chained_route(
@@ -1359,8 +1486,12 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
 
             let mut lanes = Vec::with_capacity(snap.lanes.len());
             for sl in snap.lanes {
-                let target_root = target_roots.get(sl.lane).ok_or(WalkerError::InvalidLane(sl.lane))?;
-                let target_route = if sl.sides.target && matches!(outcomes.get(sl.lane), Some(LaneOutcome::Active)) {
+                let target_root = target_roots
+                    .get(sl.lane)
+                    .ok_or(WalkerError::InvalidLane(sl.lane))?;
+                let target_route = if sl.sides.target
+                    && matches!(outcomes.get(sl.lane), Some(LaneOutcome::Active))
+                {
                     let parent_frame = stack.last();
                     let parent_target = parent_frame.and_then(|f| {
                         f.lanes
@@ -1391,7 +1522,8 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                     pruned_children: sl.pruned_children,
                     caller_pruned_children: sl.caller_pruned_children,
                     stopped_paired_children: sl.stopped_paired_children,
-                    focused_scope: sl.focused_scope || (sl.visited && config.input.is_focused_directory(&snap.relative)),
+                    focused_scope: sl.focused_scope
+                        || (sl.visited && config.input.is_focused_directory(&snap.relative)),
                     visited: sl.visited,
                 });
             }
@@ -1407,7 +1539,9 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                         .into_iter()
                         .map(|pl| {
                             let state = match &mut make_pending_state {
-                                Some(f) => f(frame_idx, child_idx, pl.lane, &rel, pl.sides, &pl.context),
+                                Some(f) => {
+                                    f(frame_idx, child_idx, pl.lane, &rel, pl.sides, &pl.context)
+                                }
                                 None => make_open_state(pl.lane, &rel, pl.sides, &pl.context),
                             };
                             let acc = make_acc(pl.lane, &rel);
@@ -1439,7 +1573,11 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
 
         #[cfg(feature = "parallel")]
         let prefetch = config.prefetch.map(|limits| {
-            crate::walker_prefetch::WalkerPrefetch::new(limits, config.prefetch_pool.clone(), config.seal_target_prefetch)
+            crate::walker_prefetch::WalkerPrefetch::new(
+                limits,
+                config.prefetch_pool.clone(),
+                config.seal_target_prefetch,
+            )
         });
 
         let mut walker = Self {
@@ -1492,9 +1630,12 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
     /// Returns `true` if any currently open frame for `lane` already carries narrowed
     /// focused-scope partiality (either directly or folded from a finished descendant).
     pub fn open_focused_scope(&self, lane: usize) -> bool {
-        self.stack
-            .iter()
-            .any(|frame| frame.lanes.iter().any(|l| l.lane == lane && l.focused_scope))
+        self.stack.iter().any(|frame| {
+            frame
+                .lanes
+                .iter()
+                .any(|l| l.lane == lane && l.focused_scope)
+        })
     }
 
     /// Total pruned children (policy `names()` exclusions + caller pruning) currently
@@ -1557,10 +1698,9 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         let Some(next_child) = top.pending_children.last() else {
             return false;
         };
-        next_child
-            .lanes
-            .iter()
-            .any(|pl| matches!(self.outcomes.get(pl.lane), Some(LaneOutcome::Active)) && pred(&pl.state))
+        next_child.lanes.iter().any(|pl| {
+            matches!(self.outcomes.get(pl.lane), Some(LaneOutcome::Active)) && pred(&pl.state)
+        })
     }
 
     /// Suppress all pending unentered child descents for `lane` on the top visited
@@ -1620,7 +1760,10 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
 
     /// Attach a secondary cleanup error to an already-failed lane.
     pub fn record_secondary_error(&mut self, lane: usize, error: LaneError) {
-        if let Some(LaneOutcome::Failed { secondary_cleanup, .. }) = self.outcomes.get_mut(lane) {
+        if let Some(LaneOutcome::Failed {
+            secondary_cleanup, ..
+        }) = self.outcomes.get_mut(lane)
+        {
             secondary_cleanup.push(error);
         }
     }
@@ -1643,7 +1786,10 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         let active: usize = self
             .stack
             .iter()
-            .map(|f| usize::from(f.source_route.is_some()) + f.lanes.iter().filter(|l| l.target_route.is_some()).count())
+            .map(|f| {
+                usize::from(f.source_route.is_some())
+                    + f.lanes.iter().filter(|l| l.target_route.is_some()).count()
+            })
             .sum();
         self.metrics.active_route_nodes = active;
         if active > self.metrics.peak_route_nodes {
@@ -1669,8 +1815,15 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             // Priority 1: unwind failed lanes postorder (innermost open frame or pending sibling first).
             if let Some(&unwind_lane) = self.unwinding_lanes.iter().next() {
                 enum UnwindTarget {
-                    PendingChild { frame_idx: usize, child_idx: usize, lane_pos: usize },
-                    OpenFrame { frame_idx: usize, lane_pos: usize },
+                    PendingChild {
+                        frame_idx: usize,
+                        child_idx: usize,
+                        lane_pos: usize,
+                    },
+                    OpenFrame {
+                        frame_idx: usize,
+                        lane_pos: usize,
+                    },
                 }
 
                 let mut target = None;
@@ -1682,7 +1835,12 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                         .iter()
                         .enumerate()
                         .rev()
-                        .find_map(|(ci, c)| c.lanes.iter().position(|l| l.lane == unwind_lane).map(|lp| (ci, lp)))
+                        .find_map(|(ci, c)| {
+                            c.lanes
+                                .iter()
+                                .position(|l| l.lane == unwind_lane)
+                                .map(|lp| (ci, lp))
+                        })
                     {
                         target = Some(UnwindTarget::PendingChild {
                             frame_idx,
@@ -1691,8 +1849,15 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                         });
                         break;
                     }
-                    if let Some(lane_pos) = self.stack[frame_idx].lanes.iter().position(|l| l.lane == unwind_lane) {
-                        target = Some(UnwindTarget::OpenFrame { frame_idx, lane_pos });
+                    if let Some(lane_pos) = self.stack[frame_idx]
+                        .lanes
+                        .iter()
+                        .position(|l| l.lane == unwind_lane)
+                    {
+                        target = Some(UnwindTarget::OpenFrame {
+                            frame_idx,
+                            lane_pos,
+                        });
                         break;
                     }
                 }
@@ -1703,9 +1868,16 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                         child_idx,
                         lane_pos,
                     }) => {
-                        let relative = self.stack[frame_idx].pending_children[child_idx].relative.clone();
-                        let pending = self.stack[frame_idx].pending_children[child_idx].lanes.remove(lane_pos);
-                        if self.stack[frame_idx].pending_children[child_idx].lanes.is_empty() {
+                        let relative = self.stack[frame_idx].pending_children[child_idx]
+                            .relative
+                            .clone();
+                        let pending = self.stack[frame_idx].pending_children[child_idx]
+                            .lanes
+                            .remove(lane_pos);
+                        if self.stack[frame_idx].pending_children[child_idx]
+                            .lanes
+                            .is_empty()
+                        {
                             self.stack[frame_idx].pending_children.remove(child_idx);
                         }
                         let primary_error = match &self.outcomes[unwind_lane] {
@@ -1735,11 +1907,16 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                             outcome: &mut self.outcomes[unwind_lane],
                         })));
                     }
-                    Some(UnwindTarget::OpenFrame { frame_idx, lane_pos }) => {
+                    Some(UnwindTarget::OpenFrame {
+                        frame_idx,
+                        lane_pos,
+                    }) => {
                         let relative = self.stack[frame_idx].relative.clone();
                         let open = self.stack[frame_idx].lanes.remove(lane_pos);
                         let source_route = self.stack[frame_idx].source_route.clone();
-                        if self.stack[frame_idx].lanes.is_empty() && self.stack[frame_idx].pending_children.is_empty() {
+                        if self.stack[frame_idx].lanes.is_empty()
+                            && self.stack[frame_idx].pending_children.is_empty()
+                        {
                             self.stack[frame_idx].source_route = None;
                         }
                         self.recompute_active_routes();
@@ -1798,9 +1975,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             if top.unvisited {
                 let observation = self.observe_top_frame();
                 let group_is_focused = observation.group.is_focused();
-                if group_is_focused
-                    && let Some(top_mut) = self.stack.last_mut()
-                {
+                if group_is_focused && let Some(top_mut) = self.stack.last_mut() {
                     for open in &mut top_mut.lanes {
                         open.focused_scope = true;
                     }
@@ -1877,7 +2052,8 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                         // partiality upward so ancestor `Coverage` accurately reflects any
                         // pruned, stopped, or unenumerated descendants rather than reporting
                         // a false `Complete`.
-                        parent.pruned_children = parent.pruned_children.saturating_add(open.pruned_children);
+                        parent.pruned_children =
+                            parent.pruned_children.saturating_add(open.pruned_children);
                         parent.caller_pruned_children = parent
                             .caller_pruned_children
                             .saturating_add(open.caller_pruned_children);
@@ -2003,7 +2179,10 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             None
         };
 
-        let child_source_route = child_source_result.as_ref().and_then(|r| r.as_ref().ok()).cloned();
+        let child_source_route = child_source_result
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .cloned();
         let mut child_lanes = Vec::with_capacity(child.lanes.len());
         let mut newly_failed: Vec<(usize, LaneError)> = Vec::new();
 
@@ -2024,7 +2203,9 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                         .find(|l| l.lane == pending.lane)
                         .and_then(|l| l.target_route.clone());
                     let admitted = match &parent_target_route {
-                        Some(parent_route) => self.route_validator.admit_child(parent_route, &child.name),
+                        Some(parent_route) => {
+                            self.route_validator.admit_child(parent_route, &child.name)
+                        }
                         None => self.route_validator.admit_root(
                             &join_rel(&self.target_roots[pending.lane], &child.relative),
                             self.config.route_validation,
@@ -2035,7 +2216,11 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                         Err(err) => {
                             newly_failed.push((
                                 pending.lane,
-                                LaneError::from_inspect("admit_route(target)", &child.relative, Arc::new(err)),
+                                LaneError::from_inspect(
+                                    "admit_route(target)",
+                                    &child.relative,
+                                    Arc::new(err),
+                                ),
                             ));
                         }
                     }
@@ -2071,7 +2256,9 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         self.recompute_active_routes();
     }
 
-    fn observe_top_frame(&mut self) -> diff_dirs_tree_inspect::observation::GroupObservation<P::Context> {
+    fn observe_top_frame(
+        &mut self,
+    ) -> diff_dirs_tree_inspect::observation::GroupObservation<P::Context> {
         #[cfg(feature = "parallel")]
         if let Some(obs) = self.pending_prefetched_top.take() {
             return obs;
@@ -2107,7 +2294,8 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                 }
             };
 
-            let stack_candidates = self.collect_prefetch_stack_candidates(max_candidates, seal_target);
+            let stack_candidates =
+                self.collect_prefetch_stack_candidates(max_candidates, seal_target);
 
             if let Some(prefetch) = &mut self.prefetch {
                 return prefetch.run_epoch(
@@ -2203,7 +2391,10 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             return Ok(());
         }
         for lane_commit in &plan.lanes {
-            if !matches!(self.outcomes.get(lane_commit.lane), Some(LaneOutcome::Active)) {
+            if !matches!(
+                self.outcomes.get(lane_commit.lane),
+                Some(LaneOutcome::Active)
+            ) {
                 continue;
             }
             for child in &lane_commit.child_descents {
@@ -2248,7 +2439,10 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         type ChildGroup<C, S, A> = (OsString, Vec<PendingLane<C, S, A>>);
         let mut grouped_children: BTreeMap<Vec<u8>, ChildGroup<P::Context, S, A>> = BTreeMap::new();
         for lane_commit in plan.lanes {
-            if !matches!(self.outcomes.get(lane_commit.lane), Some(LaneOutcome::Active)) {
+            if !matches!(
+                self.outcomes.get(lane_commit.lane),
+                Some(LaneOutcome::Active)
+            ) {
                 continue;
             }
             if let Some(open) = top.lanes.iter_mut().find(|l| l.lane == lane_commit.lane) {
@@ -2303,7 +2497,11 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
     }
 
     #[cfg(feature = "parallel")]
-    fn collect_prefetch_stack_candidates(&self, max_count: usize, seal_target: bool) -> Vec<crate::walker_prefetch::PrefetchJob<P::Context>> {
+    fn collect_prefetch_stack_candidates(
+        &self,
+        max_count: usize,
+        seal_target: bool,
+    ) -> Vec<crate::walker_prefetch::PrefetchJob<P::Context>> {
         if max_count == 0 {
             return Vec::new();
         }
@@ -2366,7 +2564,11 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
     }
 
     #[cfg(feature = "parallel")]
-    fn prune_prefetch_below_commit(&mut self, parent_rel: &Path, committed_child_names: &BTreeSet<Vec<u8>>) {
+    fn prune_prefetch_below_commit(
+        &mut self,
+        parent_rel: &Path,
+        committed_child_names: &BTreeSet<Vec<u8>>,
+    ) {
         let Some(prefetch) = &mut self.prefetch else {
             return;
         };
@@ -2403,10 +2605,9 @@ fn count_stopped_paired_dirs_for_lane<C, S, A>(
                 let name_bytes = obs.entry_name(i).as_encoded_bytes();
                 !lane_commits.iter().any(|lc| {
                     lc.lane == lane_id
-                        && lc
-                            .child_descents
-                            .iter()
-                            .any(|c| c.sides == Sides::BOTH && c.name.as_encoded_bytes() == name_bytes)
+                        && lc.child_descents.iter().any(|c| {
+                            c.sides == Sides::BOTH && c.name.as_encoded_bytes() == name_bytes
+                        })
                 })
             })
             .count();
@@ -2414,7 +2615,10 @@ fn count_stopped_paired_dirs_for_lane<C, S, A>(
     count_stopped_paired_dirs(obs, first_match.unwrap_or(&[]))
 }
 
-fn count_stopped_paired_dirs<C, S, A>(obs: &ObservedLane<'_, C>, child_descents: &[ChildChoice<C, S, A>]) -> usize {
+fn count_stopped_paired_dirs<C, S, A>(
+    obs: &ObservedLane<'_, C>,
+    child_descents: &[ChildChoice<C, S, A>],
+) -> usize {
     if child_descents.is_empty() {
         return (0..obs.len())
             .filter(|&i| obs.entry_summary(i).is_paired_directory())
@@ -2431,15 +2635,21 @@ fn count_stopped_paired_dirs<C, S, A>(obs: &ObservedLane<'_, C>, child_descents:
         }
         let name_bytes = obs.entry_name(i).as_encoded_bytes();
         let has_paired_descent = if descents_sorted {
-            if cursor < child_descents.len() && child_descents[cursor].name.as_encoded_bytes() > name_bytes {
+            if cursor < child_descents.len()
+                && child_descents[cursor].name.as_encoded_bytes() > name_bytes
+            {
                 cursor = child_descents.partition_point(|c| c.name.as_encoded_bytes() < name_bytes);
             }
-            while cursor < child_descents.len() && child_descents[cursor].name.as_encoded_bytes() < name_bytes {
+            while cursor < child_descents.len()
+                && child_descents[cursor].name.as_encoded_bytes() < name_bytes
+            {
                 cursor += 1;
             }
             let mut scan = cursor;
             let mut found = false;
-            while scan < child_descents.len() && child_descents[scan].name.as_encoded_bytes() == name_bytes {
+            while scan < child_descents.len()
+                && child_descents[scan].name.as_encoded_bytes() == name_bytes
+            {
                 if child_descents[scan].sides == Sides::BOTH {
                     found = true;
                     break;

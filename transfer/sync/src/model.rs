@@ -8,7 +8,9 @@ use diff_dirs_tree_compare::{LaneError, LaneOutcome};
 use diff_dirs_tree_inspect::Error as InspectError;
 use serde::{Deserialize, Serialize};
 
-use crate::stream::{EffectError, EffectErrorKind, FailureDisposition, FailureSide, StreamLaneReport};
+use crate::stream::{
+    EffectError, EffectErrorKind, FailureDisposition, FailureSide, StreamLaneReport,
+};
 
 /// Explicit per-regular-file policy. Symlinks are always recreated literally.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,8 +126,13 @@ pub struct EffectFailureCause {
 }
 
 impl EffectFailureCause {
-    pub(crate) fn new(disposition: FailureDisposition, source: Box<dyn Error + Send + Sync>) -> Self {
-        let raw_os_error = source.downcast_ref::<io::Error>().and_then(io::Error::raw_os_error);
+    pub(crate) fn new(
+        disposition: FailureDisposition,
+        source: Box<dyn Error + Send + Sync>,
+    ) -> Self {
+        let raw_os_error = source
+            .downcast_ref::<io::Error>()
+            .and_then(io::Error::raw_os_error);
         Self {
             side: None,
             disposition,
@@ -170,7 +177,11 @@ impl fmt::Display for EffectFailureCause {
         match self.disposition {
             FailureDisposition::PreRetirement => self.source.fmt(f),
             FailureDisposition::RetiredUnfilled => {
-                write!(f, "old target retired, installation incomplete: {}", self.source)
+                write!(
+                    f,
+                    "old target retired, installation incomplete: {}",
+                    self.source
+                )
             }
             FailureDisposition::InstalledVerificationUnmet => {
                 write!(f, "installed, verification unmet: {}", self.source)
@@ -315,7 +326,11 @@ impl Failure {
     }
 
     pub(crate) fn invalid(operation: &'static str, path: &Path, reason: &'static str) -> Self {
-        Self::io(operation, path, io::Error::new(io::ErrorKind::InvalidInput, reason))
+        Self::io(
+            operation,
+            path,
+            io::Error::new(io::ErrorKind::InvalidInput, reason),
+        )
     }
 
     pub(crate) fn refused(operation: &'static str, path: &Path, reason: &'static str) -> Self {
@@ -337,7 +352,12 @@ impl Failure {
     }
 
     pub(crate) fn checked(cause: diff_dirs_tree_inspect::Error) -> Self {
-        if let diff_dirs_tree_inspect::Error::Io { path, operation, source } = cause {
+        if let diff_dirs_tree_inspect::Error::Io {
+            path,
+            operation,
+            source,
+        } = cause
+        {
             return Self::io(operation, &path, source);
         }
         Self::from_check_error("check", cause)
@@ -380,7 +400,9 @@ impl Error for Failure {
     }
 }
 
-pub(crate) fn merge(results: impl IntoIterator<Item = Result<Progress, Failure>>) -> Result<Progress, Failure> {
+pub(crate) fn merge(
+    results: impl IntoIterator<Item = Result<Progress, Failure>>,
+) -> Result<Progress, Failure> {
     let mut completed = Progress::default();
     let mut failure: Option<Failure> = None;
     for result in results {
@@ -465,7 +487,12 @@ fn clone_io_error(err: &io::Error) -> io::Error {
     }
 }
 
-fn infer_side(path: &Path, source_root: &Path, target_root: &Path, lane_target_root: &Path) -> Option<FailureSide> {
+fn infer_side(
+    path: &Path,
+    source_root: &Path,
+    target_root: &Path,
+    lane_target_root: &Path,
+) -> Option<FailureSide> {
     if path.as_os_str().is_empty() {
         return None;
     }
@@ -500,8 +527,14 @@ fn effect_err_to_issue(source_root: &Path, target_root: &Path, err: &EffectError
             path: path.clone(),
             source: err.message.clone().into(),
         }),
-        EffectErrorKind::Collision => Box::new(io::Error::new(io::ErrorKind::AlreadyExists, err.message.clone())),
-        EffectErrorKind::Unsupported => Box::new(io::Error::new(io::ErrorKind::Unsupported, err.message.clone())),
+        EffectErrorKind::Collision => Box::new(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            err.message.clone(),
+        )),
+        EffectErrorKind::Unsupported => Box::new(io::Error::new(
+            io::ErrorKind::Unsupported,
+            err.message.clone(),
+        )),
         _ => Box::new(io::Error::other(err.message.clone())),
     };
     let cause = EffectFailureCause::new(err.disposition, raw_cause)
@@ -514,7 +547,11 @@ fn effect_err_to_issue(source_root: &Path, target_root: &Path, err: &EffectError
     }
 }
 
-fn effect_err_to_receipt(source_root: &Path, target_root: &Path, err: &EffectError) -> IssueReceipt {
+fn effect_err_to_receipt(
+    source_root: &Path,
+    target_root: &Path,
+    err: &EffectError,
+) -> IssueReceipt {
     let path = resolve_effect_path(source_root, target_root, err);
     IssueReceipt {
         stage: err.stage.to_owned(),
@@ -574,7 +611,11 @@ fn inspect_err_parts(
         }
         InspectError::Refused { source, .. } => {
             let message = source.to_string();
-            let operation = if primary.stage.is_empty() { "check" } else { primary.stage };
+            let operation = if primary.stage.is_empty() {
+                "check"
+            } else {
+                primary.stage
+            };
             let cause = InspectError::Refused {
                 path: path.clone(),
                 source: message.clone().into(),
@@ -590,7 +631,11 @@ fn inspect_err_parts(
             }
         }
         InspectError::UnsupportedEntry { .. } => {
-            let operation = if primary.stage.is_empty() { "check" } else { primary.stage };
+            let operation = if primary.stage.is_empty() {
+                "check"
+            } else {
+                primary.stage
+            };
             let cause = InspectError::UnsupportedEntry { path: path.clone() };
             let message = cause.to_string();
             InspectErrParts {
@@ -604,7 +649,11 @@ fn inspect_err_parts(
             }
         }
         InspectError::NotDirectory { .. } => {
-            let operation = if primary.stage.is_empty() { "check" } else { primary.stage };
+            let operation = if primary.stage.is_empty() {
+                "check"
+            } else {
+                primary.stage
+            };
             let cause = InspectError::NotDirectory { path: path.clone() };
             let message = cause.to_string();
             InspectErrParts {
@@ -633,7 +682,11 @@ fn inspect_err_parts(
 /// - Preserves the lane's real `planned`, `completed`, `policy`, and `observed` totals.
 ///
 /// Returns `None` if `lane.outcome` is not [`LaneOutcome::Failed`].
-pub fn project_lane_failure(lane: &StreamLaneReport, source_root: &Path, target_root: &Path) -> Option<Failure> {
+pub fn project_lane_failure(
+    lane: &StreamLaneReport,
+    source_root: &Path,
+    target_root: &Path,
+) -> Option<Failure> {
     let LaneOutcome::Failed {
         primary,
         secondary_cleanup,
@@ -643,7 +696,10 @@ pub fn project_lane_failure(lane: &StreamLaneReport, source_root: &Path, target_
         return None;
     };
 
-    let primary_eff_sec_len = lane.primary_effect_error.as_ref().map_or(0, |e| e.secondary.len());
+    let primary_eff_sec_len = lane
+        .primary_effect_error
+        .as_ref()
+        .map_or(0, |e| e.secondary.len());
     let typed_sec_len = primary_eff_sec_len + lane.secondary_cleanup_errors.len();
     let mut secondary: Vec<Issue> = Vec::with_capacity(typed_sec_len.max(secondary_cleanup.len()));
 
@@ -721,9 +777,13 @@ pub fn project_lane_failure_receipt(
         return None;
     };
 
-    let primary_eff_sec_len = lane.primary_effect_error.as_ref().map_or(0, |e| e.secondary.len());
+    let primary_eff_sec_len = lane
+        .primary_effect_error
+        .as_ref()
+        .map_or(0, |e| e.secondary.len());
     let typed_sec_len = primary_eff_sec_len + lane.secondary_cleanup_errors.len();
-    let mut secondary: Vec<IssueReceipt> = Vec::with_capacity(typed_sec_len.max(secondary_cleanup.len()));
+    let mut secondary: Vec<IssueReceipt> =
+        Vec::with_capacity(typed_sec_len.max(secondary_cleanup.len()));
 
     if let Some(eff) = &lane.primary_effect_error {
         for sec in &eff.secondary {

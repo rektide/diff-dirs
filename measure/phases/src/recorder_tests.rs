@@ -36,9 +36,19 @@ fn fake_clock_values_0_1_2_3_4_produce_exact_nanosecond_deltas() {
     let (recorder, clock) = recorder([0, 1, 1, 2, 2, 4]);
     let ctx = recorder.context();
     // predicate: 0 -> 1 = 1 ns; operation: 1 -> 2 = 1 ns; 2 -> 4 = 2 ns.
-    assert!(ctx.predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(true)).unwrap());
-    assert_eq!(ctx.operation(Class::OBSERVE_LIST, || Ok::<_, ()>(7)).unwrap(), 7);
-    assert!(!ctx.predicate(Class::COMPARE_MTIME, || Ok::<_, ()>(false)).unwrap());
+    assert!(
+        ctx.predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(true))
+            .unwrap()
+    );
+    assert_eq!(
+        ctx.operation(Class::OBSERVE_LIST, || Ok::<_, ()>(7))
+            .unwrap(),
+        7
+    );
+    assert!(
+        !ctx.predicate(Class::COMPARE_MTIME, || Ok::<_, ()>(false))
+            .unwrap()
+    );
     let snapshot = recorder.snapshot();
     let size = snapshot.class("compare.size").unwrap();
     assert_eq!((size.count, size.duration_ns), (1, 1));
@@ -62,7 +72,12 @@ fn every_power_of_two_boundary_lands_in_its_own_bucket() {
         let start = 0u64;
         let duration = 1u64 << shift;
         let (recorder, _clock) = histograms_config([start, start.wrapping_add(duration)]);
-        assert!(recorder.context().predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(true)).unwrap());
+        assert!(
+            recorder
+                .context()
+                .predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(true))
+                .unwrap()
+        );
         let snapshot = recorder.snapshot();
         let class = snapshot.class("compare.size").unwrap();
         assert_eq!(class.duration_ns, duration, "shift {shift}");
@@ -90,16 +105,42 @@ fn outcome_accounting_covers_success_error_and_unwind() {
     let (recorder, clock) = recorder([0; 8]);
     let ctx = recorder.context();
     // Success and error outcomes.
-    assert!(ctx.predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(true)).unwrap());
-    assert!(!ctx.predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(false)).unwrap());
-    assert!(ctx.predicate(Class::COMPARE_SIZE, || Err::<bool, _>("boom")).is_err());
-    assert!(ctx.operation(Class::OBSERVE_METADATA, || Ok::<u8, &str>(1)).unwrap() == 1);
-    assert!(ctx.operation(Class::OBSERVE_METADATA, || Err::<u8, &str>("boom")).is_err());
-    assert!(ctx.comparison(Class::COMPARE_CUSTOM, || Ok::<u8, &str>(1), |_| Outcome::Unsupported).unwrap() == 1);
+    assert!(
+        ctx.predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(true))
+            .unwrap()
+    );
+    assert!(
+        !ctx.predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(false))
+            .unwrap()
+    );
+    assert!(
+        ctx.predicate(Class::COMPARE_SIZE, || Err::<bool, _>("boom"))
+            .is_err()
+    );
+    assert!(
+        ctx.operation(Class::OBSERVE_METADATA, || Ok::<u8, &str>(1))
+            .unwrap()
+            == 1
+    );
+    assert!(
+        ctx.operation(Class::OBSERVE_METADATA, || Err::<u8, &str>("boom"))
+            .is_err()
+    );
+    assert!(
+        ctx.comparison(
+            Class::COMPARE_CUSTOM,
+            || Ok::<u8, &str>(1),
+            |_| Outcome::Unsupported
+        )
+        .unwrap()
+            == 1
+    );
     // Unwinding records aborted and invalidates the run.
     let earlier = recorder.snapshot();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = ctx.predicate(Class::COMPARE_MODE, || -> Result<bool, ()> { panic!("predicate panicked") });
+        let _ = ctx.predicate(Class::COMPARE_MODE, || -> Result<bool, ()> {
+            panic!("predicate panicked")
+        });
     }));
     assert!(result.is_err());
     let snapshot = recorder.snapshot();
@@ -112,7 +153,11 @@ fn outcome_accounting_covers_success_error_and_unwind() {
     assert_eq!(mode.outcomes[Outcome::Aborted.index()], 1);
     assert_eq!(snapshot.validity.aborted_events, 1);
     assert!(!snapshot.validity.valid);
-    assert_eq!(snapshot.arithmetic_failures(), Vec::<&str>::new(), "aborted is still a legal outcome");
+    assert_eq!(
+        snapshot.arithmetic_failures(),
+        Vec::<&str>::new(),
+        "aborted is still a legal outcome"
+    );
     assert!(earlier.validity.valid);
     clock.push([]);
 }
@@ -121,7 +166,12 @@ fn outcome_accounting_covers_success_error_and_unwind() {
 fn backwards_clock_reads_flag_an_anomaly_instead_of_fabricating_durations() {
     let (recorder, clock) = recorder([]);
     clock.push([10, 5]);
-    assert!(recorder.context().predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(true)).unwrap());
+    assert!(
+        recorder
+            .context()
+            .predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(true))
+            .unwrap()
+    );
     let snapshot = recorder.snapshot();
     assert!(snapshot.validity.clock_anomaly);
     assert!(!snapshot.validity.valid);
@@ -133,8 +183,14 @@ fn duration_overflow_latches_invalid_rather_than_wrapping_smaller() {
     // One event of u64::MAX ns then one of 1 ns: the sum cannot fit u64.
     let (recorder, clock) = recorder([0, u64::MAX, 0, 1]);
     let ctx = recorder.context();
-    assert!(ctx.predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(true)).unwrap());
-    assert!(ctx.predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(true)).unwrap());
+    assert!(
+        ctx.predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(true))
+            .unwrap()
+    );
+    assert!(
+        ctx.predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(true))
+            .unwrap()
+    );
     let snapshot = recorder.snapshot();
     assert!(snapshot.validity.overflow);
     assert!(!snapshot.validity.valid);
@@ -150,7 +206,12 @@ fn count_overflow_via_u64_exhaustion_is_detected() {
     collector.shards[0].0.counts[Class::COMPARE_SIZE.index()].store(u64::MAX, Ordering::Relaxed);
     let before = recorder.snapshot();
     assert_eq!(before.class("compare.size").unwrap().count, u64::MAX);
-    assert!(recorder.context().predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(true)).unwrap());
+    assert!(
+        recorder
+            .context()
+            .predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(true))
+            .unwrap()
+    );
     let after = recorder.snapshot();
     assert!(after.validity.overflow, "wrapped count must be flagged");
     assert!(!after.validity.valid);
@@ -164,10 +225,15 @@ fn merge_is_exact_and_independent_of_shard_update_order() {
     let events = |ctx: &PhaseContext| {
         for i in 0..4u64 {
             let worker = ctx.for_worker((i % 3) as usize);
-            let _ = worker.predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(i % 2 == 0)).unwrap();
+            let _ = worker
+                .predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(i % 2 == 0))
+                .unwrap();
         }
         for i in 0..3u64 {
-            assert!(ctx.operation(Class::OBSERVE_METADATA, || Ok::<u64, ()>(i)).is_ok());
+            assert!(
+                ctx.operation(Class::OBSERVE_METADATA, || Ok::<u64, ()>(i))
+                    .is_ok()
+            );
         }
         ctx.denominator_regular_dispatch();
         ctx.denominator_regular_dispatch();
@@ -193,7 +259,10 @@ fn merge_is_exact_and_independent_of_shard_update_order() {
     // per-event fake times differ, so compare counts/outcomes and validity.
     for name in ["compare.size", "observe.metadata"] {
         assert_eq!(a.class(name).unwrap().count, b.class(name).unwrap().count);
-        assert_eq!(a.class(name).unwrap().outcomes, b.class(name).unwrap().outcomes);
+        assert_eq!(
+            a.class(name).unwrap().outcomes,
+            b.class(name).unwrap().outcomes
+        );
     }
     assert_eq!(a.denominators, b.denominators);
     // Sharded merge equals a same-layout run in any order.
@@ -226,7 +295,10 @@ fn merge_refuses_overflow_and_incompatible_snapshots() {
         other_clock.clock(),
     )
     .unwrap();
-    assert_eq!(one.snapshot().merge(&other.snapshot()).err(), Some(MergeError::Incompatible));
+    assert_eq!(
+        one.snapshot().merge(&other.snapshot()).err(),
+        Some(MergeError::Incompatible)
+    );
 
     #[cfg(feature = "phase-histograms")]
     {
@@ -303,11 +375,18 @@ fn configuration_bounds_are_checked() {
 #[test]
 fn class_table_constants_agree_with_the_declared_wire_names() {
     assert_eq!(Class::COMPARE_SIZE.name(), "compare.size");
-    assert_eq!(Class::EFFECT_CLONE_OR_COPY_BACKEND.status(), Status::PlatformOpaque);
+    assert_eq!(
+        Class::EFFECT_CLONE_OR_COPY_BACKEND.status(),
+        Status::PlatformOpaque
+    );
     assert_eq!(Class::OBSERVE_FIEMAP.status(), Status::Active);
     assert_eq!(Class::COMPARE_CUSTOM.domain(), Domain::Comparison);
     for def in Class::all() {
-        assert!(Class::by_name(def.name).is_some(), "round-trip for {}", def.name);
+        assert!(
+            Class::by_name(def.name).is_some(),
+            "round-trip for {}",
+            def.name
+        );
     }
     assert_eq!(CLASSES.len(), 35);
 }
@@ -318,7 +397,12 @@ fn zero_attempts_imply_zero_duration_and_an_empty_snapshot_is_valid() {
     let snapshot = recorder.snapshot();
     assert!(snapshot.validity.valid);
     assert_eq!(snapshot.used_shards, 0);
-    assert!(snapshot.classes.iter().all(|c| c.count == 0 && c.duration_ns == 0));
+    assert!(
+        snapshot
+            .classes
+            .iter()
+            .all(|c| c.count == 0 && c.duration_ns == 0)
+    );
     assert_eq!(snapshot.arithmetic_failures(), Vec::<&str>::new());
 }
 
@@ -352,9 +436,17 @@ fn concurrent_independent_runs_on_shared_shards_keep_exact_counts() {
             scope.spawn(|| {
                 for _ in 0..64 {
                     let worker = a.for_worker(0);
-                    assert!(worker.predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(true)).unwrap());
+                    assert!(
+                        worker
+                            .predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(true))
+                            .unwrap()
+                    );
                     let colliding = b.for_worker(0);
-                    assert!(colliding.operation(Class::OBSERVE_METADATA, || Ok::<(), ()>(())).is_ok());
+                    assert!(
+                        colliding
+                            .operation(Class::OBSERVE_METADATA, || Ok::<(), ()>(()))
+                            .is_ok()
+                    );
                 }
             });
         }
@@ -382,10 +474,17 @@ fn non_worker_and_worker_hints_select_expected_shards() {
     )
     .unwrap();
     let ctx = recorder.context();
-    assert!(ctx.predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(true)).unwrap()); // shard 0
+    assert!(
+        ctx.predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(true))
+            .unwrap()
+    ); // shard 0
     for worker in 0..6 {
         let hinted = ctx.for_worker(worker);
-        assert!(hinted.predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(true)).unwrap());
+        assert!(
+            hinted
+                .predicate(Class::COMPARE_SIZE, || Ok::<_, ()>(true))
+                .unwrap()
+        );
     }
     let snapshot = recorder.snapshot();
     // Hints 0..6 with P=4 select shards 1,2,3,4,1,2 — so five shards used.

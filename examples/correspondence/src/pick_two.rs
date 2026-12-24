@@ -11,9 +11,11 @@ use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
 
 use diff_dirs_tree_api::{
-    Assessment, Available, ChildChoice, CommitPlan, Comparison, ComparisonRecipe, CorrespondenceScratch, DeclaredRole, Demand, DirectoryInput, EarlyHints,
-    Execution, Kind, LaneCommit, LaneOutcome, LaneSpec, NameAdmission, ObservationPolicy, PolicyError, RootAdmission, RootBinding, ShapeDecision, ShapeInput,
-    SideDemands, SidePresence, Sides, SourceObservation, Step, Walker, WalkerConfig, WalkerError,
+    Assessment, Available, ChildChoice, CommitPlan, Comparison, ComparisonRecipe,
+    CorrespondenceScratch, DeclaredRole, Demand, DirectoryInput, EarlyHints, Execution, Kind,
+    LaneCommit, LaneOutcome, LaneSpec, NameAdmission, ObservationPolicy, PolicyError,
+    RootAdmission, RootBinding, ShapeDecision, ShapeInput, SideDemands, SidePresence, Sides,
+    SourceObservation, Step, Walker, WalkerConfig, WalkerError,
 };
 
 use crate::{build_focused_manifest, decode_os_hex, encode_os_hex, exact_comparison_bytes};
@@ -70,15 +72,27 @@ impl Cost {
 
     pub fn checked_add(self, rhs: Self) -> Result<Self, PickTwoError> {
         Ok(Self {
-            bytes: self.bytes.checked_add(rhs.bytes).ok_or(PickTwoError::ArithmeticOverflow)?,
-            files: self.files.checked_add(rhs.files).ok_or(PickTwoError::ArithmeticOverflow)?,
+            bytes: self
+                .bytes
+                .checked_add(rhs.bytes)
+                .ok_or(PickTwoError::ArithmeticOverflow)?,
+            files: self
+                .files
+                .checked_add(rhs.files)
+                .ok_or(PickTwoError::ArithmeticOverflow)?,
         })
     }
 
     pub fn checked_sub(self, rhs: Self) -> Result<Self, PickTwoError> {
         Ok(Self {
-            bytes: self.bytes.checked_sub(rhs.bytes).ok_or(PickTwoError::ArithmeticOverflow)?,
-            files: self.files.checked_sub(rhs.files).ok_or(PickTwoError::ArithmeticOverflow)?,
+            bytes: self
+                .bytes
+                .checked_sub(rhs.bytes)
+                .ok_or(PickTwoError::ArithmeticOverflow)?,
+            files: self
+                .files
+                .checked_sub(rhs.files)
+                .ok_or(PickTwoError::ArithmeticOverflow)?,
         })
     }
 }
@@ -92,7 +106,10 @@ pub struct CostBounds {
 
 impl CostBounds {
     pub fn exact(cost: Cost) -> Self {
-        Self { lower: cost, upper: cost }
+        Self {
+            lower: cost,
+            upper: cost,
+        }
     }
 
     pub fn is_exact(self) -> bool {
@@ -113,14 +130,34 @@ pub enum Save<'a> {
 pub enum PickTwoError {
     InvalidInput(String),
     Walker(WalkerError),
-    LaneFailed { lane: usize, drive_id: String, detail: String },
-    IndeterminateComparison { drive_id: String, rel: PathBuf, comparison: Comparison },
-    UnsupportedMasterKind { rel: PathBuf, kind: Kind },
-    MissingMasterMetadata { rel: PathBuf },
+    LaneFailed {
+        lane: usize,
+        drive_id: String,
+        detail: String,
+    },
+    IndeterminateComparison {
+        drive_id: String,
+        rel: PathBuf,
+        comparison: Comparison,
+    },
+    UnsupportedMasterKind {
+        rel: PathBuf,
+        kind: Kind,
+    },
+    MissingMasterMetadata {
+        rel: PathBuf,
+    },
     ArithmeticOverflow,
-    UndecidedQuote { subset: Vec<String>, bounds: CostBounds },
+    UndecidedQuote {
+        subset: Vec<String>,
+        bounds: CostBounds,
+    },
     UnsettledTrip,
-    Io { operation: &'static str, path: PathBuf, source: std::io::Error },
+    Io {
+        operation: &'static str,
+        path: PathBuf,
+        source: std::io::Error,
+    },
     CorruptSpool(String),
 }
 
@@ -129,16 +166,43 @@ impl fmt::Display for PickTwoError {
         match self {
             Self::InvalidInput(msg) => write!(f, "invalid input: {msg}"),
             Self::Walker(err) => write!(f, "walker error: {err}"),
-            Self::LaneFailed { lane, drive_id, detail } => write!(f, "lane {lane} ({drive_id}) failed: {detail}"),
-            Self::IndeterminateComparison { drive_id, rel, comparison } => {
-                write!(f, "indeterminate comparison for drive {drive_id} at {}: {comparison:?}", rel.display())
+            Self::LaneFailed {
+                lane,
+                drive_id,
+                detail,
+            } => write!(f, "lane {lane} ({drive_id}) failed: {detail}"),
+            Self::IndeterminateComparison {
+                drive_id,
+                rel,
+                comparison,
+            } => {
+                write!(
+                    f,
+                    "indeterminate comparison for drive {drive_id} at {}: {comparison:?}",
+                    rel.display()
+                )
             }
-            Self::UnsupportedMasterKind { rel, kind } => write!(f, "unsupported master entry kind {kind:?} at {}", rel.display()),
-            Self::MissingMasterMetadata { rel } => write!(f, "missing master metadata at {}", rel.display()),
+            Self::UnsupportedMasterKind { rel, kind } => write!(
+                f,
+                "unsupported master entry kind {kind:?} at {}",
+                rel.display()
+            ),
+            Self::MissingMasterMetadata { rel } => {
+                write!(f, "missing master metadata at {}", rel.display())
+            }
             Self::ArithmeticOverflow => write!(f, "checked cost arithmetic overflow"),
-            Self::UndecidedQuote { subset, bounds } => write!(f, "quote for {subset:?} is still undecided: {bounds:?}"),
-            Self::UnsettledTrip => write!(f, "trip is unsettled or still has undecided supplement cells"),
-            Self::Io { operation, path, source } => write!(f, "{operation} {}: {source}", path.display()),
+            Self::UndecidedQuote { subset, bounds } => {
+                write!(f, "quote for {subset:?} is still undecided: {bounds:?}")
+            }
+            Self::UnsettledTrip => write!(
+                f,
+                "trip is unsettled or still has undecided supplement cells"
+            ),
+            Self::Io {
+                operation,
+                path,
+                source,
+            } => write!(f, "{operation} {}: {source}", path.display()),
             Self::CorruptSpool(msg) => write!(f, "corrupt witness spool: {msg}"),
         }
     }
@@ -299,7 +363,11 @@ impl Survey {
     }
 
     /// Price any non-empty drive subset (specified by stable drive IDs) under `rule`.
-    pub fn quote_bounds(&self, selected_ids: &[&str], rule: PricingRule) -> Result<CostBounds, PickTwoError> {
+    pub fn quote_bounds(
+        &self,
+        selected_ids: &[&str],
+        rule: PricingRule,
+    ) -> Result<CostBounds, PickTwoError> {
         let mask = self.subset_mask(selected_ids)?;
         self.quote_bounds_mask(mask, rule)
     }
@@ -317,7 +385,10 @@ impl Survey {
     }
 
     /// Price all `2^N - 1` non-empty subsets of candidate drives under `rule`.
-    pub fn all_nonempty_quotes(&self, rule: PricingRule) -> Result<BTreeMap<Vec<String>, CostBounds>, PickTwoError> {
+    pub fn all_nonempty_quotes(
+        &self,
+        rule: PricingRule,
+    ) -> Result<BTreeMap<Vec<String>, CostBounds>, PickTwoError> {
         let n = self.drive_ids.len();
         let mut out = BTreeMap::new();
         for mask in 1u32..(1u32 << n) {
@@ -335,10 +406,17 @@ impl Survey {
 
     /// Choose the optimal `k`-drive subset under `rule` and an explicit `tie_break`, reporting
     /// whether the choice is settled and exactly which unknown cells (if any) remain decisive.
-    pub fn choose_with_tie_break(&self, k: usize, rule: PricingRule, tie_break: &TieBreak) -> Result<TripDecision, PickTwoError> {
+    pub fn choose_with_tie_break(
+        &self,
+        k: usize,
+        rule: PricingRule,
+        tie_break: &TieBreak,
+    ) -> Result<TripDecision, PickTwoError> {
         let n = self.drive_ids.len();
         if k == 0 || k > n {
-            return Err(PickTwoError::InvalidInput(format!("k={k} must be in 1..={n}")));
+            return Err(PickTwoError::InvalidInput(format!(
+                "k={k} must be in 1..={n}"
+            )));
         }
 
         let mut candidates: Vec<(u32, Vec<String>, CostBounds)> = Vec::new();
@@ -354,7 +432,9 @@ impl Survey {
         let best_upper_idx = candidates
             .iter()
             .enumerate()
-            .min_by(|(_, (_, a_ids, a_b)), (_, (_, b_ids, b_b))| cmp_subset_cost(a_b.upper, a_ids, b_b.upper, b_ids, tie_break))
+            .min_by(|(_, (_, a_ids, a_b)), (_, (_, b_ids, b_b))| {
+                cmp_subset_cost(a_b.upper, a_ids, b_b.upper, b_ids, tie_break)
+            })
             .map(|(idx, _)| idx)
             .expect("at least one k-subset");
 
@@ -364,13 +444,17 @@ impl Survey {
         let mut contending: Vec<(u32, Vec<String>, CostBounds)> = candidates
             .into_iter()
             .filter(|(_, ids, bounds)| {
-                cmp_subset_cost(bounds.lower, ids, best_bounds.upper, &best_ids, tie_break) != std::cmp::Ordering::Greater
+                cmp_subset_cost(bounds.lower, ids, best_bounds.upper, &best_ids, tie_break)
+                    != std::cmp::Ordering::Greater
             })
             .collect();
-        contending.sort_by(|(_, a_ids, a_b), (_, b_ids, b_b)| cmp_subset_cost(a_b.lower, a_ids, b_b.lower, b_ids, tie_break));
+        contending.sort_by(|(_, a_ids, a_b), (_, b_ids, b_b)| {
+            cmp_subset_cost(a_b.lower, a_ids, b_b.lower, b_ids, tie_break)
+        });
 
         let settled = contending.len() == 1;
-        let contending_subsets: Vec<Vec<String>> = contending.iter().map(|(_, ids, _)| ids.clone()).collect();
+        let contending_subsets: Vec<Vec<String>> =
+            contending.iter().map(|(_, ids, _)| ids.clone()).collect();
 
         // Determine per-project base assignments for the winning/best subset.
         let mut project_bases = BTreeMap::new();
@@ -427,13 +511,22 @@ impl Survey {
             return Ok(Round2Report::default());
         }
 
-        let drive_roots: BTreeMap<&str, &Path> = drives.iter().map(|d| (d.id.as_str(), d.root.as_path())).collect();
+        let drive_roots: BTreeMap<&str, &Path> = drives
+            .iter()
+            .map(|d| (d.id.as_str(), d.root.as_path()))
+            .collect();
         let mut by_drive: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
         for cell in decisive {
             if !drive_roots.contains_key(cell.drive_id.as_str()) {
-                return Err(PickTwoError::InvalidInput(format!("drive '{}' not supplied for Round 2", cell.drive_id)));
+                return Err(PickTwoError::InvalidInput(format!(
+                    "drive '{}' not supplied for Round 2",
+                    cell.drive_id
+                )));
             }
-            by_drive.entry(cell.drive_id.clone()).or_default().insert(cell.rel.clone());
+            by_drive
+                .entry(cell.drive_id.clone())
+                .or_default()
+                .insert(cell.rel.clone());
         }
 
         let mut report = Round2Report {
@@ -462,8 +555,12 @@ impl Survey {
                 ..WalkerConfig::default()
             };
 
-            let mut walker: Walker<Round2ExactPolicy, (), ()> =
-                Walker::bind_roots_with_config(policy, master, vec![LaneSpec::new(drive_root)], config)?;
+            let mut walker: Walker<Round2ExactPolicy, (), ()> = Walker::bind_roots_with_config(
+                policy,
+                master,
+                vec![LaneSpec::new(drive_root)],
+                config,
+            )?;
 
             let mut seen_leaves: BTreeMap<PathBuf, bool> = BTreeMap::new();
             let mut fatal: Option<PickTwoError> = None;
@@ -474,9 +571,9 @@ impl Survey {
                     None => break,
                     Some(Step::Group(g)) => {
                         if g.has_unwinding_lanes() {
-                            let detail = g
-                                .first_unwinding_error_message()
-                                .unwrap_or_else(|| "lane failed during Round 2 observation".to_owned());
+                            let detail = g.first_unwinding_error_message().unwrap_or_else(|| {
+                                "lane failed during Round 2 observation".to_owned()
+                            });
                             abort_msg = Some(detail.clone());
                             fatal = Some(PickTwoError::LaneFailed {
                                 lane: 0,
@@ -488,30 +585,52 @@ impl Survey {
                             if let Some(obs) = g.lane(0) {
                                 for i in 0..obs.len() {
                                     let entry = obs.entry(i);
-                                    if entry.declared_role != Some(DeclaredRole::Endpoint) || !rel_set.contains(entry.rel) {
+                                    if entry.declared_role != Some(DeclaredRole::Endpoint)
+                                        || !rel_set.contains(entry.rel)
+                                    {
                                         continue;
                                     }
-                                    report.comparison_bytes = report.comparison_bytes.saturating_add(exact_comparison_bytes(&entry));
-                                    let good = match (entry.source_kind(), entry.target_kind(), entry.comparison) {
-                                        (SourceObservation::Observed(Available::Present(Kind::File)), Available::Present(Kind::File), Comparison::Equal) => {
-                                            true
-                                        }
+                                    report.comparison_bytes = report
+                                        .comparison_bytes
+                                        .saturating_add(exact_comparison_bytes(&entry));
+                                    let good = match (
+                                        entry.source_kind(),
+                                        entry.target_kind(),
+                                        entry.comparison,
+                                    ) {
                                         (
-                                            SourceObservation::Observed(Available::Present(Kind::File)),
+                                            SourceObservation::Observed(Available::Present(
+                                                Kind::File,
+                                            )),
+                                            Available::Present(Kind::File),
+                                            Comparison::Equal,
+                                        ) => true,
+                                        (
+                                            SourceObservation::Observed(Available::Present(
+                                                Kind::File,
+                                            )),
                                             Available::Present(Kind::File),
                                             Comparison::Different,
                                         ) => false,
                                         (
-                                            SourceObservation::Observed(Available::Present(Kind::File)),
+                                            SourceObservation::Observed(Available::Present(
+                                                Kind::File,
+                                            )),
                                             Available::Absent | Available::Present(_),
                                             Comparison::Different | Comparison::NotAssessed,
                                         ) => false,
-                                        (_, _, comp @ (Comparison::Unsupported { .. } | Comparison::Unresolved { .. })) => {
-                                            group_err = Some(PickTwoError::IndeterminateComparison {
-                                                drive_id: drive_id.clone(),
-                                                rel: entry.rel.to_path_buf(),
-                                                comparison: comp,
-                                            });
+                                        (
+                                            _,
+                                            _,
+                                            comp @ (Comparison::Unsupported { .. }
+                                            | Comparison::Unresolved { .. }),
+                                        ) => {
+                                            group_err =
+                                                Some(PickTwoError::IndeterminateComparison {
+                                                    drive_id: drive_id.clone(),
+                                                    rel: entry.rel.to_path_buf(),
+                                                    comparison: comp,
+                                                });
                                             break;
                                         }
                                         _ => false,
@@ -550,7 +669,10 @@ impl Survey {
                 return Err(PickTwoError::LaneFailed {
                     lane: 0,
                     drive_id: drive_id.clone(),
-                    detail: format!("unexpected Round 2 lane outcome: {:?}", walker.lane_outcome(0)),
+                    detail: format!(
+                        "unexpected Round 2 lane outcome: {:?}",
+                        walker.lane_outcome(0)
+                    ),
                 });
             }
 
@@ -580,12 +702,22 @@ impl Survey {
 
     /// Stream the application-owned witness spool (after candidate drives have been unplugged!)
     /// and return the exact sorted relative paths required on the supplement for `trip`.
-    pub fn supplement(&self, trip: &TripDecision, spool_path: &Path) -> Result<Vec<PathBuf>, PickTwoError> {
+    pub fn supplement(
+        &self,
+        trip: &TripDecision,
+        spool_path: &Path,
+    ) -> Result<Vec<PathBuf>, PickTwoError> {
         if !trip.settled || !trip.decisive_for_construction.is_empty() {
             return Err(PickTwoError::UnsettledTrip);
         }
 
-        let chosen_mask = self.subset_mask(&trip.chosen_drives.iter().map(String::as_str).collect::<Vec<_>>())?;
+        let chosen_mask = self.subset_mask(
+            &trip
+                .chosen_drives
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+        )?;
         let mut project_base_bits: BTreeMap<OsString, u32> = BTreeMap::new();
         if trip.rule == PricingRule::OneBasePerProject {
             for (proj, drive_id) in &trip.project_bases {
@@ -593,7 +725,9 @@ impl Survey {
                     .drive_ids
                     .iter()
                     .position(|id| id == drive_id)
-                    .ok_or_else(|| PickTwoError::InvalidInput(format!("unknown base drive '{drive_id}'")))?;
+                    .ok_or_else(|| {
+                        PickTwoError::InvalidInput(format!("unknown base drive '{drive_id}'"))
+                    })?;
                 project_base_bits.insert(proj.clone(), 1u32 << idx);
             }
         }
@@ -626,9 +760,12 @@ impl Survey {
                     !def_hit
                 }
                 PricingRule::OneBasePerProject => {
-                    let base_bit = *project_base_bits
-                        .get(&row.project)
-                        .ok_or_else(|| PickTwoError::CorruptSpool(format!("missing project base for {:?}", row.project)))?;
+                    let base_bit = *project_base_bits.get(&row.project).ok_or_else(|| {
+                        PickTwoError::CorruptSpool(format!(
+                            "missing project base for {:?}",
+                            row.project
+                        ))
+                    })?;
                     let def_hit = (row.definite_mask & base_bit) != 0;
                     let poss_hit = (row.possible_mask & base_bit) != 0;
                     if !def_hit && poss_hit {
@@ -642,11 +779,20 @@ impl Survey {
             }
         }
 
-        paths.sort_by(|a, b| a.as_os_str().as_encoded_bytes().cmp(b.as_os_str().as_encoded_bytes()));
+        paths.sort_by(|a, b| {
+            a.as_os_str()
+                .as_encoded_bytes()
+                .cmp(b.as_os_str().as_encoded_bytes())
+        });
         Ok(paths)
     }
 
-    fn apply_resolved_cell(&mut self, rel: &Path, canon_idx: usize, is_good: bool) -> Result<(), PickTwoError> {
+    fn apply_resolved_cell(
+        &mut self,
+        rel: &Path,
+        canon_idx: usize,
+        is_good: bool,
+    ) -> Result<(), PickTwoError> {
         let Some(rec) = self.unknown_files.get_mut(rel) else {
             return Ok(());
         };
@@ -656,33 +802,44 @@ impl Survey {
             return Ok(());
         }
 
-        let cost = Cost { bytes: rec.bytes, files: 1 };
+        let cost = Cost {
+            bytes: rec.bytes,
+            files: 1,
+        };
         let old_def = rec.definite_mask as usize;
         let old_poss = rec.possible_mask as usize;
 
         if is_good {
             rec.definite_mask |= bit;
             let new_def = rec.definite_mask as usize;
-            self.definite_histogram[old_def] = self.definite_histogram[old_def].checked_sub(cost)?;
-            self.definite_histogram[new_def] = self.definite_histogram[new_def].checked_add(cost)?;
+            self.definite_histogram[old_def] =
+                self.definite_histogram[old_def].checked_sub(cost)?;
+            self.definite_histogram[new_def] =
+                self.definite_histogram[new_def].checked_add(cost)?;
             if let Some(proj_name) = &rec.project {
                 if let Some(proj) = self.projects.iter_mut().find(|p| &p.project == proj_name) {
-                    proj.definite_missing[canon_idx] = proj.definite_missing[canon_idx].checked_sub(cost)?;
+                    proj.definite_missing[canon_idx] =
+                        proj.definite_missing[canon_idx].checked_sub(cost)?;
                 }
             } else {
-                self.root_files_definite_missing[canon_idx] = self.root_files_definite_missing[canon_idx].checked_sub(cost)?;
+                self.root_files_definite_missing[canon_idx] =
+                    self.root_files_definite_missing[canon_idx].checked_sub(cost)?;
             }
         } else {
             rec.possible_mask &= !bit;
             let new_poss = rec.possible_mask as usize;
-            self.possible_histogram[old_poss] = self.possible_histogram[old_poss].checked_sub(cost)?;
-            self.possible_histogram[new_poss] = self.possible_histogram[new_poss].checked_add(cost)?;
+            self.possible_histogram[old_poss] =
+                self.possible_histogram[old_poss].checked_sub(cost)?;
+            self.possible_histogram[new_poss] =
+                self.possible_histogram[new_poss].checked_add(cost)?;
             if let Some(proj_name) = &rec.project {
                 if let Some(proj) = self.projects.iter_mut().find(|p| &p.project == proj_name) {
-                    proj.possible_missing[canon_idx] = proj.possible_missing[canon_idx].checked_add(cost)?;
+                    proj.possible_missing[canon_idx] =
+                        proj.possible_missing[canon_idx].checked_add(cost)?;
                 }
             } else {
-                self.root_files_possible_missing[canon_idx] = self.root_files_possible_missing[canon_idx].checked_add(cost)?;
+                self.root_files_possible_missing[canon_idx] =
+                    self.root_files_possible_missing[canon_idx].checked_add(cost)?;
             }
         }
 
@@ -692,7 +849,11 @@ impl Survey {
         Ok(())
     }
 
-    fn rewrite_spool_with_resolutions(&self, spool_path: &Path, resolved: &BTreeMap<(PathBuf, usize), bool>) -> Result<(), PickTwoError> {
+    fn rewrite_spool_with_resolutions(
+        &self,
+        spool_path: &Path,
+        resolved: &BTreeMap<(PathBuf, usize), bool>,
+    ) -> Result<(), PickTwoError> {
         let orig = File::open(spool_path).map_err(|source| PickTwoError::Io {
             operation: "open witness spool for update",
             path: spool_path.to_path_buf(),
@@ -734,7 +895,15 @@ impl Survey {
                     }
                 }
             }
-            write_spool_row(&mut writer, &row.project, &row.rel, row.bytes, row.definite_mask, row.possible_mask).map_err(|source| PickTwoError::Io {
+            write_spool_row(
+                &mut writer,
+                &row.project,
+                &row.rel,
+                row.bytes,
+                row.definite_mask,
+                row.possible_mask,
+            )
+            .map_err(|source| PickTwoError::Io {
                 operation: "write updated witness spool row",
                 path: tmp_path.clone(),
                 source,
@@ -756,15 +925,16 @@ impl Survey {
 
     fn subset_mask(&self, selected_ids: &[&str]) -> Result<u32, PickTwoError> {
         if selected_ids.is_empty() {
-            return Err(PickTwoError::InvalidInput("drive subset must be non-empty".to_owned()));
+            return Err(PickTwoError::InvalidInput(
+                "drive subset must be non-empty".to_owned(),
+            ));
         }
         let mut mask = 0u32;
         for &id in selected_ids {
-            let idx = self
-                .drive_ids
-                .iter()
-                .position(|d| d == id)
-                .ok_or_else(|| PickTwoError::InvalidInput(format!("unknown drive ID '{id}'")))?;
+            let idx =
+                self.drive_ids.iter().position(|d| d == id).ok_or_else(|| {
+                    PickTwoError::InvalidInput(format!("unknown drive ID '{id}'"))
+                })?;
             mask |= 1u32 << idx;
         }
         Ok(mask)
@@ -805,11 +975,19 @@ impl Survey {
                     lower = lower.checked_add(proj_lower)?;
                     upper = upper.checked_add(proj_upper)?;
                 }
-                if self.root_files_definite_missing.iter().any(|c| *c != Cost::ZERO)
-                    || self.root_files_possible_missing.iter().any(|c| *c != Cost::ZERO)
+                if self
+                    .root_files_definite_missing
+                    .iter()
+                    .any(|c| *c != Cost::ZERO)
+                    || self
+                        .root_files_possible_missing
+                        .iter()
+                        .any(|c| *c != Cost::ZERO)
                 {
-                    lower = lower.checked_add(min_cost_in_mask(&self.root_files_possible_missing, mask))?;
-                    upper = upper.checked_add(min_cost_in_mask(&self.root_files_definite_missing, mask))?;
+                    lower = lower
+                        .checked_add(min_cost_in_mask(&self.root_files_possible_missing, mask))?;
+                    upper = upper
+                        .checked_add(min_cost_in_mask(&self.root_files_definite_missing, mask))?;
                 }
                 Ok(CostBounds { lower, upper })
             }
@@ -822,7 +1000,9 @@ impl Survey {
     /// optimality), breaking ties by lowest canonical drive index (lexicographic stable drive ID).
     fn pick_project_base_idx(&self, proj: &ProjectTotals, mask: u32) -> usize {
         let min_possible = min_cost_in_mask(&proj.possible_missing, mask);
-        if let Some(proven_opt) = (0..self.drive_ids.len()).find(|&i| (mask & (1u32 << i)) != 0 && proj.definite_missing[i] == min_possible) {
+        if let Some(proven_opt) = (0..self.drive_ids.len())
+            .find(|&i| (mask & (1u32 << i)) != 0 && proj.definite_missing[i] == min_possible)
+        {
             return proven_opt;
         }
         (0..self.drive_ids.len())
@@ -831,7 +1011,12 @@ impl Survey {
             .expect("non-empty subset mask")
     }
 
-    fn collect_affecting_unknowns(&self, mask: u32, rule: PricingRule, out: &mut BTreeSet<UndecidedCell>) {
+    fn collect_affecting_unknowns(
+        &self,
+        mask: u32,
+        rule: PricingRule,
+        out: &mut BTreeSet<UndecidedCell>,
+    ) {
         match rule {
             PricingRule::FreeMixing => {
                 for rec in self.unknown_files.values() {
@@ -861,13 +1046,18 @@ impl Survey {
                     }
                     // Only drives in `mask` whose possible_missing < proj_upper can improve this project!
                     let improving_drives_mask: u32 = (0..self.drive_ids.len())
-                        .filter(|&i| (mask & (1u32 << i)) != 0 && proj.possible_missing[i] < proj_upper && proj.possible_missing[i] < proj.definite_missing[i])
+                        .filter(|&i| {
+                            (mask & (1u32 << i)) != 0
+                                && proj.possible_missing[i] < proj_upper
+                                && proj.possible_missing[i] < proj.definite_missing[i]
+                        })
                         .fold(0u32, |acc, i| acc | (1u32 << i));
                     for rec in self.unknown_files.values() {
                         if rec.project.as_ref() != Some(&proj.project) {
                             continue;
                         }
-                        let relevant = (rec.possible_mask & !rec.definite_mask) & improving_drives_mask;
+                        let relevant =
+                            (rec.possible_mask & !rec.definite_mask) & improving_drives_mask;
                         for (i, id) in self.drive_ids.iter().enumerate() {
                             if (relevant & (1u32 << i)) != 0 {
                                 out.insert(UndecidedCell {
@@ -884,7 +1074,12 @@ impl Survey {
         }
     }
 
-    fn collect_construction_unknowns(&self, winner_mask: u32, rule: PricingRule, out: &mut BTreeSet<UndecidedCell>) {
+    fn collect_construction_unknowns(
+        &self,
+        winner_mask: u32,
+        rule: PricingRule,
+        out: &mut BTreeSet<UndecidedCell>,
+    ) {
         match rule {
             PricingRule::FreeMixing => {
                 // Any file where winner_mask has no definite copy but has a possible copy needs resolution
@@ -903,13 +1098,17 @@ impl Survey {
                     // Otherwise we need to resolve unknowns for drives in `winner_mask` that could still
                     // become the optimal base OR for `chosen_base_idx` itself.
                     let relevant_drives_mask: u32 = (0..self.drive_ids.len())
-                        .filter(|&i| (winner_mask & (1u32 << i)) != 0 && proj.possible_missing[i] < proj.definite_missing[i])
+                        .filter(|&i| {
+                            (winner_mask & (1u32 << i)) != 0
+                                && proj.possible_missing[i] < proj.definite_missing[i]
+                        })
                         .fold(0u32, |acc, i| acc | (1u32 << i));
                     for rec in self.unknown_files.values() {
                         if rec.project.as_ref() != Some(&proj.project) {
                             continue;
                         }
-                        let relevant = (rec.possible_mask & !rec.definite_mask) & relevant_drives_mask;
+                        let relevant =
+                            (rec.possible_mask & !rec.definite_mask) & relevant_drives_mask;
                         for (i, id) in self.drive_ids.iter().enumerate() {
                             if (relevant & (1u32 << i)) != 0 {
                                 out.insert(UndecidedCell {
@@ -936,29 +1135,42 @@ fn min_cost_in_mask(costs: &[Cost], mask: u32) -> Cost {
         .expect("non-empty subset mask")
 }
 
-fn cmp_subset_cost(a_cost: Cost, a_ids: &[String], b_cost: Cost, b_ids: &[String], tie_break: &TieBreak) -> std::cmp::Ordering {
-    a_cost
-        .cmp(&b_cost)
-        .then_with(|| match tie_break {
-            TieBreak::Lexicographic => a_ids.cmp(b_ids),
-            TieBreak::PreferDrive(pref) => {
-                let a_has = a_ids.iter().any(|id| id == pref);
-                let b_has = b_ids.iter().any(|id| id == pref);
-                // `true` (has preferred drive) should sort BEFORE `false`.
-                b_has.cmp(&a_has).then_with(|| a_ids.cmp(b_ids))
-            }
-        })
+fn cmp_subset_cost(
+    a_cost: Cost,
+    a_ids: &[String],
+    b_cost: Cost,
+    b_ids: &[String],
+    tie_break: &TieBreak,
+) -> std::cmp::Ordering {
+    a_cost.cmp(&b_cost).then_with(|| match tie_break {
+        TieBreak::Lexicographic => a_ids.cmp(b_ids),
+        TieBreak::PreferDrive(pref) => {
+            let a_has = a_ids.iter().any(|id| id == pref);
+            let b_has = b_ids.iter().any(|id| id == pref);
+            // `true` (has preferred drive) should sort BEFORE `false`.
+            b_has.cmp(&a_has).then_with(|| a_ids.cmp(b_ids))
+        }
+    })
 }
 
 /// Run the **dense carrier** Pick Two survey (all `N` lanes descend every master directory;
 /// lane `0` carries the joint postorder accumulator via `Walker`'s built-in `A = Option<Box<DirAcc>>`).
-pub fn survey_dense(master: &Path, drives: &[DriveSpec], save: Save<'_>) -> Result<Survey, PickTwoError> {
+pub fn survey_dense(
+    master: &Path,
+    drives: &[DriveSpec],
+    save: Save<'_>,
+) -> Result<Survey, PickTwoError> {
     survey_dense_with_withhold(master, drives, save, |_, _| false)
 }
 
 /// Run the **dense carrier** Pick Two survey with a caller-supplied Round 1 withholding predicate
 /// `withhold(drive_id, rel_path)` that omits `exact_bytes()` on selected equal-size regular pairs.
-pub fn survey_dense_with_withhold<F>(master: &Path, drives: &[DriveSpec], save: Save<'_>, withhold: F) -> Result<Survey, PickTwoError>
+pub fn survey_dense_with_withhold<F>(
+    master: &Path,
+    drives: &[DriveSpec],
+    save: Save<'_>,
+    withhold: F,
+) -> Result<Survey, PickTwoError>
 where
     F: Fn(&str, &Path) -> bool + Sync,
 {
@@ -971,7 +1183,10 @@ where
         dense_descend_missing: true,
     };
 
-    let lane_specs: Vec<LaneSpec<(), Option<Box<DirAcc>>>> = drives.iter().map(|d| LaneSpec::with_state(&d.root, (), None)).collect();
+    let lane_specs: Vec<LaneSpec<(), Option<Box<DirAcc>>>> = drives
+        .iter()
+        .map(|d| LaneSpec::with_state(&d.root, (), None))
+        .collect();
     let config = WalkerConfig {
         execution: Execution::Sequential,
         input: DirectoryInput::Physical,
@@ -1008,7 +1223,8 @@ where
                 } else {
                     let participating = g.participating_lanes();
                     if participating.len() != n {
-                        let detail = format!("expected {n} participating lanes, got {participating:?}");
+                        let detail =
+                            format!("expected {n} participating lanes, got {participating:?}");
                         abort_msg = Some(detail.clone());
                         fatal = Some(PickTwoError::LaneFailed {
                             lane: 0,
@@ -1019,11 +1235,12 @@ where
                         let rel = g.relative().to_path_buf();
                         let res = (|| -> Result<DirAcc, PickTwoError> {
                             for &lane_id in &participating {
-                                let obs = g.lane(lane_id).ok_or_else(|| PickTwoError::LaneFailed {
-                                    lane: lane_id,
-                                    drive_id: prep.input_order[lane_id].clone(),
-                                    detail: "missing expected dense lane".to_owned(),
-                                })?;
+                                let obs =
+                                    g.lane(lane_id).ok_or_else(|| PickTwoError::LaneFailed {
+                                        lane: lane_id,
+                                        drive_id: prep.input_order[lane_id].clone(),
+                                        detail: "missing expected dense lane".to_owned(),
+                                    })?;
                                 base_possible[lane_id] = obs.context().base_possible;
                             }
 
@@ -1036,7 +1253,11 @@ where
                                     return Err(PickTwoError::LaneFailed {
                                         lane: 0,
                                         drive_id: prep.input_order[0].clone(),
-                                        detail: format!("dense row {} exposed by {} lanes, expected {n}", row.relative().display(), row.len()),
+                                        detail: format!(
+                                            "dense row {} exposed by {} lanes, expected {n}",
+                                            row.relative().display(),
+                                            row.len()
+                                        ),
                                     });
                                 }
                                 admitted_lane_entries += row.len();
@@ -1049,7 +1270,10 @@ where
                                         return Err(PickTwoError::LaneFailed {
                                             lane: 0,
                                             drive_id: prep.input_order[0].clone(),
-                                            detail: format!("expected present master entry at {}, got {other:?}", entry_rel.display()),
+                                            detail: format!(
+                                                "expected present master entry at {}, got {other:?}",
+                                                entry_rel.display()
+                                            ),
                                         });
                                     }
                                 };
@@ -1079,8 +1303,14 @@ where
                                 let mut possible_mask = 0u32;
 
                                 for (lane_id, ej) in row.members() {
-                                    comparison_bytes = comparison_bytes.saturating_add(exact_comparison_bytes(&ej));
-                                    let state = classify_file_entry(base_possible[lane_id], bytes, &ej, &prep.input_order[lane_id])?;
+                                    comparison_bytes = comparison_bytes
+                                        .saturating_add(exact_comparison_bytes(&ej));
+                                    let state = classify_file_entry(
+                                        base_possible[lane_id],
+                                        bytes,
+                                        &ej,
+                                        &prep.input_order[lane_id],
+                                    )?;
                                     let canon_bit = 1u32 << prep.lane_to_canon[lane_id];
                                     match state {
                                         CopyState::Good => {
@@ -1109,7 +1339,13 @@ where
                                 }
                                 if let Some(sp) = spool.as_mut() {
                                     let proj_os = project.as_deref().unwrap_or(OsStr::new(""));
-                                    sp.write_row(proj_os, entry_rel, bytes, definite_mask, possible_mask)?;
+                                    sp.write_row(
+                                        proj_os,
+                                        entry_rel,
+                                        bytes,
+                                        definite_mask,
+                                        possible_mask,
+                                    )?;
                                 }
                             }
                             Ok(local)
@@ -1117,7 +1353,8 @@ where
 
                         match res {
                             Ok(local) => {
-                                *g.lane_acc_mut(CARRIER).expect("carrier lane") = Some(Box::new(local));
+                                *g.lane_acc_mut(CARRIER).expect("carrier lane") =
+                                    Some(Box::new(local));
                                 g.commit_default();
                             }
                             Err(err) => {
@@ -1129,7 +1366,9 @@ where
                 }
             }
             Some(Step::Finish(f)) if f.lane == CARRIER => {
-                let subtotal = *f.acc.expect("carrier accumulator initialized on group entry");
+                let subtotal = *f
+                    .acc
+                    .expect("carrier accumulator initialized on group entry");
                 if let Some(parent) = f.parent_acc {
                     let parent_acc = parent.as_mut().expect("parent carrier accumulator");
                     if let Err(err) = parent_acc.absorb_child(&f.relative, subtotal) {
@@ -1168,13 +1407,17 @@ where
         None => 0,
     };
 
-    let final_acc = root_acc.ok_or_else(|| PickTwoError::InvalidInput("root frame never finished".to_owned()))?;
+    let final_acc = root_acc
+        .ok_or_else(|| PickTwoError::InvalidInput("root frame never finished".to_owned()))?;
     let metrics = build_metrics(
         &walker,
         &prep.input_order,
         comparison_bytes,
         admitted_lane_entries,
-        unknown_files.values().map(|r| (r.possible_mask & !r.definite_mask).count_ones() as usize).sum(),
+        unknown_files
+            .values()
+            .map(|r| (r.possible_mask & !r.definite_mask).count_ones() as usize)
+            .sum(),
         spooled_rows,
     );
 
@@ -1199,12 +1442,21 @@ where
 /// `Sides::SOURCE_ONLY` to account for the master bytes without paying `N` lanes to say "no".
 /// Because lane `0` itself may retire on a branch another drive possesses, postorder folding
 /// uses a small `O(depth)` coordinate fold stack in user code.
-pub fn survey_sparse(master: &Path, drives: &[DriveSpec], save: Save<'_>) -> Result<Survey, PickTwoError> {
+pub fn survey_sparse(
+    master: &Path,
+    drives: &[DriveSpec],
+    save: Save<'_>,
+) -> Result<Survey, PickTwoError> {
     survey_sparse_with_withhold(master, drives, save, |_, _| false)
 }
 
 /// Sparse base-retiring survey with caller-supplied Round 1 comparison withholding.
-pub fn survey_sparse_with_withhold<F>(master: &Path, drives: &[DriveSpec], save: Save<'_>, withhold: F) -> Result<Survey, PickTwoError>
+pub fn survey_sparse_with_withhold<F>(
+    master: &Path,
+    drives: &[DriveSpec],
+    save: Save<'_>,
+    withhold: F,
+) -> Result<Survey, PickTwoError>
 where
     F: Fn(&str, &Path) -> bool + Sync,
 {
@@ -1261,147 +1513,172 @@ where
                     let participating = g.participating_lanes();
                     let rel = g.relative().to_path_buf();
 
-                    let res = (|| -> Result<(DirAcc, CommitPlan<LaneCtx, (), ()>), PickTwoError> {
-                        for &lane_id in &participating {
-                            let obs = g.lane(lane_id).ok_or_else(|| PickTwoError::LaneFailed {
-                                lane: lane_id,
-                                drive_id: prep.input_order[lane_id].clone(),
-                                detail: "missing participating sparse lane".to_owned(),
-                            })?;
-                            base_possible[lane_id] = obs.context().base_possible;
-                        }
-
-                        let mut local = DirAcc::new(n);
-                        let project = project_of_relative(&rel);
-                        let mut per_lane_descents: Vec<Vec<ChildChoice<LaneCtx, (), ()>>> = (0..participating.len()).map(|_| Vec::new()).collect();
-                        let mut rows = g.correspondences_with(&participating, &mut scratch);
-
-                        while let Some(row) = rows.next_row() {
-                            if row.len() != participating.len() {
-                                return Err(PickTwoError::LaneFailed {
-                                    lane: participating[0],
-                                    drive_id: prep.input_order[participating[0]].clone(),
-                                    detail: format!(
-                                        "sparse row {} exposed by {} lanes, expected {}",
-                                        row.relative().display(),
-                                        row.len(),
-                                        participating.len()
-                                    ),
-                                });
+                    let res =
+                        (|| -> Result<(DirAcc, CommitPlan<LaneCtx, (), ()>), PickTwoError> {
+                            for &lane_id in &participating {
+                                let obs =
+                                    g.lane(lane_id).ok_or_else(|| PickTwoError::LaneFailed {
+                                        lane: lane_id,
+                                        drive_id: prep.input_order[lane_id].clone(),
+                                        detail: "missing participating sparse lane".to_owned(),
+                                    })?;
+                                base_possible[lane_id] = obs.context().base_possible;
                             }
-                            admitted_lane_entries += row.len();
-                            let name = row.name();
-                            let entry_rel = row.relative();
-                            let (first_lane, e0) = row.members().next().expect("non-empty row");
 
-                            let master_kind = match e0.source_kind() {
-                                SourceObservation::Observed(Available::Present(k)) => k,
-                                other => {
+                            let mut local = DirAcc::new(n);
+                            let project = project_of_relative(&rel);
+                            let mut per_lane_descents: Vec<Vec<ChildChoice<LaneCtx, (), ()>>> =
+                                (0..participating.len()).map(|_| Vec::new()).collect();
+                            let mut rows = g.correspondences_with(&participating, &mut scratch);
+
+                            while let Some(row) = rows.next_row() {
+                                if row.len() != participating.len() {
                                     return Err(PickTwoError::LaneFailed {
-                                        lane: first_lane,
-                                        drive_id: prep.input_order[first_lane].clone(),
-                                        detail: format!("expected present master entry at {}, got {other:?}", entry_rel.display()),
+                                        lane: participating[0],
+                                        drive_id: prep.input_order[participating[0]].clone(),
+                                        detail: format!(
+                                            "sparse row {} exposed by {} lanes, expected {}",
+                                            row.relative().display(),
+                                            row.len(),
+                                            participating.len()
+                                        ),
                                     });
                                 }
-                            };
+                                admitted_lane_entries += row.len();
+                                let name = row.name();
+                                let entry_rel = row.relative();
+                                let (first_lane, e0) = row.members().next().expect("non-empty row");
 
-                            match master_kind {
-                                Kind::Directory => {
-                                    let mut any_contender = false;
-                                    for (pos, (lane_id, ej)) in row.members().enumerate() {
-                                        if base_possible[lane_id] && ej.target_kind() == Available::Present(Kind::Directory) {
-                                            any_contender = true;
-                                            per_lane_descents[pos].push(ChildChoice {
+                                let master_kind = match e0.source_kind() {
+                                    SourceObservation::Observed(Available::Present(k)) => k,
+                                    other => {
+                                        return Err(PickTwoError::LaneFailed {
+                                            lane: first_lane,
+                                            drive_id: prep.input_order[first_lane].clone(),
+                                            detail: format!(
+                                                "expected present master entry at {}, got {other:?}",
+                                                entry_rel.display()
+                                            ),
+                                        });
+                                    }
+                                };
+
+                                match master_kind {
+                                    Kind::Directory => {
+                                        let mut any_contender = false;
+                                        for (pos, (lane_id, ej)) in row.members().enumerate() {
+                                            if base_possible[lane_id]
+                                                && ej.target_kind()
+                                                    == Available::Present(Kind::Directory)
+                                            {
+                                                any_contender = true;
+                                                per_lane_descents[pos].push(ChildChoice {
+                                                    name: name.to_os_string(),
+                                                    sides: Sides::BOTH,
+                                                    context: LaneCtx {
+                                                        base_possible: true,
+                                                    },
+                                                    state: (),
+                                                    acc: (),
+                                                });
+                                            }
+                                        }
+                                        if !any_contender {
+                                            per_lane_descents[0].push(ChildChoice {
                                                 name: name.to_os_string(),
-                                                sides: Sides::BOTH,
-                                                context: LaneCtx { base_possible: true },
+                                                sides: Sides::SOURCE_ONLY,
+                                                context: LaneCtx {
+                                                    base_possible: false,
+                                                },
                                                 state: (),
                                                 acc: (),
                                             });
                                         }
+                                        continue;
                                     }
-                                    if !any_contender {
-                                        per_lane_descents[0].push(ChildChoice {
-                                            name: name.to_os_string(),
-                                            sides: Sides::SOURCE_ONLY,
-                                            context: LaneCtx { base_possible: false },
-                                            state: (),
-                                            acc: (),
+                                    Kind::File => {}
+                                    other => {
+                                        return Err(PickTwoError::UnsupportedMasterKind {
+                                            rel: entry_rel.to_path_buf(),
+                                            kind: other,
                                         });
                                     }
-                                    continue;
                                 }
-                                Kind::File => {}
-                                other => {
-                                    return Err(PickTwoError::UnsupportedMasterKind {
+
+                                let bytes = e0
+                                    .source
+                                    .observed()
+                                    .flatten()
+                                    .and_then(|s| s.attributes.present())
+                                    .map(|m| m.len())
+                                    .ok_or_else(|| PickTwoError::MissingMasterMetadata {
                                         rel: entry_rel.to_path_buf(),
-                                        kind: other,
-                                    });
-                                }
-                            }
+                                    })?;
 
-                            let bytes = e0
-                                .source
-                                .observed()
-                                .flatten()
-                                .and_then(|s| s.attributes.present())
-                                .map(|m| m.len())
-                                .ok_or_else(|| PickTwoError::MissingMasterMetadata {
-                                    rel: entry_rel.to_path_buf(),
-                                })?;
+                                let mut definite_mask = 0u32;
+                                let mut possible_mask = 0u32;
 
-                            let mut definite_mask = 0u32;
-                            let mut possible_mask = 0u32;
-
-                            for (lane_id, ej) in row.members() {
-                                comparison_bytes = comparison_bytes.saturating_add(exact_comparison_bytes(&ej));
-                                let state = classify_file_entry(base_possible[lane_id], bytes, &ej, &prep.input_order[lane_id])?;
-                                let canon_bit = 1u32 << prep.lane_to_canon[lane_id];
-                                match state {
-                                    CopyState::Good => {
-                                        definite_mask |= canon_bit;
-                                        possible_mask |= canon_bit;
+                                for (lane_id, ej) in row.members() {
+                                    comparison_bytes = comparison_bytes
+                                        .saturating_add(exact_comparison_bytes(&ej));
+                                    let state = classify_file_entry(
+                                        base_possible[lane_id],
+                                        bytes,
+                                        &ej,
+                                        &prep.input_order[lane_id],
+                                    )?;
+                                    let canon_bit = 1u32 << prep.lane_to_canon[lane_id];
+                                    match state {
+                                        CopyState::Good => {
+                                            definite_mask |= canon_bit;
+                                            possible_mask |= canon_bit;
+                                        }
+                                        CopyState::Unknown => {
+                                            possible_mask |= canon_bit;
+                                        }
+                                        CopyState::Bad => {}
                                     }
-                                    CopyState::Unknown => {
-                                        possible_mask |= canon_bit;
-                                    }
-                                    CopyState::Bad => {}
                                 }
-                            }
 
-                            local.record_file(bytes, definite_mask, possible_mask)?;
-                            if definite_mask != possible_mask {
-                                unknown_files.insert(
-                                    entry_rel.to_path_buf(),
-                                    FileUnknownRecord {
-                                        project: project.clone(),
-                                        rel: entry_rel.to_path_buf(),
+                                local.record_file(bytes, definite_mask, possible_mask)?;
+                                if definite_mask != possible_mask {
+                                    unknown_files.insert(
+                                        entry_rel.to_path_buf(),
+                                        FileUnknownRecord {
+                                            project: project.clone(),
+                                            rel: entry_rel.to_path_buf(),
+                                            bytes,
+                                            definite_mask,
+                                            possible_mask,
+                                        },
+                                    );
+                                }
+                                if let Some(sp) = spool.as_mut() {
+                                    let proj_os = project.as_deref().unwrap_or(OsStr::new(""));
+                                    sp.write_row(
+                                        proj_os,
+                                        entry_rel,
                                         bytes,
                                         definite_mask,
                                         possible_mask,
-                                    },
-                                );
+                                    )?;
+                                }
                             }
-                            if let Some(sp) = spool.as_mut() {
-                                let proj_os = project.as_deref().unwrap_or(OsStr::new(""));
-                                sp.write_row(proj_os, entry_rel, bytes, definite_mask, possible_mask)?;
-                            }
-                        }
 
-                        let plan = CommitPlan {
-                            lanes: participating
-                                .iter()
-                                .copied()
-                                .zip(per_lane_descents)
-                                .map(|(lane, child_descents)| LaneCommit {
-                                    lane,
-                                    child_descents,
-                                    extra_pruned_children: 0,
-                                })
-                                .collect(),
-                        };
-                        Ok((local, plan))
-                    })();
+                            let plan = CommitPlan {
+                                lanes: participating
+                                    .iter()
+                                    .copied()
+                                    .zip(per_lane_descents)
+                                    .map(|(lane, child_descents)| LaneCommit {
+                                        lane,
+                                        child_descents,
+                                        extra_pruned_children: 0,
+                                    })
+                                    .collect(),
+                            };
+                            Ok((local, plan))
+                        })();
 
                     match res {
                         Ok((local, plan)) => {
@@ -1429,7 +1706,8 @@ where
                 if top.remaining_lanes == 0 {
                     let finished = fold_stack.pop().expect("finished coordinate fold frame");
                     if let Some(parent) = fold_stack.last_mut() {
-                        if let Err(err) = parent.acc.absorb_child(&finished.relative, finished.acc) {
+                        if let Err(err) = parent.acc.absorb_child(&finished.relative, finished.acc)
+                        {
                             fatal = Some(err);
                         }
                     } else {
@@ -1465,13 +1743,17 @@ where
         None => 0,
     };
 
-    let final_acc = root_acc.ok_or_else(|| PickTwoError::InvalidInput("root frame never finished".to_owned()))?;
+    let final_acc = root_acc
+        .ok_or_else(|| PickTwoError::InvalidInput("root frame never finished".to_owned()))?;
     let metrics = build_metrics(
         &walker,
         &prep.input_order,
         comparison_bytes,
         admitted_lane_entries,
-        unknown_files.values().map(|r| (r.possible_mask & !r.definite_mask).count_ones() as usize).sum(),
+        unknown_files
+            .values()
+            .map(|r| (r.possible_mask & !r.definite_mask).count_ones() as usize)
+            .sum(),
         spooled_rows,
     );
 
@@ -1552,7 +1834,10 @@ where
 {
     type Context = LaneCtx;
 
-    fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<Self::Context>, PolicyError> {
+    fn bind_root(
+        &self,
+        root: RootBinding<'_>,
+    ) -> Result<RootAdmission<Self::Context>, PolicyError> {
         if root.source_kind != Some(Kind::Directory) {
             return Err(PolicyError::new(format!(
                 "master root {} must be a real directory (got {:?})",
@@ -1568,12 +1853,21 @@ where
             )));
         }
         Ok(RootAdmission::Enter {
-            context: LaneCtx { base_possible: true },
+            context: LaneCtx {
+                base_possible: true,
+            },
             sides: Sides::BOTH,
         })
     }
 
-    fn names(&self, _ctx: &Self::Context, _parent: &Path, _name: &OsStr, presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+    fn names(
+        &self,
+        _ctx: &Self::Context,
+        _parent: &Path,
+        _name: &OsStr,
+        presence: SidePresence,
+        _early: EarlyHints,
+    ) -> NameAdmission {
         // Under DirectoryInput::Physical, admit every master name and drop drive-only extras.
         if presence.source {
             NameAdmission::Observe
@@ -1582,7 +1876,11 @@ where
         }
     }
 
-    fn shape(&self, ctx: &Self::Context, input: ShapeInput<'_>) -> Result<ShapeDecision<Self::Context>, PolicyError> {
+    fn shape(
+        &self,
+        ctx: &Self::Context,
+        input: ShapeInput<'_>,
+    ) -> Result<ShapeDecision<Self::Context>, PolicyError> {
         let src_kind = match input.source_kind {
             SourceObservation::Observed(Available::Present(k)) => k,
             other => {
@@ -1596,11 +1894,22 @@ where
         match src_kind {
             Kind::Directory => {
                 let mut decision = ShapeDecision::omit();
-                let target_is_dir = ctx.base_possible && input.target_kind == Available::Present(Kind::Directory);
+                let target_is_dir =
+                    ctx.base_possible && input.target_kind == Available::Present(Kind::Directory);
                 if target_is_dir {
-                    decision = decision.with_descent(Sides::BOTH, LaneCtx { base_possible: true });
+                    decision = decision.with_descent(
+                        Sides::BOTH,
+                        LaneCtx {
+                            base_possible: true,
+                        },
+                    );
                 } else if self.dense_descend_missing {
-                    decision = decision.with_descent(Sides::SOURCE_ONLY, LaneCtx { base_possible: false });
+                    decision = decision.with_descent(
+                        Sides::SOURCE_ONLY,
+                        LaneCtx {
+                            base_possible: false,
+                        },
+                    );
                 }
                 Ok(decision)
             }
@@ -1694,21 +2003,25 @@ impl ObservationPolicy for Round2ExactPolicy {
             (Some(Kind::Directory), Available::Present(Kind::Directory)) => {
                 Ok(ShapeDecision::omit().with_descent(Sides::BOTH, ()))
             }
-            (Some(Kind::File), Available::Present(Kind::File)) if self.target_leaves.contains(&rel) => Ok(ShapeDecision::compare(
-                ComparisonRecipe::exact_bytes(),
-                SideDemands {
-                    source: Demand {
-                        attributes: true,
-                        literal_link: false,
-                        xattrs: None,
+            (Some(Kind::File), Available::Present(Kind::File))
+                if self.target_leaves.contains(&rel) =>
+            {
+                Ok(ShapeDecision::compare(
+                    ComparisonRecipe::exact_bytes(),
+                    SideDemands {
+                        source: Demand {
+                            attributes: true,
+                            literal_link: false,
+                            xattrs: None,
+                        },
+                        target: Demand {
+                            attributes: true,
+                            literal_link: false,
+                            xattrs: None,
+                        },
                     },
-                    target: Demand {
-                        attributes: true,
-                        literal_link: false,
-                        xattrs: None,
-                    },
-                },
-            )),
+                ))
+            }
             _ => Ok(ShapeDecision::omit()),
         }
     }
@@ -1734,7 +2047,12 @@ impl DirAcc {
         }
     }
 
-    fn record_file(&mut self, bytes: u64, definite_mask: u32, possible_mask: u32) -> Result<(), PickTwoError> {
+    fn record_file(
+        &mut self,
+        bytes: u64,
+        definite_mask: u32,
+        possible_mask: u32,
+    ) -> Result<(), PickTwoError> {
         let cost = Cost { bytes, files: 1 };
         let def_idx = definite_mask as usize;
         let poss_idx = possible_mask as usize;
@@ -1754,10 +2072,18 @@ impl DirAcc {
     }
 
     fn absorb_child(&mut self, child_rel: &Path, child: DirAcc) -> Result<(), PickTwoError> {
-        for (dst, src) in self.definite_histogram.iter_mut().zip(child.definite_histogram.iter()) {
+        for (dst, src) in self
+            .definite_histogram
+            .iter_mut()
+            .zip(child.definite_histogram.iter())
+        {
             *dst = dst.checked_add(*src)?;
         }
-        for (dst, src) in self.possible_histogram.iter_mut().zip(child.possible_histogram.iter()) {
+        for (dst, src) in self
+            .possible_histogram
+            .iter_mut()
+            .zip(child.possible_histogram.iter())
+        {
             *dst = dst.checked_add(*src)?;
         }
 
@@ -1769,15 +2095,26 @@ impl DirAcc {
                 definite_missing: child.definite_missing,
                 possible_missing: child.possible_missing,
             });
-            self.projects
-                .sort_by(|a, b| a.project.as_encoded_bytes().cmp(b.project.as_encoded_bytes()));
+            self.projects.sort_by(|a, b| {
+                a.project
+                    .as_encoded_bytes()
+                    .cmp(b.project.as_encoded_bytes())
+            });
         } else {
             // Inside a project (or nested subdirs like `common/empty/`), sum into the enclosing
             // project's missing vectors.
-            for (dst, src) in self.definite_missing.iter_mut().zip(child.definite_missing.iter()) {
+            for (dst, src) in self
+                .definite_missing
+                .iter_mut()
+                .zip(child.definite_missing.iter())
+            {
                 *dst = dst.checked_add(*src)?;
             }
-            for (dst, src) in self.possible_missing.iter_mut().zip(child.possible_missing.iter()) {
+            for (dst, src) in self
+                .possible_missing
+                .iter_mut()
+                .zip(child.possible_missing.iter())
+            {
                 *dst = dst.checked_add(*src)?;
             }
             self.projects.extend(child.projects);
@@ -1806,7 +2143,9 @@ struct PreparedDrives {
 
 fn prepare_drives(drives: &[DriveSpec]) -> Result<PreparedDrives, PickTwoError> {
     if drives.is_empty() {
-        return Err(PickTwoError::InvalidInput("at least one candidate drive is required".to_owned()));
+        return Err(PickTwoError::InvalidInput(
+            "at least one candidate drive is required".to_owned(),
+        ));
     }
     if drives.len() > MAX_HISTOGRAM_DRIVES {
         return Err(PickTwoError::InvalidInput(format!(
@@ -1819,12 +2158,20 @@ fn prepare_drives(drives: &[DriveSpec]) -> Result<PreparedDrives, PickTwoError> 
     canonical_ids.sort();
     for pair in canonical_ids.windows(2) {
         if pair[0] == pair[1] {
-            return Err(PickTwoError::InvalidInput(format!("duplicate drive ID '{}'", pair[0])));
+            return Err(PickTwoError::InvalidInput(format!(
+                "duplicate drive ID '{}'",
+                pair[0]
+            )));
         }
     }
     let lane_to_canon: Vec<usize> = input_order
         .iter()
-        .map(|id| canonical_ids.iter().position(|c| c == id).expect("canonical id"))
+        .map(|id| {
+            canonical_ids
+                .iter()
+                .position(|c| c == id)
+                .expect("canonical id")
+        })
         .collect();
     Ok(PreparedDrives {
         canonical_ids,
@@ -1914,15 +2261,17 @@ impl SpoolSession {
             source,
         })?;
         let mut writer = BufWriter::new(file);
-        writeln!(writer, "# format: diff-dirs-pick-two-witness-v1").and_then(|()| {
-            writeln!(writer, "# drives: {}", canonical_ids.join(","))?;
-            writeln!(writer, "# predicate: exact_bytes")?;
-            writeln!(writer, "# project_rule: top_level_dir")
-        }).map_err(|source| PickTwoError::Io {
-            operation: "write witness spool header",
-            path: tmp_path.clone(),
-            source,
-        })?;
+        writeln!(writer, "# format: diff-dirs-pick-two-witness-v1")
+            .and_then(|()| {
+                writeln!(writer, "# drives: {}", canonical_ids.join(","))?;
+                writeln!(writer, "# predicate: exact_bytes")?;
+                writeln!(writer, "# project_rule: top_level_dir")
+            })
+            .map_err(|source| PickTwoError::Io {
+                operation: "write witness spool header",
+                path: tmp_path.clone(),
+                source,
+            })?;
         Ok(Some(Self {
             final_path: path.to_path_buf(),
             tmp_path,
@@ -1932,13 +2281,22 @@ impl SpoolSession {
         }))
     }
 
-    fn write_row(&mut self, project: &OsStr, rel: &Path, bytes: u64, definite_mask: u32, possible_mask: u32) -> Result<(), PickTwoError> {
+    fn write_row(
+        &mut self,
+        project: &OsStr,
+        rel: &Path,
+        bytes: u64,
+        definite_mask: u32,
+        possible_mask: u32,
+    ) -> Result<(), PickTwoError> {
         let writer = self.writer.as_mut().expect("active spool writer");
-        write_spool_row(writer, project, rel, bytes, definite_mask, possible_mask).map_err(|source| PickTwoError::Io {
-            operation: "write witness spool row",
-            path: self.tmp_path.clone(),
-            source,
-        })?;
+        write_spool_row(writer, project, rel, bytes, definite_mask, possible_mask).map_err(
+            |source| PickTwoError::Io {
+                operation: "write witness spool row",
+                path: self.tmp_path.clone(),
+                source,
+            },
+        )?;
         self.rows += 1;
         Ok(())
     }
@@ -1980,7 +2338,10 @@ impl Drop for SpoolSession {
 }
 
 fn temp_spool_path(final_path: &Path) -> PathBuf {
-    let mut name = final_path.file_name().unwrap_or_else(|| OsStr::new("witness")).to_os_string();
+    let mut name = final_path
+        .file_name()
+        .unwrap_or_else(|| OsStr::new("witness"))
+        .to_os_string();
     name.push(format!(".tmp.{}", std::process::id()));
     final_path.with_file_name(name)
 }
@@ -2015,10 +2376,17 @@ struct SpoolRow {
 fn parse_spool_row(line: &str, line_no: usize) -> Result<SpoolRow, PickTwoError> {
     let parts: Vec<&str> = line.split('\t').collect();
     if parts.len() != 5 {
-        return Err(PickTwoError::CorruptSpool(format!("line {line_no}: expected 5 fields, got {}", parts.len())));
+        return Err(PickTwoError::CorruptSpool(format!(
+            "line {line_no}: expected 5 fields, got {}",
+            parts.len()
+        )));
     }
-    let project = decode_os_hex(parts[0]).map_err(|e| PickTwoError::CorruptSpool(format!("line {line_no} project: {e}")))?;
-    let rel = PathBuf::from(decode_os_hex(parts[1]).map_err(|e| PickTwoError::CorruptSpool(format!("line {line_no} rel: {e}")))?);
+    let project = decode_os_hex(parts[0])
+        .map_err(|e| PickTwoError::CorruptSpool(format!("line {line_no} project: {e}")))?;
+    let rel = PathBuf::from(
+        decode_os_hex(parts[1])
+            .map_err(|e| PickTwoError::CorruptSpool(format!("line {line_no} rel: {e}")))?,
+    );
     let bytes = parts[2]
         .parse::<u64>()
         .map_err(|e| PickTwoError::CorruptSpool(format!("line {line_no} bytes: {e}")))?;

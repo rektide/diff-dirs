@@ -6,11 +6,15 @@ use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 
 use diff_dirs_tree_inspect::observation::{
-    Available as ObsAvailable, EarlyHints, NameAdmission, ObservationPolicy, PolicyError, RootAdmission, RootBinding, ShapeDecision, ShapeInput,
-    SidePresence, Sides, SourceObservation as ObsSource,
+    Available as ObsAvailable, EarlyHints, NameAdmission, ObservationPolicy, PolicyError,
+    RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides,
+    SourceObservation as ObsSource,
 };
 
-use crate::{Check, Demand, Entry, Error, Kind, LaneSpec, NoScope, Purpose, Scope, Side, SideDemands, Step, Visit, Walker};
+use crate::{
+    Check, Demand, Entry, Error, Kind, LaneSpec, NoScope, Purpose, Scope, Side, SideDemands, Step,
+    Visit, Walker,
+};
 
 /// Successfully checked observations, including the root. Not diff counts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -49,7 +53,11 @@ impl std::error::Error for AuditFailure {
 /// writing or constructing a diff/operation plan. A root symlink is observed as
 /// a leaf, never followed. The caller owns ancestor confinement and stability.
 /// This is an explicit audit, not an implicit phase of checked synchronization.
-pub fn audit<C: Check>(root: impl AsRef<Path>, side: Side, check: &C) -> Result<Audit, AuditFailure> {
+pub fn audit<C: Check>(
+    root: impl AsRef<Path>,
+    side: Side,
+    check: &C,
+) -> Result<Audit, AuditFailure> {
     audit_scoped(root, side, check, &NoScope)
 }
 
@@ -58,7 +66,12 @@ pub fn audit<C: Check>(root: impl AsRef<Path>, side: Side, check: &C) -> Result<
 /// [`Audit::excluded`] without inspecting hidden descendants. Root observation
 /// still runs. This is entry validation, not a deletion plan or a certificate
 /// authorizing later writes after writers resume. Callers own ancestor stability.
-pub fn audit_scoped<C: Check, S: Scope>(root: impl AsRef<Path>, side: Side, check: &C, scope: &S) -> Result<Audit, AuditFailure> {
+pub fn audit_scoped<C: Check, S: Scope>(
+    root: impl AsRef<Path>,
+    side: Side,
+    check: &C,
+    scope: &S,
+) -> Result<Audit, AuditFailure> {
     struct AuditPolicy<'a, S: Scope> {
         side: Side,
         scope: &'a S,
@@ -75,7 +88,14 @@ pub fn audit_scoped<C: Check, S: Scope>(root: impl AsRef<Path>, side: Side, chec
             Ok(RootAdmission::Enter { context: (), sides })
         }
 
-        fn names(&self, _ctx: &(), parent: &Path, name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+        fn names(
+            &self,
+            _ctx: &(),
+            parent: &Path,
+            name: &OsStr,
+            _presence: SidePresence,
+            _early: EarlyHints,
+        ) -> NameAdmission {
             if S::ENABLED {
                 let rel = if parent.as_os_str().is_empty() {
                     PathBuf::from(name)
@@ -89,7 +109,11 @@ pub fn audit_scoped<C: Check, S: Scope>(root: impl AsRef<Path>, side: Side, chec
             NameAdmission::Observe
         }
 
-        fn shape(&self, _ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+        fn shape(
+            &self,
+            _ctx: &(),
+            input: ShapeInput<'_>,
+        ) -> Result<ShapeDecision<()>, PolicyError> {
             let active_kind = match self.side {
                 Side::Original => match input.source_kind {
                     ObsSource::Observed(ObsAvailable::Present(k)) => Some(k),
@@ -190,26 +214,30 @@ pub fn audit_scoped<C: Check, S: Scope>(root: impl AsRef<Path>, side: Side, chec
         return Ok(inspected);
     }
 
-    let mut walker = match Walker::bind_roots(AuditPolicy { side, scope }, root, vec![LaneSpec::new(root)]) {
-        Ok(w) => w,
-        Err(err) => {
-            return Err(AuditFailure {
-                error: match err {
-                    crate::WalkerError::Observe(e) => e,
-                    crate::WalkerError::Policy(e) => Error::Refused {
-                        path: root.to_owned(),
-                        source: Box::new(e),
+    let mut walker =
+        match Walker::bind_roots(AuditPolicy { side, scope }, root, vec![LaneSpec::new(root)]) {
+            Ok(w) => w,
+            Err(err) => {
+                return Err(AuditFailure {
+                    error: match err {
+                        crate::WalkerError::Observe(e) => e,
+                        crate::WalkerError::Policy(e) => Error::Refused {
+                            path: root.to_owned(),
+                            source: Box::new(e),
+                        },
+                        crate::WalkerError::InvalidLane(i) => Error::Io {
+                            path: root.to_owned(),
+                            operation: "audit",
+                            source: std::io::Error::new(
+                                std::io::ErrorKind::InvalidInput,
+                                format!("invalid lane {i}"),
+                            ),
+                        },
                     },
-                    crate::WalkerError::InvalidLane(i) => Error::Io {
-                        path: root.to_owned(),
-                        operation: "audit",
-                        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("invalid lane {i}")),
-                    },
-                },
-                inspected,
-            });
-        }
-    };
+                    inspected,
+                });
+            }
+        };
 
     loop {
         match walker.next_step() {
@@ -225,7 +253,10 @@ pub fn audit_scoped<C: Check, S: Scope>(root: impl AsRef<Path>, side: Side, chec
                         crate::WalkerError::InvalidLane(i) => Error::Io {
                             path: root.to_owned(),
                             operation: "audit",
-                            source: std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("invalid lane {i}")),
+                            source: std::io::Error::new(
+                                std::io::ErrorKind::InvalidInput,
+                                format!("invalid lane {i}"),
+                            ),
                         },
                     },
                     inspected,

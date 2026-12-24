@@ -81,7 +81,10 @@ fn deterministic_bytewise_depth_first_order_and_sorted_categories() {
         assert_eq!(diff.files.added, names(&["Z", "a", "z", "é"]));
     }
     assert_eq!(summary.topmost_divergent, paths(&[""]));
-    assert_eq!(summary.changed_dirs, paths(&["a/a", "a/z", "a", "b", "z", "é", ""]));
+    assert_eq!(
+        summary.changed_dirs,
+        paths(&["a/a", "a/z", "a", "b", "z", "é", ""])
+    );
     assert_eq!(gather(&f).0, diffs);
 }
 
@@ -96,7 +99,10 @@ fn topmost_means_directly_divergent_not_root_for_every_change() {
     }
     let (_, summary) = gather(&f);
     assert_eq!(summary.topmost_divergent, paths(&["a/deep", "b"]));
-    assert_eq!(summary.changed_dirs, paths(&["a/deep", "a", "b/child", "b", ""]));
+    assert_eq!(
+        summary.changed_dirs,
+        paths(&["a/deep", "a", "b/child", "b", ""])
+    );
     assert_eq!(summary.counts.files.added, 3);
 }
 
@@ -105,9 +111,18 @@ fn directory_mtimes_never_suppress_nested_divergence() {
     let f = Fixture::new();
     f.both_dir("a/deep");
     f.both_file("a/deep/file", b"old");
-    let before = fs::metadata(f.original.join("a/deep")).unwrap().modified().unwrap();
+    let before = fs::metadata(f.original.join("a/deep"))
+        .unwrap()
+        .modified()
+        .unwrap();
     file(&f.original.join("a/deep/file"), b"new and bigger");
-    assert_eq!(fs::metadata(f.original.join("a/deep")).unwrap().modified().unwrap(), before);
+    assert_eq!(
+        fs::metadata(f.original.join("a/deep"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        before
+    );
     let (diffs, _) = gather(&f);
     assert_eq!(diffs.len(), 1);
     assert_eq!(diffs[0].dir, Path::new("a/deep"));
@@ -126,17 +141,32 @@ fn same_size_and_mtime_content_changes_are_deliberately_trusted() {
 fn exact_nanoseconds_and_pre_epoch_times() {
     let f = Fixture::new();
     f.both_file("file", b"same");
-    set_time(&f.target.join("file"), timestamp() + Duration::from_nanos(1));
+    set_time(
+        &f.target.join("file"),
+        timestamp() + Duration::from_nanos(1),
+    );
     // This test intentionally verifies nanosecond behavior on the fixture FS.
     assert_ne!(
-        fs::metadata(f.original.join("file")).unwrap().modified().unwrap(),
-        fs::metadata(f.target.join("file")).unwrap().modified().unwrap()
+        fs::metadata(f.original.join("file"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        fs::metadata(f.target.join("file"))
+            .unwrap()
+            .modified()
+            .unwrap()
     );
     assert_eq!(gather(&f).0[0].files.changed, names(&["file"]));
     let pre_epoch = UNIX_EPOCH - Duration::new(123, 456_789);
     set_time(&f.original.join("file"), pre_epoch);
     set_time(&f.target.join("file"), pre_epoch);
-    assert_eq!(fs::metadata(f.original.join("file")).unwrap().modified().unwrap(), pre_epoch);
+    assert_eq!(
+        fs::metadata(f.original.join("file"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        pre_epoch
+    );
     assert!(gather(&f).1.is_clean());
     set_time(&f.target.join("file"), pre_epoch - Duration::from_nanos(1));
     assert_eq!(gather(&f).0[0].files.changed, names(&["file"]));
@@ -167,7 +197,10 @@ fn roots_must_exist_and_be_real_directories() {
     assert_eq!(error.path(), absent);
     assert!(matches!(error, Error::Io { .. }));
     file(&f.root.join("file"), b"");
-    for (a, b) in [(&f.root.join("file"), &f.target), (&f.original, &f.root.join("file"))] {
+    for (a, b) in [
+        (&f.root.join("file"), &f.target),
+        (&f.original, &f.root.join("file")),
+    ] {
         let error = walk(a, b).unwrap_err();
         assert!(matches!(error, Error::NotDirectory { .. }));
         assert_eq!(error.path(), f.root.join("file"));
@@ -282,7 +315,12 @@ mod unix {
     fn links_are_leaves_including_dangling_cycles_and_literal_spelling() {
         let f = Fixture::new();
         f.both_file("file", b"same");
-        for (name, dest) in [("dangling", "missing"), ("cycle", "cycle"), ("parent", ".."), ("dir", ".")] {
+        for (name, dest) in [
+            ("dangling", "missing"),
+            ("cycle", "cycle"),
+            ("parent", ".."),
+            ("dir", "."),
+        ] {
             symlink(dest, f.original.join(name)).unwrap();
             symlink(dest, f.target.join(name)).unwrap();
         }
@@ -307,7 +345,12 @@ mod unix {
     #[test]
     fn every_regular_symlink_directory_transition() {
         let f = Fixture::new();
-        for (name, a, b) in [("file-link", 0, 1), ("link-file", 1, 0), ("dir-link", 2, 1), ("link-dir", 1, 2)] {
+        for (name, a, b) in [
+            ("file-link", 0, 1),
+            ("link-file", 1, 0),
+            ("dir-link", 2, 1),
+            ("link-dir", 1, 2),
+        ] {
             for (root, kind) in [(&f.original, a), (&f.target, b)] {
                 match kind {
                     0 => file(&root.join(name), b""),
@@ -418,7 +461,13 @@ mod unix {
             for name in diff.files.removed.iter().chain(&diff.files.changed) {
                 fs::remove_file(target.join(name)).unwrap();
             }
-            for name in diff.files.added.iter().chain(&diff.files.changed).chain(&diff.dirs.added) {
+            for name in diff
+                .files
+                .added
+                .iter()
+                .chain(&diff.files.changed)
+                .chain(&diff.dirs.added)
+            {
                 copy_entry(&original.join(name), &target.join(name));
             }
         }

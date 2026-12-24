@@ -186,7 +186,10 @@ fn read_xattrs_nofollow_impl(path: &Path, ns: XattrNamespace) -> Result<XattrObs
         Error::io(
             path.to_path_buf(),
             "list xattrs",
-            io::Error::new(io::ErrorKind::InvalidInput, "path contains interior NUL byte"),
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "path contains interior NUL byte",
+            ),
         )
     })?;
 
@@ -211,7 +214,13 @@ fn read_xattrs_nofollow_impl(path: &Path, ns: XattrNamespace) -> Result<XattrObs
     let mut retries = 0usize;
     loop {
         // SAFETY: `c_path` is NUL-terminated and `list_buf` has `size` writable bytes.
-        let rc = unsafe { libc::llistxattr(c_path.as_ptr(), list_buf.as_mut_ptr().cast(), list_buf.len()) };
+        let rc = unsafe {
+            libc::llistxattr(
+                c_path.as_ptr(),
+                list_buf.as_mut_ptr().cast(),
+                list_buf.len(),
+            )
+        };
         if rc >= 0 {
             list_buf.truncate(rc as usize);
             break;
@@ -280,7 +289,14 @@ fn read_xattrs_nofollow_impl(path: &Path, ns: XattrNamespace) -> Result<XattrObs
         let mut val_buf = vec![0u8; val_size];
         loop {
             // SAFETY: `c_path` and `c_name` are NUL-terminated and `val_buf` has `val_size` writable bytes.
-            let n = unsafe { libc::lgetxattr(c_path.as_ptr(), c_name, val_buf.as_mut_ptr().cast(), val_buf.len()) };
+            let n = unsafe {
+                libc::lgetxattr(
+                    c_path.as_ptr(),
+                    c_name,
+                    val_buf.as_mut_ptr().cast(),
+                    val_buf.len(),
+                )
+            };
             if n >= 0 {
                 val_buf.truncate(n as usize);
                 entries.push((raw_name.into(), val_buf.into_boxed_slice()));
@@ -296,7 +312,8 @@ fn read_xattrs_nofollow_impl(path: &Path, ns: XattrNamespace) -> Result<XattrObs
             if err.raw_os_error() == Some(libc::ERANGE) && val_retries < MAX_ERANGE_RETRIES {
                 val_retries += 1;
                 // SAFETY: re-query current value length.
-                let next = unsafe { libc::lgetxattr(c_path.as_ptr(), c_name, std::ptr::null_mut(), 0) };
+                let next =
+                    unsafe { libc::lgetxattr(c_path.as_ptr(), c_name, std::ptr::null_mut(), 0) };
                 if next < 0 {
                     let err2 = io::Error::last_os_error();
                     if is_xattr_missing_errno(err2.raw_os_error()) {
@@ -334,13 +351,23 @@ fn read_xattrs_nofollow_impl(path: &Path, ns: XattrNamespace) -> Result<XattrObs
         Error::io(
             path.to_path_buf(),
             "list xattrs",
-            io::Error::new(io::ErrorKind::InvalidInput, "path contains interior NUL byte"),
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "path contains interior NUL byte",
+            ),
         )
     })?;
 
     let mut size = {
         // SAFETY: `c_path` is a valid NUL-terminated path; null buffer with size 0 queries length.
-        let rc = unsafe { libc::listxattr(c_path.as_ptr(), std::ptr::null_mut(), 0, libc::XATTR_NOFOLLOW) };
+        let rc = unsafe {
+            libc::listxattr(
+                c_path.as_ptr(),
+                std::ptr::null_mut(),
+                0,
+                libc::XATTR_NOFOLLOW,
+            )
+        };
         if rc < 0 {
             let err = io::Error::last_os_error();
             if is_xattr_unsupported_errno(err.raw_os_error()) {
@@ -358,7 +385,14 @@ fn read_xattrs_nofollow_impl(path: &Path, ns: XattrNamespace) -> Result<XattrObs
     let mut retries = 0usize;
     loop {
         // SAFETY: `c_path` is NUL-terminated and `list_buf` has `size` writable bytes.
-        let rc = unsafe { libc::listxattr(c_path.as_ptr(), list_buf.as_mut_ptr().cast(), list_buf.len(), libc::XATTR_NOFOLLOW) };
+        let rc = unsafe {
+            libc::listxattr(
+                c_path.as_ptr(),
+                list_buf.as_mut_ptr().cast(),
+                list_buf.len(),
+                libc::XATTR_NOFOLLOW,
+            )
+        };
         if rc >= 0 {
             list_buf.truncate(rc as usize);
             break;
@@ -370,7 +404,14 @@ fn read_xattrs_nofollow_impl(path: &Path, ns: XattrNamespace) -> Result<XattrObs
         if err.raw_os_error() == Some(libc::ERANGE) && retries < MAX_ERANGE_RETRIES {
             retries += 1;
             // SAFETY: re-query current list length.
-            let next = unsafe { libc::listxattr(c_path.as_ptr(), std::ptr::null_mut(), 0, libc::XATTR_NOFOLLOW) };
+            let next = unsafe {
+                libc::listxattr(
+                    c_path.as_ptr(),
+                    std::ptr::null_mut(),
+                    0,
+                    libc::XATTR_NOFOLLOW,
+                )
+            };
             if next < 0 {
                 let err2 = io::Error::last_os_error();
                 if is_xattr_unsupported_errno(err2.raw_os_error()) {
@@ -405,7 +446,16 @@ fn read_xattrs_nofollow_impl(path: &Path, ns: XattrNamespace) -> Result<XattrObs
         let c_name = name_buf.as_ptr().cast::<libc::c_char>();
 
         // SAFETY: `c_path` and `c_name` are NUL-terminated; null buffer with size 0 queries length.
-        let init_len = unsafe { libc::getxattr(c_path.as_ptr(), c_name, std::ptr::null_mut(), 0, 0, libc::XATTR_NOFOLLOW) };
+        let init_len = unsafe {
+            libc::getxattr(
+                c_path.as_ptr(),
+                c_name,
+                std::ptr::null_mut(),
+                0,
+                0,
+                libc::XATTR_NOFOLLOW,
+            )
+        };
         if init_len < 0 {
             let err = io::Error::last_os_error();
             if is_xattr_missing_errno(err.raw_os_error()) {
@@ -451,7 +501,16 @@ fn read_xattrs_nofollow_impl(path: &Path, ns: XattrNamespace) -> Result<XattrObs
             if err.raw_os_error() == Some(libc::ERANGE) && val_retries < MAX_ERANGE_RETRIES {
                 val_retries += 1;
                 // SAFETY: re-query current value length.
-                let next = unsafe { libc::getxattr(c_path.as_ptr(), c_name, std::ptr::null_mut(), 0, 0, libc::XATTR_NOFOLLOW) };
+                let next = unsafe {
+                    libc::getxattr(
+                        c_path.as_ptr(),
+                        c_name,
+                        std::ptr::null_mut(),
+                        0,
+                        0,
+                        libc::XATTR_NOFOLLOW,
+                    )
+                };
                 if next < 0 {
                     let err2 = io::Error::last_os_error();
                     if is_xattr_missing_errno(err2.raw_os_error()) {
@@ -532,9 +591,18 @@ mod tests {
             ]
         );
 
-        assert!(XattrSet::matches_namespace(b"user.a", XattrNamespace::UserOnly));
-        assert!(!XattrSet::matches_namespace(b"security.selinux", XattrNamespace::UserOnly));
-        assert!(XattrSet::matches_namespace(b"security.selinux", XattrNamespace::All));
+        assert!(XattrSet::matches_namespace(
+            b"user.a",
+            XattrNamespace::UserOnly
+        ));
+        assert!(!XattrSet::matches_namespace(
+            b"security.selinux",
+            XattrNamespace::UserOnly
+        ));
+        assert!(XattrSet::matches_namespace(
+            b"security.selinux",
+            XattrNamespace::All
+        ));
 
         let user_only = set.filter_namespace(XattrNamespace::UserOnly);
         assert_eq!(user_only.len(), 3);
@@ -554,7 +622,8 @@ mod tests {
         use std::path::PathBuf;
 
         // Use a repo-local directory (Btrfs) rather than /tmp (tmpfs often lacks user.* xattrs).
-        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.test-agent/xattr-observe-test");
+        let base =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.test-agent/xattr-observe-test");
         fs::create_dir_all(&base).unwrap();
         let unique = base.join(format!("run-{}", std::process::id()));
         if unique.exists() {
@@ -574,7 +643,15 @@ mod tests {
             let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
             let c_name = CString::new(name).unwrap();
             // SAFETY: valid NUL-terminated path & name, valid value pointer & length.
-            let rc = unsafe { libc::lsetxattr(c_path.as_ptr(), c_name.as_ptr(), val.as_ptr().cast(), val.len(), 0) };
+            let rc = unsafe {
+                libc::lsetxattr(
+                    c_path.as_ptr(),
+                    c_name.as_ptr(),
+                    val.as_ptr().cast(),
+                    val.len(),
+                    0,
+                )
+            };
             assert_eq!(
                 rc,
                 0,
@@ -609,17 +686,28 @@ mod tests {
         assert_eq!(file_set.get(b"user.empty"), Some(b"".as_slice()));
         assert_eq!(file_set.get(b"user.mime"), Some(b"text/plain".as_slice()));
         let ordered: Vec<&[u8]> = file_set.iter().map(|(k, _)| k).collect();
-        assert_eq!(ordered, vec![b"user.alpha".as_slice(), b"user.empty".as_slice(), b"user.mime".as_slice()]);
+        assert_eq!(
+            ordered,
+            vec![
+                b"user.alpha".as_slice(),
+                b"user.empty".as_slice(),
+                b"user.mime".as_slice()
+            ]
+        );
 
         // Directory read
         let dir_obs = read_xattrs_nofollow(&dir_path, XattrNamespace::UserOnly).unwrap();
-        let dir_set = dir_obs.as_set().expect("Btrfs dir must support user.* xattrs");
+        let dir_set = dir_obs
+            .as_set()
+            .expect("Btrfs dir must support user.* xattrs");
         assert_eq!(dir_set.len(), 1);
         assert_eq!(dir_set.get(b"user.dir_tag"), Some(b"tagged".as_slice()));
 
         // Strict no-follow symlink read MUST NOT return referent's `user.ref`!
         let link_obs = read_xattrs_nofollow(&link_path, XattrNamespace::UserOnly).unwrap();
-        let link_set = link_obs.as_set().expect("llistxattr on symlink should return empty Supported set");
+        let link_set = link_obs
+            .as_set()
+            .expect("llistxattr on symlink should return empty Supported set");
         assert!(
             link_set.get(b"user.ref").is_none(),
             "read_xattrs_nofollow followed symlink and returned referent's user.ref!"

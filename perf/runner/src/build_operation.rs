@@ -21,11 +21,16 @@ enum SourceLayout {
 impl SourceLayout {
     /// Inspect Cargo's reading of the archive, not the current checkout or a revision/date heuristic.
     fn inspect(root: &Path, metadata: &serde_json::Value) -> Result<Self> {
-        let packages = metadata["packages"].as_array().ok_or("archive metadata has no packages")?;
+        let packages = metadata["packages"]
+            .as_array()
+            .ok_or("archive metadata has no packages")?;
         let package_at = |manifest: &str| {
             packages
                 .iter()
-                .find(|package| package["manifest_path"].as_str().map(Path::new) == Some(root.join(manifest).as_path()))
+                .find(|package| {
+                    package["manifest_path"].as_str().map(Path::new)
+                        == Some(root.join(manifest).as_path())
+                })
                 .and_then(|package| package["name"].as_str())
         };
         if metadata["workspace_root"].as_str().map(Path::new) != Some(root) {
@@ -50,8 +55,16 @@ impl SourceLayout {
                 ("diff-dirs-transfer-sync", "diff-dirs-sync", "source/sync"),
             ],
             Self::Domain => [
-                ("diff-dirs-tree-api", "diff-dirs-tree-api", "source/tree/api"),
-                ("diff-dirs-transfer-sync", "diff-dirs-transfer-sync", "source/transfer/sync"),
+                (
+                    "diff-dirs-tree-api",
+                    "diff-dirs-tree-api",
+                    "source/tree/api",
+                ),
+                (
+                    "diff-dirs-transfer-sync",
+                    "diff-dirs-transfer-sync",
+                    "source/transfer/sync",
+                ),
             ],
         }
     }
@@ -121,10 +134,11 @@ pub fn build(repository: &Path, revision: &str, output: &Path, checks: bool) -> 
     let output = fs::canonicalize(output)?;
     let repository = fs::canonicalize(repository)?;
     let actual = command(
-        Command::new("git")
-            .arg("-C")
-            .arg(&repository)
-            .args(["rev-parse", "--verify", &format!("{revision}^{{commit}}")]),
+        Command::new("git").arg("-C").arg(&repository).args([
+            "rev-parse",
+            "--verify",
+            &format!("{revision}^{{commit}}"),
+        ]),
         &output.join("revision"),
     )?;
     if actual.trim() != revision {
@@ -152,10 +166,20 @@ pub fn build(repository: &Path, revision: &str, output: &Path, checks: bool) -> 
     let archived_metadata = command(
         Command::new("cargo")
             .current_dir(output.join("source"))
-            .args(["metadata", "--format-version", "1", "--no-deps", "--locked", "--offline"]),
+            .args([
+                "metadata",
+                "--format-version",
+                "1",
+                "--no-deps",
+                "--locked",
+                "--offline",
+            ]),
         &output.join("archived-metadata"),
     )?;
-    let layout = SourceLayout::inspect(&output.join("source"), &serde_json::from_str(&archived_metadata)?)?;
+    let layout = SourceLayout::inspect(
+        &output.join("source"),
+        &serde_json::from_str(&archived_metadata)?,
+    )?;
     // Copy the development helper/instrument too: later editing the checkout cannot alter this build input.
     let tool = Path::new(env!("CARGO_MANIFEST_DIR"));
     fs::create_dir(output.join("helper"))?;
@@ -166,10 +190,16 @@ pub fn build(repository: &Path, revision: &str, output: &Path, checks: bool) -> 
     for entry in fs::read_dir(tool.join("src"))? {
         let entry = entry?;
         if entry.file_type()?.is_file() {
-            fs::copy(entry.path(), output.join("helper/src").join(entry.file_name()))?;
+            fs::copy(
+                entry.path(),
+                output.join("helper/src").join(entry.file_name()),
+            )?;
         }
     }
-    fs::copy(tool.join("../operation/src/main.rs"), output.join("operation.rs"))?;
+    fs::copy(
+        tool.join("../operation/src/main.rs"),
+        output.join("operation.rs"),
+    )?;
     let helper_before = fixture::tree(&output.join("helper"), true, false)?;
     let operation_sha = artifacts::sha256(&output.join("operation.rs"))?;
     let source_before = source_hash(&output.join("source"), layout)?;
@@ -177,7 +207,10 @@ pub fn build(repository: &Path, revision: &str, output: &Path, checks: bool) -> 
     fs::write(output.join("Cargo.toml"), &manifest)?;
     let manifest_sha = artifacts::sha256(&output.join("Cargo.toml"))?;
     // Use one common lock seed for baseline/candidate, then retain the actual resolved lock.
-    fs::copy(tool.join("../../Cargo.lock"), output.join("Cargo.lock.seed"))?;
+    fs::copy(
+        tool.join("../../Cargo.lock"),
+        output.join("Cargo.lock.seed"),
+    )?;
     fs::copy(output.join("Cargo.lock.seed"), output.join("Cargo.lock"))?;
     let lock_seed_sha = artifacts::sha256(&output.join("Cargo.lock.seed"))?;
     let compiler = command(
@@ -187,9 +220,14 @@ pub fn build(repository: &Path, revision: &str, output: &Path, checks: bool) -> 
         &output.join("compiler"),
     )?;
     let mut cargo = Command::new("cargo");
-    cargo
-        .current_dir(&output)
-        .args(["build", "--release", "--bin", "diff-dirs-perf-operation", "--target-dir", "target"]);
+    cargo.current_dir(&output).args([
+        "build",
+        "--release",
+        "--bin",
+        "diff-dirs-perf-operation",
+        "--target-dir",
+        "target",
+    ]);
     if checks {
         cargo.args(["--features", "checks"]);
     }
@@ -197,7 +235,9 @@ pub fn build(repository: &Path, revision: &str, output: &Path, checks: bool) -> 
     command(&mut cargo, &output.join("cargo-build"))?;
     // Retain the resolved synthetic graph, not the archive's unrelated workspace membership.
     let mut metadata = Command::new("cargo");
-    metadata.current_dir(&output).args(["metadata", "--format-version", "1", "--locked"]);
+    metadata
+        .current_dir(&output)
+        .args(["metadata", "--format-version", "1", "--locked"]);
     if checks {
         metadata.args(["--features", "checks"]);
     }
@@ -212,7 +252,10 @@ pub fn build(repository: &Path, revision: &str, output: &Path, checks: bool) -> 
         return Err("build inputs changed during build".into());
     }
     let binary = output.join("operation");
-    fs::copy(output.join("target/release/diff-dirs-perf-operation"), &binary)?;
+    fs::copy(
+        output.join("target/release/diff-dirs-perf-operation"),
+        &binary,
+    )?;
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o555))?;
     let provenance_path = output.join("provenance.json");
     let provenance = json!({"build_provenance_schema":2,"source_revision":revision,"repository":repository,"source_archive_sha256":artifacts::sha256(&output.join("source.tar"))?,
@@ -245,10 +288,22 @@ fn source_hash(root: &Path, layout: SourceLayout) -> Result<serde_json::Value> {
     let mut paths = match layout {
         // Do not change the historical per-key hash algorithms. Add coverage for extracted owners
         // and compiled documentation rather than claiming the old five keys covered those inputs.
-        SourceLayout::Legacy => vec!["Cargo.toml", "Cargo.lock", "src", "sync/Cargo.toml", "sync/src"],
+        SourceLayout::Legacy => vec![
+            "Cargo.toml",
+            "Cargo.lock",
+            "src",
+            "sync/Cargo.toml",
+            "sync/src",
+        ],
         SourceLayout::Domain => vec!["Cargo.toml", "Cargo.lock", "tree", "transfer/sync"],
     };
-    for optional in ["README.md", "build.rs", ".cargo", "rust-toolchain", "rust-toolchain.toml"] {
+    for optional in [
+        "README.md",
+        "build.rs",
+        ".cargo",
+        "rust-toolchain",
+        "rust-toolchain.toml",
+    ] {
         if root.join(optional).try_exists()? {
             paths.push(optional);
         }
@@ -283,9 +338,13 @@ pub fn controls(builds: &[PathBuf]) -> Result<Vec<Control>> {
     if before.provenance["checks"] != false
         || after.provenance["checks"] != true
         || before.provenance["compiler"] != after.provenance["compiler"]
-        || before.provenance["instrument_source_sha256"] != after.provenance["instrument_source_sha256"]
+        || before.provenance["instrument_source_sha256"]
+            != after.provenance["instrument_source_sha256"]
     {
-        return Err("builds need unchecked baseline, checked candidate and matching compiler/instrument".into());
+        return Err(
+            "builds need unchecked baseline, checked candidate and matching compiler/instrument"
+                .into(),
+        );
     }
     let mut result = Vec::new();
     for (label, mode, base) in [
@@ -322,7 +381,11 @@ mod tests {
                  [features]\nparallel = []\n[dependencies]\n{dependencies}"
             ),
         );
-        write(&directory, "src/lib.rs", "#![doc = include_str!(\"../README.md\")]\n");
+        write(
+            &directory,
+            "src/lib.rs",
+            "#![doc = include_str!(\"../README.md\")]\n",
+        );
         write(&directory, "README.md", "Compiled crate documentation.\n");
     }
 
@@ -331,9 +394,16 @@ mod tests {
             SourceLayout::Legacy => {
                 package(root, ".", "diff-dirs", "");
                 let mut manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
-                manifest.push_str("[workspace]\nmembers = [\"sync\"]\n[workspace.package]\nedition = \"2024\"\n");
+                manifest.push_str(
+                    "[workspace]\nmembers = [\"sync\"]\n[workspace.package]\nedition = \"2024\"\n",
+                );
                 write(root, "Cargo.toml", &manifest);
-                package(root, "sync", "diff-dirs-sync", "diff-dirs = { path = \"..\" }\n");
+                package(
+                    root,
+                    "sync",
+                    "diff-dirs-sync",
+                    "diff-dirs = { path = \"..\" }\n",
+                );
             }
             SourceLayout::Domain => {
                 write(
@@ -355,7 +425,12 @@ mod tests {
                     "diff-dirs-tree-compare",
                     "diff-dirs-tree-inspect = { path = \"../inspect\" }\n",
                 );
-                package(root, "tree/api", "diff-dirs-tree-api", "diff-dirs-tree-compare = { path = \"../compare\" }\n");
+                package(
+                    root,
+                    "tree/api",
+                    "diff-dirs-tree-api",
+                    "diff-dirs-tree-compare = { path = \"../compare\" }\n",
+                );
                 package(
                     root,
                     "transfer/sync",
@@ -373,10 +448,21 @@ mod tests {
         // Manifest parsing only: no compilation, dependency resolution, network or workload.
         let output = Command::new("cargo")
             .current_dir(root)
-            .args(["metadata", "--no-deps", "--format-version", "1", "--offline", "--locked"])
+            .args([
+                "metadata",
+                "--no-deps",
+                "--format-version",
+                "1",
+                "--offline",
+                "--locked",
+            ])
             .output()
             .unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         serde_json::from_slice(&output.stdout).unwrap()
     }
 
@@ -386,7 +472,10 @@ mod tests {
         let source = root.join("source");
         archive(&source, layout);
         let before = source_hash(&source, layout).unwrap();
-        assert_eq!(SourceLayout::inspect(&source, &metadata(&source)).unwrap(), layout);
+        assert_eq!(
+            SourceLayout::inspect(&source, &metadata(&source)).unwrap(),
+            layout
+        );
         write(&root, "Cargo.toml", &layout.manifest());
         write(&root, "operation.rs", "fn main() {}\n");
         package(&root, "helper", "diff-dirs-perf-runner", "");
@@ -398,15 +487,33 @@ mod tests {
             .find(|package| package["name"] == "diff-dirs-perf-operation")
             .unwrap();
         for (key, name, path) in layout.dependencies() {
-            let dependency = operation["dependencies"].as_array().unwrap().iter().find(|dep| dep["name"] == name).unwrap();
+            let dependency = operation["dependencies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|dep| dep["name"] == name)
+                .unwrap();
             assert_eq!(dependency["rename"].as_str().unwrap_or(name), key);
-            assert_eq!(dependency["path"].as_str().map(Path::new), Some(root.join(path).as_path()));
+            assert_eq!(
+                dependency["path"].as_str().map(Path::new),
+                Some(root.join(path).as_path())
+            );
             assert_eq!(dependency["features"], json!(["parallel"]));
         }
-        assert_eq!(source_hash(&source, layout).unwrap(), before, "metadata must not mutate archived inputs");
+        assert_eq!(
+            source_hash(&source, layout).unwrap(),
+            before,
+            "metadata must not mutate archived inputs"
+        );
         let provenance = layout.provenance();
-        assert_eq!(provenance["dependencies"][0]["dependency_key"], "diff-dirs-tree-api");
-        assert_eq!(provenance["dependencies"][1]["dependency_key"], "diff-dirs-transfer-sync");
+        assert_eq!(
+            provenance["dependencies"][0]["dependency_key"],
+            "diff-dirs-tree-api"
+        );
+        assert_eq!(
+            provenance["dependencies"][1]["dependency_key"],
+            "diff-dirs-transfer-sync"
+        );
     }
 
     #[test]
@@ -426,14 +533,16 @@ mod tests {
             {"name":"diff-dirs","manifest_path":root.join("Cargo.toml")},
             {"name":"diff-dirs-sync","manifest_path":root.join("sync/Cargo.toml")}
         ]});
-        assert_eq!(SourceLayout::inspect(root, &metadata).unwrap(), SourceLayout::Legacy);
+        assert_eq!(
+            SourceLayout::inspect(root, &metadata).unwrap(),
+            SourceLayout::Legacy
+        );
         metadata["packages"][1]["name"] = json!("not-diff-dirs-sync");
         assert!(SourceLayout::inspect(root, &metadata).is_err());
         metadata["packages"][1]["name"] = json!("diff-dirs-sync");
-        metadata["packages"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"name":"diff-dirs-tree-api","manifest_path":root.join("tree/api/Cargo.toml")}));
+        metadata["packages"].as_array_mut().unwrap().push(
+            json!({"name":"diff-dirs-tree-api","manifest_path":root.join("tree/api/Cargo.toml")}),
+        );
         assert!(SourceLayout::inspect(root, &metadata).is_err());
         metadata["workspace_root"] = json!("/wrong-workspace");
         assert!(SourceLayout::inspect(root, &metadata).is_err());
@@ -446,7 +555,11 @@ mod tests {
             let mut changed = original.clone();
             changed.extend_from_slice(b"\n// changed build input\n");
             fs::write(root.join(path), changed).unwrap();
-            assert_ne!(source_hash(root, layout).unwrap(), before, "unfingerprinted input: {path}");
+            assert_ne!(
+                source_hash(root, layout).unwrap(),
+                before,
+                "unfingerprinted input: {path}"
+            );
             fs::write(root.join(path), original).unwrap();
         }
     }
@@ -463,7 +576,10 @@ mod tests {
             assert_eq!(hashes[path], artifacts::sha256(&root.join(path)).unwrap());
         }
         for path in ["src", "sync/src"] {
-            assert_eq!(hashes[path], fixture::tree(&root.join(path), true, false).unwrap());
+            assert_eq!(
+                hashes[path],
+                fixture::tree(&root.join(path), true, false).unwrap()
+            );
         }
         assert_input_changes(
             root,
@@ -489,10 +605,26 @@ mod tests {
         let hashes = source_hash(root, SourceLayout::Domain).unwrap();
         assert!(hashes.get("src").is_none());
         assert!(hashes.get("sync/src").is_none());
-        assert_eq!(hashes["tree"], fixture::tree(&root.join("tree"), true, false).unwrap());
-        assert_eq!(hashes["transfer/sync"], fixture::tree(&root.join("transfer/sync"), true, false).unwrap());
-        assert_input_changes(root, SourceLayout::Domain, &["Cargo.toml", "Cargo.lock", "README.md"]);
-        for owner in ["tree/api", "tree/observe", "tree/inspect", "tree/compare", "transfer/sync"] {
+        assert_eq!(
+            hashes["tree"],
+            fixture::tree(&root.join("tree"), true, false).unwrap()
+        );
+        assert_eq!(
+            hashes["transfer/sync"],
+            fixture::tree(&root.join("transfer/sync"), true, false).unwrap()
+        );
+        assert_input_changes(
+            root,
+            SourceLayout::Domain,
+            &["Cargo.toml", "Cargo.lock", "README.md"],
+        );
+        for owner in [
+            "tree/api",
+            "tree/observe",
+            "tree/inspect",
+            "tree/compare",
+            "transfer/sync",
+        ] {
             for input in ["src/lib.rs", "Cargo.toml", "README.md"] {
                 assert_input_changes(root, SourceLayout::Domain, &[&format!("{owner}/{input}")]);
             }

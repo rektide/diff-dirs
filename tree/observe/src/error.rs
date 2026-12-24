@@ -32,7 +32,11 @@ impl Error {
     }
 
     pub(crate) fn io(path: PathBuf, operation: &'static str, source: io::Error) -> Self {
-        Self { path, operation, source }
+        Self {
+            path,
+            operation,
+            source,
+        }
     }
 }
 

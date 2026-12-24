@@ -54,7 +54,9 @@ fn verify_real_directory(path: &Path, checks: Option<&AtomicU64>) -> Result<Meta
     if meta.is_dir() {
         Ok(meta)
     } else {
-        Err(Error::NotDirectory { path: path.to_owned() })
+        Err(Error::NotDirectory {
+            path: path.to_owned(),
+        })
     }
 }
 
@@ -102,7 +104,11 @@ impl AdmittedRoute {
     }
 
     /// Admit a root directory while counting each `symlink_metadata` check.
-    pub fn admit_root_counted(path: &Path, validation: RouteValidation, checks: Option<&AtomicU64>) -> Result<Arc<Self>, Error> {
+    pub fn admit_root_counted(
+        path: &Path,
+        validation: RouteValidation,
+        checks: Option<&AtomicU64>,
+    ) -> Result<Arc<Self>, Error> {
         let (absolute, _) = verify_ancestry(path, checks)?;
         Ok(Arc::new(Self {
             parent: None,
@@ -125,12 +131,19 @@ impl AdmittedRoute {
     }
 
     /// Admit one immediate child directory while counting `symlink_metadata` checks.
-    pub fn admit_child_counted(self: &Arc<Self>, name: &OsStr, checks: Option<&AtomicU64>) -> Result<Arc<Self>, Error> {
+    pub fn admit_child_counted(
+        self: &Arc<Self>,
+        name: &OsStr,
+        checks: Option<&AtomicU64>,
+    ) -> Result<Arc<Self>, Error> {
         if !native_name(name) {
             return Err(Error::Io {
                 path: self.absolute.join(name),
                 operation: "validate inspection route",
-                source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "expected single normal directory component"),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "expected single normal directory component",
+                ),
             });
         }
         let child_abs = self.absolute.join(name);
@@ -192,7 +205,10 @@ impl AdmittedRoute {
     }
 
     /// Read fresh volatile endpoint attributes while counting `symlink_metadata` checks.
-    pub fn read_endpoint_attributes_counted(&self, checks: Option<&AtomicU64>) -> Result<Metadata, Error> {
+    pub fn read_endpoint_attributes_counted(
+        &self,
+        checks: Option<&AtomicU64>,
+    ) -> Result<Metadata, Error> {
         match verify_real_directory(&self.absolute, checks) {
             Ok(meta) => {
                 if self.is_route_valid() {
@@ -299,12 +315,20 @@ impl RouteValidator {
     }
 
     /// Admit a root route using this validator's check counter.
-    pub fn admit_root(&self, path: &Path, validation: RouteValidation) -> Result<Arc<AdmittedRoute>, Error> {
+    pub fn admit_root(
+        &self,
+        path: &Path,
+        validation: RouteValidation,
+    ) -> Result<Arc<AdmittedRoute>, Error> {
         AdmittedRoute::admit_root_counted(path, validation, Some(&self.checks))
     }
 
     /// Admit a child route relative to `parent` using this validator's check counter.
-    pub fn admit_child(&self, parent: &Arc<AdmittedRoute>, name: &OsStr) -> Result<Arc<AdmittedRoute>, Error> {
+    pub fn admit_child(
+        &self,
+        parent: &Arc<AdmittedRoute>,
+        name: &OsStr,
+    ) -> Result<Arc<AdmittedRoute>, Error> {
         parent.admit_child_counted(name, Some(&self.checks))
     }
 
@@ -338,9 +362,13 @@ mod tests {
         std::fs::create_dir_all(&child_b).unwrap();
 
         let validator = RouteValidator::new();
-        let r_root = validator.admit_root(&root, RouteValidation::ScopeStable).unwrap();
+        let r_root = validator
+            .admit_root(&root, RouteValidation::ScopeStable)
+            .unwrap();
         let after_root = validator.checks();
-        let r_parent = validator.admit_child(&r_root, OsStr::new("parent")).unwrap();
+        let r_parent = validator
+            .admit_child(&r_root, OsStr::new("parent"))
+            .unwrap();
         assert_eq!(validator.checks() - after_root, 1);
         let r_child_a = validator.admit_child(&r_parent, OsStr::new("a")).unwrap();
         assert_eq!(validator.checks() - after_root, 2);
@@ -367,7 +395,9 @@ mod tests {
         assert!(r_parent.are_attributes_fresh());
 
         let strict = RouteValidator::new();
-        let s_root = strict.admit_root(&root, RouteValidation::RevalidateOnChildMutation).unwrap();
+        let s_root = strict
+            .admit_root(&root, RouteValidation::RevalidateOnChildMutation)
+            .unwrap();
         let s_parent = strict.admit_child(&s_root, OsStr::new("parent")).unwrap();
         let s_child_a = strict.admit_child(&s_parent, OsStr::new("a")).unwrap();
         assert!(s_parent.is_route_valid());
@@ -410,9 +440,16 @@ mod tests {
 
     fn tempfile_root() -> PathBuf {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let root = std::path::absolute(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.test-agent/epoch-tests")).unwrap();
+        let root = std::path::absolute(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.test-agent/epoch-tests"),
+        )
+        .unwrap();
         std::fs::create_dir_all(&root).unwrap();
-        let path = root.join(format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let path = root.join(format!(
+            "{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         std::fs::create_dir(&path).unwrap();
         path
     }

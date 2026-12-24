@@ -268,7 +268,13 @@ pub struct AcquireError {
 }
 impl std::fmt::Display for AcquireError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} at {}: {}", self.operation, self.path.display(), self.source)
+        write!(
+            f,
+            "{} at {}: {}",
+            self.operation,
+            self.path.display(),
+            self.source
+        )
     }
 }
 impl std::error::Error for AcquireError {
@@ -277,7 +283,12 @@ impl std::error::Error for AcquireError {
     }
 }
 impl AcquireError {
-    pub(crate) fn new(operation: &'static str, path: &Path, source: std::io::Error, partial: &Observation) -> Self {
+    pub(crate) fn new(
+        operation: &'static str,
+        path: &Path,
+        source: std::io::Error,
+        partial: &Observation,
+    ) -> Self {
         Self {
             operation,
             path: path.into(),

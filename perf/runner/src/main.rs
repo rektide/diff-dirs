@@ -1,5 +1,7 @@
 use clap::{Parser, Subcommand};
-use diff_dirs_perf_runner::{Result, artifacts, build_operation, diagnostics, execution, fixture, report, scenario::Scenario};
+use diff_dirs_perf_runner::{
+    Result, artifacts, build_operation, diagnostics, execution, fixture, report, scenario::Scenario,
+};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -66,10 +68,23 @@ enum Action {
 
 fn main() -> Result<()> {
     match Cli::parse().action {
-        Action::Report { root } => println!("{}", serde_json::to_string_pretty(&report::retained(&root)?)?),
-        Action::SummarizeCsv { paths } => println!("{}", serde_json::to_string_pretty(&diagnostics::summarize_csv(&paths)?)?),
-        Action::Audit { trace, fixture_substring } => println!("{}", diagnostics::audit(&trace, &fixture_substring)?),
-        Action::Resources { binary, output, args } => diagnostics::resources(&binary, &output, &args)?,
+        Action::Report { root } => println!(
+            "{}",
+            serde_json::to_string_pretty(&report::retained(&root)?)?
+        ),
+        Action::SummarizeCsv { paths } => println!(
+            "{}",
+            serde_json::to_string_pretty(&diagnostics::summarize_csv(&paths)?)?
+        ),
+        Action::Audit {
+            trace,
+            fixture_substring,
+        } => println!("{}", diagnostics::audit(&trace, &fixture_substring)?),
+        Action::Resources {
+            binary,
+            output,
+            args,
+        } => diagnostics::resources(&binary, &output, &args)?,
         Action::BuildOperation {
             repository,
             revision,
@@ -97,7 +112,10 @@ fn main() -> Result<()> {
                 artifacts::controls(&control)?
             };
             let task = if let Some(scenario) = scenario {
-                execution::Task::Operation { scenario, destinations }
+                execution::Task::Operation {
+                    scenario,
+                    destinations,
+                }
             } else {
                 execution::Task::FrozenClean
             };

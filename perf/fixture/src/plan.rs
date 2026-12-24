@@ -26,7 +26,11 @@ pub struct Entry {
 }
 impl Entry {
     pub fn size(&self) -> Option<u64> {
-        if let EntryKind::File { size, .. } = self.entry { Some(size) } else { None }
+        if let EntryKind::File { size, .. } = self.entry {
+            Some(size)
+        } else {
+            None
+        }
     }
     pub fn payload(&self) -> Option<&Payload> {
         if let EntryKind::File { payload, .. } = &self.entry {
@@ -72,7 +76,10 @@ pub fn depth(path: &str) -> u32 {
     }
 }
 pub fn beneath(path: &str, root: &str) -> bool {
-    path == root || path.strip_prefix(root).is_some_and(|suffix| suffix.starts_with('/'))
+    path == root
+        || path
+            .strip_prefix(root)
+            .is_some_and(|suffix| suffix.starts_with('/'))
 }
 pub fn subtree_count(entries: &[Entry], root: &str) -> u64 {
     let prefix = format!("{root}/");
@@ -81,13 +88,18 @@ pub fn subtree_count(entries: &[Entry], root: &str) -> u64 {
     1 + count as u64
 }
 pub fn join(parent: &str, name: &str) -> String {
-    if parent.is_empty() { name.into() } else { format!("{parent}/{name}") }
+    if parent.is_empty() {
+        name.into()
+    } else {
+        format!("{parent}/{name}")
+    }
 }
 
 fn name(prefix: char, index: u64, spec: &FixtureSpec) -> String {
     let id = format!("{prefix}{index:010}");
     let mut rng = SplitMix64(derive(spec.seed, &["shape", "name", &id]));
-    let len = spec.shape.name_min + rng.below(u64::from(spec.shape.name_max - spec.shape.name_min + 1)) as u32;
+    let len = spec.shape.name_min
+        + rng.below(u64::from(spec.shape.name_max - spec.shape.name_min + 1)) as u32;
     let mut out = id;
     while out.len() < len as usize {
         out.push((b'a' + rng.below(26) as u8) as char);
@@ -120,7 +132,8 @@ pub fn generate(mut spec: FixtureSpec) -> Result<Plan> {
         let p = if i < u64::from(shape.depth - 1) {
             i as usize
         } else {
-            pool.draw(&mut rng).ok_or("impossible directory count/depth/fanout")?
+            pool.draw(&mut rng)
+                .ok_or("impossible directory count/depth/fanout")?
         };
         let path = join(&directories[p], &name('d', i, &spec));
         children[p] += 1;
@@ -136,7 +149,11 @@ pub fn generate(mut spec: FixtureSpec) -> Result<Plan> {
         .iter()
         .enumerate()
         .map(|(i, path)| Entry {
-            id: if i == 0 { "root".into() } else { format!("d{:010}", i - 1) },
+            id: if i == 0 {
+                "root".into()
+            } else {
+                format!("d{:010}", i - 1)
+            },
             path: path.clone(),
             mode: spec.metadata.directory_mode,
             mtime_seconds: spec.metadata.epoch_seconds,
@@ -149,15 +166,23 @@ pub fn generate(mut spec: FixtureSpec) -> Result<Plan> {
     }
     let mut leaves = vec![0u32; directories.len()];
     // Threshold reservations precede apportionment of the remaining file-count quotas.
-    let reserved: Vec<u64> = [0, 16383, 16384, 16385, 32767, 32768, 32769, 98317, 131072, 65536, 65536, 65536]
-        .into_iter()
-        .take(shape.files as usize)
-        .collect();
-    if reserved.iter().any(|size| *size > spec.budgets.max_file_bytes) {
+    let reserved: Vec<u64> = [
+        0, 16383, 16384, 16385, 32767, 32768, 32769, 98317, 131072, 65536, 65536, 65536,
+    ]
+    .into_iter()
+    .take(shape.files as usize)
+    .collect();
+    if reserved
+        .iter()
+        .any(|size| *size > spec.budgets.max_file_bytes)
+    {
         return Err("max file size excludes reserved threshold cases".into());
     }
     let remaining = shape.files - reserved.len() as u64;
-    let quotas = apportion(remaining, &spec.sizes.iter().map(|b| b.weight).collect::<Vec<_>>())?;
+    let quotas = apportion(
+        remaining,
+        &spec.sizes.iter().map(|b| b.weight).collect::<Vec<_>>(),
+    )?;
     let mut sizes = Vec::with_capacity(shape.files as usize);
     let mut sizes_rng = SplitMix64(derive(spec.seed, &["sizes"]));
     for (bucket, count) in spec.sizes.iter().zip(quotas) {
@@ -168,7 +193,13 @@ pub fn generate(mut spec: FixtureSpec) -> Result<Plan> {
     sizes_rng.shuffle(&mut sizes);
     let sizes: Vec<_> = reserved.into_iter().chain(sizes).collect();
     let kinds: Vec<_> = spec.content_weights.keys().copied().collect();
-    let quotas = apportion(remaining, &kinds.iter().map(|k| spec.content_weights[k]).collect::<Vec<_>>())?;
+    let quotas = apportion(
+        remaining,
+        &kinds
+            .iter()
+            .map(|k| spec.content_weights[k])
+            .collect::<Vec<_>>(),
+    )?;
     let mut contents = Vec::new();
     for (kind, count) in kinds.into_iter().zip(quotas) {
         contents.extend(std::iter::repeat_n(kind, count as usize));
@@ -188,7 +219,11 @@ pub fn generate(mut spec: FixtureSpec) -> Result<Plan> {
         ContentKind::Sparse,
         ContentKind::AllHole,
     ];
-    let kinds: Vec<_> = reserved_kinds.into_iter().take(shape.files as usize).chain(contents).collect();
+    let kinds: Vec<_> = reserved_kinds
+        .into_iter()
+        .take(shape.files as usize)
+        .chain(contents)
+        .collect();
     for (i, (size, kind)) in sizes.into_iter().zip(kinds).enumerate() {
         let p = if i == 0 {
             (shape.depth - 1) as usize
@@ -206,13 +241,20 @@ pub fn generate(mut spec: FixtureSpec) -> Result<Plan> {
             mtime_seconds: spec.metadata.epoch_seconds,
             entry: EntryKind::File {
                 size,
-                payload: Payload::new(kind, derive(spec.seed, &["payload", &id]), size, spec.common_header_bytes),
+                payload: Payload::new(
+                    kind,
+                    derive(spec.seed, &["payload", &id]),
+                    size,
+                    spec.common_header_bytes,
+                ),
             },
             id,
         });
     }
     for i in 0..shape.links {
-        let p = leaf_pool.draw(&mut rng).ok_or("link leaf fanout exhausted")?;
+        let p = leaf_pool
+            .draw(&mut rng)
+            .ok_or("link leaf fanout exhausted")?;
         leaves[p] += 1;
         if leaves[p] == shape.leaf_fanout {
             leaf_pool.set(p, 0);
@@ -234,7 +276,9 @@ pub fn generate(mut spec: FixtureSpec) -> Result<Plan> {
     }
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     let totals = totals(&entries)?;
-    if totals.logical_bytes > spec.budgets.source_logical_bytes || totals.written_bytes > spec.budgets.source_written_bytes {
+    if totals.logical_bytes > spec.budgets.source_logical_bytes
+        || totals.written_bytes > spec.budgets.source_written_bytes
+    {
         return Err(format!(
             "source budget exceeded: planned {} logical / {} written bytes",
             totals.logical_bytes, totals.written_bytes
@@ -245,7 +289,9 @@ pub fn generate(mut spec: FixtureSpec) -> Result<Plan> {
     let mut mutation_write_bytes = 0u64;
     for destination in &spec.destinations {
         let plan = plan_destination(&spec, &entries, destination)?;
-        mutation_write_bytes = mutation_write_bytes.checked_add(plan.write_bytes).ok_or("mutation byte overflow")?;
+        mutation_write_bytes = mutation_write_bytes
+            .checked_add(plan.write_bytes)
+            .ok_or("mutation byte overflow")?;
         destinations.push(plan);
     }
     let plan = Plan {
@@ -270,9 +316,15 @@ pub fn totals(entries: &[Entry]) -> Result<Totals> {
             EntryKind::Link { .. } => out.links += 1,
             EntryKind::File { size, payload } => {
                 out.files += 1;
-                out.logical_bytes = out.logical_bytes.checked_add(*size).ok_or("logical byte overflow")?;
+                out.logical_bytes = out
+                    .logical_bytes
+                    .checked_add(*size)
+                    .ok_or("logical byte overflow")?;
                 for range in &payload.written {
-                    out.written_bytes = out.written_bytes.checked_add(range.length).ok_or("written byte overflow")?;
+                    out.written_bytes = out
+                        .written_bytes
+                        .checked_add(range.length)
+                        .ok_or("written byte overflow")?;
                 }
             }
         }
@@ -304,10 +356,13 @@ pub fn validate_entries(entries: &[Entry], spec: &FixtureSpec) -> Result<()> {
                 return Err("root must be directory".into());
             }
         } else {
-            if path
-                .split('/')
-                .any(|n| !valid_component(n) || n.len() < spec.shape.name_min as usize || n.len() > spec.shape.name_max as usize)
-                || !seen.get(parent(path)).is_some_and(|e: &&Entry| matches!(e.entry, EntryKind::Directory))
+            if path.split('/').any(|n| {
+                !valid_component(n)
+                    || n.len() < spec.shape.name_min as usize
+                    || n.len() > spec.shape.name_max as usize
+            }) || !seen
+                .get(parent(path))
+                .is_some_and(|e: &&Entry| matches!(e.entry, EntryKind::Directory))
             {
                 return Err(format!("unsafe path or non-directory parent: {path}").into());
             }
@@ -320,12 +375,17 @@ pub fn validate_entries(entries: &[Entry], spec: &FixtureSpec) -> Result<()> {
         }
         match &entry.entry {
             EntryKind::File { size, payload } => {
-                if *size > spec.budgets.max_file_bytes || payload.common_header_bytes > *size || entry.mode & 0o600 != 0o600 {
+                if *size > spec.budgets.max_file_bytes
+                    || payload.common_header_bytes > *size
+                    || entry.mode & 0o600 != 0o600
+                {
                     return Err("invalid file size/mode/payload".into());
                 }
                 let mut end = 0;
                 for Range { offset, length } in &payload.written {
-                    let next = offset.checked_add(*length).ok_or("payload range overflow")?;
+                    let next = offset
+                        .checked_add(*length)
+                        .ok_or("payload range overflow")?;
                     if *length == 0 || *offset < end || next > *size {
                         return Err("invalid payload range".into());
                     }
@@ -336,7 +396,11 @@ pub fn validate_entries(entries: &[Entry], spec: &FixtureSpec) -> Result<()> {
                 }
             }
             EntryKind::Link { target } => {
-                if target.is_empty() || target.len() > 4095 || target.contains('\0') || entry.mode != 0o777 {
+                if target.is_empty()
+                    || target.len() > 4095
+                    || target.contains('\0')
+                    || entry.mode != 0o777
+                {
                     return Err("invalid literal link".into());
                 }
             }
@@ -350,7 +414,9 @@ pub fn validate_entries(entries: &[Entry], spec: &FixtureSpec) -> Result<()> {
     }
     if entries.first().is_none_or(|e| !e.path.is_empty())
         || entries.len() as u64 > spec.budgets.max_entries
-        || dir_children.values().any(|n| *n > spec.shape.directory_fanout)
+        || dir_children
+            .values()
+            .any(|n| *n > spec.shape.directory_fanout)
         || leaf_children.values().any(|n| *n > spec.shape.leaf_fanout)
     {
         return Err("entry/fanout limit exceeded".into());
@@ -402,7 +468,9 @@ impl Plan {
             }
             previous = Some(&d.id);
             d.validate(&self.spec, &self.entries, spec)?;
-            writes = writes.checked_add(d.write_bytes).ok_or("mutation byte overflow")?;
+            writes = writes
+                .checked_add(d.write_bytes)
+                .ok_or("mutation byte overflow")?;
         }
         if writes != self.mutation_write_bytes || writes > self.spec.budgets.mutation_write_bytes {
             return Err(format!("mutation budget mismatch/exceeded: {writes}").into());

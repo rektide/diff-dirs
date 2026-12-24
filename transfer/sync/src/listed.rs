@@ -10,7 +10,10 @@ use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 
 use diff_dirs_tree_inspect::observation::{Available, SourceObservation};
-use diff_dirs_tree_inspect::{CheckError, Comparison, DesiredInput, EarlyFacts, Kind, LeafId, NodeId, Side, SideDemands, SourceSession};
+use diff_dirs_tree_inspect::{
+    CheckError, Comparison, DesiredInput, EarlyFacts, Kind, LeafId, NodeId, Side, SideDemands,
+    SourceSession,
+};
 pub use diff_dirs_tree_inspect::{LeafExpectation, LeafKind, ManifestId};
 pub use manifest::{OwnedLeafSet, PreparedLeafList};
 
@@ -178,7 +181,11 @@ pub trait ListedGuard: Sync {
     fn demand(&self, _: ListedCandidate<'_>) -> SideDemands {
         SideDemands::default()
     }
-    fn check(&self, candidate: ListedCandidate<'_>, facts: ListedFacts<'_>) -> Result<(), CheckError>;
+    fn check(
+        &self,
+        candidate: ListedCandidate<'_>,
+        facts: ListedFacts<'_>,
+    ) -> Result<(), CheckError>;
 }
 
 #[derive(Clone, Copy, Debug, Default)]

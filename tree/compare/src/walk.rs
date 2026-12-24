@@ -3,13 +3,15 @@ use std::iter::FusedIterator;
 use std::path::{Path, PathBuf};
 
 use diff_dirs_tree_inspect::observation::{
-    Available as ObsAvailable, EarlyHints, NameAdmission, ObservationPolicy, ObservedLane, PolicyError, RootAdmission, RootBinding, ShapeDecision,
-    ShapeInput, SidePresence, Sides, SourceObservation as ObsSource,
+    Available as ObsAvailable, EarlyHints, NameAdmission, ObservationPolicy, ObservedLane,
+    PolicyError, RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides,
+    SourceObservation as ObsSource,
 };
 
 use crate::{
-    Check, Comparator, Comparison, ComparisonRecipe, Demand, DirDiff, Entry, Error, Kind, LaneSpec, NoCheck, NoScope, Purpose, ScanState, Scope, Side,
-    SideDemands, StatKey, Step, Summary, Visit, WalkOptions, Walker, WalkerConfig, WalkerError,
+    Check, Comparator, Comparison, ComparisonRecipe, Demand, DirDiff, Entry, Error, Kind, LaneSpec,
+    NoCheck, NoScope, Purpose, ScanState, Scope, Side, SideDemands, StatKey, Step, Summary, Visit,
+    WalkOptions, Walker, WalkerConfig, WalkerError,
 };
 
 /// Construct a lazy default comparison of two existing real directory roots.
@@ -18,21 +20,39 @@ pub fn walk(original: impl AsRef<Path>, target: impl AsRef<Path>) -> Result<Walk
     walk_with_options(original, target, WalkOptions::default())
 }
 /// Default comparison with explicit execution; contents remain lazy.
-pub fn walk_with_options(original: impl AsRef<Path>, target: impl AsRef<Path>, options: WalkOptions) -> Result<Walk, Error> {
+pub fn walk_with_options(
+    original: impl AsRef<Path>,
+    target: impl AsRef<Path>,
+    options: WalkOptions,
+) -> Result<Walk, Error> {
     walk_with_options_checked(original, target, options, NoCheck)
 }
 /// Legacy late-fact refusal adapter, including equal entries and structural
 /// roots.
-pub fn walk_checked<C: Check>(original: impl AsRef<Path>, target: impl AsRef<Path>, check: C) -> Result<Walk<C>, Error> {
+pub fn walk_checked<C: Check>(
+    original: impl AsRef<Path>,
+    target: impl AsRef<Path>,
+    check: C,
+) -> Result<Walk<C>, Error> {
     walk_with_options_checked(original, target, WalkOptions::default(), check)
 }
 /// Checked compatibility comparison with explicit execution.
-pub fn walk_with_options_checked<C: Check>(original: impl AsRef<Path>, target: impl AsRef<Path>, options: WalkOptions, check: C) -> Result<Walk<C>, Error> {
+pub fn walk_with_options_checked<C: Check>(
+    original: impl AsRef<Path>,
+    target: impl AsRef<Path>,
+    options: WalkOptions,
+    check: C,
+) -> Result<Walk<C>, Error> {
     walk_with_options_scoped(original, target, options, check, NoScope)
 }
 /// Compatibility projection of early scope and late side-local checks. Public
 /// differences remain baseline observations, not edited work catalogs.
-pub fn walk_scoped<C: Check, S: Scope>(original: impl AsRef<Path>, target: impl AsRef<Path>, check: C, scope: S) -> Result<Walk<C, S>, Error> {
+pub fn walk_scoped<C: Check, S: Scope>(
+    original: impl AsRef<Path>,
+    target: impl AsRef<Path>,
+    check: C,
+    scope: S,
+) -> Result<Walk<C, S>, Error> {
     walk_with_options_scoped(original, target, WalkOptions::default(), check, scope)
 }
 /// Scoped compatibility comparison with explicit execution, driven by the
@@ -56,7 +76,9 @@ pub fn walk_with_options_scoped<C: Check, S: Scope>(
     };
     #[cfg(feature = "parallel")]
     if options.execution == crate::Execution::Parallel {
-        config.prefetch = Some(crate::ParallelLimits::for_threads(rayon::current_num_threads()));
+        config.prefetch = Some(crate::ParallelLimits::for_threads(
+            rayon::current_num_threads(),
+        ));
     }
     walk_with_walker_config(original, target, check, scope, config)
 }
@@ -94,12 +116,20 @@ fn walk_with_walker_config<C: Check, S: Scope>(
         original: original.clone(),
         target: target.clone(),
     };
-    let walker = Walker::bind_roots_with_config(policy, &original, vec![LaneSpec::with_state(&target, (), WalkAcc::default())], config)
-        .map_err(walker_error_to_inspect)?;
+    let walker = Walker::bind_roots_with_config(
+        policy,
+        &original,
+        vec![LaneSpec::with_state(&target, (), WalkAcc::default())],
+        config,
+    )
+    .map_err(walker_error_to_inspect)?;
 
     let summary = Summary {
         scoped: S::ENABLED,
-        excluded: u64::from(matches!(walker.lane_outcome(0), Some(crate::LaneOutcome::PrunedAtRoot))),
+        excluded: u64::from(matches!(
+            walker.lane_outcome(0),
+            Some(crate::LaneOutcome::PrunedAtRoot)
+        )),
         comparator: Some(StatKey.identity().clone()),
         ..Summary::default()
     };
@@ -133,7 +163,9 @@ fn bind_walk_root<C: Check>(path: &Path, side: Side, check: &C) -> Result<(), Er
         .check(check)?;
     }
     if !metadata.is_dir() {
-        return Err(Error::NotDirectory { path: path.to_owned() });
+        return Err(Error::NotDirectory {
+            path: path.to_owned(),
+        });
     }
     Ok(())
 }
@@ -148,7 +180,10 @@ fn walker_error_to_inspect(err: WalkerError) -> Error {
         WalkerError::InvalidLane(i) => Error::Io {
             path: PathBuf::new(),
             operation: "walk",
-            source: std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("invalid lane {i}")),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("invalid lane {i}"),
+            ),
         },
     }
 }
@@ -176,7 +211,14 @@ impl<C: Check, S: Scope> ObservationPolicy for WalkPolicy<C, S> {
         })
     }
 
-    fn names(&self, _ctx: &(), parent: &Path, name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+    fn names(
+        &self,
+        _ctx: &(),
+        parent: &Path,
+        name: &OsStr,
+        _presence: SidePresence,
+        _early: EarlyHints,
+    ) -> NameAdmission {
         if S::ENABLED {
             let rel = if parent.as_os_str().is_empty() {
                 PathBuf::from(name)
@@ -260,7 +302,10 @@ impl<C: Check, S: Scope> ObservationPolicy for WalkPolicy<C, S> {
 
         // 2. Fail closed on unsupported special files in deterministic name-then-original order.
         for entry in obs.entries() {
-            if matches!(entry.source_kind(), ObsSource::Observed(ObsAvailable::Present(Kind::Other))) {
+            if matches!(
+                entry.source_kind(),
+                ObsSource::Observed(ObsAvailable::Present(Kind::Other))
+            ) {
                 return Err(Error::UnsupportedEntry {
                     path: self.original.join(entry.rel),
                 });
@@ -473,7 +518,11 @@ impl<C: Check, S: Scope> FusedIterator for Walk<C, S> {}
 
 pub(crate) fn clone_inspect_error(err: &Error) -> Error {
     match err {
-        Error::Io { path, operation, source } => Error::Io {
+        Error::Io {
+            path,
+            operation,
+            source,
+        } => Error::Io {
             path: path.clone(),
             operation,
             source: source

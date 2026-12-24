@@ -22,6 +22,7 @@ fn facade_and_owning_crates_share_types_and_unified_walker() {
     assert_eq!(summary.counts.files.added, 1);
     assert!(summary.is_complete());
 
-    let failure: inspect::Error = diff_dirs::walk(f.original.join("missing"), &f.target).unwrap_err();
+    let failure: inspect::Error =
+        diff_dirs::walk(f.original.join("missing"), &f.target).unwrap_err();
     assert_eq!(failure.path(), f.original.join("missing"));
 }

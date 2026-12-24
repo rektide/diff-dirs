@@ -50,7 +50,12 @@ impl LoopBtrfsBuilder {
         if let Some(reason) = unavailable()? {
             return Ok(Availability::Skipped(reason));
         }
-        if self.label.is_empty() || !self.label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        if self.label.is_empty()
+            || !self
+                .label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "label must contain only ASCII letters, digits or hyphens",
@@ -58,7 +63,9 @@ impl LoopBtrfsBuilder {
         }
         let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/loop-rig");
         fs::create_dir_all(&scratch)?;
-        let directory = tempfile::Builder::new().prefix(&format!("{}-", self.label)).tempdir_in(scratch)?;
+        let directory = tempfile::Builder::new()
+            .prefix(&format!("{}-", self.label))
+            .tempdir_in(scratch)?;
         let mut options = self.options;
         options.push(match self.compression {
             Compression::None => "compress=no".into(),
@@ -88,9 +95,14 @@ impl LoopBtrfsBuilder {
         let status = child.wait()?;
         read?;
         if status.code() == Some(77) {
-            Ok(Availability::Skipped("loop device or Btrfs mount unavailable; see guardian diagnostic".into()))
+            Ok(Availability::Skipped(
+                "loop device or Btrfs mount unavailable; see guardian diagnostic".into(),
+            ))
         } else {
-            Err(io::Error::other(format!("loop-rig setup failed: {status}; scratch: {}", directory.display())))
+            Err(io::Error::other(format!(
+                "loop-rig setup failed: {status}; scratch: {}",
+                directory.display()
+            )))
         }
     }
 }
@@ -99,10 +111,24 @@ fn unavailable() -> io::Result<Option<String>> {
     if !cfg!(target_os = "linux") {
         return Ok(Some("loop Btrfs requires Linux".into()));
     }
-    for tool in ["mkfs.btrfs", "losetup", "mount", "umount", "truncate", "sh", "cat", "rm", "mkdir"] {
-        let found = std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|path| path.join(tool).is_file()));
+    for tool in [
+        "mkfs.btrfs",
+        "losetup",
+        "mount",
+        "umount",
+        "truncate",
+        "sh",
+        "cat",
+        "rm",
+        "mkdir",
+    ] {
+        let found = std::env::var_os("PATH").is_some_and(|paths| {
+            std::env::split_paths(&paths).any(|path| path.join(tool).is_file())
+        });
         if !found {
-            return Ok(Some(format!("missing {tool} (install btrfs-progs and util-linux)")));
+            return Ok(Some(format!(
+                "missing {tool} (install btrfs-progs and util-linux)"
+            )));
         }
     }
     let status = fs::read_to_string("/proc/self/status")?;
@@ -203,9 +229,22 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let files = super::tiny_fixture(directory.path()).unwrap();
         assert_eq!(files.len(), 26);
-        let length: u64 = files.iter().map(|path| std::fs::metadata(path).unwrap().len()).sum();
+        let length: u64 = files
+            .iter()
+            .map(|path| std::fs::metadata(path).unwrap().len())
+            .sum();
         assert!(length > 3 * 1024 * 1024 && length < 4 * 1024 * 1024);
-        assert_eq!(std::fs::metadata(directory.path().join("empty")).unwrap().len(), 0);
-        assert!(std::fs::read(directory.path().join("all-hole")).unwrap().iter().all(|byte| *byte == 0));
+        assert_eq!(
+            std::fs::metadata(directory.path().join("empty"))
+                .unwrap()
+                .len(),
+            0
+        );
+        assert!(
+            std::fs::read(directory.path().join("all-hole"))
+                .unwrap()
+                .iter()
+                .all(|byte| *byte == 0)
+        );
     }
 }

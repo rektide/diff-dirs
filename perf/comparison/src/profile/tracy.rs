@@ -49,7 +49,10 @@ pub(super) struct Active<'a> {
 impl Active<'_> {
     pub(super) fn check(&mut self) -> Result<()> {
         if let Some(status) = self.collector.0.try_wait()? {
-            return Err(format!("Tracy collector exited during replay ({status}); see capture.stdout/stderr").into());
+            return Err(format!(
+                "Tracy collector exited during replay ({status}); see capture.stdout/stderr"
+            )
+            .into());
         }
         if Instant::now() >= self.deadline || !Client::is_connected() {
             return Err("Tracy capture deadline or collector disconnect during replay".into());
@@ -87,7 +90,9 @@ impl Drop for Collector {
 
 fn port() -> Result<u16> {
     let port: u16 = std::env::var("TRACY_PORT")
-        .map_err(|_| "explicit capture requires TRACY_PORT set to a free localhost port (1024..=65535)")?
+        .map_err(
+            |_| "explicit capture requires TRACY_PORT set to a free localhost port (1024..=65535)",
+        )?
         .parse()?;
     if port < 1024 {
         return Err("TRACY_PORT must be in 1024..=65535".into());
@@ -103,7 +108,12 @@ fn port() -> Result<u16> {
 
 /// The caller must be the sole Tracy owner and invoke this at most once per
 /// process. All dispatches, including the scoped worker pool, end before stop.
-pub(super) unsafe fn capture<T>(tool: &Path, output: &Path, evidence: &mut Option<Evidence>, replay: impl FnOnce(&mut Active<'_>) -> Result<T>) -> Result<T> {
+pub(super) unsafe fn capture<T>(
+    tool: &Path,
+    output: &Path,
+    evidence: &mut Option<Evidence>,
+    replay: impl FnOnce(&mut Active<'_>) -> Result<T>,
+) -> Result<T> {
     let port = port()?;
     let tool = fs::canonicalize(tool)?;
     let stdout = output.join("capture.stdout");
@@ -164,7 +174,8 @@ pub(super) unsafe fn capture<T>(tool: &Path, output: &Path, evidence: &mut Optio
         });
     }
     let mut collector = Collector(command.spawn()?);
-    let dispatch = Dispatch::new(tracing_subscriber::registry().with(tracing_tracy::TracyLayer::default()));
+    let dispatch =
+        Dispatch::new(tracing_subscriber::registry().with(tracing_tracy::TracyLayer::default()));
     let attach_deadline = Instant::now() + ATTACH;
     // Do not return early after native startup; the owner must drain it first.
     let result = (|| -> Result<T> {
@@ -225,7 +236,9 @@ pub(super) unsafe fn capture<T>(tool: &Path, output: &Path, evidence: &mut Optio
     // tracy-capture 0.15 can exit zero on instrumentation or write failure.
     let log = fs::read_to_string(&stdout)?;
     if log.contains("Instrumentation failure:") || !log.contains("Trace size ") {
-        return Err("Tracy collector did not report a clean save; see capture.stdout/stderr".into());
+        return Err(
+            "Tracy collector did not report a clean save; see capture.stdout/stderr".into(),
+        );
     }
     let meta = fs::symlink_metadata(&trace)?;
     if !meta.is_file() || !(1..MAX_FILE_BYTES).contains(&meta.len()) {

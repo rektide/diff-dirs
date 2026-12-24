@@ -12,16 +12,22 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use diff_dirs_transfer_sync::{
-    CopyPolicy, CreateMode, DonorSharingCache, EffectError, EffectPolicy, FailPolicy, Failure, FailureDisposition, FailureSide, LaneFailureReceipt,
-    LanePreview, MirrorEffectPolicy, PlannedAction, PublicationPolicy, ScopeOptions, SelectionBuilder, StreamLaneReport, StreamLaneSpec,
-    StreamSyncReport, SyncStream, SyncStreamConfig, WriteOperation, XattrNamespace,
+    CopyPolicy, CreateMode, DonorSharingCache, EffectError, EffectPolicy, FailPolicy, Failure,
+    FailureDisposition, FailureSide, LaneFailureReceipt, LanePreview, MirrorEffectPolicy,
+    PlannedAction, PublicationPolicy, ScopeOptions, SelectionBuilder, StreamLaneReport,
+    StreamLaneSpec, StreamSyncReport, SyncStream, SyncStreamConfig, WriteOperation, XattrNamespace,
 };
-use diff_dirs_tree_compare::{ChildChoice, CommitPlan, LaneCommit, LaneOutcome, LaneSpec, Step, Walker, WalkerConfig};
+use diff_dirs_tree_compare::{
+    ChildChoice, CommitPlan, LaneCommit, LaneOutcome, LaneSpec, Step, Walker, WalkerConfig,
+};
 use diff_dirs_tree_inspect::observation::{
-    Available, DeclaredDirectory, DeclaredEntry, DirectoryInput, DirectoryManifest, EarlyHints, EnrichableLane, NameAdmission, ObservationPolicy,
-    ObserveAll, PolicyError, RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides, SourceObservation,
+    Available, DeclaredDirectory, DeclaredEntry, DirectoryInput, DirectoryManifest, EarlyHints,
+    EnrichableLane, NameAdmission, ObservationPolicy, ObserveAll, PolicyError, RootAdmission,
+    RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides, SourceObservation,
 };
-use diff_dirs_tree_inspect::{ComparisonRecipe, Kind, ObservationConfig, ObservationResources, SideDemands};
+use diff_dirs_tree_inspect::{
+    ComparisonRecipe, Kind, ObservationConfig, ObservationResources, SideDemands,
+};
 
 /// Independent per-lane observation policy: lane 0 excludes `"skip_a"`, lane 1 excludes `"skip_b"`.
 #[derive(Clone, Default)]
@@ -32,7 +38,10 @@ struct PerLaneExclusionPolicy {
 impl ObservationPolicy for PerLaneExclusionPolicy {
     type Context = usize;
 
-    fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<Self::Context>, PolicyError> {
+    fn bind_root(
+        &self,
+        root: RootBinding<'_>,
+    ) -> Result<RootAdmission<Self::Context>, PolicyError> {
         let sides = match (root.source_kind.is_some(), root.target_kind.is_some()) {
             (true, true) => Sides::BOTH,
             (true, false) => Sides::SOURCE_ONLY,
@@ -45,7 +54,14 @@ impl ObservationPolicy for PerLaneExclusionPolicy {
         })
     }
 
-    fn names(&self, ctx: &Self::Context, _parent: &Path, name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+    fn names(
+        &self,
+        ctx: &Self::Context,
+        _parent: &Path,
+        name: &OsStr,
+        _presence: SidePresence,
+        _early: EarlyHints,
+    ) -> NameAdmission {
         if let Some(excluded) = self.excludes.get(*ctx).copied()
             && !excluded.is_empty()
             && name == OsStr::new(excluded)
@@ -55,10 +71,18 @@ impl ObservationPolicy for PerLaneExclusionPolicy {
         NameAdmission::Observe
     }
 
-    fn shape(&self, ctx: &Self::Context, input: ShapeInput<'_>) -> Result<ShapeDecision<Self::Context>, PolicyError> {
-        let src_dir = matches!(input.source_kind, SourceObservation::Observed(Available::Present(Kind::Directory)));
+    fn shape(
+        &self,
+        ctx: &Self::Context,
+        input: ShapeInput<'_>,
+    ) -> Result<ShapeDecision<Self::Context>, PolicyError> {
+        let src_dir = matches!(
+            input.source_kind,
+            SourceObservation::Observed(Available::Present(Kind::Directory))
+        );
         let dst_dir = matches!(input.target_kind, Available::Present(Kind::Directory));
-        let mut decision = ShapeDecision::compare(ComparisonRecipe::stat_key(), SideDemands::default());
+        let mut decision =
+            ShapeDecision::compare(ComparisonRecipe::stat_key(), SideDemands::default());
         if src_dir || dst_dir {
             let sides = match (src_dir, dst_dir) {
                 (true, true) => Sides::BOTH,
@@ -97,13 +121,27 @@ struct MixedSidesPolicy;
 impl ObservationPolicy for MixedSidesPolicy {
     type Context = ();
 
-    fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<Self::Context>, PolicyError> {
-        let sides = if root.lane == 0 { Sides::TARGET_ONLY } else { Sides::BOTH };
+    fn bind_root(
+        &self,
+        root: RootBinding<'_>,
+    ) -> Result<RootAdmission<Self::Context>, PolicyError> {
+        let sides = if root.lane == 0 {
+            Sides::TARGET_ONLY
+        } else {
+            Sides::BOTH
+        };
         Ok(RootAdmission::Enter { context: (), sides })
     }
 
-    fn shape(&self, _ctx: &Self::Context, _input: ShapeInput<'_>) -> Result<ShapeDecision<Self::Context>, PolicyError> {
-        Ok(ShapeDecision::compare(ComparisonRecipe::stat_key(), SideDemands::default()))
+    fn shape(
+        &self,
+        _ctx: &Self::Context,
+        _input: ShapeInput<'_>,
+    ) -> Result<ShapeDecision<Self::Context>, PolicyError> {
+        Ok(ShapeDecision::compare(
+            ComparisonRecipe::stat_key(),
+            SideDemands::default(),
+        ))
     }
 }
 
@@ -125,7 +163,8 @@ fn v1_multi_tree_public_surface_end_to_end() {
     fs::create_dir_all(&observer).unwrap();
 
     // 1. ObservationResources layout cache controls on the public surface.
-    let resources = Arc::new(ObservationResources::new(ObservationConfig::default()).expect("resources"));
+    let resources =
+        Arc::new(ObservationResources::new(ObservationConfig::default()).expect("resources"));
     assert_eq!(resources.layout_binding_cache_stats(), (0, 0, 0));
     resources.clear_layout_cache();
     assert_eq!(resources.layout_binding_cache_stats(), (0, 0, 0));
@@ -191,10 +230,15 @@ fn v1_multi_tree_public_surface_end_to_end() {
             let lane_ids: Vec<usize> = visit.participating_lanes();
             for lane_id in lane_ids {
                 let enrichable: EnrichableLane<'_, usize> = visit.lane_mut(lane_id).expect("lane");
-                let preview = SelectionBuilder::preview(enrichable, &effect_policy).expect("preview");
+                let preview =
+                    SelectionBuilder::preview(enrichable, &effect_policy).expect("preview");
                 let mut children = Vec::new();
                 for descent in &preview.descents {
-                    let name = visit.lane(lane_id).unwrap().entry_name(descent.slot_idx).to_os_string();
+                    let name = visit
+                        .lane(lane_id)
+                        .unwrap()
+                        .entry_name(descent.slot_idx)
+                        .to_os_string();
                     children.push(ChildChoice {
                         name,
                         sides: descent.sides,
@@ -252,7 +296,9 @@ fn v1_multi_tree_public_surface_end_to_end() {
         stream_cfg,
     )
     .expect("bind multi-receiver stream");
-    let report: StreamSyncReport = stream.run_to_completion().expect("run multi-receiver stream");
+    let report: StreamSyncReport = stream
+        .run_to_completion()
+        .expect("run multi-receiver stream");
     assert_eq!(report.lanes.len(), 3);
     for lane in &report.lanes {
         assert_eq!(lane.outcome, LaneOutcome::Completed);
@@ -272,7 +318,12 @@ fn v1_multi_tree_public_surface_end_to_end() {
     #[cfg(feature = "parallel")]
     {
         let recv_pool = dir.path().join("recv_pool");
-        let pool = Arc::new(rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("pool"));
+        let pool = Arc::new(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .build()
+                .expect("pool"),
+        );
         let mut pool_cfg = SyncStreamConfig::default().with_parallel_leaf_pool(Arc::clone(&pool));
         pool_cfg.walker.input = DirectoryInput::Manifest(manifest);
         pool_cfg.walker.resources = Some(Arc::clone(&resources));
@@ -280,11 +331,16 @@ fn v1_multi_tree_public_surface_end_to_end() {
             ObserveAll::including_one_sided(),
             MirrorEffectPolicy::default(),
             &donor,
-            vec![StreamLaneSpec::create_only(&recv_pool, ScopeOptions::default())],
+            vec![StreamLaneSpec::create_only(
+                &recv_pool,
+                ScopeOptions::default(),
+            )],
             pool_cfg,
         )
         .expect("bind pooled stream");
-        let pool_report = stream.run_to_completion_in_pool(&pool).expect("run in borrowed pool");
+        let pool_report = stream
+            .run_to_completion_in_pool(&pool)
+            .expect("run in borrowed pool");
         assert_eq!(pool_report.lanes[0].outcome, LaneOutcome::Completed);
         assert_eq!(fs::read(recv_pool.join("sub/item.txt")).unwrap(), b"nested");
     }
@@ -298,7 +354,9 @@ fn v1_multi_tree_public_surface_end_to_end() {
         faults: diff_dirs_transfer_sync::StreamFaults::new(),
         ..ScopeOptions::default()
     };
-    fail_opts.faults.inject_write_error("keep.txt", "simulated surface fault");
+    fail_opts
+        .faults
+        .inject_write_error("keep.txt", "simulated surface fault");
 
     let fail_cfg = SyncStreamConfig {
         fail_policy: FailPolicy::ContinueOtherLanes,
@@ -315,15 +373,24 @@ fn v1_multi_tree_public_surface_end_to_end() {
         fail_cfg,
     )
     .expect("bind failure-receipt stream");
-    let fail_report = stream.run_to_completion().expect("run failure-receipt stream");
+    let fail_report = stream
+        .run_to_completion()
+        .expect("run failure-receipt stream");
     assert_eq!(fail_report.lanes[0].outcome, LaneOutcome::Completed);
     let failed_lane: &StreamLaneReport = &fail_report.lanes[1];
     assert!(matches!(failed_lane.outcome, LaneOutcome::Failed { .. }));
-    let failure: Failure = failed_lane.project_failure(&donor).expect("projected Failure");
-    let receipt: LaneFailureReceipt = failed_lane.project_failure_receipt(&donor).expect("projected receipt");
+    let failure: Failure = failed_lane
+        .project_failure(&donor)
+        .expect("projected Failure");
+    let receipt: LaneFailureReceipt = failed_lane
+        .project_failure_receipt(&donor)
+        .expect("projected receipt");
     assert_eq!(failure.side(), Some(FailureSide::Target));
     assert_eq!(receipt.primary.side, Some(FailureSide::Target));
-    assert!(matches!(receipt.primary.disposition, Some(FailureDisposition::PreRetirement)));
+    assert!(matches!(
+        receipt.primary.disposition,
+        Some(FailureDisposition::PreRetirement)
+    ));
 
     // 8. EnrichableLane lane-local enrichment contract check on public surface.
     let target_only_dir = dir.path().join("target_only");
@@ -346,7 +413,12 @@ fn v1_multi_tree_public_surface_end_to_end() {
         );
         assert!(lane0.enrich_donor_link(idx).is_err());
         assert!(lane0.enrich_donor_attributes(idx).unwrap().is_none());
-        assert_eq!(lane0.enrich_donor_xattrs(idx, XattrNamespace::UserOnly).unwrap(), None);
+        assert_eq!(
+            lane0
+                .enrich_donor_xattrs(idx, XattrNamespace::UserOnly)
+                .unwrap(),
+            None
+        );
         assert!(lane0.enrich_target_attributes(idx).unwrap().is_some());
         let _ = (CreateMode::VisibleDirect, Kind::File);
     }

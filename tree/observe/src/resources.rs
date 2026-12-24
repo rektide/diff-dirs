@@ -133,7 +133,11 @@ impl ObservationResources {
 
     /// Snapshot `(cached_devices, hits, misses)` from this handle's Btrfs `st_dev` cache.
     pub fn layout_binding_cache_stats(&self) -> (usize, u64, u64) {
-        let cache = self.0.layout_cache.lock().expect("layout cache lock poisoned");
+        let cache = self
+            .0
+            .layout_cache
+            .lock()
+            .expect("layout cache lock poisoned");
         (cache.len(), cache.hits(), cache.misses())
     }
 
@@ -143,7 +147,11 @@ impl ObservationResources {
     /// topology changes so subsequent [`Self::layout_binding`] queries re-probe device
     /// identity from the kernel.
     pub fn clear_layout_cache(&self) {
-        self.0.layout_cache.lock().expect("layout cache lock poisoned").clear();
+        self.0
+            .layout_cache
+            .lock()
+            .expect("layout cache lock poisoned")
+            .clear();
     }
 
     /// Alias for [`Self::clear_layout_cache`]: clear cached per-device Btrfs `st_dev`
@@ -152,7 +160,10 @@ impl ObservationResources {
         self.clear_layout_cache();
     }
 
-    #[cfg_attr(not(all(target_os = "linux", feature = "file-comparison")), allow(dead_code))]
+    #[cfg_attr(
+        not(all(target_os = "linux", feature = "file-comparison")),
+        allow(dead_code)
+    )]
     pub(crate) fn lookup_layout_device(&self, dev: u64) -> Option<Observed<CachedBtrfsDevice>> {
         self.0
             .layout_cache
@@ -161,7 +172,10 @@ impl ObservationResources {
             .lookup_device(dev)
     }
 
-    #[cfg_attr(not(all(target_os = "linux", feature = "file-comparison")), allow(dead_code))]
+    #[cfg_attr(
+        not(all(target_os = "linux", feature = "file-comparison")),
+        allow(dead_code)
+    )]
     pub(crate) fn record_layout_device(&self, dev: u64, obs: Observed<CachedBtrfsDevice>) {
         self.0
             .layout_cache
@@ -170,7 +184,10 @@ impl ObservationResources {
             .record_device(dev, obs);
     }
 
-    #[cfg_attr(not(all(target_os = "linux", feature = "native-dirent")), allow(dead_code))]
+    #[cfg_attr(
+        not(all(target_os = "linux", feature = "native-dirent")),
+        allow(dead_code)
+    )]
     pub(crate) fn buffer(&self) -> BufferLease {
         let (buffer, size) = {
             let mut pool = self.0.pool.lock().expect("resource lock poisoned");
@@ -188,7 +205,10 @@ impl ObservationResources {
 }
 
 #[derive(Debug)]
-#[cfg_attr(not(all(target_os = "linux", feature = "native-dirent")), allow(dead_code))]
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "native-dirent")),
+    allow(dead_code)
+)]
 pub(crate) struct BufferLease {
     resources: ObservationResources,
     buffer: Vec<MaybeUninit<u8>>,
@@ -206,7 +226,12 @@ impl std::ops::DerefMut for BufferLease {
 }
 impl Drop for BufferLease {
     fn drop(&mut self) {
-        let mut pool = self.resources.0.pool.lock().expect("resource lock poisoned");
+        let mut pool = self
+            .resources
+            .0
+            .pool
+            .lock()
+            .expect("resource lock poisoned");
         let config = pool.config;
         if self.buffer.len() == config.read_size
             && pool.idle.len() < config.max_idle_buffers

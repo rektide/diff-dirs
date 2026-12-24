@@ -83,7 +83,13 @@ fn missing_root_exits_two_and_names_the_path() {
 #[test]
 fn bad_arguments_exit_two_but_help_and_version_exit_zero() {
     let exe = env!("CARGO_BIN_EXE_diff-dirs");
-    for args in [vec![], vec!["a"], vec!["--unknown"], vec!["a", "b", "--format", "yaml"], vec!["--format"]] {
+    for args in [
+        vec![],
+        vec!["a"],
+        vec!["--unknown"],
+        vec!["a", "b", "--format", "yaml"],
+        vec!["--format"],
+    ] {
         let output = Command::new(exe).args(args).output().unwrap();
         assert_eq!(output.status.code(), Some(2));
         assert!(!output.stderr.is_empty());
@@ -138,7 +144,11 @@ fn special_file_error_emits_failed_summary_and_exits_two() {
     let _socket = std::os::unix::net::UnixListener::bind(f.original.join("socket")).unwrap();
     let output = run(&f, "json");
     assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8(output.stderr.clone()).unwrap().contains("socket"));
+    assert!(
+        String::from_utf8(output.stderr.clone())
+            .unwrap()
+            .contains("socket")
+    );
     let lines = json_lines(&output);
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0]["type"], "summary");

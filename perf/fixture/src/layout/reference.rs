@@ -11,10 +11,20 @@ pub enum Difference {
 #[serde(tag = "result", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Relation {
     Equal,
-    PrefixMatch { coverage_end: u64, full_follow_up_required: bool },
-    Different { offset: u64, difference: Difference },
-    Unsupported { issue: Issue },
-    Unresolved { issue: Issue },
+    PrefixMatch {
+        coverage_end: u64,
+        full_follow_up_required: bool,
+    },
+    Different {
+        offset: u64,
+        difference: Difference,
+    },
+    Unsupported {
+        issue: Issue,
+    },
+    Unresolved {
+        issue: Issue,
+    },
 }
 impl Relation {
     pub(crate) fn issue(issue: Issue) -> Self {
@@ -39,7 +49,10 @@ pub(crate) fn page_coverage(page: &RawPage, start: u64, end: u64) -> Result<(u64
         || page.reported_extents != page.extents.len() as u32
         || page.reported_extents > page.capacity
     {
-        return Err(bad(Reason::MalformedPage, "FIEMAP query/response fields or bounded count disagree"));
+        return Err(bad(
+            Reason::MalformedPage,
+            "FIEMAP query/response fields or bounded count disagree",
+        ));
     }
     let mut previous_end = start;
     for (i, e) in page.extents.iter().enumerate() {
@@ -50,12 +63,21 @@ pub(crate) fn page_coverage(page: &RawPage, start: u64, end: u64) -> Result<(u64
         if next <= start {
             return Err(bad(Reason::NoProgress, "extent makes no forward progress"));
         }
-        if e.logical >= end || e.logical.max(start) < previous_end || (e.flags & LAST != 0 && i + 1 != page.extents.len()) {
-            return Err(bad(Reason::InvalidExtent, "unordered/overlapping/out-of-query extent or nonterminal LAST"));
+        if e.logical >= end
+            || e.logical.max(start) < previous_end
+            || (e.flags & LAST != 0 && i + 1 != page.extents.len())
+        {
+            return Err(bad(
+                Reason::InvalidExtent,
+                "unordered/overlapping/out-of-query extent or nonterminal LAST",
+            ));
         }
         previous_end = next;
     }
-    let complete = page.extents.last().is_none_or(|e| e.flags & LAST != 0 || previous_end >= end);
+    let complete = page
+        .extents
+        .last()
+        .is_none_or(|e| e.flags & LAST != 0 || previous_end >= end);
     Ok((if complete { end } else { previous_end }, complete))
 }
 
@@ -113,11 +135,19 @@ fn mapped(e: &RawExtent, start: u64, sector: u32) -> Mapping {
         );
     }
     if e.physical.checked_add(e.length).is_none() {
-        return issue(Category::Unresolved, Reason::AddressOverflow, "linear physical range overflows u64");
+        return issue(
+            Category::Unresolved,
+            Reason::AddressOverflow,
+            "linear physical range overflows u64",
+        );
     }
     match e.physical.checked_add(start - e.logical) {
         Some(physical) => Mapping::Linear(physical),
-        None => issue(Category::Unresolved, Reason::AddressOverflow, "clipped address overflows u64"),
+        None => issue(
+            Category::Unresolved,
+            Reason::AddressOverflow,
+            "clipped address overflows u64",
+        ),
     }
 }
 
@@ -139,7 +169,11 @@ fn proof(observation: &Observation, eof: u64, sector: u32) -> Result<Proof, Issu
     let mut complete = end == 0;
     for page in &observation.pages {
         if complete {
-            return Err(Issue::unresolved(Reason::MalformedPage, cursor, "pages after complete requested coverage"));
+            return Err(Issue::unresolved(
+                Reason::MalformedPage,
+                cursor,
+                "pages after complete requested coverage",
+            ));
         }
         let (next, done) = match page_coverage(page, cursor, end) {
             Ok(value) => value,
@@ -190,7 +224,11 @@ fn proof(observation: &Observation, eof: u64, sector: u32) -> Result<Proof, Issu
             "raw pages do not prove the remainder, including holes",
         ));
     }
-    Ok(Proof { spans, end: cursor, stop })
+    Ok(Proof {
+        spans,
+        end: cursor,
+        stop,
+    })
 }
 
 /// Collision-free reference interval sweep. Aligns logical boundaries, compares
@@ -198,16 +236,25 @@ fn proof(observation: &Observation, eof: u64, sector: u32) -> Result<Proof, Issu
 /// A mapping difference never means the corresponding logical bytes differ.
 pub fn relation(a: &Observation, b: &Observation, scope: Scope) -> Relation {
     let invalid = |reason, detail| Relation::issue(Issue::unresolved(reason, 0, detail));
-    if a.schema != OBSERVATION_SCHEMA || b.schema != OBSERVATION_SCHEMA || a.profile != PROFILE || b.profile != PROFILE {
-        return Relation::issue(Issue::unsupported(Reason::ProfileMismatch, "unknown observation schema/profile"));
+    if a.schema != OBSERVATION_SCHEMA
+        || b.schema != OBSERVATION_SCHEMA
+        || a.profile != PROFILE
+        || b.profile != PROFILE
+    {
+        return Relation::issue(Issue::unsupported(
+            Reason::ProfileMismatch,
+            "unknown observation schema/profile",
+        ));
     }
     for o in [a, b] {
         if o.before.is_none() || o.after != o.before {
-            return Relation::issue(
-                o.terminal
-                    .clone()
-                    .unwrap_or_else(|| Issue::unresolved(Reason::MissingBinding, 0, "no verified stable descriptor/name binding")),
-            );
+            return Relation::issue(o.terminal.clone().unwrap_or_else(|| {
+                Issue::unresolved(
+                    Reason::MissingBinding,
+                    0,
+                    "no verified stable descriptor/name binding",
+                )
+            }));
         }
         if let Some(issue) = &o.terminal
             && (issue.reason.invalidates_binding() || issue.offset == 0 && o.pages.is_empty())
@@ -234,7 +281,10 @@ pub fn relation(a: &Observation, b: &Observation, scope: Scope) -> Relation {
             || binding.subvolume_id == 0
             || binding.inode == 0
         {
-            return invalid(Reason::MissingBinding, "incomplete filesystem/mount/subvolume/inode binding");
+            return invalid(
+                Reason::MissingBinding,
+                "incomplete filesystem/mount/subvolume/inode binding",
+            );
         }
     }
     if a_binding.domain != b_binding.domain {
@@ -244,7 +294,10 @@ pub fn relation(a: &Observation, b: &Observation, scope: Scope) -> Relation {
         ));
     }
     if a.size != Some(a_binding.size) || b.size != Some(b_binding.size) {
-        return invalid(Reason::MissingBinding, "EOF differs from descriptor binding");
+        return invalid(
+            Reason::MissingBinding,
+            "EOF differs from descriptor binding",
+        );
     }
     if a_binding.size != b_binding.size {
         return Relation::Different {
@@ -273,10 +326,15 @@ pub fn relation(a: &Observation, b: &Observation, scope: Scope) -> Relation {
         };
         let next = known_end.min(sa.end).min(sb.end);
         if at < sa.start || at < sb.start || next <= at {
-            return invalid(Reason::InvalidExtent, "interval sweep has a gap or no progress");
+            return invalid(
+                Reason::InvalidExtent,
+                "interval sweep has a gap or no progress",
+            );
         }
         let difference = match (&sa.mapping, &sb.mapping) {
-            (Mapping::Invalid(issue), _) | (_, Mapping::Invalid(issue)) => return Relation::issue(issue.clone()),
+            (Mapping::Invalid(issue), _) | (_, Mapping::Invalid(issue)) => {
+                return Relation::issue(issue.clone());
+            }
             (Mapping::Hole, Mapping::Hole) => None,
             (Mapping::Linear(pa), Mapping::Linear(pb)) => {
                 if pa.checked_add(at - sa.start) != pb.checked_add(at - sb.start) {
@@ -288,7 +346,10 @@ pub fn relation(a: &Observation, b: &Observation, scope: Scope) -> Relation {
             _ => Some(Difference::HoleVersusMapped),
         };
         if let Some(difference) = difference {
-            return Relation::Different { offset: at, difference };
+            return Relation::Different {
+                offset: at,
+                difference,
+            };
         }
         at = next;
         if at == sa.end {
@@ -299,10 +360,18 @@ pub fn relation(a: &Observation, b: &Observation, scope: Scope) -> Relation {
         }
     }
     if known_end < end {
-        let problem = if a_proof.end <= b_proof.end { a_proof.stop } else { b_proof.stop };
-        return Relation::issue(
-            problem.unwrap_or_else(|| Issue::unresolved(Reason::IncompleteCoverage, known_end, "matching observed prefix requires complete follow-up")),
-        );
+        let problem = if a_proof.end <= b_proof.end {
+            a_proof.stop
+        } else {
+            b_proof.stop
+        };
+        return Relation::issue(problem.unwrap_or_else(|| {
+            Issue::unresolved(
+                Reason::IncompleteCoverage,
+                known_end,
+                "matching observed prefix requires complete follow-up",
+            )
+        }));
     }
     if end < eof {
         Relation::PrefixMatch {

@@ -22,15 +22,17 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime};
 
 use diff_dirs_transfer_sync::{
-    CopyPolicy, CreateMode, MirrorEffectPolicy, Progress, PublicationPolicy, ReplaceMode, ScopeOptions,
-    StreamLaneSpec, StreamSyncReport, SyncStream, SyncStreamConfig,
+    CopyPolicy, CreateMode, MirrorEffectPolicy, Progress, PublicationPolicy, ReplaceMode,
+    ScopeOptions, StreamLaneSpec, StreamSyncReport, SyncStream, SyncStreamConfig,
 };
 use diff_dirs_tree_api::observation::{
-    Available, DirectoryInput, EarlyHints, NameAdmission, ObservationPolicy, ObserveAll, PolicyError,
-    RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides, SourceObservation,
+    Available, DirectoryInput, EarlyHints, NameAdmission, ObservationPolicy, ObserveAll,
+    PolicyError, RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides,
+    SourceObservation,
 };
 use diff_dirs_tree_api::{
-    Comparison, ComparisonRecipe, CorrespondenceScratch, Demand, Kind, LaneOutcome, LaneSpec, ParallelLimits, SideDemands, Step, Walker, WalkerConfig,
+    Comparison, ComparisonRecipe, CorrespondenceScratch, Demand, Kind, LaneOutcome, LaneSpec,
+    ParallelLimits, SideDemands, Step, Walker, WalkerConfig,
 };
 use serde::Serialize;
 
@@ -765,7 +767,11 @@ fn run_clean_suite(
         ArmAccumulator::new(suite_name, "stream_serial_ab", rounds),
     ];
     if include_walker_parallel {
-        accs.push(ArmAccumulator::new(suite_name, "clean-sharded-parallel", rounds));
+        accs.push(ArmAccumulator::new(
+            suite_name,
+            "clean-sharded-parallel",
+            rounds,
+        ));
     }
     let arm_count = accs.len();
 
@@ -826,7 +832,8 @@ fn run_clean_suite(
                     ObserveAll::including_one_sided(),
                     &s,
                     vec![LaneSpec::new(&a)],
-                    WalkerConfig::default().with_prefetch_in_pool(limits, std::sync::Arc::clone(&prefetch_pool)),
+                    WalkerConfig::default()
+                        .with_prefetch_in_pool(limits, std::sync::Arc::clone(&prefetch_pool)),
                 )
                 .map_err(|e| format!("clean-sharded-parallel bind failed: {e}"))?;
                 let mut finished_dirs = 0usize;
@@ -1063,7 +1070,9 @@ fn run_fresh_absent_suite(
             .filter(|e| e.file_name().as_encoded_bytes().starts_with(b".diff-dirs-"))
             .count();
         if leftover != 0 {
-            return Err(format!("fresh-absent left {leftover} stage artifacts behind"));
+            return Err(format!(
+                "fresh-absent left {leftover} stage artifacts behind"
+            ));
         }
         drop(report);
         fs::remove_dir_all(&target).map_err(|e| format!("fresh-absent cleanup target: {e}"))?;
@@ -1280,7 +1289,11 @@ fn run_pruned_search_suite(
 // Suite 4b: pruned-slope (rejected sibling width 64 / 512 / 4096 at fixed 32 admitted entries)
 // ============================================================================
 
-fn build_pruned_slope_fixture(base: &Path, rejected_width: usize, admitted_files: usize) -> Result<(tempfile::TempDir, PathBuf, PathBuf), String> {
+fn build_pruned_slope_fixture(
+    base: &Path,
+    rejected_width: usize,
+    admitted_files: usize,
+) -> Result<(tempfile::TempDir, PathBuf, PathBuf), String> {
     let fixture = tempfile::Builder::new()
         .prefix(&format!("pruned-slope-{rejected_width}-"))
         .tempdir_in(base)
@@ -1298,7 +1311,8 @@ fn build_pruned_slope_fixture(base: &Path, rejected_width: usize, admitted_files
         for admin in [".git", ".jj"] {
             let adir = root.join(admin);
             fs::create_dir(&adir).map_err(|e| format!("pruned-slope mkdir {admin}: {e}"))?;
-            fs::write(adir.join("HEAD"), b"admin").map_err(|e| format!("pruned-slope write admin: {e}"))?;
+            fs::write(adir.join("HEAD"), b"admin")
+                .map_err(|e| format!("pruned-slope write admin: {e}"))?;
         }
         for i in 0..src_dirs {
             let sdir = root.join(format!("src-{i:04}"));
@@ -1314,7 +1328,8 @@ fn build_pruned_slope_fixture(base: &Path, rejected_width: usize, admitted_files
             let path = pdir.join(format!("f-{i:02}"));
             fs::write(&path, b"p").map_err(|e| format!("pruned-slope write payload: {e}"))?;
             let f = fs::File::open(&path).map_err(|e| format!("pruned-slope open payload: {e}"))?;
-            f.set_modified(mtime).map_err(|e| format!("pruned-slope mtime: {e}"))?;
+            f.set_modified(mtime)
+                .map_err(|e| format!("pruned-slope mtime: {e}"))?;
         }
     }
 
@@ -1333,7 +1348,11 @@ fn run_pruned_slope_suite(
     let mut accs = Vec::with_capacity(WIDTHS.len());
     for &w in &WIDTHS {
         fixtures.push(build_pruned_slope_fixture(base, w, ADMITTED_FILES)?);
-        accs.push(ArmAccumulator::new("pruned-slope", &format!("reject_{w}"), rounds));
+        accs.push(ArmAccumulator::new(
+            "pruned-slope",
+            &format!("reject_{w}"),
+            rounds,
+        ));
     }
 
     let invoke_arm = |arm_idx: usize| -> Result<Option<StreamMetricsSnapshot>, String> {
@@ -1408,7 +1427,8 @@ fn run_tiny_dir_suite(
             let path = root.join(format!("f-{i}"));
             fs::write(&path, b"tiny").map_err(|e| format!("tiny-dir write: {e}"))?;
             let f = fs::File::open(&path).map_err(|e| format!("tiny-dir open: {e}"))?;
-            f.set_modified(mtime).map_err(|e| format!("tiny-dir mtime: {e}"))?;
+            f.set_modified(mtime)
+                .map_err(|e| format!("tiny-dir mtime: {e}"))?;
         }
     }
 
@@ -1424,9 +1444,16 @@ fn run_tiny_dir_suite(
             )
         })?;
         if report.lanes.len() != 1 || report.lanes[0].outcome != LaneOutcome::Completed {
-            return Err(format!("tiny-dir failed: {:?}", report.lanes.first().map(|l| &l.outcome)));
+            return Err(format!(
+                "tiny-dir failed: {:?}",
+                report.lanes.first().map(|l| &l.outcome)
+            ));
         }
-        if snap.donor_readdir != 1 || snap.target_readdir != 1 || snap.donor_lstat != FILES as u64 || snap.target_lstat != FILES as u64 {
+        if snap.donor_readdir != 1
+            || snap.target_readdir != 1
+            || snap.donor_lstat != FILES as u64
+            || snap.target_lstat != FILES as u64
+        {
             return Err(format!(
                 "tiny-dir unexpected counters: donor={}/{} target={}/{}",
                 snap.donor_readdir, snap.donor_lstat, snap.target_readdir, snap.target_lstat
@@ -1481,7 +1508,10 @@ impl ObservationPolicy for PeerCensusPolicy {
     }
 }
 
-fn run_peer_control_once(peers: &[PathBuf], expected_files_per_peer: usize) -> Result<StreamMetricsSnapshot, String> {
+fn run_peer_control_once(
+    peers: &[PathBuf],
+    expected_files_per_peer: usize,
+) -> Result<StreamMetricsSnapshot, String> {
     let specs: Vec<LaneSpec<(), ()>> = peers.iter().map(LaneSpec::new).collect();
     let mut walker: Walker<PeerCensusPolicy, (), ()> = Walker::bind_peers_with_config(
         PeerCensusPolicy,
@@ -1496,7 +1526,10 @@ fn run_peer_control_once(peers: &[PathBuf], expected_files_per_peer: usize) -> R
     let mut scratch = CorrespondenceScratch::new();
     let mut finished_dirs = 0usize;
     let mut entries_seen = 0usize;
-    while let Some(step) = walker.next_step().map_err(|e| format!("peer control step failed: {e}"))? {
+    while let Some(step) = walker
+        .next_step()
+        .map_err(|e| format!("peer control step failed: {e}"))?
+    {
         match step {
             Step::Group(visit) => {
                 let participating = visit.participating_lanes();
@@ -1517,7 +1550,10 @@ fn run_peer_control_once(peers: &[PathBuf], expected_files_per_peer: usize) -> R
                 finished_dirs += 1;
             }
             Step::Cleanup(c) => {
-                return Err(format!("peer control unexpected cleanup: {}", c.primary_error));
+                return Err(format!(
+                    "peer control unexpected cleanup: {}",
+                    c.primary_error
+                ));
             }
         }
     }
@@ -1525,7 +1561,10 @@ fn run_peer_control_once(peers: &[PathBuf], expected_files_per_peer: usize) -> R
     let n = peers.len();
     for lane_id in 0..n {
         if walker.lane_outcome(lane_id) != Some(&LaneOutcome::Completed) {
-            return Err(format!("peer lane {lane_id} did not complete: {:?}", walker.lane_outcome(lane_id)));
+            return Err(format!(
+                "peer lane {lane_id} did not complete: {:?}",
+                walker.lane_outcome(lane_id)
+            ));
         }
     }
     let m = walker.metrics();
@@ -1544,7 +1583,10 @@ fn run_peer_control_once(peers: &[PathBuf], expected_files_per_peer: usize) -> R
             m.observation.target_metadata_acquisitions
         ));
     }
-    if finished_dirs != n * 2 || entries_seen != n * (1 + expected_files_per_peer) || scratch.emitted_members() as usize != entries_seen {
+    if finished_dirs != n * 2
+        || entries_seen != n * (1 + expected_files_per_peer)
+        || scratch.emitted_members() as usize != entries_seen
+    {
         return Err(format!(
             "peer control finish/entry mismatch: finished={finished_dirs} entries={entries_seen} emitted={}",
             scratch.emitted_members()
@@ -1653,26 +1695,42 @@ fn verify_tree_exact(expected: &Path, actual: &Path) -> Result<(), String> {
 
 fn verify_tree_exact_rel(expected: &Path, actual: &Path, rel: &Path) -> Result<(), String> {
     let mut exp_entries: BTreeMap<OsString, fs::FileType> = BTreeMap::new();
-    for entry in fs::read_dir(expected)
-        .map_err(|e| format!("verify_tree_exact readdir expected '{}': {e}", expected.display()))?
-    {
-        let entry = entry
-            .map_err(|e| format!("verify_tree_exact entry expected '{}': {e}", expected.display()))?;
-        let ft = entry
-            .file_type()
-            .map_err(|e| format!("verify_tree_exact filetype expected '{}': {e}", entry.path().display()))?;
+    for entry in fs::read_dir(expected).map_err(|e| {
+        format!(
+            "verify_tree_exact readdir expected '{}': {e}",
+            expected.display()
+        )
+    })? {
+        let entry = entry.map_err(|e| {
+            format!(
+                "verify_tree_exact entry expected '{}': {e}",
+                expected.display()
+            )
+        })?;
+        let ft = entry.file_type().map_err(|e| {
+            format!(
+                "verify_tree_exact filetype expected '{}': {e}",
+                entry.path().display()
+            )
+        })?;
         exp_entries.insert(entry.file_name(), ft);
     }
 
     let mut act_entries: BTreeMap<OsString, fs::FileType> = BTreeMap::new();
-    for entry in fs::read_dir(actual)
-        .map_err(|e| format!("verify_tree_exact readdir actual '{}': {e}", actual.display()))?
-    {
+    for entry in fs::read_dir(actual).map_err(|e| {
+        format!(
+            "verify_tree_exact readdir actual '{}': {e}",
+            actual.display()
+        )
+    })? {
         let entry = entry
             .map_err(|e| format!("verify_tree_exact entry actual '{}': {e}", actual.display()))?;
-        let ft = entry
-            .file_type()
-            .map_err(|e| format!("verify_tree_exact filetype actual '{}': {e}", entry.path().display()))?;
+        let ft = entry.file_type().map_err(|e| {
+            format!(
+                "verify_tree_exact filetype actual '{}': {e}",
+                entry.path().display()
+            )
+        })?;
         act_entries.insert(entry.file_name(), ft);
     }
 
@@ -1716,10 +1774,18 @@ fn verify_tree_exact_rel(expected: &Path, actual: &Path, rel: &Path) -> Result<(
         if exp_ft.is_dir() {
             verify_tree_exact_rel(&exp_child, &act_child, &child_rel)?;
         } else if exp_ft.is_file() {
-            let exp_bytes = fs::read(&exp_child)
-                .map_err(|e| format!("verify_tree_exact read expected '{}': {e}", child_rel.display()))?;
-            let act_bytes = fs::read(&act_child)
-                .map_err(|e| format!("verify_tree_exact read actual '{}': {e}", child_rel.display()))?;
+            let exp_bytes = fs::read(&exp_child).map_err(|e| {
+                format!(
+                    "verify_tree_exact read expected '{}': {e}",
+                    child_rel.display()
+                )
+            })?;
+            let act_bytes = fs::read(&act_child).map_err(|e| {
+                format!(
+                    "verify_tree_exact read actual '{}': {e}",
+                    child_rel.display()
+                )
+            })?;
             if exp_bytes != act_bytes {
                 return Err(format!(
                     "verify_tree_exact content mismatch at '{}': expected {} bytes, actual {} bytes",
@@ -1729,10 +1795,18 @@ fn verify_tree_exact_rel(expected: &Path, actual: &Path, rel: &Path) -> Result<(
                 ));
             }
         } else if exp_ft.is_symlink() {
-            let exp_link = fs::read_link(&exp_child)
-                .map_err(|e| format!("verify_tree_exact readlink expected '{}': {e}", child_rel.display()))?;
-            let act_link = fs::read_link(&act_child)
-                .map_err(|e| format!("verify_tree_exact readlink actual '{}': {e}", child_rel.display()))?;
+            let exp_link = fs::read_link(&exp_child).map_err(|e| {
+                format!(
+                    "verify_tree_exact readlink expected '{}': {e}",
+                    child_rel.display()
+                )
+            })?;
+            let act_link = fs::read_link(&act_child).map_err(|e| {
+                format!(
+                    "verify_tree_exact readlink actual '{}': {e}",
+                    child_rel.display()
+                )
+            })?;
             if exp_link != act_link {
                 return Err(format!(
                     "verify_tree_exact symlink target mismatch at '{}': expected '{}', actual '{}'",
@@ -1764,7 +1838,12 @@ fn incompressible_bytes(seed: u64, len: usize) -> Vec<u8> {
     buf
 }
 
-fn write_file_with_mtime(path: &Path, bytes: &[u8], mtime: SystemTime, label: &str) -> Result<(), String> {
+fn write_file_with_mtime(
+    path: &Path,
+    bytes: &[u8],
+    mtime: SystemTime,
+    label: &str,
+) -> Result<(), String> {
     fs::write(path, bytes).map_err(|e| format!("{label} write '{}': {e}", path.display()))?;
     let f = fs::File::open(path).map_err(|e| format!("{label} open '{}': {e}", path.display()))?;
     f.set_modified(mtime)
@@ -1847,13 +1926,17 @@ where
                 snap.visible_completed
             ));
         }
-        if require_all_reflinked && (snap.files_reflinked != expected_writes as u64 || snap.files_copied != 0) {
+        if require_all_reflinked
+            && (snap.files_reflinked != expected_writes as u64 || snap.files_copied != 0)
+        {
             return Err(format!(
                 "{suite_name} expected {expected_writes} reflinked / 0 copied, got {}/{}",
                 snap.files_reflinked, snap.files_copied
             ));
         }
-        if require_all_copied && (snap.files_copied != expected_writes as u64 || snap.files_reflinked != 0) {
+        if require_all_copied
+            && (snap.files_copied != expected_writes as u64 || snap.files_reflinked != 0)
+        {
             return Err(format!(
                 "{suite_name} expected {expected_writes} copied / 0 reflinked, got {}/{}",
                 snap.files_copied, snap.files_reflinked
@@ -1982,7 +2065,8 @@ fn run_dirty_scattered_suite(
         |target| {
             for d in 0..DIRS {
                 let dir = target.join(format!("dir-{d:02}"));
-                fs::create_dir_all(&dir).map_err(|e| format!("dirty-scattered mkdir target: {e}"))?;
+                fs::create_dir_all(&dir)
+                    .map_err(|e| format!("dirty-scattered mkdir target: {e}"))?;
                 for f in 0..FILES_PER_DIR {
                     write_file_with_mtime(
                         &dir.join(format!("f-{f:02}")),
@@ -2022,9 +2106,19 @@ fn run_dirty_mostly_clean_suite(
         for f in 0..FILES_PER_DIR {
             let path = dir.join(format!("f-{f:02}"));
             if f == 0 {
-                write_file_with_mtime(&path, &new_bytes, new_mtime, "dirty-mostly-clean donor dirty")?;
+                write_file_with_mtime(
+                    &path,
+                    &new_bytes,
+                    new_mtime,
+                    "dirty-mostly-clean donor dirty",
+                )?;
             } else {
-                write_file_with_mtime(&path, &clean_bytes, clean_mtime, "dirty-mostly-clean donor clean")?;
+                write_file_with_mtime(
+                    &path,
+                    &clean_bytes,
+                    clean_mtime,
+                    "dirty-mostly-clean donor clean",
+                )?;
             }
         }
     }
@@ -2043,13 +2137,24 @@ fn run_dirty_mostly_clean_suite(
         |target| {
             for d in 0..DIRS {
                 let dir = target.join(format!("pkg-{d:02}"));
-                fs::create_dir_all(&dir).map_err(|e| format!("dirty-mostly-clean mkdir target: {e}"))?;
+                fs::create_dir_all(&dir)
+                    .map_err(|e| format!("dirty-mostly-clean mkdir target: {e}"))?;
                 for f in 0..FILES_PER_DIR {
                     let path = dir.join(format!("f-{f:02}"));
                     if f == 0 {
-                        write_file_with_mtime(&path, &old_bytes, clean_mtime, "dirty-mostly-clean target dirty")?;
+                        write_file_with_mtime(
+                            &path,
+                            &old_bytes,
+                            clean_mtime,
+                            "dirty-mostly-clean target dirty",
+                        )?;
                     } else {
-                        write_file_with_mtime(&path, &clean_bytes, clean_mtime, "dirty-mostly-clean target clean")?;
+                        write_file_with_mtime(
+                            &path,
+                            &clean_bytes,
+                            clean_mtime,
+                            "dirty-mostly-clean target clean",
+                        )?;
                     }
                 }
             }
@@ -2104,7 +2209,8 @@ fn run_dirty_large_suite(
         &s,
         |target| {
             let payload = target.join("payload");
-            fs::create_dir_all(&payload).map_err(|e| format!("{suite_name} mkdir target payload: {e}"))?;
+            fs::create_dir_all(&payload)
+                .map_err(|e| format!("{suite_name} mkdir target payload: {e}"))?;
             for (i, blob) in old_blobs.iter().enumerate() {
                 write_file_with_mtime(
                     &payload.join(format!("blob-{i:02}.bin")),
@@ -2156,7 +2262,8 @@ fn run_dirty_collapse_suite(
         let t_payload = target.join("payload");
         for i in 0..ENTRIES {
             let dir = t_payload.join(format!("entry-{i:02}"));
-            fs::create_dir_all(&dir).map_err(|e| format!("dirty-collapse mkdir target entry: {e}"))?;
+            fs::create_dir_all(&dir)
+                .map_err(|e| format!("dirty-collapse mkdir target entry: {e}"))?;
             for c in 0..CHILDREN_PER_DIR {
                 write_file_with_mtime(
                     &dir.join(format!("child-{c}.dat")),
@@ -2246,9 +2353,8 @@ fn run_trace(
                 TraceWorkload::DirtyDirect => {
                     MirrorEffectPolicy::default().with_replace_mode(ReplaceMode::DirectReplace)
                 }
-                TraceWorkload::DirtyStaged => {
-                    MirrorEffectPolicy::default().with_replace_mode(ReplaceMode::AtomicStagedReplace)
-                }
+                TraceWorkload::DirtyStaged => MirrorEffectPolicy::default()
+                    .with_replace_mode(ReplaceMode::AtomicStagedReplace),
             };
             (
                 None,
@@ -2286,7 +2392,8 @@ fn run_trace(
                 TraceWorkload::DirtyDirect | TraceWorkload::DirtyStaged => {
                     const FILES: usize = 256;
                     let old_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(FIXED_MTIME_BASE);
-                    let new_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(FIXED_MTIME_UPDATED);
+                    let new_mtime =
+                        SystemTime::UNIX_EPOCH + Duration::from_secs(FIXED_MTIME_UPDATED);
                     let new_bytes = [b'N'; 64];
                     for i in 0..FILES {
                         write_file_with_mtime(
@@ -2550,7 +2657,9 @@ fn render_run_output(output: &RunOutput, format: OutputFormat) -> Result<(), Str
                 .collect();
             if !peer_rows.is_empty() {
                 println!();
-                println!("| Suite | Arm | Slot probes | Emitted members | Probes / emitted member |");
+                println!(
+                    "| Suite | Arm | Slot probes | Emitted members | Probes / emitted member |"
+                );
                 println!("| --- | --- | ---: | ---: | ---: |");
                 for row in peer_rows {
                     let m = row.observability.expect("peer observability");
@@ -2842,7 +2951,11 @@ fn parse_args() -> Result<Command, String> {
             let existing_pair = match (existing_src, existing_dst) {
                 (Some(s), Some(d)) => Some((s, d)),
                 (None, None) => None,
-                _ => return Err("--existing-src and --existing-dst must be passed together".to_owned()),
+                _ => {
+                    return Err(
+                        "--existing-src and --existing-dst must be passed together".to_owned()
+                    );
+                }
             };
             Ok(Command::Trace {
                 root,
@@ -2907,7 +3020,11 @@ fn run_suites(
     }
     if suite.includes_dirty_expanded() {
         results.extend(run_dirty_scattered_suite(temp.path(), rounds, copy_policy)?);
-        results.extend(run_dirty_mostly_clean_suite(temp.path(), rounds, copy_policy)?);
+        results.extend(run_dirty_mostly_clean_suite(
+            temp.path(),
+            rounds,
+            copy_policy,
+        )?);
         results.extend(run_dirty_large_suite(
             temp.path(),
             "dirty-large-64k",
@@ -2997,7 +3114,9 @@ fn main() -> ExitCode {
             format,
             copy_choice,
             workload,
-            existing_pair.as_ref().map(|(s, d)| (s.as_path(), d.as_path())),
+            existing_pair
+                .as_ref()
+                .map(|(s, d)| (s.as_path(), d.as_path())),
         ),
     };
 
@@ -3055,7 +3174,10 @@ mod tests {
         fs::remove_file(target.join("payload/f-000")).unwrap();
         let err = verify_tree_exact(&expected, &target)
             .expect_err("missing expected entry must fail verification");
-        assert!(err.contains("missing expected entry"), "unexpected error: {err}");
+        assert!(
+            err.contains("missing expected entry"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]

@@ -39,7 +39,11 @@ impl<'a> Phases<'a> {
     }
 
     #[allow(unused_variables)]
-    pub(crate) fn operation<T, E>(&self, class: PhaseClass, f: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+    pub(crate) fn operation<T, E>(
+        &self,
+        class: PhaseClass,
+        f: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
         #[cfg(feature = "phase-diagnostics")]
         if let Some(context) = self.inner {
             return context.operation(class, f);
@@ -142,14 +146,19 @@ pub(crate) fn conform_retained_executable(
                 ));
             }
         } else if let Some(src_path) = donor_path
-            && let Ok(src_meta) = phases.operation(effect::OBSERVE_METADATA, || fs::symlink_metadata(src_path))
+            && let Ok(src_meta) =
+                phases.operation(effect::OBSERVE_METADATA, || fs::symlink_metadata(src_path))
             && target_id == (src_meta.dev(), src_meta.ino())
         {
             return Err(ConformExecutableError::Refused(
                 "refusing in-place metadata write on donor-aliased inode; renew/replace to privatize",
             ));
         }
-        let next_mode = if executable { mode | 0o111 } else { mode & !0o111 };
+        let next_mode = if executable {
+            mode | 0o111
+        } else {
+            mode & !0o111
+        };
         phases
             .operation(effect::EFFECT_SET_PERMISSIONS, || {
                 fs::set_permissions(path, fs::Permissions::from_mode(next_mode))
@@ -159,8 +168,17 @@ pub(crate) fn conform_retained_executable(
     }
     #[cfg(not(unix))]
     {
-        let _ = (path, target_metadata, donor_metadata, donor_path, executable, phases);
-        Err(ConformExecutableError::Unsupported("Unix executable expectation required"))
+        let _ = (
+            path,
+            target_metadata,
+            donor_metadata,
+            donor_path,
+            executable,
+            phases,
+        );
+        Err(ConformExecutableError::Unsupported(
+            "Unix executable expectation required",
+        ))
     }
 }
 
@@ -185,7 +203,11 @@ pub(crate) fn prepare_leaf_direct(
     if kind == Kind::Symlink {
         phases
             .operation(effect::EFFECT_SYMLINK, || {
-                platform::symlink(literal_link.expect("execution inputs checked"), staged, attributes)
+                platform::symlink(
+                    literal_link.expect("execution inputs checked"),
+                    staged,
+                    attributes,
+                )
             })
             .map_err(|e| Failure::io("prepare symlink", to, e))?;
         Ok(PreparedLeaf {
@@ -211,7 +233,8 @@ pub(crate) fn prepare_leaf_direct(
 
 /// Only private, exclusively owned staging trees are recursively cleaned here.
 pub(crate) fn remove_private_tree(path: &Path, phases: Phases<'_>) -> Result<(), Failure> {
-    let metadata = fs::symlink_metadata(path).map_err(|e| Failure::io("inspect private removal", path, e))?;
+    let metadata =
+        fs::symlink_metadata(path).map_err(|e| Failure::io("inspect private removal", path, e))?;
     if !metadata.is_dir() {
         phases
             .operation(effect::EFFECT_REMOVE_LEAF, || {
@@ -226,7 +249,10 @@ pub(crate) fn remove_private_tree(path: &Path, phases: Phases<'_>) -> Result<(),
             .map_err(|e| Failure::io("relax private directory", path, e))?;
         let mut names = fs::read_dir(path)
             .map_err(|e| Failure::io("read private directory", path, e))?
-            .map(|e| e.map(|e| e.file_name()).map_err(|e| Failure::io("read private directory entry", path, e)))
+            .map(|e| {
+                e.map(|e| e.file_name())
+                    .map_err(|e| Failure::io("read private directory entry", path, e))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         names.sort_unstable_by(|a, b| a.as_encoded_bytes().cmp(b.as_encoded_bytes()));
         for name in names {
@@ -239,25 +265,40 @@ pub(crate) fn remove_private_tree(path: &Path, phases: Phases<'_>) -> Result<(),
     Ok(())
 }
 
-fn preserve_file(output: &File, metadata: &Metadata, to: &Path, postcheck: Postcheck, phases: Phases<'_>) -> Result<(), Failure> {
-    let modified = metadata.modified().expect("whole-batch execution inputs checked before effects");
+fn preserve_file(
+    output: &File,
+    metadata: &Metadata,
+    to: &Path,
+    postcheck: Postcheck,
+    phases: Phases<'_>,
+) -> Result<(), Failure> {
+    let modified = metadata
+        .modified()
+        .expect("whole-batch execution inputs checked before effects");
     phases
         .operation(effect::EFFECT_SET_MTIME, || output.set_modified(modified))
         .map_err(|e| Failure::io("set file mtime", to, e))?;
     if postcheck == Postcheck::Mtime {
         let actual = phases
-            .operation(effect::OBSERVE_METADATA, || output.metadata().and_then(|m| m.modified()))
+            .operation(effect::OBSERVE_METADATA, || {
+                output.metadata().and_then(|m| m.modified())
+            })
             .map_err(|e| Failure::io("verify file mtime", to, e))?;
         if modified != actual {
             return Err(Failure::io(
                 "verify file mtime",
                 to,
-                io::Error::new(io::ErrorKind::Unsupported, "target cannot represent exact source modification time"),
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "target cannot represent exact source modification time",
+                ),
             ));
         }
     }
     phases
-        .operation(effect::EFFECT_SET_PERMISSIONS, || output.set_permissions(metadata.permissions()))
+        .operation(effect::EFFECT_SET_PERMISSIONS, || {
+            output.set_permissions(metadata.permissions())
+        })
         .map_err(|e| Failure::io("set file permissions", to, e))
 }
 
@@ -272,13 +313,21 @@ fn prepare_file(
 ) -> Result<PreparedLeaf, Failure> {
     let (copied, source, output) = match policy {
         policy if policy == CopyPolicy::Copy || cfg!(target_os = "linux") => {
-            let operation = if policy == CopyPolicy::Copy { "copy file" } else { "prepare reflink" };
+            let operation = if policy == CopyPolicy::Copy {
+                "copy file"
+            } else {
+                "prepare reflink"
+            };
             let mut source = phases
                 .operation(effect::OBSERVE_OPEN_SOURCE, || File::open(from))
                 .map_err(|e| Failure::io(operation, from, e))?;
             let mut output = phases
                 .operation(effect::EFFECT_OPEN_OUTPUT, || {
-                    OpenOptions::new().read(true).write(true).create_new(true).open(staged)
+                    OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .create_new(true)
+                        .open(staged)
                 })
                 .map_err(|e| Failure::io("prepare file", to, e))?;
             let copied = if policy == CopyPolicy::Copy {
@@ -298,7 +347,9 @@ fn prepare_file(
                             if policy == CopyPolicy::ReflinkOrCopy
                                 && !matches!(
                                     e.kind(),
-                                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::AlreadyExists
+                                    io::ErrorKind::NotFound
+                                        | io::ErrorKind::PermissionDenied
+                                        | io::ErrorKind::AlreadyExists
                                 ) =>
                         {
                             phases
@@ -306,7 +357,9 @@ fn prepare_file(
                                 .map_err(|e| Failure::io(operation, to, e))?;
                             Some(
                                 phases
-                                    .operation(effect::EFFECT_COPY, || io::copy(&mut source, &mut output))
+                                    .operation(effect::EFFECT_COPY, || {
+                                        io::copy(&mut source, &mut output)
+                                    })
                                     .map_err(|e| Failure::io(operation, from, e))?,
                             )
                         }
@@ -322,7 +375,9 @@ fn prepare_file(
         policy => {
             let copied = phases
                 .operation(effect::EFFECT_CLONE_OR_COPY_BACKEND, || match policy {
-                    CopyPolicy::ReflinkRequired => reflink_copy::reflink(from, staged).map(|()| None),
+                    CopyPolicy::ReflinkRequired => {
+                        reflink_copy::reflink(from, staged).map(|()| None)
+                    }
                     CopyPolicy::ReflinkOrCopy => reflink_copy::reflink_or_copy(from, staged),
                     CopyPolicy::Copy => unreachable!(),
                 })
@@ -333,7 +388,9 @@ fn prepare_file(
                 })
                 .map_err(|e| Failure::io("open prepared file permissions", to, e))?;
             let output = phases
-                .operation(effect::EFFECT_OPEN_OUTPUT, || OpenOptions::new().read(true).write(true).open(staged))
+                .operation(effect::EFFECT_OPEN_OUTPUT, || {
+                    OpenOptions::new().read(true).write(true).open(staged)
+                })
                 .map_err(|e| Failure::io("open prepared file", to, e))?;
             preserve_file(&output, metadata, to, postcheck, phases)?;
             (copied, None, output)

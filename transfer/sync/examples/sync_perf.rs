@@ -38,7 +38,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some("run") if args.len() == 4 => {
             let root = fs::canonicalize(&args[2])?;
-            assert_eq!(fs::read_to_string(root.join(MARKER))?, SIGNATURE, "not an owned fixture");
+            assert_eq!(
+                fs::read_to_string(root.join(MARKER))?,
+                SIGNATURE,
+                "not an owned fixture"
+            );
             let n: usize = args[3].to_str().unwrap().parse()?;
             let source = root.join("source");
             #[cfg(feature = "parallel")]
@@ -48,9 +52,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
             // One warmup per mode/policy, then rotate order across repetitions.
             for iteration in 0..=n {
-                let mut configs = vec![(false, CopyPolicy::Copy), (false, CopyPolicy::ReflinkRequired)];
+                let mut configs = vec![
+                    (false, CopyPolicy::Copy),
+                    (false, CopyPolicy::ReflinkRequired),
+                ];
                 #[cfg(feature = "parallel")]
-                configs.extend([(true, CopyPolicy::Copy), (true, CopyPolicy::ReflinkRequired)]);
+                configs.extend([
+                    (true, CopyPolicy::Copy),
+                    (true, CopyPolicy::ReflinkRequired),
+                ]);
                 let len = configs.len();
                 configs.rotate_left(iteration % len);
                 for (parallel, policy) in configs {
@@ -64,7 +74,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 &target,
                                 policy,
                                 &pool,
-                                diff_dirs::ParallelLimits::new(std::num::NonZeroUsize::new(4).unwrap(), 256),
+                                diff_dirs::ParallelLimits::new(
+                                    std::num::NonZeroUsize::new(4).unwrap(),
+                                    256,
+                                ),
                             );
                         }
                         diff_dirs_sync::mirror(&source, &target, policy)
@@ -73,14 +86,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         match scenario {
                             "sparse" => {
                                 fs::remove_file(target.join("package-0000/file-0000"))?;
-                                fs::write(target.join("package-0001/file-0001"), b"changed target size")?;
+                                fs::write(
+                                    target.join("package-0001/file-0001"),
+                                    b"changed target size",
+                                )?;
                                 fs::write(target.join("stale"), b"remove this")?;
                             }
                             "subtree" => {
                                 fs::remove_dir_all(target.join("package-0000"))?;
                                 fs::create_dir(target.join("obsolete"))?;
                                 for file in 0..16 {
-                                    fs::write(target.join(format!("obsolete/{file}")), b"remove subtree")?;
+                                    fs::write(
+                                        target.join(format!("obsolete/{file}")),
+                                        b"remove subtree",
+                                    )?;
                                 }
                             }
                             _ => {}
@@ -103,7 +122,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     &source,
                                     &target,
                                     &pool,
-                                    diff_dirs::ParallelLimits::new(std::num::NonZeroUsize::new(4).unwrap(), 256),
+                                    diff_dirs::ParallelLimits::new(
+                                        std::num::NonZeroUsize::new(4).unwrap(),
+                                        256,
+                                    ),
                                 )?;
                                 for item in walk.by_ref() {
                                     assert!(item?.is_empty());
@@ -137,7 +159,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
-        _ => return Err("usage: sync_perf setup NEW_OWNED_ROOT PACKAGES FILES | run OWNED_ROOT REPETITIONS".into()),
+        _ => {
+            return Err(
+                "usage: sync_perf setup NEW_OWNED_ROOT PACKAGES FILES | run OWNED_ROOT REPETITIONS"
+                    .into(),
+            );
+        }
     }
     Ok(())
 }
@@ -150,9 +177,19 @@ fn compare(source: &Path, target: &Path) -> Result<diff_dirs::Summary, diff_dirs
     Ok(walk.into_summary())
 }
 
-fn print_report(iteration: usize, parallel: bool, policy: CopyPolicy, scenario: &str, elapsed: u128, report: &Report) {
+fn print_report(
+    iteration: usize,
+    parallel: bool,
+    policy: CopyPolicy,
+    scenario: &str,
+    elapsed: u128,
+    report: &Report,
+) {
     let empty = diff_dirs::EntryCounts::default();
-    let counts = report.observed.as_ref().map_or(&empty, |summary| &summary.counts);
+    let counts = report
+        .observed
+        .as_ref()
+        .map_or(&empty, |summary| &summary.counts);
     let p = &report.completed;
     println!(
         "{iteration},{},{policy:?},{scenario},{elapsed},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",

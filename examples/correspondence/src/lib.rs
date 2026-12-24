@@ -13,7 +13,9 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
-use diff_dirs_tree_api::{DeclaredDirectory, DeclaredRole, DirectoryManifest, EntryView, FocusedEntry};
+use diff_dirs_tree_api::{
+    DeclaredDirectory, DeclaredRole, DirectoryManifest, EntryView, FocusedEntry,
+};
 
 pub mod linker;
 pub mod pick_two;
@@ -26,10 +28,14 @@ pub mod pick_two;
 /// Every entry requests both source and target lookup (`source_requested: true`,
 /// `target_requested: true`) and is deduplicated in native byte order per directory.
 pub fn build_focused_manifest(paths: impl IntoIterator<Item = PathBuf>) -> DirectoryManifest {
-    let mut per_dir: BTreeMap<PathBuf, BTreeMap<Vec<u8>, (OsString, DeclaredRole)>> = BTreeMap::new();
+    let mut per_dir: BTreeMap<PathBuf, BTreeMap<Vec<u8>, (OsString, DeclaredRole)>> =
+        BTreeMap::new();
 
     for path in paths {
-        let comps: Vec<OsString> = path.components().map(|c| c.as_os_str().to_os_string()).collect();
+        let comps: Vec<OsString> = path
+            .components()
+            .map(|c| c.as_os_str().to_os_string())
+            .collect();
         let last_idx = comps.len().saturating_sub(1);
         let mut cur = PathBuf::new();
         for (idx, name) in comps.into_iter().enumerate() {

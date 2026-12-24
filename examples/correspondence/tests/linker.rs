@@ -3,7 +3,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use diff_dirs_examples_correspondence::linker::{
-    LayerSpec, LinkerOptions, OverlapVerdict, UniquenessClaim, census_layers, census_layers_with_filter, resolve_contested_round2,
+    LayerSpec, LinkerOptions, OverlapVerdict, UniquenessClaim, census_layers,
+    census_layers_with_filter, resolve_contested_round2,
 };
 use diff_dirs_tree_api::Kind;
 use tempfile::tempdir;
@@ -82,12 +83,21 @@ fn sdk_compiler_sysroot_peer_union_and_immediate_shadow_conflict() {
     assert_eq!(census.shadow_conflicts.len(), 1);
     assert_eq!(census.shadow_conflicts[0].path, PathBuf::from("include"));
     assert_eq!(census.shadow_conflicts[0].dir_layers, vec!["sdk"]);
-    assert_eq!(census.shadow_conflicts[0].non_dir_layers, vec![("compiler".to_owned(), Kind::File)]);
-    assert!(census.single_owner("include/sdk.h").is_none(), "shadowed dir was not descended");
+    assert_eq!(
+        census.shadow_conflicts[0].non_dir_layers,
+        vec![("compiler".to_owned(), Kind::File)]
+    );
+    assert!(
+        census.single_owner("include/sdk.h").is_none(),
+        "shadowed dir was not descended"
+    );
 
     // Single-owner leaves
     assert_eq!(census.single_owner("bin/sdk-tool").unwrap().owner, "sdk");
-    assert_eq!(census.single_owner("bin/sdk-tool").unwrap().uniqueness, UniquenessClaim::UniqueInTrees);
+    assert_eq!(
+        census.single_owner("bin/sdk-tool").unwrap().uniqueness,
+        UniquenessClaim::UniqueInTrees
+    );
     assert_eq!(census.single_owner("bin/cc").unwrap().owner, "compiler");
     assert_eq!(census.single_owner("lib/libc.so").unwrap().owner, "sysroot");
 
@@ -95,9 +105,18 @@ fn sdk_compiler_sysroot_peer_union_and_immediate_shadow_conflict() {
     assert_eq!(census.contested_files.len(), 2);
 
     // Optional: descending shadowed dir inventories the hidden header too
-    let with_hidden = census_layers(&layers, LinkerOptions { descend_shadowed_dirs: true }).unwrap();
+    let with_hidden = census_layers(
+        &layers,
+        LinkerOptions {
+            descend_shadowed_dirs: true,
+        },
+    )
+    .unwrap();
     assert_eq!(with_hidden.shadow_conflicts.len(), 1);
-    assert_eq!(with_hidden.single_owner("include/sdk.h").unwrap().owner, "sdk");
+    assert_eq!(
+        with_hidden.single_owner("include/sdk.h").unwrap().owner,
+        "sdk"
+    );
 }
 
 #[test]
@@ -115,9 +134,15 @@ fn astra_missing_member_completeness_distinction() {
     ];
 
     let run1 = census_layers(&layers, LinkerOptions::default()).unwrap();
-    let leaf1 = run1.single_owner("lib/z").expect("lib/z claimed by A in Run 1");
+    let leaf1 = run1
+        .single_owner("lib/z")
+        .expect("lib/z claimed by A in Run 1");
     assert_eq!(leaf1.owner, "A");
-    assert_eq!(leaf1.uniqueness, UniquenessClaim::UniqueInTrees, "Run 1 supports 'unique in these trees'");
+    assert_eq!(
+        leaf1.uniqueness,
+        UniquenessClaim::UniqueInTrees,
+        "Run 1 supports 'unique in these trees'"
+    );
     assert!(run1.has_complete_tree_uniqueness());
 
     // Run 2: B HAS `lib/z` on disk, but B's policy declines/prunes `lib/z` in `names()`.
@@ -126,7 +151,9 @@ fn astra_missing_member_completeness_distinction() {
         !(layer == "B" && rel == Path::new("lib/z"))
     })
     .unwrap();
-    let leaf2 = run2.single_owner("lib/z").expect("lib/z still appears as sparse row {A} in Run 2");
+    let leaf2 = run2
+        .single_owner("lib/z")
+        .expect("lib/z still appears as sparse row {A} in Run 2");
     assert_eq!(leaf2.owner, "A");
     assert_eq!(
         leaf2.uniqueness,
@@ -142,7 +169,10 @@ fn astra_missing_member_completeness_distinction() {
     })
     .unwrap();
     let leaf2b = run2b.single_owner("lib/z").expect("lib/z exposed by A");
-    assert_eq!(leaf2b.uniqueness, UniquenessClaim::UniqueAmongExposedClaimsOnly);
+    assert_eq!(
+        leaf2b.uniqueness,
+        UniquenessClaim::UniqueAmongExposedClaimsOnly
+    );
 }
 
 #[cfg(unix)]
@@ -165,8 +195,13 @@ fn failed_required_layer_withholds_unique_in_trees() {
     assert_eq!(run_req.failed_layers.len(), 1);
     assert_eq!(run_req.failed_layers[0].layer, "B");
     assert!(run_req.failed_layers[0].required);
-    let leaf_req = run_req.single_owner("lib/z").expect("A's claim still observed");
-    assert_eq!(leaf_req.uniqueness, UniquenessClaim::UniqueAmongExposedClaimsOnly);
+    let leaf_req = run_req
+        .single_owner("lib/z")
+        .expect("A's claim still observed");
+    assert_eq!(
+        leaf_req.uniqueness,
+        UniquenessClaim::UniqueAmongExposedClaimsOnly
+    );
     assert!(!run_req.has_complete_tree_uniqueness());
 
     // Optional layer B fails -> recorded in `failed_layers`, does not withhold required-layer claim.
@@ -178,7 +213,10 @@ fn failed_required_layer_withholds_unique_in_trees() {
     assert!(run_opt.all_required_layers_completed);
     assert_eq!(run_opt.failed_layers.len(), 1);
     assert!(!run_opt.failed_layers[0].required);
-    assert_eq!(run_opt.single_owner("lib/z").unwrap().uniqueness, UniquenessClaim::UniqueInTrees);
+    assert_eq!(
+        run_opt.single_owner("lib/z").unwrap().uniqueness,
+        UniquenessClaim::UniqueInTrees
+    );
 }
 
 #[test]
@@ -190,13 +228,22 @@ fn contested_only_round2_never_opens_single_owner_leaves() {
     // 50 large single-owner files (4 KiB each = 200 KiB total) that MUST NEVER be opened!
     let big_payload = vec![b'U'; 4096];
     for i in 0..20 {
-        write_bytes(&sdk.path().join(format!("share/sdk_unique_{i:02}.dat")), &big_payload);
+        write_bytes(
+            &sdk.path().join(format!("share/sdk_unique_{i:02}.dat")),
+            &big_payload,
+        );
     }
     for i in 0..15 {
-        write_bytes(&compiler.path().join(format!("share/cc_unique_{i:02}.dat")), &big_payload);
+        write_bytes(
+            &compiler.path().join(format!("share/cc_unique_{i:02}.dat")),
+            &big_payload,
+        );
     }
     for i in 0..15 {
-        write_bytes(&sysroot.path().join(format!("share/sys_unique_{i:02}.dat")), &big_payload);
+        write_bytes(
+            &sysroot.path().join(format!("share/sys_unique_{i:02}.dat")),
+            &big_payload,
+        );
     }
 
     // Contested 1 (2-way byte-identical): lib/libz.so (20B) across sdk & sysroot
@@ -221,12 +268,21 @@ fn contested_only_round2_never_opens_single_owner_leaves() {
     let census = census_layers(&layers, LinkerOptions::default()).unwrap();
     assert_eq!(census.single_owner_leaves.len(), 50);
     assert_eq!(census.contested_files.len(), 3);
-    assert_eq!(census.metrics.comparisons_evaluated, 0, "Round 1 must read 0 bytes");
+    assert_eq!(
+        census.metrics.comparisons_evaluated, 0,
+        "Round 1 must read 0 bytes"
+    );
     assert_eq!(census.metrics.comparison_bytes, 0);
 
     let r2 = resolve_contested_round2(&census, &layers).unwrap();
-    assert_eq!(r2.donor_listings, 0, "Round 2 DeclaredExact must perform 0 donor listings");
-    assert_eq!(r2.target_listings, 0, "Round 2 DeclaredExact must perform 0 target listings");
+    assert_eq!(
+        r2.donor_listings, 0,
+        "Round 2 DeclaredExact must perform 0 donor listings"
+    );
+    assert_eq!(
+        r2.target_listings, 0,
+        "Round 2 DeclaredExact must perform 0 target listings"
+    );
     // Pairs: (sdk, sysroot) checks libz.so & license.txt (2 comparisons),
     //        (compiler, sysroot) checks libstdc++.so (1 comparison),
     //        (sdk, compiler) checks license.txt (1 comparison) => 4 comparisons total!
@@ -298,8 +354,10 @@ fn twenty_tree_disjoint_vs_identical_row_cursor_probe_ratio() {
     // With Wave 5's sparse integer-slot-ID `correspondences_with` + reused `CorrespondenceScratch`:
     // - 20 identical trees stay at ~1.00 slot probe per emitted member (Aligned fast path).
     // - 20 disjoint trees drop dramatically below Wave 2's linear 9.64 probes/member (~2.4 probes/member).
-    let identical_ratio = identical.metrics.slot_probes as f64 / identical.metrics.emitted_row_members as f64;
-    let disjoint_ratio = disjoint.metrics.slot_probes as f64 / disjoint.metrics.emitted_row_members as f64;
+    let identical_ratio =
+        identical.metrics.slot_probes as f64 / identical.metrics.emitted_row_members as f64;
+    let disjoint_ratio =
+        disjoint.metrics.slot_probes as f64 / disjoint.metrics.emitted_row_members as f64;
     assert!(
         identical_ratio <= 1.05,
         "expected ~1.00 slot probes/member on 20 identical trees, got {identical_ratio:.2}"

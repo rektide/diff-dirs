@@ -12,11 +12,21 @@ fn inputs(root: &Path, path: &Path, out: &mut BTreeMap<String, String>) {
         }
     } else {
         let bytes = if m.is_symlink() {
-            fs::read_link(path).unwrap().as_os_str().as_encoded_bytes().to_vec()
+            fs::read_link(path)
+                .unwrap()
+                .as_os_str()
+                .as_encoded_bytes()
+                .to_vec()
         } else {
             fs::read(path).unwrap()
         };
-        out.insert(path.strip_prefix(root).unwrap().to_string_lossy().into_owned(), hash(&bytes));
+        out.insert(
+            path.strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            hash(&bytes),
+        );
     }
 }
 fn main() {
@@ -70,7 +80,10 @@ fn main() {
         .args(["--version", "--verbose"])
         .output()
         .expect("compiler identity");
-    assert!(compiler.status.success(), "compiler identity command failed");
+    assert!(
+        compiler.status.success(),
+        "compiler identity command failed"
+    );
     let source_identity = hash(&serde_json::to_vec(&sources).unwrap());
     let identity = serde_json::json!({"schema":"diff-dirs.comparison-compiled-inputs/v1","sources_sha256":source_identity,"sources":sources,
         "compiler":String::from_utf8(compiler.stdout).unwrap(),"profile":std::env::var("PROFILE").unwrap(),"target":std::env::var("TARGET").unwrap(),"flags":flags,

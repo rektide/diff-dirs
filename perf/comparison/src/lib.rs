@@ -27,7 +27,10 @@ pub fn compiled_inputs() -> Result<serde_json::Value> {
 
 /// Refuse native observations even when no collector/subscriber is present.
 pub fn require_no_profile_instrumentation() -> Result<()> {
-    if cfg!(feature = "tracy") || diff_dirs_tree_inspect::PROFILE_ZONES || diff_dirs_tree_compare::PROFILE_ZONES {
+    if cfg!(feature = "tracy")
+        || diff_dirs_tree_inspect::PROFILE_ZONES
+        || diff_dirs_tree_compare::PROFILE_ZONES
+    {
         return Err("timing and native campaigns require an artifact without tracy or linked profile-zones; use profile for replay".into());
     }
     Ok(())

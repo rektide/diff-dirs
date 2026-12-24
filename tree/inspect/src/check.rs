@@ -123,7 +123,9 @@ impl Entry<'_> {
     /// guaranteed under `root`; manually fabricated invalid entries may panic.
     #[inline]
     pub fn relative_path(&self) -> &Path {
-        self.path.strip_prefix(self.root).expect("observed path under root")
+        self.path
+            .strip_prefix(self.root)
+            .expect("observed path under root")
     }
 
     /// Evaluate the policy using only this borrowed observation. Also used by
