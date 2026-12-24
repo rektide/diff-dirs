@@ -797,7 +797,7 @@ fn quiescent_checkpoints_v6_pause_drain_resume_and_version_rejection() {
     // Every open frame & pending child is paired `Visible` -> quiescent!
     assert!(qsync.step_once().unwrap());
     assert!(!qsync.is_pinned(), "paired children must be quiescent");
-    let parts_after_root = match qsync.pause() {
+    let parts_after_root = match qsync.pause().unwrap() {
         PauseStatus::Paused(p) => p,
         PauseStatus::BusyPinnedRegion => panic!("expected quiescent pause after root"),
     };
@@ -829,7 +829,7 @@ fn quiescent_checkpoints_v6_pause_drain_resume_and_version_rejection() {
 
     // Hard `pause()` inside pinned region MUST return `BusyPinnedRegion` with ZERO extra writes!
     assert!(!target_resumed.join("b_paired/exp").is_dir(), "ExpandStage not yet published");
-    assert_eq!(qsync.pause(), PauseStatus::BusyPinnedRegion);
+    assert_eq!(qsync.pause().unwrap(), PauseStatus::BusyPinnedRegion);
     assert!(!target_resumed.join("b_paired/exp").is_dir(), "hard pause must do 0 extra writes");
     assert!(!target_resumed.join("c_paired/two.txt").exists(), "c_paired not yet entered");
 
@@ -895,7 +895,7 @@ fn quiescent_pause_busy_inside_create_dir_and_create_if_needed() {
     // awaiting its postorder `Step::Finish` -> NOW pinned!
     assert!(qsync.step_once().unwrap());
     assert!(qsync.is_pinned(), "entered unfinalized CreateDir must be a pinned region");
-    assert_eq!(qsync.pause(), PauseStatus::BusyPinnedRegion);
+    assert_eq!(qsync.pause().unwrap(), PauseStatus::BusyPinnedRegion);
     assert!(!target.join("b_paired/keep.txt").exists(), "hard pause must do 0 extra writes");
 
     // `drain_and_pause()` settles `a_create` through its `Step::Finish`, leaving only paired `b_paired`!
@@ -1103,7 +1103,7 @@ fn quiescent_pause_pins_relaxed_and_desired_mode_paired_dirs_and_restores_on_dra
     // and commits paired child `a_ro/sub`. Now `a_ro` is open with `relaxed_permissions.is_some()`!
     assert!(qsync.step_once().unwrap());
     assert!(qsync.is_pinned(), "relaxed paired directory MUST be pinned");
-    assert_eq!(qsync.pause(), PauseStatus::BusyPinnedRegion);
+    assert_eq!(qsync.pause().unwrap(), PauseStatus::BusyPinnedRegion);
     assert_eq!(get_mode(target.join("a_ro")), 0o755, "still temporarily relaxed while pinned");
 
     // `drain_and_pause()` finishes `a_ro/sub` and `a_ro`, restoring `a_ro` to `0555` before pausing!
@@ -1183,7 +1183,7 @@ fn quiescent_pause_pins_relaxed_and_desired_mode_paired_dirs_and_restores_on_dra
     // Step 2: entering `a_mode` materializes `Visible { desired_mode: Some(0o750) }` -> NOW pinned!
     assert!(qsync2.step_once().unwrap());
     assert!(qsync2.is_pinned(), "entered paired directory with desired_mode MUST be pinned");
-    assert_eq!(qsync2.pause(), PauseStatus::BusyPinnedRegion);
+    assert_eq!(qsync2.pause().unwrap(), PauseStatus::BusyPinnedRegion);
     assert_eq!(get_mode(target2.join("a_mode")), 0o755);
 
     let drained2 = qsync2.drain_and_pause().unwrap();
@@ -6533,7 +6533,7 @@ fn annealing1_continuation_parts_v6_child_validation_report_snapshot_and_next_st
     assert!(!q.next_step_would_enter_pinned(), "next pending child a_paired is Visible");
 
     // Pause at root and verify `PartsV6::validate()` rejects bad child names and mismatched relatives!
-    let PauseStatus::Paused(parts) = q.pause() else {
+    let PauseStatus::Paused(parts) = q.pause().unwrap() else {
         panic!("root must be quiescent");
     };
     assert!(parts.validate().is_ok());
@@ -6645,7 +6645,7 @@ fn annealing1_quiescent_resume_forces_seal_target_prefetch_for_writers() {
     )
     .unwrap();
     assert!(q.step_once().unwrap());
-    let PauseStatus::Paused(parts) = q.pause() else {
+    let PauseStatus::Paused(parts) = q.pause().unwrap() else {
         panic!("expected paused");
     };
     drop(q);
@@ -12508,7 +12508,7 @@ fn w1c_resume_every_legal_cut_preserves_partiality_summary_and_obligations_in_pa
         for _ in 0..cut {
             assert!(q.step_once().unwrap(), "cut {cut} should still have steps");
         }
-        let PauseStatus::Paused(parts) = q.pause() else {
+        let PauseStatus::Paused(parts) = q.pause().unwrap() else {
             panic!("all paired cuts in narrowed fixture must be quiescent (cut={cut})");
         };
         assert_eq!(parts.version, PARTS_V7_VERSION);
@@ -12591,7 +12591,7 @@ fn w1c_resume_every_legal_cut_preserves_partiality_summary_and_obligations_in_pa
     for _ in 0..4 {
         assert!(ctrl_q.step_once().unwrap());
     }
-    let PauseStatus::Paused(ctrl_parts) = ctrl_q.pause() else {
+    let PauseStatus::Paused(ctrl_parts) = ctrl_q.pause().unwrap() else {
         panic!("expected quiescent pause on physical control");
     };
     let ctrl_decoded: PartsV7<()> = serde_json::from_str(&serde_json::to_string(&ctrl_parts).unwrap()).unwrap();
@@ -12631,7 +12631,7 @@ fn w1c_resume_every_legal_cut_preserves_partiality_summary_and_obligations_in_pa
     .unwrap();
     assert!(ab_q.step_once().unwrap()); // visit root, queues `docs` and `zzz`
     assert_eq!(ab_q.prune_pending_children(0), 2);
-    let PauseStatus::Paused(ab_parts) = ab_q.pause() else {
+    let PauseStatus::Paused(ab_parts) = ab_q.pause().unwrap() else {
         panic!("expected quiescent pause after pruning");
     };
     let ab_decoded: PartsV7<()> = serde_json::from_str(&serde_json::to_string(&ab_parts).unwrap()).unwrap();
@@ -12690,7 +12690,7 @@ fn w1c_resume_rejects_changed_effect_policy_observation_policy_input_and_caller_
     )
     .unwrap();
     assert!(q.step_once().unwrap()); // Visit root, queue `docs`
-    let PauseStatus::Paused(parts) = q.pause() else {
+    let PauseStatus::Paused(parts) = q.pause().unwrap() else {
         panic!("root must be quiescent");
     };
     assert!(!target.join("docs/a").exists());
@@ -14455,7 +14455,7 @@ fn p0_coordinated_coverage_never_certifies_unvisited_paired_subtree() {
     )
     .unwrap();
     assert!(ro_q.step_once().unwrap()); // Root committed, docs stopped.
-    let PauseStatus::Paused(ro_parts) = ro_q.pause() else {
+    let PauseStatus::Paused(ro_parts) = ro_q.pause().unwrap() else {
         panic!("expected quiescent pause after root");
     };
     assert_eq!(ro_parts.frames[0].lanes[0].stopped_paired_children, 1);
@@ -14542,7 +14542,7 @@ fn p0_coordinated_coverage_never_certifies_unvisited_paired_subtree() {
         for _ in 0..cut {
             assert!(q.step_once().unwrap());
         }
-        let PauseStatus::Paused(parts) = q.pause() else {
+        let PauseStatus::Paused(parts) = q.pause().unwrap() else {
             panic!("cut {cut} must be quiescent");
         };
         let decoded: PartsV7<()> = serde_json::from_str(&serde_json::to_string(&parts).unwrap()).unwrap();
@@ -14700,7 +14700,7 @@ fn p0_coordinated_coverage_never_certifies_unvisited_paired_subtree() {
     .unwrap();
     // Pause after root, resume, and verify genuine identical trees STILL certify Complete + is_clean()!
     assert!(p2_q.step_once().unwrap());
-    let PauseStatus::Paused(p2_parts) = p2_q.pause() else {
+    let PauseStatus::Paused(p2_parts) = p2_q.pause().unwrap() else {
         panic!("expected quiescent pause on clean positive control");
     };
     assert_eq!(p2_parts.frames[0].lanes[0].stopped_paired_children, 0);
@@ -15030,4 +15030,342 @@ fn ensure_private_inode_privatizes_unequal_length_hardlinks_with_zero_fiemap_and
         assert_eq!(rep2.lanes[0].accounting.sharing(), None, "{label} pass 2: settled private files allocate no accounting");
         assert_eq!(rep2.sharing_donor_cache_stats(), DonorSharingCacheStats::default(), "{label} pass 2");
     }
+}
+
+/// `adr-continuation0` §1 witness: donor directory named `.diff-dirs-stage-<pid>-0` (mode 0700)
+/// plus a sibling file `.diff-dirs-stage-<pid>-<next>` under both `0700` Tier 1 sibling stage
+/// and `0755` Tier 2 wrapper, paused after root visit and resumed through JSON:
+/// - `reserved_stage_names` is persisted ONCE on the parent frame lane (not duplicated on pending children).
+/// - Resuming never allocates the entry's own final basename or any observed sibling stage name.
+/// - Final name stays absent until publication and publishes cleanly with zero `EEXIST`.
+#[cfg(unix)]
+#[test]
+fn adr_continuation0_private_stage_name_collision_and_reserved_names_survive_pause() {
+    let s = Scratch::new("adr-cont-stage-collision");
+    let pid = std::process::id();
+
+    for (tag, parent_mode) in [("tier1_0700", 0o700), ("tier2_0755", 0o755)] {
+        let donor = s.path(&format!("donor_{tag}"));
+        let target = s.path(&format!("target_{tag}"));
+        fs::create_dir(&donor).unwrap();
+        fs::create_dir(&target).unwrap();
+        set_mode(&target, parent_mode);
+
+        // Exact adr-continuation0 witness name `.diff-dirs-stage-<pid>-0` (mode 0700) with child `x`,
+        // PLUS a sibling file `.diff-dirs-stage-<pid>-9999` to verify non-pending siblings are also
+        // retained once per parent/lane across pause/resume without relisting.
+        let stage_dir_name = format!(".diff-dirs-stage-{pid}-0");
+        let sibling_file_name = format!(".diff-dirs-stage-{pid}-9999");
+        write_file(donor.join(&stage_dir_name).join("x"), b"payload-x");
+        set_mode(donor.join(&stage_dir_name), 0o700);
+        write_file(donor.join(&sibling_file_name), b"non-pending-sibling");
+
+        let mut q = QuiescentSync::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &donor,
+            vec![StreamLaneSpec::writer(
+                &target,
+                ScopeOptions {
+                    publication: PublicationPolicy::RequirePrivate,
+                    ..ScopeOptions::default()
+                },
+            )],
+            SyncStreamConfig::default(),
+        )
+        .unwrap();
+
+        // Step 1: visit root, queuing pending CreateDir for `.diff-dirs-stage-<pid>-0` and writing sibling file.
+        assert!(q.step_once().unwrap());
+        let PauseStatus::Paused(parts) = q.pause().unwrap() else {
+            panic!("{tag}: root boundary must be quiescent");
+        };
+
+        // Reserved stage names MUST be saved ONCE on the parent frame lane and include BOTH
+        // the pending directory name and the observed non-pending sibling name.
+        assert_eq!(parts.frames.len(), 1, "{tag}");
+        let reserved = &parts.frames[0].lanes[0].reserved_stage_names;
+        assert!(
+            reserved.iter().any(|n| n == &std::ffi::OsString::from(&stage_dir_name)),
+            "{tag}: reserved_stage_names must retain pending dir name, got {reserved:?}"
+        );
+        assert!(
+            reserved.iter().any(|n| n == &std::ffi::OsString::from(&sibling_file_name)),
+            "{tag}: reserved_stage_names must retain observed non-pending sibling name, got {reserved:?}"
+        );
+        for pending in &parts.frames[0].pending_children {
+            assert!(
+                pending.lanes.iter().all(|l| l.reserved_stage_names.is_empty()),
+                "{tag}: reserved_stage_names must NOT be duplicated onto pending children"
+            );
+        }
+
+        // Round-trip through JSON and resume.
+        let json = serde_json::to_string(&parts).unwrap();
+        let restored: PartsV7<()> = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored, parts, "{tag}: PartsV7 with reserved_stage_names must round-trip losslessly");
+
+        let mut resumed = QuiescentSync::resume(
+            restored,
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            WalkerConfig::default(),
+        )
+        .unwrap();
+
+        // Step into `.diff-dirs-stage-<pid>-0` (materializing its private stage & copying `x`, BEFORE Finish).
+        assert!(resumed.step_once().unwrap());
+        assert!(resumed.is_pinned(), "{tag}: active private stage must be pinned before Finish");
+        assert!(
+            !target.join(&stage_dir_name).exists(),
+            "{tag}: final directory/wrapper MUST stay hidden at final name before publication!"
+        );
+
+        let report = resumed.run_to_completion().unwrap();
+        assert_eq!(report.lanes[0].outcome, LaneOutcome::Completed, "{tag}");
+        assert!(report.lanes[0].accounting.policy.satisfied, "{tag}");
+        assert_eq!(report.lanes[0].accounting.published_roots, 1, "{tag}");
+        assert_eq!(report.lanes[0].accounting.visible_completed, 3, "{tag}: sibling file + dir + x");
+        assert_eq!(fs::read(target.join(&stage_dir_name).join("x")).unwrap(), b"payload-x", "{tag}");
+        assert_eq!(fs::read(target.join(&sibling_file_name)).unwrap(), b"non-pending-sibling", "{tag}");
+        // Verify no leftover stage directories other than our legitimate data entries.
+        let names: Vec<std::ffi::OsString> = fs::read_dir(&target)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 2, "{tag}: only the two data entries may remain, got {names:?}");
+    }
+}
+
+/// `adr-continuation0` §2 witness (library API):
+/// - `SyncStream::bind` / `QuiescentSync::bind` absolutizes relative roots lexically against
+///   `current_dir()` without `fs::canonicalize`, keeping no-follow symlink rejection intact.
+/// - `PartsV7::validate()` and `QuiescentSync::resume()` reject relative `source_root` or
+///   relative `target_root` with `CheckpointError::InvalidState` BEFORE touching disk.
+#[cfg(unix)]
+#[test]
+fn adr_continuation0_relative_roots_bound_absolute_and_relative_checkpoint_rejected() {
+    use std::os::unix::fs::symlink;
+
+    let s = Scratch::new("adr-cont-rel-roots");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    write_file(donor.join("docs/a.txt"), b"from-donor");
+    write_file(target.join("docs/local.txt"), b"keep-until-valid-resume");
+
+    // Compute relative paths from current_dir() to our scratch donor & target without mutating process cwd.
+    let cwd = std::env::current_dir().unwrap();
+    let rel_from_cwd = |abs: &Path| -> PathBuf {
+        let mut up = PathBuf::new();
+        for _ in cwd.components() {
+            up.push("..");
+        }
+        // Strip leading RootDir component from `abs` so `up.join(tail)` is strictly relative!
+        let mut comps = abs.components();
+        assert!(matches!(comps.next(), Some(std::path::Component::RootDir)));
+        up.join(comps.as_path())
+    };
+    let rel_donor = rel_from_cwd(&donor);
+    let rel_target = rel_from_cwd(&target);
+    assert!(!rel_donor.is_absolute());
+    assert!(!rel_target.is_absolute());
+
+    // 1. Relative symlink target root must STILL be rejected under no-follow (`follow_root_symlinks == false`).
+    let link_target = s.path("link_target");
+    symlink(&target, &link_target).unwrap();
+    let rel_link_target = rel_from_cwd(&link_target);
+    assert!(!rel_link_target.is_absolute());
+    let symlink_err = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &rel_donor,
+        vec![StreamLaneSpec::writer(&rel_link_target, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    );
+    assert!(symlink_err.is_err(), "relative symlink root must remain rejected under no-follow");
+
+    // 2. Valid relative roots are bound lexically as absolute paths at `bind` time.
+    let mut q = QuiescentSync::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &rel_donor,
+        vec![StreamLaneSpec::writer(&rel_target, ScopeOptions::default())],
+        SyncStreamConfig::default(),
+    )
+    .unwrap();
+    assert!(q.step_once().unwrap());
+    let PauseStatus::Paused(parts) = q.pause().unwrap() else {
+        panic!("expected quiescent pause after root");
+    };
+    assert!(parts.source_root.is_absolute(), "saved source_root must be absolute: {:?}", parts.source_root);
+    assert!(
+        parts.lanes[0].target_root.is_absolute(),
+        "saved target_root must be absolute: {:?}",
+        parts.lanes[0].target_root
+    );
+
+    // 3. Hand-crafted PartsV7 with relative `source_root` or relative `target_root` MUST be
+    //    rejected cleanly by `validate()` and `resume()` BEFORE touching disk.
+    let mut bad_src = parts.clone();
+    bad_src.source_root = PathBuf::from("s");
+    assert!(matches!(bad_src.validate(), Err(CheckpointError::InvalidState(_))));
+    let err_src = QuiescentSync::resume(
+        bad_src,
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        WalkerConfig::default(),
+    )
+    .err()
+    .expect("relative source_root must fail resume");
+    assert!(matches!(err_src, CheckpointError::InvalidState(_)), "got {err_src:?}");
+
+    let mut bad_tgt = parts.clone();
+    bad_tgt.lanes[0].target_root = PathBuf::from("t");
+    assert!(matches!(bad_tgt.validate(), Err(CheckpointError::InvalidState(_))));
+    let err_tgt = QuiescentSync::resume(
+        bad_tgt,
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        WalkerConfig::default(),
+    )
+    .err()
+    .expect("relative target_root must fail resume");
+    assert!(matches!(err_tgt, CheckpointError::InvalidState(_)), "got {err_tgt:?}");
+
+    // Rejected resumes MUST NOT touch disk!
+    assert_eq!(fs::read(target.join("docs/local.txt")).unwrap(), b"keep-until-valid-resume");
+    assert!(!target.join("docs/a.txt").exists());
+}
+
+/// `adr-continuation0` §3 witness: nested wrapper cleanup failure (`PublishedCleanupFailed`)
+/// survives TWO JSON round-trips through `PartsV7` with ZERO degradation:
+/// - `primary_effect_error` stays `Some(PublishedCleanupFailed)` with `remove_private_wrapper`
+/// - `LaneOutcome::Failed.primary.stage` stays `"remove_private_wrapper"` (NEVER `"resumed_failure"`)
+/// - `primary.message` stays identical across original, round-trip 1, and round-trip 2 (no repeated prefix)
+/// - `cleanups.len()` stays `1` across all three reports
+#[cfg(unix)]
+#[test]
+fn adr_continuation0_nested_published_cleanup_failure_survives_double_json_round_trip() {
+    let s = Scratch::new("adr-cont-double-resume-failure");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    write_file(donor.join("sub/x.txt"), b"nested-body");
+    fs::create_dir(&target).unwrap();
+    set_mode(&target, 0o755);
+
+    let faults = StreamFaults::new();
+    faults.inject_wrapper_cleanup_error("sub", "injected nested wrapper rmdir failure");
+
+    let mut q = QuiescentSync::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(
+            &target,
+            ScopeOptions {
+                publication: PublicationPolicy::RequirePrivate,
+                faults,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap();
+
+    // Drive through root group, `sub` group, and `sub` finish (publishes `sub`, fails wrapper cleanup).
+    assert!(q.step_once().unwrap()); // root group
+    assert!(q.step_once().unwrap()); // sub group
+    assert!(q.step_once().unwrap()); // sub finish -> wrapper cleanup failure; root still pinned for unwind
+    assert!(q.is_pinned(), "open parent frame must stay pinned until Step::Cleanup unwinds");
+
+    // Drain through root Step::Cleanup unwind to quiescence and capture PartsV7.
+    let parts1 = q.drain_and_pause().unwrap();
+    let report0 = q.into_report();
+
+    // JSON round-trip #1 -> resume -> pause again!
+    let json1 = serde_json::to_string(&parts1).unwrap();
+    let decoded1: PartsV7<()> = serde_json::from_str(&json1).unwrap();
+    let mut q1 = QuiescentSync::resume(
+        decoded1,
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        WalkerConfig::default(),
+    )
+    .unwrap();
+    let parts2 = q1.drain_and_pause().unwrap();
+    let report1 = q1.into_report();
+
+    // JSON round-trip #2 -> resume -> run to completion!
+    let json2 = serde_json::to_string(&parts2).unwrap();
+    let decoded2: PartsV7<()> = serde_json::from_str(&json2).unwrap();
+    let report2 = QuiescentSync::resume(
+        decoded2,
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        WalkerConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    let (orig_stage, orig_lane_msg) = match &report0.lanes[0].outcome {
+        LaneOutcome::Failed { primary, .. } => (primary.stage, primary.message.clone()),
+        other => panic!("expected Failed outcome, got {other:?}"),
+    };
+    let orig_eff_msg = report0.lanes[0]
+        .primary_effect_error
+        .as_ref()
+        .expect("original primary_effect_error")
+        .message
+        .clone();
+    assert_eq!(orig_stage, "remove_private_wrapper");
+
+    for (label, rep) in [("original", &report0), ("round_trip_1", &report1), ("round_trip_2", &report2)] {
+        let lane = &rep.lanes[0];
+        assert!(!lane.accounting.policy.satisfied, "{label}");
+        assert_eq!(lane.accounting.published_roots, 1, "{label}");
+        assert_eq!(lane.accounting.visible_completed, 2, "{label}");
+        assert_eq!(lane.cleanups.len(), 1, "{label}: cleanup events must survive pause/resume");
+        assert_eq!(lane.cleanups[0].relative, Path::new(""), "{label}");
+        match &lane.outcome {
+            LaneOutcome::Failed {
+                primary,
+                secondary_cleanup,
+                visible_completed,
+            } => {
+                assert_eq!(
+                    primary.stage, "remove_private_wrapper",
+                    "{label}: stage must NOT degrade to resumed_failure"
+                );
+                assert_eq!(primary.relative, Path::new("sub"), "{label}");
+                assert_eq!(
+                    primary.message, orig_lane_msg,
+                    "{label}: message must NOT accumulate repeated stage prefixes"
+                );
+                assert!(secondary_cleanup.is_empty(), "{label}");
+                assert_eq!(*visible_completed, 2, "{label}");
+            }
+            other => panic!("{label}: expected Failed outcome, got {other:?}"),
+        }
+        let eff = lane
+            .primary_effect_error
+            .as_ref()
+            .unwrap_or_else(|| panic!("{label}: primary_effect_error must survive pause/resume"));
+        assert_eq!(eff.disposition, FailureDisposition::PublishedCleanupFailed, "{label}");
+        assert_eq!(eff.stage, "remove_private_wrapper", "{label}");
+        assert_eq!(eff.side, FailureSide::Target, "{label}");
+        assert_eq!(eff.kind, EffectErrorKind::InjectedFault, "{label}");
+        assert_eq!(eff.relative, Path::new("sub"), "{label}");
+        assert_eq!(eff.message, orig_eff_msg, "{label}");
+        assert!(lane.secondary_cleanup_errors.is_empty(), "{label}");
+
+        let receipt = lane
+            .project_failure_receipt(&donor)
+            .unwrap_or_else(|| panic!("{label}: failure receipt must project"));
+        assert_eq!(receipt.primary.stage, "remove_private_wrapper", "{label}");
+        assert_eq!(receipt.primary.disposition, Some(FailureDisposition::PublishedCleanupFailed), "{label}");
+        assert_eq!(receipt.primary.side, Some(FailureSide::Target), "{label}");
+    }
+    assert_eq!(fs::read(target.join("sub/x.txt")).unwrap(), b"nested-body");
+    assert_no_stage_artifacts(&target);
 }

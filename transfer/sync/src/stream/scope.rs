@@ -1382,6 +1382,7 @@ impl StreamScope {
                             parent_dir,
                             ".diff-dirs-stage-",
                             &self.relative,
+                            self.final_path.file_name(),
                             &[],
                             self.cached_umask,
                             self.phases.as_phases(),
@@ -1417,6 +1418,7 @@ impl StreamScope {
                             parent_dir,
                             ".diff-dirs-stage-",
                             &self.relative,
+                            self.final_path.file_name(),
                             &[],
                             self.cached_umask,
                             self.phases.as_phases(),
@@ -1735,6 +1737,7 @@ impl StreamScope {
                         &self.physical_path,
                         ".diff-dirs-stage-",
                         &rel,
+                        Some(name),
                         avoid_stage_names,
                         self.cached_umask,
                         self.phases.as_phases(),
@@ -1785,6 +1788,7 @@ impl StreamScope {
                         &self.physical_path,
                         ".diff-dirs-stage-",
                         &rel,
+                        Some(name),
                         avoid_stage_names,
                         self.cached_umask,
                         self.phases.as_phases(),
@@ -1982,6 +1986,7 @@ impl StreamScope {
             &self.physical_path,
             ".diff-dirs-expand-",
             &rel,
+            Some(name),
             &[],
             self.cached_umask,
             self.phases.as_phases(),
@@ -3240,22 +3245,25 @@ fn evaluate_private_placement(
     }
 }
 
+static STAGE_DIR_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn create_exclusive_stage_dir(
     parent: &Path,
     prefix: &str,
     rel: &Path,
+    final_name: Option<&OsStr>,
     avoid_names: &[OsString],
     cached_umask: Option<u32>,
     phases: kernel::Phases<'_>,
 ) -> Result<PathBuf, EffectError> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    use std::sync::atomic::Ordering;
     let pid = std::process::id();
 
     for _ in 0..10_000 {
-        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let seq = STAGE_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
         let name = format!("{prefix}{pid}-{seq}");
-        if avoid_names.iter().any(|n| n.as_os_str() == OsStr::new(&name)) {
+        let candidate_name = OsStr::new(&name);
+        if final_name == Some(candidate_name) || avoid_names.iter().any(|n| n.as_os_str() == candidate_name) {
             continue;
         }
         let candidate = parent.join(&name);
@@ -4693,5 +4701,40 @@ mod tests {
                 target_fiemap_probes: 2,
             }
         );
+    }
+
+    #[test]
+    fn create_exclusive_stage_dir_never_allocates_final_basename_even_with_empty_avoid_list() {
+        use std::sync::atomic::Ordering;
+
+        let target_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        let dir = if target_dir.is_dir() {
+            tempfile::tempdir_in(&target_dir).unwrap()
+        } else {
+            tempfile::tempdir().unwrap()
+        };
+        let pid = std::process::id();
+        let next_seq = STAGE_DIR_COUNTER.load(Ordering::Relaxed);
+        let colliding_final_name = OsString::from(format!(".diff-dirs-stage-{pid}-{next_seq}"));
+        let stage_path = create_exclusive_stage_dir(
+            dir.path(),
+            ".diff-dirs-stage-",
+            Path::new(&colliding_final_name),
+            Some(colliding_final_name.as_os_str()),
+            &[],
+            read_process_umask(),
+            kernel::Phases::NONE,
+        )
+        .unwrap();
+        assert_ne!(
+            stage_path.file_name(),
+            Some(colliding_final_name.as_os_str()),
+            "stage allocator must never allocate the entry's own final basename"
+        );
+        assert!(
+            !dir.path().join(&colliding_final_name).exists(),
+            "final basename must remain absent on disk while staged"
+        );
+        assert!(stage_path.is_dir());
     }
 }

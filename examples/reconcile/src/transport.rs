@@ -63,7 +63,13 @@ pub fn publication_path(cursor: &Path, source_root: &Path, target_roots: &[PathB
     let resolved = canon_parent.join(file_name);
 
     let check_outside = |root: &Path| -> Result<()> {
-        let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| {
+            if root.is_absolute() {
+                root.to_path_buf()
+            } else {
+                std::env::current_dir().map(|cwd| cwd.join(root)).unwrap_or_else(|_| root.to_path_buf())
+            }
+        });
         if resolved.starts_with(&canon_root) || canon_root.starts_with(&resolved) {
             return Err("cursor file must not reside inside a synchronized root".into());
         }
@@ -84,9 +90,13 @@ pub fn write<C: Serialize + Clone + Eq>(cursor: &Path, parts: &PartsV7<C>, polic
         policies,
         parts: parts.clone(),
     };
+    let encoded = serde_json::to_vec(&envelope)?;
+    if encoded.len() as u64 > MAX_BYTES {
+        return Err("cursor file exceeds maximum transport size".into());
+    }
     let parent = cursor.parent().ok_or("cursor path has no parent")?;
     let mut temp = tempfile::Builder::new().prefix(".reconcile-cursor-").tempfile_in(parent)?;
-    serde_json::to_writer(&mut temp, &envelope)?;
+    temp.write_all(&encoded)?;
     temp.as_file_mut().flush()?;
     temp.persist(cursor).map_err(|e| e.error)?;
     Ok(())

@@ -460,7 +460,7 @@ fn resumed_failed_lane_preserves_structured_receipt_and_missing_checkpoint_evide
         }
         let snap = q.report_snapshot();
         if matches!(snap.lanes[0].outcome, diff_dirs_tree_compare::LaneOutcome::Failed { .. })
-            && let PauseStatus::Paused(parts) = q.pause()
+            && let PauseStatus::Paused(parts) = q.pause().unwrap()
         {
             paused = Some(parts);
             break;

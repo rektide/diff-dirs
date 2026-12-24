@@ -397,7 +397,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         lanes: Vec<StreamLaneSpec>,
         config: SyncStreamConfig,
     ) -> Result<Self, WalkerError> {
-        let mut source_root = source_root.into();
+        let mut source_root = absolutize_root_lexical(source_root.into())?;
         let lane_count = lanes.len();
         let cached_umask = scope::read_process_umask();
         let follow_root_symlinks = config.follow_root_symlinks;
@@ -428,7 +428,8 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         let mut lane_states = Vec::with_capacity(lane_count);
         let mut walker_specs = Vec::with_capacity(lane_count);
 
-        for (idx, spec) in lanes.into_iter().enumerate() {
+        for (idx, mut spec) in lanes.into_iter().enumerate() {
+            spec.target_root = absolutize_root_lexical(spec.target_root)?;
             let (bound_target_root, frame) = match &spec.mode {
                 LaneMode::ReadOnly => {
                     let resolved = if follow_root_symlinks {
@@ -1729,6 +1730,30 @@ fn fold_observed_group<C>(
     if obs_track.mark_group(changed) {
         summary.topmost_divergent.push(obs.relative().to_path_buf());
     }
+}
+
+/// Absolutize a caller-supplied root path lexically against `std::env::current_dir()`
+/// without calling `fs::canonicalize`, preserving exact native OS bytes and all
+/// no-follow symlink checks.
+fn absolutize_root_lexical(path: PathBuf) -> Result<PathBuf, WalkerError> {
+    if path.is_absolute() {
+        return Ok(path);
+    }
+    if path.as_os_str().is_empty() {
+        return Err(WalkerError::Observe(InspectError::Io {
+            path,
+            operation: "resolve root",
+            source: io::Error::new(io::ErrorKind::InvalidInput, "empty root path"),
+        }));
+    }
+    let cwd = std::env::current_dir().map_err(|source| {
+        WalkerError::Observe(InspectError::Io {
+            path: path.clone(),
+            operation: "resolve root",
+            source,
+        })
+    })?;
+    Ok(cwd.join(path))
 }
 
 fn bind_dir_root(path: &Path, allow_missing: bool, follow_root_symlinks: bool) -> Result<(PathBuf, bool), WalkerError> {

@@ -410,3 +410,136 @@ fn fresh_process_resume_rejects_mutated_policy_descriptor_before_touching_disk()
     );
     assert!(!f.a.join("d1/a.txt").exists(), "rejected resume must NOT copy pending files");
 }
+
+#[test]
+fn relative_roots_bound_at_start_modify_original_tree_when_resumed_from_other_cwd() {
+    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.test-agent/example-reconcile");
+    fs::create_dir_all(&scratch).unwrap();
+    let owned = tempfile::tempdir_in(fs::canonicalize(&scratch).unwrap()).unwrap();
+    let first = owned.path().join("first");
+    let second = owned.path().join("second");
+    let cursor = owned.path().join("cursor.json");
+
+    for (dir, local_body) in [(&first, b"first-local".as_slice()), (&second, b"second-local".as_slice())] {
+        fs::create_dir_all(dir.join("s/docs")).unwrap();
+        fs::create_dir_all(dir.join("t/docs")).unwrap();
+        file(dir.join("t/docs/local"), local_body);
+    }
+
+    // Start from `first/` with relative `s` and `t`, pausing after 1 step (root visit).
+    let start_out = Command::new(env!("CARGO_BIN_EXE_reconcile"))
+        .current_dir(&first)
+        .args([
+            OsString::from("start"),
+            OsString::from("--source"),
+            OsString::from("s"),
+            OsString::from("--target"),
+            OsString::from("A=t"),
+            OsString::from("--copy-policy"),
+            OsString::from("copy"),
+            OsString::from("--steps"),
+            OsString::from("1"),
+            OsString::from("--cursor"),
+            cursor.clone().into(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        start_out.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&start_out.stdout),
+        String::from_utf8_lossy(&start_out.stderr)
+    );
+    let start_json: Value = serde_json::from_slice(&start_out.stdout).unwrap();
+    assert_eq!(start_json["stop"], "Paused");
+
+    let (saved_parts, _) = transport::read(&cursor).unwrap();
+    assert!(saved_parts.source_root.is_absolute(), "saved source_root must be absolute");
+    assert!(saved_parts.lanes[0].target_root.is_absolute(), "saved target_root must be absolute");
+
+    // Resume from `second/`: MUST modify `first/t/docs/local` and leave `second/t/docs/local` untouched!
+    let resume_out = Command::new(env!("CARGO_BIN_EXE_reconcile"))
+        .current_dir(&second)
+        .args([
+            OsString::from("resume"),
+            OsString::from("--cursor"),
+            cursor.clone().into(),
+            OsString::from("--steps"),
+            OsString::from("0"),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        resume_out.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&resume_out.stdout),
+        String::from_utf8_lossy(&resume_out.stderr)
+    );
+    let resume_json: Value = serde_json::from_slice(&resume_out.stdout).unwrap();
+    assert_eq!(resume_json["stop"], "Done");
+    assert_eq!(resume_json["reports"][0]["status"], "Completed");
+    assert_eq!(resume_json["reports"][0]["satisfied"], true);
+    assert!(!first.join("t/docs/local").exists(), "first/t/docs/local must be removed");
+    assert_eq!(
+        fs::read(second.join("t/docs/local")).unwrap(),
+        b"second-local",
+        "second/t/docs/local must remain completely untouched!"
+    );
+
+    // Hand-crafted cursor with relative roots MUST be refused before touching disk.
+    let mut bad_json: Value = serde_json::from_slice(&fs::read(&cursor).unwrap()).unwrap();
+    bad_json["parts"]["source_root"] = serde_json::json!("s");
+    bad_json["parts"]["lanes"][0]["target_root"] = serde_json::json!("t");
+    let bad_cursor = owned.path().join("bad_relative_cursor.json");
+    fs::write(&bad_cursor, serde_json::to_vec(&bad_json).unwrap()).unwrap();
+
+    let bad_resume = Command::new(env!("CARGO_BIN_EXE_reconcile"))
+        .current_dir(&second)
+        .args([
+            OsString::from("resume"),
+            OsString::from("--cursor"),
+            bad_cursor.into(),
+            OsString::from("--steps"),
+            OsString::from("0"),
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_resume.status.success(), "hand-crafted relative cursor must be refused");
+    assert_eq!(
+        fs::read(second.join("t/docs/local")).unwrap(),
+        b"second-local",
+        "refused relative cursor must not touch second/"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_pending_directory_round_trips_cursor_json_losslessly() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let f = Fixture::new();
+    let bad_dir_name = std::ffi::OsStr::from_bytes(b"d-\xff");
+    fs::create_dir_all(f.source.join(bad_dir_name)).unwrap();
+    fs::create_dir_all(f.a.join(bad_dir_name)).unwrap();
+    fs::create_dir_all(f.b.join(bad_dir_name)).unwrap();
+    file(f.source.join("root.txt"), b"root-body");
+    file(f.source.join(bad_dir_name).join("nested.txt"), b"nested-non-utf8");
+
+    // Process 1: visit root (copies root.txt, leaves physical paired `d-\xff` pending) and write JSON cursor.
+    let first = f.invoke(f.start_args(1, false), 0);
+    assert_eq!(first["stop"], "Paused");
+    assert_eq!(first["checkpoint_written"], true);
+    assert!(f.cursor.exists(), "cursor JSON must succeed with non-UTF-8 pending directory");
+
+    // Process 2: resume from JSON cursor and finish `d-\xff/nested.txt`.
+    let second = f.invoke(f.resume_args(0, false), 0);
+    assert_eq!(second["stop"], "Done");
+    assert_eq!(second["reports"][0]["status"], "Completed");
+    assert_eq!(second["reports"][1]["status"], "Completed");
+    for dst in [&f.a, &f.b] {
+        assert_eq!(fs::read(dst.join("root.txt")).unwrap(), b"root-body");
+        assert_eq!(fs::read(dst.join(bad_dir_name).join("nested.txt")).unwrap(), b"nested-non-utf8");
+    }
+}

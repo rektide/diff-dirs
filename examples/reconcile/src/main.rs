@@ -189,7 +189,7 @@ fn main() -> Result<()> {
     } else if drain {
         ("DrainedPause", Some(sync.drain_and_pause()?))
     } else {
-        match sync.pause() {
+        match sync.pause()? {
             PauseStatus::Paused(parts) => ("Paused", Some(parts)),
             PauseStatus::BusyPinnedRegion => ("BusyPinnedRegion", None),
         }
@@ -198,7 +198,12 @@ fn main() -> Result<()> {
     let report = sync.report_snapshot();
     let mut cursor_superseded = false;
     if let Some(parts) = &saved_parts {
-        transport::write(&cursor, parts, config.clone())?;
+        if let Err(err) = transport::write(&cursor, parts, config.clone()) {
+            if steps_taken > 0 && cursor.exists() {
+                let _ = std::fs::remove_file(&cursor);
+            }
+            return Err(err);
+        }
     } else if cursor.exists() {
         // Already inside a pinned region when the process must exit without draining:
         // remove/supersede any stale pre-mutation cursor rather than leaving it reusable.

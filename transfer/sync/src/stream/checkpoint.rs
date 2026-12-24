@@ -34,7 +34,116 @@ use super::policy::{
     SharingAccounting, XattrSyncPolicy,
 };
 use super::scope::{ChildOpenIntent, LaneFrame, ObsTrack, ScopeAccounting, ScopeOptions, StreamFaults, StreamScope};
-use super::{LaneMode, ReadOnlyCounts, StreamLaneSpec, StreamLaneState, StreamSyncReport, SyncStream, SyncStreamConfig};
+use super::{CleanupEvent, LaneMode, ReadOnlyCounts, StreamLaneSpec, StreamLaneState, StreamSyncReport, SyncStream, SyncStreamConfig};
+
+mod native_wire {
+    use std::ffi::{OsStr, OsString};
+    use std::path::{Path, PathBuf};
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(tag = "platform", content = "units", rename_all = "snake_case")]
+    enum NativeUnits {
+        Unix(Vec<u8>),
+        Windows(Vec<u16>),
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum NativeUnitsOrStr {
+        Tagged(NativeUnits),
+        Utf8(String),
+    }
+
+    fn encode_os(value: &OsStr) -> NativeUnits {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            NativeUnits::Unix(value.as_bytes().to_vec())
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            NativeUnits::Windows(value.encode_wide().collect())
+        }
+        #[cfg(not(any(unix, windows)))]
+        compile_error!("checkpoint native path wire encoding supports Unix and Windows");
+    }
+
+    fn decode_os<E: de::Error>(wire: NativeUnitsOrStr) -> Result<OsString, E> {
+        match wire {
+            NativeUnitsOrStr::Utf8(s) => Ok(OsString::from(s)),
+            NativeUnitsOrStr::Tagged(units) => match units {
+                #[cfg(unix)]
+                NativeUnits::Unix(bytes) => {
+                    use std::os::unix::ffi::OsStringExt;
+                    Ok(OsString::from_vec(bytes))
+                }
+                #[cfg(windows)]
+                NativeUnits::Windows(wide) => {
+                    use std::os::windows::ffi::OsStringExt;
+                    Ok(OsString::from_wide(&wide))
+                }
+                _ => Err(E::custom("foreign native path platform")),
+            },
+        }
+    }
+
+    pub mod path {
+        use super::*;
+
+        pub fn serialize<S: Serializer>(value: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+            encode_os(value.as_os_str()).serialize(serializer)
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PathBuf, D::Error> {
+            let wire = NativeUnitsOrStr::deserialize(deserializer)?;
+            decode_os(wire).map(PathBuf::from)
+        }
+    }
+
+    pub mod path_vec {
+        use super::*;
+
+        pub fn serialize<S: Serializer>(values: &[PathBuf], serializer: S) -> Result<S::Ok, S::Error> {
+            let encoded: Vec<NativeUnits> = values.iter().map(|p| encode_os(p.as_os_str())).collect();
+            encoded.serialize(serializer)
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<PathBuf>, D::Error> {
+            let wires = Vec::<NativeUnitsOrStr>::deserialize(deserializer)?;
+            wires.into_iter().map(|w| decode_os(w).map(PathBuf::from)).collect()
+        }
+    }
+
+    pub mod os_string {
+        use super::*;
+
+        pub fn serialize<S: Serializer>(value: &OsStr, serializer: S) -> Result<S::Ok, S::Error> {
+            encode_os(value).serialize(serializer)
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<OsString, D::Error> {
+            let wire = NativeUnitsOrStr::deserialize(deserializer)?;
+            decode_os(wire)
+        }
+    }
+
+    pub mod os_string_vec {
+        use super::*;
+
+        pub fn serialize<S: Serializer>(values: &[OsString], serializer: S) -> Result<S::Ok, S::Error> {
+            let encoded: Vec<NativeUnits> = values.iter().map(|s| encode_os(s.as_os_str())).collect();
+            encoded.serialize(serializer)
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<OsString>, D::Error> {
+            let wires = Vec::<NativeUnitsOrStr>::deserialize(deserializer)?;
+            wires.into_iter().map(decode_os).collect()
+        }
+    }
+}
 
 /// Canonical forward-only checkpoint format version.
 ///
@@ -188,12 +297,39 @@ impl From<SavedProgress> for Progress {
     }
 }
 
-/// Serializable lane error inside [`PartsV6`].
+/// Serializable lane error inside [`PartsV7`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedLaneError {
     pub stage: String,
+    #[serde(with = "native_wire::path")]
     pub relative: PathBuf,
     pub message: String,
+}
+
+/// Serializable mirror of [`CleanupEvent`] inside [`PartsV7`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedCleanupEvent {
+    #[serde(with = "native_wire::path")]
+    pub relative: PathBuf,
+    pub was_visited: bool,
+}
+
+impl From<&CleanupEvent> for SavedCleanupEvent {
+    fn from(event: &CleanupEvent) -> Self {
+        Self {
+            relative: event.relative.clone(),
+            was_visited: event.was_visited,
+        }
+    }
+}
+
+impl From<SavedCleanupEvent> for CleanupEvent {
+    fn from(event: SavedCleanupEvent) -> Self {
+        Self {
+            relative: event.relative,
+            was_visited: event.was_visited,
+        }
+    }
 }
 
 /// Serializable representation of [`EffectErrorKind`] for quiescent checkpoints.
@@ -261,13 +397,15 @@ fn io_error_kind_from_str(s: &str) -> io::ErrorKind {
     }
 }
 
-fn intern_known_stage(stage: &str) -> &'static str {
-    match stage {
+fn intern_known_stage(stage: &str) -> Option<&'static str> {
+    Some(match stage {
         "select" => "select",
         "open_donor" => "open_donor",
+        "open_file" => "open_file",
         "reflink_file" => "reflink_file",
         "copy_file" => "copy_file",
         "create_file_excl" => "create_file_excl",
+        "truncate_fallback" => "truncate_fallback",
         "create_symlink" => "create_symlink",
         "mkdir" => "mkdir",
         "remove_leaf" => "remove_leaf",
@@ -276,19 +414,34 @@ fn intern_known_stage(stage: &str) -> &'static str {
         "replace_rename" => "replace_rename",
         "conform_metadata" => "conform_metadata",
         "conform_xattrs" => "conform_xattrs",
+        "apply_xattrs" => "apply_xattrs",
         "xattrs" => "xattrs",
         "set_xattr" => "set_xattr",
         "remove_xattr" => "remove_xattr",
         "set_mtime" => "set_mtime",
+        "read_source_mtime" => "read_source_mtime",
+        "set_file_mtime" => "set_file_mtime",
+        "verify_file_mtime" => "verify_file_mtime",
+        "set_file_permissions" => "set_file_permissions",
+        "restore_file_permissions" => "restore_file_permissions",
         "postcheck" => "postcheck",
         "verify_sharing" => "verify_sharing",
         "probe_pair_sharing" => "probe_pair_sharing",
+        "classify_pair_inode_relation" => "classify_pair_inode_relation",
         "enrich_donor_xattrs" => "enrich_donor_xattrs",
         "enrich_target_xattrs" => "enrich_target_xattrs",
         "enrich_donor_attributes" => "enrich_donor_attributes",
+        "enrich_target_attributes" => "enrich_target_attributes",
         "enrich_donor_link" => "enrich_donor_link",
+        "enrich_target_link" => "enrich_target_link",
         "prepare_leaf" => "prepare_leaf",
         "stat_dir" => "stat_dir",
+        "stat_private_parent" => "stat_private_parent",
+        "stat_stage_dir" => "stat_stage_dir",
+        "create_stage_dir" => "create_stage_dir",
+        "chmod_stage_dir" => "chmod_stage_dir",
+        "chmod_dir" => "chmod_dir",
+        "chmod_file" => "chmod_file",
         "relax_dir" => "relax_dir",
         "restore_dir_permissions" => "restore_dir_permissions",
         "open_private_stage" => "open_private_stage",
@@ -298,21 +451,68 @@ fn intern_known_stage(stage: &str) -> &'static str {
         "expand_publish_rename" => "expand_publish_rename",
         "collapse" => "collapse",
         "collapse_preflight" => "collapse_preflight",
+        "collapse_publish_rename" => "collapse_publish_rename",
+        "collapse_remove" => "collapse_remove",
+        "collapse_relax_dir" => "collapse_relax_dir",
+        "collapse_remove_leaf" => "collapse_remove_leaf",
+        "collapse_remove_dir" => "collapse_remove_dir",
+        "collapse_restore_dir_permissions" => "collapse_restore_dir_permissions",
+        "collapse_rmdir" => "collapse_rmdir",
         "cleanup_lazy_dir" => "cleanup_lazy_dir",
         "cleanup_stage_dir" => "cleanup_stage_dir",
         "cleanup_staged_leaf" => "cleanup_staged_leaf",
+        "cleanup_partial_file" => "cleanup_partial_file",
+        "cleanup_partial_symlink" => "cleanup_partial_symlink",
         "cleanup_expand_stage" => "cleanup_expand_stage",
         "cleanup_private_wrapper" => "cleanup_private_wrapper",
         "cleanup_private_stage" => "cleanup_private_stage",
         "cleanup_restore_dir_permissions" => "cleanup_restore_dir_permissions",
         "chmod_created_dir" => "chmod_created_dir",
         "stat_created_dir" => "stat_created_dir",
+        "check_source" => "check_source",
+        "check_target" => "check_target",
+        "clear" => "clear",
         "write" => "write",
         "clone" => "clone",
         "publish" => "publish",
         "finalize" => "finalize",
         "cleanup" => "cleanup",
-        _ => "resumed_effect",
+        "apply" => "apply",
+        "abort_all" => "abort_all",
+        "abort_lane" => "abort_lane",
+        "admit_route(donor)" => "admit_route(donor)",
+        "admit_route(target)" => "admit_route(target)",
+        "validate" => "validate",
+        "validate_dir" => "validate_dir",
+        "read_dir(donor)" => "read_dir(donor)",
+        "read_dir(target)" => "read_dir(target)",
+        "declared" => "declared",
+        "lstat(donor)" => "lstat(donor)",
+        "lstat(target)" => "lstat(target)",
+        "read_link(donor)" => "read_link(donor)",
+        "read_link(target)" => "read_link(target)",
+        "read_xattrs(donor)" => "read_xattrs(donor)",
+        "read_xattrs(target)" => "read_xattrs(target)",
+        "shape" => "shape",
+        "compare" => "compare",
+        "validate_listed" => "validate_listed",
+        "apply_listed" => "apply_listed",
+        "finish_listed_root" => "finish_listed_root",
+        "finish_listed_dir" => "finish_listed_dir",
+        "finish_listed_created" => "finish_listed_created",
+        "publish_listed_expand" => "publish_listed_expand",
+        "finish_listed_expand" => "finish_listed_expand",
+        _ => return None,
+    })
+}
+
+fn restore_lane_error(saved: SavedLaneError, fallback_stage: &'static str) -> LaneError {
+    if let Some(stage) = intern_known_stage(&saved.stage) {
+        LaneError::new(stage, saved.relative, saved.message)
+    } else if saved.stage == fallback_stage {
+        LaneError::new(fallback_stage, saved.relative, saved.message)
+    } else {
+        LaneError::new(fallback_stage, saved.relative, format!("{}: {}", saved.stage, saved.message))
     }
 }
 
@@ -323,6 +523,7 @@ fn intern_known_stage(stage: &str) -> &'static str {
 pub struct SavedEffectError {
     pub kind: SavedEffectErrorKind,
     pub stage: String,
+    #[serde(with = "native_wire::path")]
     pub relative: PathBuf,
     pub message: String,
     pub side: FailureSide,
@@ -373,7 +574,7 @@ impl From<&SavedEffectError> for EffectError {
         };
         Self {
             kind,
-            stage: intern_known_stage(&saved.stage),
+            stage: intern_known_stage(&saved.stage).unwrap_or("resumed_effect"),
             relative: saved.relative.clone(),
             message: saved.message.clone(),
             side: saved.side,
@@ -437,10 +638,10 @@ impl From<SavedLaneOutcome> for LaneOutcome {
                 secondary_cleanup,
                 visible_completed,
             } => Self::Failed {
-                primary: LaneError::new("resumed_failure", primary.relative, format!("{}: {}", primary.stage, primary.message)),
+                primary: restore_lane_error(primary, "resumed_failure"),
                 secondary_cleanup: secondary_cleanup
                     .into_iter()
-                    .map(|e| LaneError::new("resumed_cleanup", e.relative, format!("{}: {}", e.stage, e.message)))
+                    .map(|e| restore_lane_error(e, "resumed_cleanup"))
                     .collect(),
                 visible_completed,
             },
@@ -559,11 +760,11 @@ pub struct SavedObservedSummary {
     pub dirs_added: u64,
     pub dirs_removed: u64,
     pub examined_directories: u64,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "native_wire::path_vec")]
     pub topmost_divergent: Vec<PathBuf>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "native_wire::path_vec")]
     pub changed_dirs: Vec<PathBuf>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "native_wire::path_vec")]
     pub pruned: Vec<PathBuf>,
 }
 
@@ -633,6 +834,7 @@ impl SavedObservedSummary {
 /// Per-lane quiescent state persisted inside [`PartsV7`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuiescentLaneState {
+    #[serde(with = "native_wire::path")]
     pub target_root: PathBuf,
     pub is_writer: bool,
     pub copy_policy: SavedCopyPolicy,
@@ -673,9 +875,11 @@ pub struct QuiescentLaneState {
     pub read_only_counts: ReadOnlyCounts,
     #[serde(default)]
     pub finished_dirs: usize,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "native_wire::path_vec")]
     pub finishes: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cleanups: Vec<SavedCleanupEvent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "native_wire::path_vec")]
     pub materialized_lazy_ancestors: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_coverage: Option<SavedCoverage>,
@@ -871,12 +1075,19 @@ pub struct QuiescentFrameLane<C> {
     /// Inert opening obligation for unentered pending writer child edges (`None` on active frames and readers).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_intent: Option<SavedOpenIntent>,
+    /// Observed `.diff-dirs-stage-*` sibling names in this parent directory for this lane,
+    /// stored ONCE per `(parent_frame, lane)` with pending private `CreateDir` children and
+    /// restored as a single shared `Arc<[OsString]>` (no relist!).
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "native_wire::os_string_vec")]
+    pub reserved_stage_names: Vec<OsString>,
 }
 
 /// Serializable unentered paired child coordinate inside a [`QuiescentFrame`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuiescentPendingChild<C> {
+    #[serde(with = "native_wire::os_string")]
     pub name: OsString,
+    #[serde(with = "native_wire::path")]
     pub relative: PathBuf,
     pub lanes: Vec<QuiescentFrameLane<C>>,
 }
@@ -884,6 +1095,7 @@ pub struct QuiescentPendingChild<C> {
 /// Serializable quiescent paired frame on the stack.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuiescentFrame<C> {
+    #[serde(with = "native_wire::path")]
     pub relative: PathBuf,
     pub unvisited: bool,
     pub lanes: Vec<QuiescentFrameLane<C>>,
@@ -897,6 +1109,7 @@ pub struct QuiescentFrame<C> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartsV7<C> {
     pub version: u32,
+    #[serde(with = "native_wire::path")]
     pub source_root: PathBuf,
     pub fail_policy: FailPolicy,
     #[serde(default)]
@@ -925,6 +1138,9 @@ impl<C> PartsV7<C> {
                 expected: PARTS_V7_VERSION,
             });
         }
+        if !self.source_root.is_absolute() {
+            return Err(CheckpointError::InvalidState("checkpoint source_root must be absolute"));
+        }
         if self.input_fingerprint.is_empty() {
             return Err(CheckpointError::InvalidState("checkpoint missing directory input fingerprint"));
         }
@@ -932,6 +1148,9 @@ impl<C> PartsV7<C> {
             return Err(CheckpointError::InvalidState("checkpoint contains zero lanes"));
         }
         for lane in &self.lanes {
+            if !lane.target_root.is_absolute() {
+                return Err(CheckpointError::InvalidState("checkpoint lane target_root must be absolute"));
+            }
             if let Some(obs) = &lane.observed {
                 let _ = obs.recipe.to_observed_recipe()?;
             }
@@ -948,6 +1167,13 @@ impl<C> PartsV7<C> {
                 }
                 if (fl.obs_flags & !0x0f) != 0 {
                     return Err(CheckpointError::InvalidState("frame contains invalid obs_flags bits"));
+                }
+                for reserved in &fl.reserved_stage_names {
+                    if !is_single_normal_component(Path::new(reserved)) {
+                        return Err(CheckpointError::InvalidState(
+                            "reserved stage name must be a single normal basename component",
+                        ));
+                    }
                 }
             }
             for child in &frame.pending_children {
@@ -1069,19 +1295,34 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
         self.stream.abort_and_drain(reason)
     }
 
+    fn validate_bound_roots(&self) -> Result<(), CheckpointError> {
+        if !self.stream.source_root().is_absolute() {
+            return Err(CheckpointError::InvalidState("bound source_root must be absolute"));
+        }
+        for lane in self.stream.lanes() {
+            if !lane.target_root.is_absolute() {
+                return Err(CheckpointError::InvalidState("bound lane target_root must be absolute"));
+            }
+        }
+        Ok(())
+    }
+
     /// Hard pause: succeeds ONLY at a quiescent paired boundary (or completion).
     /// Inside a pinned region, returns [`PauseStatus::BusyPinnedRegion`] with ZERO extra writes.
-    pub fn pause(&self) -> PauseStatus<P::Context> {
+    /// Rejects any stream whose bound `source_root` or lane `target_root` is relative.
+    pub fn pause(&self) -> Result<PauseStatus<P::Context>, CheckpointError> {
+        self.validate_bound_roots()?;
         if self.is_pinned() {
-            return PauseStatus::BusyPinnedRegion;
+            return Ok(PauseStatus::BusyPinnedRegion);
         }
-        PauseStatus::Paused(self.snapshot_quiescent())
+        Ok(PauseStatus::Paused(self.snapshot_quiescent()))
     }
 
     /// Draining pause: if currently inside a pinned region, continues stepping until the
     /// pinned region settles through its closing `Step::Finish` (or `Step::Cleanup`), and
     /// then emits a valid resumable [`PartsV7`].
-    pub fn drain_and_pause(&mut self) -> Result<PartsV7<P::Context>, WalkerError> {
+    pub fn drain_and_pause(&mut self) -> Result<PartsV7<P::Context>, CheckpointError> {
+        self.validate_bound_roots()?;
         while self.is_pinned() {
             if !self.stream.step_once()? {
                 break;
@@ -1205,7 +1446,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 ro_counts: l.read_only_counts.clone(),
                 finished_dirs: l.finished_dirs.max(l.finishes.len()),
                 finishes: l.finishes.clone(),
-                cleanups: Vec::new(),
+                cleanups: l.cleanups.iter().cloned().map(CleanupEvent::from).collect(),
                 materialized_lazy_ancestors: l.materialized_lazy_ancestors.clone(),
                 last_coverage: l.last_coverage.map(Coverage::from),
                 primary_effect_error: l.primary_effect_error.as_ref().map(EffectError::from),
@@ -1224,6 +1465,18 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                     f.relative.clone(),
                     f.lanes.iter().map(|l| (l.lane, l.obs_flags)).collect(),
                 )
+            })
+            .collect();
+
+        let frame_reserved_stage_names: Vec<Vec<(usize, std::sync::Arc<[OsString]>)>> = parts
+            .frames
+            .iter()
+            .map(|f| {
+                f.lanes
+                    .iter()
+                    .filter(|l| !l.reserved_stage_names.is_empty())
+                    .map(|l| (l.lane, std::sync::Arc::<[OsString]>::from(l.reserved_stage_names.clone())))
+                    .collect()
             })
             .collect();
 
@@ -1337,14 +1590,26 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                         let obs = entry.map_or(ObsTrack::new(), |(_, _, bits)| ObsTrack::from_bits(*bits));
                         LaneFrame::read_only_with_obs(obs)
                     }
-                    LaneMode::Writer(_) => {
-                        let intent = entry
+                    LaneMode::Writer(opts) => {
+                        let mut intent = entry
                             .and_then(|(_, intent, _)| intent.clone())
                             .map(ChildOpenIntent::from)
                             .unwrap_or(ChildOpenIntent::Visible {
                                 desired_mode: None,
                                 desired_xattrs: None,
                             });
+                        if let ChildOpenIntent::CreateDir {
+                            create_mode,
+                            avoid_stage_names,
+                            ..
+                        } = &mut intent
+                            && create_mode.resolve_publication_policy(opts.publication) != PublicationPolicy::VisibleDirect
+                        {
+                            *avoid_stage_names = frame_reserved_stage_names
+                                .get(frame_idx)
+                                .and_then(|lanes| lanes.iter().find(|(id, _)| *id == lane))
+                                .map(|(_, names)| std::sync::Arc::clone(names));
+                        }
                         LaneFrame::pending_writer(intent)
                     }
                 }
@@ -1434,6 +1699,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 read_only_counts: ro,
                 finished_dirs: lane_state.finished_dirs,
                 finishes: lane_state.finishes.clone(),
+                cleanups: lane_state.cleanups.iter().map(SavedCleanupEvent::from).collect(),
                 materialized_lazy_ancestors: lane_state.materialized_lazy_ancestors.clone(),
                 last_coverage: lane_state.last_coverage.map(SavedCoverage::from),
                 observed: lane_state
@@ -1455,10 +1721,9 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
             .snapshot_frames()
             .into_iter()
             .enumerate()
-            .map(|(frame_idx, f)| QuiescentFrame {
-                relative: f.relative,
-                unvisited: f.unvisited,
-                lanes: f
+            .map(|(frame_idx, f)| {
+                let pending_count = f.pending_children.len();
+                let frame_lanes = f
                     .lanes
                     .into_iter()
                     .map(|l| {
@@ -1467,6 +1732,27 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                             .walker()
                             .open_frame_state(frame_idx, l.lane)
                             .map_or(0, |s| s.obs_track().to_bits());
+                        let lane_publication = match &stream_lanes[l.lane].mode {
+                            LaneMode::Writer(opts) => opts.publication,
+                            LaneMode::ReadOnly => PublicationPolicy::VisibleDirect,
+                        };
+                        let mut reserved_stage_names: Vec<OsString> = Vec::new();
+                        for child_idx in 0..pending_count {
+                            if let Some(ChildOpenIntent::CreateDir {
+                                create_mode,
+                                avoid_stage_names: Some(names),
+                                ..
+                            }) = self
+                                .stream
+                                .walker()
+                                .pending_child_state(frame_idx, child_idx, l.lane)
+                                .and_then(LaneFrame::as_pending_intent)
+                                && create_mode.resolve_publication_policy(lane_publication) != PublicationPolicy::VisibleDirect
+                            {
+                                reserved_stage_names = names.to_vec();
+                                break;
+                            }
+                        }
                         QuiescentFrameLane {
                             lane: l.lane,
                             source_side: l.sides.source,
@@ -1479,45 +1765,52 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                             obs_flags,
                             visited: l.visited,
                             open_intent: None,
+                            reserved_stage_names,
                         }
                     })
-                    .collect(),
-                pending_children: f
-                    .pending_children
-                    .into_iter()
-                    .enumerate()
-                    .map(|(child_idx, c)| QuiescentPendingChild {
-                        name: c.name,
-                        relative: c.relative,
-                        lanes: c
-                            .lanes
-                            .into_iter()
-                            .map(|l| {
-                                let pending_state = self
-                                    .stream
-                                    .walker()
-                                    .pending_child_state(frame_idx, child_idx, l.lane);
-                                let open_intent = pending_state
-                                    .and_then(LaneFrame::as_pending_intent)
-                                    .map(SavedOpenIntent::from);
-                                let obs_flags = pending_state.map_or(0, |s| s.obs_track().to_bits());
-                                QuiescentFrameLane {
-                                    lane: l.lane,
-                                    source_side: l.sides.source,
-                                    target_side: l.sides.target,
-                                    context: l.context,
-                                    pruned_children: l.pruned_children,
-                                    caller_pruned_children: l.caller_pruned_children,
-                                    stopped_paired_children: l.stopped_paired_children,
-                                    focused_scope: l.focused_scope,
-                                    obs_flags,
-                                    visited: l.visited,
-                                    open_intent,
-                                }
-                            })
-                            .collect(),
-                    })
-                    .collect(),
+                    .collect();
+                QuiescentFrame {
+                    relative: f.relative,
+                    unvisited: f.unvisited,
+                    lanes: frame_lanes,
+                    pending_children: f
+                        .pending_children
+                        .into_iter()
+                        .enumerate()
+                        .map(|(child_idx, c)| QuiescentPendingChild {
+                            name: c.name,
+                            relative: c.relative,
+                            lanes: c
+                                .lanes
+                                .into_iter()
+                                .map(|l| {
+                                    let pending_state = self
+                                        .stream
+                                        .walker()
+                                        .pending_child_state(frame_idx, child_idx, l.lane);
+                                    let open_intent = pending_state
+                                        .and_then(LaneFrame::as_pending_intent)
+                                        .map(SavedOpenIntent::from);
+                                    let obs_flags = pending_state.map_or(0, |s| s.obs_track().to_bits());
+                                    QuiescentFrameLane {
+                                        lane: l.lane,
+                                        source_side: l.sides.source,
+                                        target_side: l.sides.target,
+                                        context: l.context,
+                                        pruned_children: l.pruned_children,
+                                        caller_pruned_children: l.caller_pruned_children,
+                                        stopped_paired_children: l.stopped_paired_children,
+                                        focused_scope: l.focused_scope,
+                                        obs_flags,
+                                        visited: l.visited,
+                                        open_intent,
+                                        reserved_stage_names: Vec::new(),
+                                    }
+                                })
+                                .collect(),
+                        })
+                        .collect(),
+                }
             })
             .collect();
 
