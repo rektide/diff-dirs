@@ -317,7 +317,7 @@ fn direct_replace_ensure_shared_unmet_preserves_install_credit_and_disposition()
     let donor = s.path("donor");
     let target = s.path("target");
     // Tiny payload is stored inline on Btrfs, so reflink succeeds while FIEMAP returns Unknown/Inline ->
-    // EnsureShared with UnknownSharingAction::Renew installs and then fails strict post-install verification.
+    // VerifyRepairedShared with UnknownSharingAction::Renew installs and then fails strict post-install verification.
     write_file(donor.join("tiny.bin"), b"inline-small-payload");
     mirror(&donor, &target, CopyPolicy::Copy).unwrap();
 
@@ -338,7 +338,7 @@ fn direct_replace_ensure_shared_unmet_preserves_install_credit_and_disposition()
 
     let policy = MirrorEffectPolicy::default()
         .with_replace_mode(ReplaceMode::DirectReplace)
-        .with_sharing_policy(SharingPolicy::EnsureShared {
+        .with_sharing_policy(SharingPolicy::VerifyRepairedShared {
             require_private_inode: false,
             on_unknown: UnknownSharingAction::Renew,
         });
@@ -363,7 +363,7 @@ fn direct_replace_ensure_shared_unmet_preserves_install_credit_and_disposition()
     let lane = &report.lanes[0];
     let fail = lane
         .project_failure_with_roots(&donor, &target)
-        .expect("EnsureShared must fail on unmet verification");
+        .expect("VerifyRepairedShared must fail on unmet verification");
     let receipt = lane
         .project_failure_receipt_with_roots(&donor, &target)
         .expect("receipt expected");

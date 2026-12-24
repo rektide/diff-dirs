@@ -10234,15 +10234,15 @@ fn sharing_policy_default_disabled_and_serde_roundtrip() {
             require_private_inode: true,
             on_unknown: UnknownSharingAction::Renew,
         },
-        SharingPolicy::EnsureShared {
+        SharingPolicy::VerifyRepairedShared {
             require_private_inode: false,
             on_unknown: UnknownSharingAction::Keep,
         },
-        SharingPolicy::EnsureShared {
+        SharingPolicy::VerifyRepairedShared {
             require_private_inode: true,
             on_unknown: UnknownSharingAction::Keep,
         },
-        SharingPolicy::EnsureShared {
+        SharingPolicy::VerifyRepairedShared {
             require_private_inode: true,
             on_unknown: UnknownSharingAction::Renew,
         },
@@ -10549,7 +10549,7 @@ mod btrfs_sharing_tests {
 
         // 2. Verify SelectionBuilder::preview accurately projects repair_btrfs_sharing (A) and privatize_shared_inode (B)!
         let ensure_policy =
-            MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::EnsureShared {
+            MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::VerifyRepairedShared {
                 require_private_inode: true,
                 on_unknown: UnknownSharingAction::Keep,
             });
@@ -10605,7 +10605,7 @@ mod btrfs_sharing_tests {
             );
         }
 
-        // 3. Pass 1: EnsureShared { require_private_inode: true, on_unknown: Keep } with ReflinkRequired!
+        // 3. Pass 1: VerifyRepairedShared { require_private_inode: true, on_unknown: Keep } with ReflinkRequired!
         let writer_opts = ScopeOptions {
             copy_policy: CopyPolicy::ReflinkRequired,
             ..ScopeOptions::default()
@@ -10866,7 +10866,7 @@ mod btrfs_sharing_tests {
         );
 
         // 7. UnknownSharingAction::Renew under BestEffortShared renews inline tiny.bin without
-        //    claiming verification, while strict EnsureShared fails honestly when tiny.bin stays Unknown(Inline).
+        //    claiming verification, while strict VerifyRepairedShared fails honestly when tiny.bin stays Unknown(Inline).
         let best_effort_renew_unknown =
             MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::BestEffortShared {
                 require_private_inode: true,
@@ -10909,7 +10909,7 @@ mod btrfs_sharing_tests {
         );
     }
 
-    /// Regression (Tier 1 #1d): Cross-linked donor files with `EnsureShared { require_private_inode: true }`,
+    /// Regression (Tier 1 #1d): Cross-linked donor files with `VerifyRepairedShared { require_private_inode: true }`,
     /// `CopyPolicy::ReflinkRequired`, and `XattrSyncPolicy::Require(UserOnly)` safely privatize both target
     /// entries (`renew_owned` -> private inodes with `nlink == 1`) and apply each donor's xattrs without
     /// mutating either donor file.
@@ -10971,7 +10971,7 @@ mod btrfs_sharing_tests {
         fs::hard_link(donor.join("a"), target.join("b")).unwrap();
 
         let xattr_policy = XattrSyncPolicy::Require(XattrNamespace::UserOnly);
-        let sharing_policy = SharingPolicy::EnsureShared {
+        let sharing_policy = SharingPolicy::VerifyRepairedShared {
             require_private_inode: true,
             on_unknown: UnknownSharingAction::Keep,
         };
@@ -11038,7 +11038,7 @@ mod btrfs_sharing_tests {
         assert_eq!(fs::symlink_metadata(donor.join("b")).unwrap().nlink(), 1);
     }
 
-    /// Regression (Tier 1 #4): `SharingPolicy::EnsureShared` + `CopyPolicy::ReflinkRequired` on
+    /// Regression (Tier 1 #4): `SharingPolicy::VerifyRepairedShared` + `CopyPolicy::ReflinkRequired` on
     /// an independent equal copy ALONE (zero hardlinks in the fixture!) repairs via `FICLONE` on
     /// Pass 1, verifies `FullyShared` with 0 writes on Pass 2, and honors `UnknownSharingAction::{Keep, Renew}`
     /// specifically for inline `tiny.bin` (`Unknown(UnsupportedMapping)`).
@@ -11090,7 +11090,7 @@ mod btrfs_sharing_tests {
 
         // Pass 1: on_unknown = Keep -> repairs ONLY data.bin via FICLONE; tiny.bin untouched.
         let keep_policy =
-            MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::EnsureShared {
+            MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::VerifyRepairedShared {
                 require_private_inode: true,
                 on_unknown: UnknownSharingAction::Keep,
             });
@@ -11175,10 +11175,10 @@ mod btrfs_sharing_tests {
             data_ino_after_pass1
         );
 
-        // Pass 3b: Strict EnsureShared + on_unknown = Renew re-probes tiny.bin and fails honestly
+        // Pass 3b: Strict VerifyRepairedShared + on_unknown = Renew re-probes tiny.bin and fails honestly
         // because inline data remains Unknown(Inline), reporting both the install and unmet verification.
         let renew_strict =
-            MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::EnsureShared {
+            MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::VerifyRepairedShared {
                 require_private_inode: true,
                 on_unknown: UnknownSharingAction::Renew,
             });
@@ -11222,7 +11222,7 @@ mod btrfs_sharing_tests {
     // ========================================================================
 
     /// Row 1: Independent, equal, incompressible regular files across all 4
-    /// `(BestEffortShared, EnsureShared) × (DirectReplace, AtomicStagedReplace)` modes.
+    /// `(BestEffortShared, VerifyRepairedShared) × (DirectReplace, AtomicStagedReplace)` modes.
     /// Establishes known negative first, runs repair, independently verifies `FullyShared`
     /// + `DistinctPrivateInode`, and confirms 0 repeat writes and 0 verification probes on Run 2.
     #[test]
@@ -11251,7 +11251,7 @@ mod btrfs_sharing_tests {
             ),
             (
                 "strict_direct",
-                SharingPolicy::EnsureShared {
+                SharingPolicy::VerifyRepairedShared {
                     require_private_inode: true,
                     on_unknown: UnknownSharingAction::Keep,
                 },
@@ -11260,7 +11260,7 @@ mod btrfs_sharing_tests {
             ),
             (
                 "strict_staged",
-                SharingPolicy::EnsureShared {
+                SharingPolicy::VerifyRepairedShared {
                     require_private_inode: true,
                     on_unknown: UnknownSharingAction::Keep,
                 },
@@ -11500,7 +11500,7 @@ mod btrfs_sharing_tests {
         );
 
         let xattr_policy = XattrSyncPolicy::Require(XattrNamespace::UserOnly);
-        let sharing_policy = SharingPolicy::EnsureShared {
+        let sharing_policy = SharingPolicy::VerifyRepairedShared {
             require_private_inode: true,
             on_unknown: UnknownSharingAction::Keep,
         };
@@ -11660,7 +11660,7 @@ mod btrfs_sharing_tests {
 
         // 1. on_unknown = Keep across 2 consecutive runs: discloses skipped unknowns, 0 writes, 0 verification probes!
         let keep_strict =
-            MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::EnsureShared {
+            MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::VerifyRepairedShared {
                 require_private_inode: true,
                 on_unknown: UnknownSharingAction::Keep,
             });
@@ -11766,7 +11766,7 @@ mod btrfs_sharing_tests {
             );
         }
 
-        // 3. Strict EnsureShared + on_unknown = Renew under AtomicStagedReplace:
+        // 3. Strict VerifyRepairedShared + on_unknown = Renew under AtomicStagedReplace:
         //    probes staged sibling BEFORE rename -> unmet -> cleans up stage, preserves old inode/bytes,
         //    0 installs, FailureDisposition::PreRetirement!
         let inline_ino_before_staged = fs::symlink_metadata(target.join("a_inline.txt"))
@@ -11774,7 +11774,7 @@ mod btrfs_sharing_tests {
             .ino();
         let strict_staged = MirrorEffectPolicy::default()
             .with_replace_mode(ReplaceMode::AtomicStagedReplace)
-            .with_sharing_policy(SharingPolicy::EnsureShared {
+            .with_sharing_policy(SharingPolicy::VerifyRepairedShared {
                 require_private_inode: true,
                 on_unknown: UnknownSharingAction::Renew,
             });
@@ -11831,11 +11831,11 @@ mod btrfs_sharing_tests {
             "staged sibling must be cleaned up: {leftover_stages:?}"
         );
 
-        // 4. Strict EnsureShared + on_unknown = Renew under DirectReplace:
+        // 4. Strict VerifyRepairedShared + on_unknown = Renew under DirectReplace:
         //    installs file first, then fresh probe fails -> reports BOTH real install AND unmet verification!
         let strict_direct = MirrorEffectPolicy::default()
             .with_replace_mode(ReplaceMode::DirectReplace)
-            .with_sharing_policy(SharingPolicy::EnsureShared {
+            .with_sharing_policy(SharingPolicy::VerifyRepairedShared {
                 require_private_inode: true,
                 on_unknown: UnknownSharingAction::Renew,
             });
@@ -11997,7 +11997,7 @@ mod btrfs_sharing_tests {
 
         let policy = MirrorEffectPolicy::default()
             .with_replace_mode(ReplaceMode::AtomicStagedReplace)
-            .with_sharing_policy(SharingPolicy::EnsureShared {
+            .with_sharing_policy(SharingPolicy::VerifyRepairedShared {
                 require_private_inode: true,
                 on_unknown: UnknownSharingAction::Keep,
             });
@@ -12118,7 +12118,7 @@ mod btrfs_sharing_tests {
         for (tag, sharing_policy) in [
             (
                 "ensure",
-                SharingPolicy::EnsureShared {
+                SharingPolicy::VerifyRepairedShared {
                     require_private_inode: true,
                     on_unknown: UnknownSharingAction::Keep,
                 },
@@ -12295,7 +12295,7 @@ mod btrfs_sharing_tests {
         }
     }
 
-    /// Multi-receiver (`N=2`) `EnsureShared` repair of independent 64 KiB files across both
+    /// Multi-receiver (`N=2`) `VerifyRepairedShared` repair of independent 64 KiB files across both
     /// `DirectReplace` and `AtomicStagedReplace`: verifies BOTH receivers `FullyShared` +
     /// `DistinctPrivateInode`, proves donor extents are probed ONCE and reused across peer
     /// observation + both post-repair verifications (`2N -> N`), and proves `st_dev` device
@@ -12329,7 +12329,7 @@ mod btrfs_sharing_tests {
 
             let policy = MirrorEffectPolicy::default()
                 .with_replace_mode(replace_mode)
-                .with_sharing_policy(SharingPolicy::EnsureShared {
+                .with_sharing_policy(SharingPolicy::VerifyRepairedShared {
                     require_private_inode: true,
                     on_unknown: UnknownSharingAction::Keep,
                 });
@@ -12410,28 +12410,25 @@ mod btrfs_sharing_tests {
     }
 
     /// Regression (`diffdir-tree-coordinated-repair-binding`): a custom `EffectPolicy` that
-    /// omits `validate_sharing_policy` and attempts `SharingPolicy::EnsureShared` under
+    /// omits `validate_sharing_policy` and attempts `SharingPolicy::VerifyRepairedShared` under
     /// `CopyPolicy::Copy` MUST be rejected pre-mutation by `SelectionBuilder` (`InvalidChoice`),
     /// never bypassing `CopyPolicy::ReflinkRequired`.
     #[test]
     fn ensure_shared_custom_selector_cannot_bypass_reflink_required_copy_policy() {
-        use diff_dirs_transfer_sync::decide_equal_file_sharing;
-
         struct BypassValidationWithCopy {
             replace_mode: ReplaceMode,
         }
 
         impl EffectPolicy<()> for BypassValidationWithCopy {
             fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
-                let strict = SharingPolicy::EnsureShared {
+                let strict = SharingPolicy::VerifyRepairedShared {
                     require_private_inode: true,
                     on_unknown: UnknownSharingAction::Keep,
                 };
                 for idx in 0..builder.len() {
-                    let decision = decide_equal_file_sharing(builder, idx, strict)?;
-                    if let Some(reason) = decision.renew_reason() {
-                        builder.renew_owned(idx, self.replace_mode, reason)?;
-                    } else {
+                    let decision =
+                        builder.select_equal_file_sharing(idx, strict, self.replace_mode)?;
+                    if decision.renew_reason().is_none() {
                         builder.keep(idx)?;
                     }
                 }
@@ -12503,12 +12500,14 @@ mod btrfs_sharing_tests {
         }
     }
 
-    /// Replay `adr-sharing0`'s exact two-inline-file custom-selector witness across ALL THREE
-    /// deferred renewal orderings (forward, reversed, and interleaved with an unrelated third-file
-    /// `renew_owned`), plus atomic `select_equal_file_sharing` and seal/preview rejection of
-    /// unconsumed pending renewal obligations.
+    /// Replay `adr-sharing0`'s two-inline-file custom-selector witness (forward, reversed, and
+    /// interleaved with an unrelated third-file `renew_owned`) via atomic
+    /// `select_equal_file_sharing`, PLUS `recheck2`'s counterexample proving that repeating
+    /// `select_equal_file_sharing` (even with `Disabled` or `EnsurePrivateInode`), `keep`, or
+    /// `renew_owned` on an already-claimed slot fails immediately with `InvalidChoice` without
+    /// cancelling verification or mutating accounting.
     #[test]
-    fn adr_sharing0_two_inline_deferred_custom_selector_preserves_verification_across_all_orders() {
+    fn adr_sharing0_two_inline_atomic_custom_selector_and_recheck2_redecision_rejection() {
         use diff_dirs_transfer_sync::probe_pair_sharing_fresh;
 
         #[derive(Clone, Copy)]
@@ -12516,63 +12515,35 @@ mod btrfs_sharing_tests {
             Forward,
             Reversed,
             InterleavedUnrelated,
-            AtomicSingleCall,
         }
 
-        struct CustomDeferredSelector {
+        struct CustomAtomicSelector {
             order: Order,
             replace_mode: ReplaceMode,
         }
 
-        impl EffectPolicy<()> for CustomDeferredSelector {
+        impl EffectPolicy<()> for CustomAtomicSelector {
             fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
-                let policy = SharingPolicy::EnsureShared {
+                let policy = SharingPolicy::VerifyRepairedShared {
                     require_private_inode: true,
                     on_unknown: UnknownSharingAction::Renew,
                 };
                 builder.validate_sharing_policy(policy, false)?;
-                match self.order {
-                    Order::AtomicSingleCall => {
-                        for idx in 0..builder.len() {
-                            let d = builder.select_equal_file_sharing(
-                                idx,
-                                policy,
-                                self.replace_mode,
-                            )?;
-                            if d.renew_reason().is_none() {
-                                builder.keep(idx)?;
-                            }
-                        }
+                let mut indices: Vec<usize> = (0..builder.len()).collect();
+                if matches!(self.order, Order::Reversed) {
+                    indices.reverse();
+                }
+                for idx in indices {
+                    let name = builder.entry(idx).name.to_string_lossy().into_owned();
+                    if matches!(self.order, Order::InterleavedUnrelated)
+                        && name == "c_unrelated.bin"
+                    {
+                        builder.renew_owned(idx, self.replace_mode, "unrelated_manual_renew")?;
+                        continue;
                     }
-                    Order::Forward | Order::Reversed | Order::InterleavedUnrelated => {
-                        let mut jobs = Vec::new();
-                        let mut unrelated = None;
-                        for idx in 0..builder.len() {
-                            let name = builder.entry(idx).name.to_string_lossy().into_owned();
-                            if matches!(self.order, Order::InterleavedUnrelated)
-                                && name == "c_unrelated.bin"
-                            {
-                                unrelated = Some(idx);
-                                continue;
-                            }
-                            let d = builder.decide_equal_file_sharing(idx, policy)?;
-                            if let Some(why) = d.renew_reason() {
-                                jobs.push((idx, why));
-                            } else {
-                                builder.keep(idx)?;
-                            }
-                        }
-                        if matches!(self.order, Order::Reversed) {
-                            jobs.reverse();
-                        }
-                        if let Some(u) = unrelated {
-                            // Renew unrelated slot BEFORE the deferred sharing slots: MUST NOT
-                            // consume or clobber the pending sharing plans on slots 0 and 1!
-                            builder.renew_owned(u, self.replace_mode, "unrelated_manual_renew")?;
-                        }
-                        for (idx, why) in jobs {
-                            builder.renew_owned(idx, self.replace_mode, why)?;
-                        }
+                    let d = builder.select_equal_file_sharing(idx, policy, self.replace_mode)?;
+                    if d.renew_reason().is_none() {
+                        builder.keep(idx)?;
                     }
                 }
                 Ok(())
@@ -12583,7 +12554,6 @@ mod btrfs_sharing_tests {
             ("forward", Order::Forward),
             ("reversed", Order::Reversed),
             ("interleaved", Order::InterleavedUnrelated),
-            ("atomic", Order::AtomicSingleCall),
         ] {
             for (mode_label, replace_mode, expected_disp) in [
                 (
@@ -12638,7 +12608,7 @@ mod btrfs_sharing_tests {
 
                 let report = SyncStream::bind(
                     ObserveAll::including_one_sided(),
-                    CustomDeferredSelector {
+                    CustomAtomicSelector {
                         order,
                         replace_mode,
                     },
@@ -12707,88 +12677,172 @@ mod btrfs_sharing_tests {
             }
         }
 
-        // Unconsumed pending renewal obligation (caller decides Renew then calls keep()) MUST be
-        // rejected loudly at BOTH seal() and preview_with_options() with InvalidChoice!
-        struct DropObligationPolicy;
-        impl EffectPolicy<()> for DropObligationPolicy {
+        // Recheck2 counterexample: once `select_equal_file_sharing` claims a slot for renewal,
+        // a second call with `Disabled`, `EnsurePrivateInode`, `VerifyRepairedShared`, `keep`,
+        // or `renew_owned` MUST fail immediately with `InvalidChoice` in BOTH preview and
+        // execution without touching accounting, cancelling verification, or mutating disk!
+        #[derive(Clone, Copy)]
+        enum SecondCall {
+            SelectDisabled,
+            SelectEnsurePrivateInode,
+            SelectVerifyRepaired,
+            Keep,
+            RenewOwned,
+        }
+
+        struct RedecideSameSlotPolicy {
+            second: SecondCall,
+        }
+
+        impl EffectPolicy<()> for RedecideSameSlotPolicy {
             fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
-                let policy = SharingPolicy::EnsureShared {
+                let strong = SharingPolicy::VerifyRepairedShared {
                     require_private_inode: true,
                     on_unknown: UnknownSharingAction::Renew,
                 };
-                builder.validate_sharing_policy(policy, false)?;
+                builder.validate_sharing_policy(strong, false)?;
                 for idx in 0..builder.len() {
-                    let _ = builder.decide_equal_file_sharing(idx, policy)?;
-                    builder.keep(idx)?;
+                    let first = builder.select_equal_file_sharing(
+                        idx,
+                        strong,
+                        ReplaceMode::AtomicStagedReplace,
+                    )?;
+                    assert!(
+                        first.renew_reason().is_some(),
+                        "precondition: inline slot must renew"
+                    );
+                    match self.second {
+                        SecondCall::SelectDisabled => {
+                            let _ = builder.select_equal_file_sharing(
+                                idx,
+                                SharingPolicy::Disabled,
+                                ReplaceMode::AtomicStagedReplace,
+                            )?;
+                        }
+                        SecondCall::SelectEnsurePrivateInode => {
+                            let _ = builder.select_equal_file_sharing(
+                                idx,
+                                SharingPolicy::EnsurePrivateInode,
+                                ReplaceMode::AtomicStagedReplace,
+                            )?;
+                        }
+                        SecondCall::SelectVerifyRepaired => {
+                            let _ = builder.select_equal_file_sharing(
+                                idx,
+                                strong,
+                                ReplaceMode::AtomicStagedReplace,
+                            )?;
+                        }
+                        SecondCall::Keep => builder.keep(idx)?,
+                        SecondCall::RenewOwned => builder.renew_owned(
+                            idx,
+                            ReplaceMode::AtomicStagedReplace,
+                            "manual_override",
+                        )?,
+                    }
                 }
                 Ok(())
             }
         }
 
-        let s = Scratch::new("adr-sharing0-unconsumed-obligation");
-        let donor = s.path("donor");
-        let target = s.path("target");
-        fs::create_dir(&donor).unwrap();
-        fs::create_dir(&target).unwrap();
-        write_file(donor.join("a_inline.bin"), &[b'a'; 64]);
-        write_file(target.join("a_inline.bin"), &[b'a'; 64]);
-        set_fixed_mtime(&donor.join("a_inline.bin"));
-        set_fixed_mtime(&target.join("a_inline.bin"));
+        for (second_label, second) in [
+            ("select_disabled", SecondCall::SelectDisabled),
+            (
+                "select_ensure_private_inode",
+                SecondCall::SelectEnsurePrivateInode,
+            ),
+            ("select_verify_repaired", SecondCall::SelectVerifyRepaired),
+            ("keep", SecondCall::Keep),
+            ("renew_owned", SecondCall::RenewOwned),
+        ] {
+            let s = Scratch::new(&format!("recheck2-redecide-{second_label}"));
+            let donor = s.path("donor");
+            let target = s.path("target");
+            fs::create_dir(&donor).unwrap();
+            fs::create_dir(&target).unwrap();
+            write_file(donor.join("a_inline.bin"), &[b'a'; 64]);
+            write_file(target.join("a_inline.bin"), &[b'a'; 64]);
+            set_fixed_mtime(&donor.join("a_inline.bin"));
+            set_fixed_mtime(&target.join("a_inline.bin"));
+            let old_ino = fs::symlink_metadata(target.join("a_inline.bin"))
+                .unwrap()
+                .ino();
 
-        // 1. Preview rejects unconsumed pending renewal obligation.
-        let mut walker = Walker::bind_roots(
-            ObserveAll::paired_only(),
-            &donor,
-            vec![LaneSpec::new(&target)],
-        )
-        .unwrap();
-        while let Some(step) = walker.next_step().unwrap() {
-            if let Step::Group(mut visit) = step {
-                if visit.relative().as_os_str().is_empty() {
-                    let lane = visit.lane_mut(0).unwrap();
-                    let err = SelectionBuilder::preview_with_options(
-                        lane,
-                        &DropObligationPolicy,
-                        diff_dirs_transfer_sync::XattrSyncPolicy::Disabled,
-                        Some(CopyPolicy::ReflinkRequired),
-                    )
-                    .unwrap_err();
-                    assert_eq!(err.kind, EffectErrorKind::InvalidChoice);
-                    assert_eq!(err.stage, "seal");
+            // 1. Preview rejects repeated selection with InvalidChoice.
+            let mut walker = Walker::bind_roots(
+                ObserveAll::paired_only(),
+                &donor,
+                vec![LaneSpec::new(&target)],
+            )
+            .unwrap();
+            while let Some(step) = walker.next_step().unwrap() {
+                if let Step::Group(mut visit) = step {
+                    if visit.relative().as_os_str().is_empty() {
+                        let lane = visit.lane_mut(0).unwrap();
+                        let err = SelectionBuilder::preview_with_options(
+                            lane,
+                            &RedecideSameSlotPolicy { second },
+                            diff_dirs_transfer_sync::XattrSyncPolicy::Disabled,
+                            Some(CopyPolicy::ReflinkRequired),
+                        )
+                        .unwrap_err();
+                        assert_eq!(err.kind, EffectErrorKind::InvalidChoice, "{second_label}");
+                        assert_eq!(err.stage, "select", "{second_label}");
+                    }
+                    visit.commit_default();
                 }
-                visit.commit_default();
             }
-        }
 
-        // 2. Execution seal() rejects unconsumed pending renewal obligation before any writes.
-        let rep = SyncStream::bind(
-            ObserveAll::including_one_sided(),
-            DropObligationPolicy,
-            &donor,
-            vec![StreamLaneSpec::writer(
-                &target,
-                ScopeOptions {
-                    copy_policy: CopyPolicy::ReflinkRequired,
-                    ..ScopeOptions::default()
-                },
-            )],
-            SyncStreamConfig::default(),
-        )
-        .unwrap()
-        .run_to_completion()
-        .unwrap();
-        assert!(matches!(rep.lanes[0].outcome, LaneOutcome::Failed { .. }));
-        let err = rep.lanes[0]
-            .primary_effect_error
-            .as_ref()
-            .expect("seal error");
-        assert_eq!(err.kind, EffectErrorKind::InvalidChoice);
-        assert_eq!(err.stage, "seal");
+            // 2. Execution rejects repeated selection pre-mutation with InvalidChoice,
+            //    preserving target inode and zero installs.
+            let rep = SyncStream::bind(
+                ObserveAll::including_one_sided(),
+                RedecideSameSlotPolicy { second },
+                &donor,
+                vec![StreamLaneSpec::writer(
+                    &target,
+                    ScopeOptions {
+                        copy_policy: CopyPolicy::ReflinkRequired,
+                        ..ScopeOptions::default()
+                    },
+                )],
+                SyncStreamConfig::default(),
+            )
+            .unwrap()
+            .run_to_completion()
+            .unwrap();
+            assert!(
+                matches!(rep.lanes[0].outcome, LaneOutcome::Failed { .. }),
+                "{second_label}"
+            );
+            let err = rep.lanes[0]
+                .primary_effect_error
+                .as_ref()
+                .expect("invalid choice error");
+            assert_eq!(err.kind, EffectErrorKind::InvalidChoice, "{second_label}");
+            assert_eq!(err.stage, "select", "{second_label}");
+            assert_eq!(
+                err.disposition,
+                FailureDisposition::PreRetirement,
+                "{second_label}"
+            );
+            assert_eq!(
+                fs::symlink_metadata(target.join("a_inline.bin"))
+                    .unwrap()
+                    .ino(),
+                old_ino,
+                "{second_label}: target inode must remain untouched"
+            );
+            assert_eq!(
+                rep.lanes[0].accounting.progress.files_reflinked, 0,
+                "{second_label}"
+            );
+        }
     }
 
     /// Regression (`diffdir-tree-coordinated-repair-binding`): `mtime`-only comparison recipe with
     /// 64 B donor vs 63 B hardlinked receiver (outside alias, `nlink == 2`) MUST NOT bypass
-    /// `SharingPolicy::EnsureShared { require_private_inode: true, .. }` as `NotApplicable`.
+    /// `SharingPolicy::VerifyRepairedShared { require_private_inode: true, .. }` as `NotApplicable`.
     #[test]
     fn mtime_only_unequal_length_hardlinked_receiver_is_privatized_under_ensure_shared() {
         use diff_dirs_tree_inspect::{ComparisonRecipe, StatChecks};
@@ -12824,7 +12878,7 @@ mod btrfs_sharing_tests {
             }
         }
 
-        // 1. EnsureShared { require_private_inode: true, on_unknown: Keep } on 64 B donor vs
+        // 1. VerifyRepairedShared { require_private_inode: true, on_unknown: Keep } on 64 B donor vs
         //    63 B hardlinked receiver -> privatized (nlink==1, distinct inode, outside keeps 63 B).
         {
             let s = Scratch::new("mtime-unequal-ensure-keep");
@@ -12843,7 +12897,7 @@ mod btrfs_sharing_tests {
 
             let rep = SyncStream::bind(
                 MtimeOnlyObs,
-                MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::EnsureShared {
+                MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::VerifyRepairedShared {
                     require_private_inode: true,
                     on_unknown: UnknownSharingAction::Keep,
                 }),
@@ -12885,7 +12939,7 @@ mod btrfs_sharing_tests {
             assert_eq!(sh.sharing_verification_unmet, 0);
         }
 
-        // 2. EnsureShared { require_private_inode: true, on_unknown: Renew } under DirectReplace
+        // 2. VerifyRepairedShared { require_private_inode: true, on_unknown: Renew } under DirectReplace
         //    on 64 B inline donor vs 63 B hardlinked receiver: receiver IS privatized (outside
         //    hardlink broken, outside keeps 63 B untouched), AND reports InstalledVerificationUnmet
         //    because the 64 B inline donor cannot establish verified shared extents!
@@ -12905,7 +12959,7 @@ mod btrfs_sharing_tests {
 
             let rep = SyncStream::bind(
                 MtimeOnlyObs,
-                MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::EnsureShared {
+                MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::VerifyRepairedShared {
                     require_private_inode: true,
                     on_unknown: UnknownSharingAction::Renew,
                 }),
@@ -13035,7 +13089,7 @@ mod btrfs_sharing_tests {
 }
 
 // ============================================================================
-// Tier 1 #3 & #4 Regressions: Focused-Manifest Authorization & EnsureShared
+// Tier 1 #3 & #4 Regressions: Focused-Manifest Authorization & VerifyRepairedShared
 // ============================================================================
 
 /// Regression (Tier 1 #3a): Duplicate basename declarations with conflicting roles or
@@ -13400,7 +13454,7 @@ fn narrowed_manifest_focus_refuses_collapse_and_unrestricted_subtree_allows_coll
     }
 }
 
-/// Regression (Tier 1 #4): `SharingPolicy::EnsureShared` MUST fail loud with `EffectErrorKind::InvalidChoice`
+/// Regression (Tier 1 #4): `SharingPolicy::VerifyRepairedShared` MUST fail loud with `EffectErrorKind::InvalidChoice`
 /// and 0 writes when combined with `renew_equal_files: true` or with any `CopyPolicy` other than
 /// `CopyPolicy::ReflinkRequired` (`CopyPolicy::Copy` or `CopyPolicy::ReflinkOrCopy`).
 #[test]
@@ -13435,12 +13489,12 @@ fn ensure_shared_rejects_renew_equal_files_and_non_reflink_required_copy_policie
         fs::symlink_metadata(target.join("same.bin")).unwrap().ino()
     };
 
-    let sharing = SharingPolicy::EnsureShared {
+    let sharing = SharingPolicy::VerifyRepairedShared {
         require_private_inode: true,
         on_unknown: UnknownSharingAction::Keep,
     };
 
-    // 1. renew_equal_files: true + SharingPolicy::EnsureShared -> InvalidChoice, 0 writes.
+    // 1. renew_equal_files: true + SharingPolicy::VerifyRepairedShared -> InvalidChoice, 0 writes.
     {
         let policy = MirrorEffectPolicy::default()
             .with_renew_equal_files(true)
@@ -13478,7 +13532,7 @@ fn ensure_shared_rejects_renew_equal_files_and_non_reflink_required_copy_policie
         assert_eq!(report.lanes[0].accounting.progress.files_copied, 0);
     }
 
-    // 2. CopyPolicy::Copy and CopyPolicy::ReflinkOrCopy + SharingPolicy::EnsureShared -> InvalidChoice, 0 writes.
+    // 2. CopyPolicy::Copy and CopyPolicy::ReflinkOrCopy + SharingPolicy::VerifyRepairedShared -> InvalidChoice, 0 writes.
     for cp in [CopyPolicy::Copy, CopyPolicy::ReflinkOrCopy] {
         let policy = MirrorEffectPolicy::default().with_sharing_policy(sharing);
         let report = SyncStream::bind(
@@ -13527,12 +13581,12 @@ fn ensure_shared_rejects_renew_equal_files_and_non_reflink_required_copy_policie
         assert_eq!(
             fs::symlink_metadata(target.join("same.bin")).unwrap().ino(),
             orig_ino,
-            "target file must remain completely untouched after invalid EnsureShared configs"
+            "target file must remain completely untouched after invalid VerifyRepairedShared configs"
         );
     }
 }
 
-/// Regression (Tier 1 #4): Without the `file-comparison` backend, `SharingPolicy::EnsureShared`
+/// Regression (Tier 1 #4): Without the `file-comparison` backend, `SharingPolicy::VerifyRepairedShared`
 /// (even with `on_unknown: UnknownSharingAction::Keep`) MUST fail loud with `EffectErrorKind::Unsupported`
 /// instead of silently turning into a no-op!
 #[cfg(not(feature = "file-comparison"))]
@@ -13562,7 +13616,7 @@ fn ensure_shared_without_file_comparison_fails_loud_with_unsupported_even_on_kee
         .set_modified(mtime)
         .unwrap();
 
-    let policy = MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::EnsureShared {
+    let policy = MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::VerifyRepairedShared {
         require_private_inode: true,
         on_unknown: UnknownSharingAction::Keep,
     });
@@ -13585,7 +13639,7 @@ fn ensure_shared_without_file_comparison_fails_loud_with_unsupported_even_on_kee
 
     assert!(
         matches!(report.lanes[0].outcome, LaneOutcome::Failed { .. }),
-        "EnsureShared without file-comparison MUST NOT silently succeed"
+        "VerifyRepairedShared without file-comparison MUST NOT silently succeed"
     );
     assert_eq!(
         report.lanes[0]
@@ -13593,14 +13647,14 @@ fn ensure_shared_without_file_comparison_fails_loud_with_unsupported_even_on_kee
             .as_ref()
             .map(|e| &e.kind),
         Some(&EffectErrorKind::Unsupported),
-        "EnsureShared without file-comparison MUST fail with EffectErrorKind::Unsupported"
+        "VerifyRepairedShared without file-comparison MUST fail with EffectErrorKind::Unsupported"
     );
     assert_eq!(report.lanes[0].accounting.renewed_owned, 0);
     assert_eq!(report.lanes[0].accounting.progress.files_reflinked, 0);
     assert_eq!(report.lanes[0].accounting.progress.files_copied, 0);
 }
 
-/// Wave 3 Part 1/2: Without `file-comparison`, `SharingPolicy::EnsureShared` MUST fail before
+/// Wave 3 Part 1/2: Without `file-comparison`, `SharingPolicy::VerifyRepairedShared` MUST fail before
 /// ANY mutation even when dirty entries (`fresh.txt`, `changed.txt`, `stale.txt`) precede or
 /// replace equal files, and previews MUST reject identically while `Disabled` still succeeds.
 #[cfg(not(feature = "file-comparison"))]
@@ -13625,7 +13679,7 @@ fn w3_sharing_validation_rejects_unavailable_backend_before_any_mutation_even_wi
     write_file(target.join("stale.txt"), b"keep-me-intact");
 
     let ensure_policy =
-        MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::EnsureShared {
+        MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::VerifyRepairedShared {
             require_private_inode: true,
             on_unknown: UnknownSharingAction::Keep,
         });
@@ -13635,7 +13689,7 @@ fn w3_sharing_validation_rejects_unavailable_backend_before_any_mutation_even_wi
             on_unknown: UnknownSharingAction::Keep,
         });
 
-    // 1. Live sync rejects both EnsureShared and BestEffortShared before any mutation.
+    // 1. Live sync rejects both VerifyRepairedShared and BestEffortShared before any mutation.
     for (tag, policy) in [
         ("ensure", ensure_policy),
         ("best_effort", best_effort_policy),
@@ -13744,14 +13798,14 @@ fn w3_sharing_validation_rejects_unavailable_backend_before_any_mutation_even_wi
 
 /// Wave 3 Part 2: When `file-comparison` is enabled, preview discloses `ConditionalCopyPolicy`
 /// when execution `CopyPolicy` is omitted, `Ready` when `ReflinkRequired` is supplied, rejects
-/// non-`ReflinkRequired` copy policies, and `decide_equal_file_sharing` handles disabled/symlink/equal
+/// non-`ReflinkRequired` copy policies, and `select_equal_file_sharing` handles disabled/symlink/equal
 /// slots consistently.
 #[cfg(all(target_os = "linux", feature = "file-comparison"))]
 #[test]
 fn w3_sharing_preview_conditional_status_and_shared_equal_file_decision_helper() {
     use diff_dirs_transfer_sync::{
         EqualFileSharingDecision, SharingPolicy, SharingValidation, UnknownSharingAction,
-        XattrSyncPolicy, decide_equal_file_sharing, pair_sharing_backend_available,
+        XattrSyncPolicy, pair_sharing_backend_available,
     };
     use std::os::unix::fs::symlink;
     use std::sync::Mutex;
@@ -13782,7 +13836,7 @@ fn w3_sharing_preview_conditional_status_and_shared_equal_file_decision_helper()
     symlink("same.bin", donor.join("link")).unwrap();
     symlink("same.bin", target.join("link")).unwrap();
 
-    let ensure = SharingPolicy::EnsureShared {
+    let ensure = SharingPolicy::VerifyRepairedShared {
         require_private_inode: true,
         on_unknown: UnknownSharingAction::Keep,
     };
@@ -13798,9 +13852,15 @@ fn w3_sharing_preview_conditional_status_and_shared_equal_file_decision_helper()
             builder.validate_sharing_policy(self.sharing_policy, false)?;
             for idx in 0..builder.len() {
                 let name = builder.entry(idx).name.to_string_lossy().into_owned();
-                let dec = decide_equal_file_sharing(builder, idx, self.sharing_policy)?;
+                let dec = builder.select_equal_file_sharing(
+                    idx,
+                    self.sharing_policy,
+                    ReplaceMode::DirectReplace,
+                )?;
                 self.recorded.lock().unwrap().push((name, dec));
-                builder.keep(idx)?;
+                if dec.renew_reason().is_none() {
+                    builder.keep(idx)?;
+                }
             }
             Ok(())
         }
@@ -13870,7 +13930,7 @@ fn w3_sharing_preview_conditional_status_and_shared_equal_file_decision_helper()
                             .all(|(_, d)| *d == EqualFileSharingDecision::Disabled)
                     );
                 }
-                // 5. Symlink slot returns NotApplicable under EnsureShared without probing.
+                // 5. Symlink slot returns NotApplicable under VerifyRepairedShared without probing.
                 {
                     let rec = ProbeRecorderPolicy {
                         sharing_policy: ensure,
@@ -15333,7 +15393,7 @@ fn w1c_resume_rejects_changed_effect_policy_observation_policy_input_and_caller_
         ),
         (
             "sharing_policy",
-            MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::EnsureShared {
+            MirrorEffectPolicy::default().with_sharing_policy(SharingPolicy::VerifyRepairedShared {
                 require_private_inode: true,
                 on_unknown: UnknownSharingAction::Keep,
             }),
@@ -18202,6 +18262,157 @@ fn ensure_private_inode_privatizes_unequal_length_hardlinks_with_zero_fiemap_and
             DonorSharingCacheStats::default(),
             "{label} pass 2"
         );
+    }
+}
+
+/// Regression (`recheck2`): calling `select_equal_file_sharing(0, EnsurePrivateInode, ...)` on a
+/// linked target claims slot 0 immediately; a second call (`Disabled`, `EnsurePrivateInode`, `keep`,
+/// or `renew_owned`) MUST fail immediately with `InvalidChoice` before mutating accounting or disk,
+/// even without the `file-comparison` backend.
+#[cfg(unix)]
+#[test]
+fn recheck2_ensure_private_inode_repeated_selection_rejected_without_cancelling_privacy() {
+    use diff_dirs_transfer_sync::SharingPolicy;
+    use std::os::unix::fs::MetadataExt;
+    use std::time::{Duration, SystemTime};
+
+    #[derive(Clone, Copy)]
+    enum Second {
+        Disabled,
+        EnsurePrivateInode,
+        Keep,
+        RenewOwned,
+    }
+
+    struct BadSelector(Second);
+    impl EffectPolicy<()> for BadSelector {
+        fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+            for idx in 0..builder.len() {
+                let d = builder.select_equal_file_sharing(
+                    idx,
+                    SharingPolicy::EnsurePrivateInode,
+                    ReplaceMode::DirectReplace,
+                )?;
+                assert!(
+                    d.renew_reason().is_some(),
+                    "precondition: linked target must trigger privacy renewal"
+                );
+                match self.0 {
+                    Second::Disabled => {
+                        let _ = builder.select_equal_file_sharing(
+                            idx,
+                            SharingPolicy::Disabled,
+                            ReplaceMode::DirectReplace,
+                        )?;
+                    }
+                    Second::EnsurePrivateInode => {
+                        let _ = builder.select_equal_file_sharing(
+                            idx,
+                            SharingPolicy::EnsurePrivateInode,
+                            ReplaceMode::DirectReplace,
+                        )?;
+                    }
+                    Second::Keep => builder.keep(idx)?,
+                    Second::RenewOwned => {
+                        builder.renew_owned(idx, ReplaceMode::DirectReplace, "manual")?
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_760_000_000);
+    let set_mtime = |p: &Path| {
+        fs::File::options()
+            .write(true)
+            .open(p)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+    };
+
+    for (label, second) in [
+        ("disabled", Second::Disabled),
+        ("ensure_private_inode", Second::EnsurePrivateInode),
+        ("keep", Second::Keep),
+        ("renew_owned", Second::RenewOwned),
+    ] {
+        let s = Scratch::new(&format!("recheck2-privacy-redecide-{label}"));
+        let donor = s.path("donor");
+        let target = s.path("target");
+        let outside = s.path("outside.bin");
+        fs::create_dir(&donor).unwrap();
+        fs::create_dir(&target).unwrap();
+        write_file(donor.join("linked.bin"), b"payload-bytes");
+        write_file(target.join("linked.bin"), b"payload-bytes");
+        set_mtime(&donor.join("linked.bin"));
+        set_mtime(&target.join("linked.bin"));
+        fs::hard_link(target.join("linked.bin"), &outside).unwrap();
+        let old_ino = fs::symlink_metadata(target.join("linked.bin"))
+            .unwrap()
+            .ino();
+
+        // Preview fails loudly with InvalidChoice.
+        let mut walker = Walker::bind_roots(
+            ObserveAll::paired_only(),
+            &donor,
+            vec![LaneSpec::new(&target)],
+        )
+        .unwrap();
+        while let Some(step) = walker.next_step().unwrap() {
+            if let Step::Group(mut visit) = step {
+                if visit.relative().as_os_str().is_empty() {
+                    let lane = visit.lane_mut(0).unwrap();
+                    let err = SelectionBuilder::preview(lane, &BadSelector(second)).unwrap_err();
+                    assert_eq!(err.kind, EffectErrorKind::InvalidChoice, "{label}");
+                    assert_eq!(err.stage, "select", "{label}");
+                }
+                visit.commit_default();
+            }
+        }
+
+        // Live sync fails loudly pre-mutation with InvalidChoice and leaves target untouched.
+        let rep = SyncStream::bind(
+            ObserveAll::paired_only(),
+            BadSelector(second),
+            &donor,
+            vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+        assert!(
+            matches!(rep.lanes[0].outcome, LaneOutcome::Failed { .. }),
+            "{label}"
+        );
+        let err = rep.lanes[0]
+            .primary_effect_error
+            .as_ref()
+            .expect("invalid choice");
+        assert_eq!(err.kind, EffectErrorKind::InvalidChoice, "{label}");
+        assert_eq!(err.stage, "select", "{label}");
+        assert_eq!(
+            err.disposition,
+            FailureDisposition::PreRetirement,
+            "{label}"
+        );
+        assert_eq!(
+            fs::symlink_metadata(target.join("linked.bin"))
+                .unwrap()
+                .ino(),
+            old_ino,
+            "{label}"
+        );
+        assert_eq!(
+            fs::symlink_metadata(target.join("linked.bin"))
+                .unwrap()
+                .nlink(),
+            2,
+            "{label}"
+        );
+        assert_eq!(rep.lanes[0].accounting.progress.files_copied, 0, "{label}");
     }
 }
 

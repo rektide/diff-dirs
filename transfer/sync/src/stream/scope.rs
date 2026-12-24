@@ -3792,7 +3792,7 @@ fn payload_metadata(payload: &LeafPayload) -> Option<&Metadata> {
 ///   with ZERO `FIEMAP` syscalls and ZERO `repair_verification_probes`; returns `Ok(false)` on
 ///   success (never falsely crediting `sharing_repairs_verified`) or increments
 ///   `sharing_verification_unmet` on failure.
-/// - When `plan.verify_extents` is `true` ([`SharingPolicy::EnsureShared`]):
+/// - When `plan.verify_extents` is `true` ([`SharingPolicy::VerifyRepairedShared`]):
 ///   increments `repair_verification_probes` and calls `probe_pair_sharing_verify_repaired`
 ///   (fresh target `FIEMAP_FLAG_SYNC` compared against the same-group cached `Ready` donor
 ///   extent map when `ObjectStamp` still matches under the stable-layout assumption, or a fresh

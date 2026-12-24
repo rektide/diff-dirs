@@ -400,7 +400,7 @@ pub(crate) fn compare_extent_streams<E>(
 
 /// Diagnostic counters for per-directory donor extent-sharing reuse.
 ///
-/// Reusing cached `Ready` donor extent runs across peer lanes or `EnsureShared`
+/// Reusing cached `Ready` donor extent runs across peer lanes or `VerifyRepairedShared`
 /// post-repair verifications operates under the stable-layout assumption: donor
 /// `ObjectStamp` matching checks `dev`/`ino`/`len`/`mtime`/`ctime` rather than a
 /// kernel write-generation counter. Callers requiring an uncached two-sided probe
@@ -409,7 +409,7 @@ pub(crate) fn compare_extent_streams<E>(
 pub struct DonorSharingCacheStats {
     /// Number of donor `FIEMAP_FLAG_SYNC` run collections executed.
     pub donor_fiemap_probes: u64,
-    /// Number of pairwise sharing checks (peer-lane observations or `EnsureShared`
+    /// Number of pairwise sharing checks (peer-lane observations or `VerifyRepairedShared`
     /// post-repair verifications) that compared a fresh target probe against the
     /// same directory group's cached `Ready` donor extent runs without re-opening
     /// or re-probing the donor (valid under the stable-layout assumption).

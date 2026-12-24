@@ -40,8 +40,7 @@ pub use policy::{
     MirrorEffectPolicy, PlannedAction, PlannedDescent, PublicationPolicy, ReplaceMode,
     SelectionBuilder, SharingAccounting, SharingPolicy, SharingRenewalTrigger, SharingSlotAction,
     SharingUnknownBreakdown, SharingUnknownCount, SharingValidation, UnknownSharingAction,
-    XattrSyncPolicy, decide_equal_file_sharing, evaluate_inode_privacy, evaluate_pair_sharing,
-    validate_sharing_policy,
+    XattrSyncPolicy, evaluate_inode_privacy, evaluate_pair_sharing, validate_sharing_policy,
 };
 use scope::ObsTrack;
 pub use scope::{

@@ -67,7 +67,7 @@ pub struct DesiredXattrs {
     pub xattrs: Arc<XattrSet>,
 }
 
-/// Action taken when [`SharingPolicy::EnsureShared`] receives a runtime per-file
+/// Action taken when [`SharingPolicy::VerifyRepairedShared`] receives a runtime per-file
 /// [`SharingVerdict::Unknown`] (such as inline/compressed extents, different layout domains,
 /// or unresolved mappings).
 ///
@@ -93,7 +93,7 @@ pub enum UnknownSharingAction {
 ///
 /// **Scope:** These policies govern **equal-file repair** during sync (paired
 /// `Comparison::Equal` regular files); newly created, mismatched, or type-changing files
-/// follow the ordinary writer path and are not separately extent-verified by `EnsureShared`.
+/// follow the ordinary writer path and are not separately extent-verified by `VerifyRepairedShared`.
 ///
 /// - [`Self::EnsurePrivateInode`] performs pure-metadata, zero-`FIEMAP` inode-privacy
 ///   inspection (`SameInode` / `DistinctMultiplyLinkedInode`) and repair on every Unix
@@ -106,7 +106,7 @@ pub enum UnknownSharingAction {
 ///   `require_private_inode` is `true`, inode privacy is checked from `Metadata` first
 ///   regardless of file length so unequal-length hardlinked targets under custom
 ///   `mtime`-only comparison recipes are still privatized.
-/// - [`Self::EnsureShared`] implements **VerifyRepairs** semantics on repaired equal files:
+/// - [`Self::VerifyRepairedShared`] implements **VerifyRepairs** semantics on repaired equal files:
 ///   it re-probes ONLY repaired pairs before crediting `sharing_repairs_verified` —
 ///   probing the staged sibling BEFORE `rename` under [`ReplaceMode::AtomicStagedReplace`],
 ///   and probing the installed target after install under [`ReplaceMode::DirectReplace`] so
@@ -131,7 +131,7 @@ pub enum SharingPolicy {
         require_private_inode: bool,
         on_unknown: UnknownSharingAction,
     },
-    EnsureShared {
+    VerifyRepairedShared {
         require_private_inode: bool,
         on_unknown: UnknownSharingAction,
     },
@@ -148,7 +148,7 @@ impl SharingPolicy {
     pub const fn requires_extent_backend(self) -> bool {
         matches!(
             self,
-            Self::BestEffortShared { .. } | Self::EnsureShared { .. }
+            Self::BestEffortShared { .. } | Self::VerifyRepairedShared { .. }
         )
     }
 
@@ -157,16 +157,16 @@ impl SharingPolicy {
     pub const fn requires_reflink(self) -> bool {
         matches!(
             self,
-            Self::BestEffortShared { .. } | Self::EnsureShared { .. }
+            Self::BestEffortShared { .. } | Self::VerifyRepairedShared { .. }
         )
     }
 
     /// Returns `true` when repaired files undergo post-repair verification (`VerifyRepairs`
-    /// extent + privacy verification for `EnsureShared`, or pure-metadata privacy verification
+    /// extent + privacy verification for `VerifyRepairedShared`, or pure-metadata privacy verification
     /// for `EnsurePrivateInode`).
     #[inline]
     pub const fn verifies_repairs(self) -> bool {
-        matches!(self, Self::EnsurePrivateInode | Self::EnsureShared { .. })
+        matches!(self, Self::EnsurePrivateInode | Self::VerifyRepairedShared { .. })
     }
 
     #[inline]
@@ -178,7 +178,7 @@ impl SharingPolicy {
                 require_private_inode,
                 ..
             }
-            | Self::EnsureShared {
+            | Self::VerifyRepairedShared {
                 require_private_inode,
                 ..
             } => require_private_inode,
@@ -189,7 +189,7 @@ impl SharingPolicy {
     pub const fn on_unknown(self) -> UnknownSharingAction {
         match self {
             Self::Disabled | Self::EnsurePrivateInode => UnknownSharingAction::Keep,
-            Self::BestEffortShared { on_unknown, .. } | Self::EnsureShared { on_unknown, .. } => {
+            Self::BestEffortShared { on_unknown, .. } | Self::VerifyRepairedShared { on_unknown, .. } => {
                 on_unknown
             }
         }
@@ -201,7 +201,7 @@ impl SharingPolicy {
             Self::Disabled => "disabled",
             Self::EnsurePrivateInode => "ensure-private-inode",
             Self::BestEffortShared { .. } => "best-effort",
-            Self::EnsureShared { .. } => "ensure",
+            Self::VerifyRepairedShared { .. } => "verify-repaired",
         }
     }
 }
@@ -222,7 +222,7 @@ pub enum SharingValidation {
     /// policy/backend, or an extent-sharing policy with explicit [`CopyPolicy::ReflinkRequired`]
     /// and an available platform `file-comparison` backend).
     Ready,
-    /// An extent-sharing policy (`BestEffortShared` / `EnsureShared`) validated against an
+    /// An extent-sharing policy (`BestEffortShared` / `VerifyRepairedShared`) validated against an
     /// available platform `file-comparison` backend, but execution [`CopyPolicy`] was omitted
     /// (`None`, e.g. [`SelectionBuilder::preview`]). Copy-policy compatibility
     /// (`CopyPolicy::ReflinkRequired`) remains conditional until execution.
@@ -249,7 +249,7 @@ impl SharingValidation {
     }
 }
 
-/// Why a `Comparison::Equal` regular file requires renewal under [`SharingPolicy::EnsureShared`].
+/// Why a `Comparison::Equal` regular file requires renewal under [`SharingPolicy::VerifyRepairedShared`].
 ///
 /// Keeps inode-privacy repair ([`Self::SameInode`], [`Self::LinkedTarget`]) cleanly distinct
 /// from physical extent-sharing repair ([`Self::NotFullyShared`]) and unknown-verdict renewal
@@ -286,7 +286,7 @@ impl SharingRenewalTrigger {
     }
 }
 
-/// Action chosen for a probed `Comparison::Equal` regular file under [`SharingPolicy::EnsureShared`].
+/// Action chosen for a probed `Comparison::Equal` regular file under [`SharingPolicy::VerifyRepairedShared`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SharingSlotAction {
     /// Keep the equal target file untouched (`FullyShared`, vacuous, or runtime `Unknown`
@@ -319,7 +319,7 @@ pub enum EqualFileSharingDecision {
         action: SharingSlotAction,
     },
     /// Slot was probed for pairwise extent sharing under [`SharingPolicy::BestEffortShared`]
-    /// or [`SharingPolicy::EnsureShared`].
+    /// or [`SharingPolicy::VerifyRepairedShared`].
     Evaluated {
         observed: PairSharing,
         privacy_unsatisfied: bool,
@@ -410,7 +410,7 @@ pub const fn evaluate_inode_privacy(inode: InodeRelation) -> EqualFileSharingDec
 /// - Accepts [`SharingPolicy::EnsurePrivateInode`] under EVERY [`CopyPolicy`] and even when
 ///   `!pair_sharing_backend_available()` (returning [`SharingValidation::Ready`]), since
 ///   inode privatization uses pure `Metadata` checks and works with any copy or reflink.
-/// - For extent-sharing policies (`BestEffortShared` / `EnsureShared`):
+/// - For extent-sharing policies (`BestEffortShared` / `VerifyRepairedShared`):
 ///   - Rejects explicit `copy_policy` other than [`CopyPolicy::ReflinkRequired`] with
 ///     [`EffectErrorKind::InvalidChoice`].
 ///   - Rejects `!pair_sharing_backend_available()` with [`EffectErrorKind::Unsupported`]
@@ -466,7 +466,7 @@ pub fn validate_sharing_policy(
 ///
 /// - Under [`SharingPolicy::EnsurePrivateInode`], evaluates `pair.inode` directly without
 ///   requiring an extent backend (does not fail on `BackendUnavailable`).
-/// - Under `BestEffortShared` / `EnsureShared`, defensively fails closed with
+/// - Under `BestEffortShared` / `VerifyRepairedShared`, defensively fails closed with
 ///   [`EffectErrorKind::Unsupported`] on [`SharingUnknownReason::BackendUnavailable`]
 ///   (regardless of `require_private_inode` or `on_unknown`), never silently mapping an
 ///   unavailable backend to `Keep` or `Renew`.
@@ -482,7 +482,7 @@ pub fn evaluate_pair_sharing(
             require_private_inode,
             on_unknown,
         }
-        | SharingPolicy::EnsureShared {
+        | SharingPolicy::VerifyRepairedShared {
             require_private_inode,
             on_unknown,
         } => (require_private_inode, on_unknown),
@@ -812,7 +812,7 @@ impl SharingRenewalPlan {
                     verify_after_install: false,
                     verify_extents: false,
                 }),
-                SharingPolicy::EnsureShared {
+                SharingPolicy::VerifyRepairedShared {
                     require_private_inode,
                     on_unknown,
                 } => Some(Self {
@@ -848,7 +848,7 @@ impl SharingRenewalPlan {
                         require_private_inode,
                         on_unknown,
                     } => (require_private_inode, on_unknown, false),
-                    SharingPolicy::EnsureShared {
+                    SharingPolicy::VerifyRepairedShared {
                         require_private_inode,
                         on_unknown,
                     } => (require_private_inode, on_unknown, true),
@@ -880,134 +880,6 @@ impl SharingRenewalPlan {
                 action: SharingSlotAction::Keep,
                 ..
             } => None,
-        }
-    }
-}
-
-/// Shared per-slot equal-file inode-privacy and sharing probe/decision helper for [`EffectPolicy`] authors.
-///
-/// - Prefer [`SelectionBuilder::select_equal_file_sharing`] when you want to decide AND bind
-///   the renewal in one atomic step.
-/// - Performs ZERO block-map probes when `sharing_policy == SharingPolicy::Disabled`, when
-///   `sharing_policy == SharingPolicy::EnsurePrivateInode`, or when `slot_idx` is not a paired
-///   regular file.
-/// - Enforces [`CopyPolicy::ReflinkRequired`] (for extent-sharing policies) and platform
-///   `file-comparison` availability even if the caller did not call `validate_sharing_policy`.
-/// - When `require_private_inode` is `true`, inspects inode privacy strictly from `Metadata`
-///   FIRST (independent of file length) so unequal-length hardlinked targets under custom
-///   `mtime`-only recipes can never silently slip past as `NotApplicable`.
-/// - Automatically records structured [`SharingAccounting`] observations on `builder` and
-///   stores a per-slot pending `SharingRenewalPlan` ONLY when the decision is
-///   [`SharingSlotAction::Renew`]. Each pending plan is keyed by `slot_idx` (never clobbering
-///   other slots' plans) and MUST be consumed by [`SelectionBuilder::renew_owned`] on that
-///   exact `slot_idx` before sealing; unconsumed pending renewal obligations are rejected at
-///   seal/preview completion with [`EffectErrorKind::InvalidChoice`]. For pure read-only audit
-///   without binding a renewal obligation, use [`SelectionBuilder::probe_pair_sharing`] or
-///   [`SelectionBuilder::classify_pair_inode_relation`] with [`evaluate_pair_sharing`] /
-///   [`evaluate_inode_privacy`].
-pub fn decide_equal_file_sharing<C>(
-    builder: &mut SelectionBuilder<'_, C>,
-    slot_idx: usize,
-    sharing_policy: SharingPolicy,
-) -> Result<EqualFileSharingDecision, EffectError> {
-    if sharing_policy == SharingPolicy::Disabled {
-        builder.clear_pending_sharing_plan(slot_idx);
-        return Ok(EqualFileSharingDecision::Disabled);
-    }
-    if slot_idx >= builder.len() {
-        return Err(EffectError::invalid_choice(
-            "select",
-            builder.relative(),
-            format!(
-                "slot index {slot_idx} out of bounds (len={})",
-                builder.len()
-            ),
-        ));
-    }
-    if sharing_policy.requires_reflink()
-        && let Some(cp) = builder.copy_policy()
-        && cp != CopyPolicy::ReflinkRequired
-    {
-        return Err(EffectError::invalid_choice(
-            "select",
-            builder.entry(slot_idx).rel,
-            "active SharingPolicy requires CopyPolicy::ReflinkRequired",
-        ));
-    }
-    if sharing_policy.requires_extent_backend() && !pair_sharing_backend_available() {
-        return Err(EffectError::unsupported(
-            "sharing",
-            builder.entry(slot_idx).rel,
-            "pairwise block-sharing inspection requires Linux file-comparison backend",
-        ));
-    }
-
-    let summary = builder.entry_summary(slot_idx);
-    let is_paired_file = matches!(
-        (summary.source_kind, summary.target_kind),
-        (
-            SourceObservation::Observed(Available::Present(Kind::File)),
-            Available::Present(Kind::File)
-        )
-    );
-    if !is_paired_file {
-        builder.clear_pending_sharing_plan(slot_idx);
-        return Ok(EqualFileSharingDecision::NotApplicable);
-    }
-
-    // Pure-metadata, zero-FIEMAP privacy-only mode (`EnsurePrivateInode`).
-    if sharing_policy == SharingPolicy::EnsurePrivateInode {
-        let Some(inode) = builder.classify_pair_inode_relation(slot_idx)? else {
-            builder.clear_pending_sharing_plan(slot_idx);
-            return Ok(EqualFileSharingDecision::NotApplicable);
-        };
-        let decision = evaluate_inode_privacy(inode);
-        let logical_len = builder.slot_logical_len(slot_idx);
-        builder.record_sharing_observation(decision, logical_len);
-        builder.set_pending_sharing_plan(
-            slot_idx,
-            SharingRenewalPlan::from_decision(decision, sharing_policy),
-        );
-        return Ok(decision);
-    }
-
-    // Extent-sharing modes (`BestEffortShared` / `EnsureShared`): check inode privacy from
-    // Metadata FIRST (independent of file length) so an unequal-length hardlinked target under
-    // a custom `mtime`-only recipe can never bypass `require_private_inode: true`.
-    let metadata_inode = if sharing_policy.require_private_inode() {
-        builder.classify_pair_inode_relation(slot_idx)?
-    } else {
-        None
-    };
-
-    match builder.probe_pair_sharing(slot_idx)? {
-        Some(pair) => {
-            let logical_len = builder.slot_logical_len(slot_idx);
-            let decision =
-                evaluate_pair_sharing(pair, sharing_policy, builder.entry(slot_idx).rel)?;
-            builder.record_sharing_observation(decision, logical_len);
-            builder.set_pending_sharing_plan(
-                slot_idx,
-                SharingRenewalPlan::from_decision(decision, sharing_policy),
-            );
-            Ok(decision)
-        }
-        None => {
-            if let Some(inode) = metadata_inode
-                && inode != InodeRelation::DistinctPrivateInode
-            {
-                let decision = evaluate_inode_privacy(inode);
-                let logical_len = builder.slot_logical_len(slot_idx);
-                builder.record_sharing_observation(decision, logical_len);
-                builder.set_pending_sharing_plan(
-                    slot_idx,
-                    SharingRenewalPlan::from_decision(decision, sharing_policy),
-                );
-                Ok(decision)
-            } else {
-                builder.clear_pending_sharing_plan(slot_idx);
-                Ok(EqualFileSharingDecision::NotApplicable)
-            }
         }
     }
 }
@@ -1695,7 +1567,7 @@ pub struct LanePreview<C> {
     pub kept_leaves: usize,
     pub descents: Vec<PlannedDescent<C>>,
     /// Pre-mutation sharing policy validation status recorded during preview
-    /// ([`SharingValidation::ConditionalCopyPolicy`] when [`SharingPolicy::EnsureShared`] was
+    /// ([`SharingValidation::ConditionalCopyPolicy`] when [`SharingPolicy::VerifyRepairedShared`] was
     /// previewed without an execution [`CopyPolicy`]).
     pub sharing_validation: SharingValidation,
     /// Structured pairwise sharing observations collected during preview (`None` when disabled
@@ -1766,10 +1638,6 @@ pub struct SelectionBuilder<'a, C> {
     copy_policy: Option<CopyPolicy>,
     sharing_validation: SharingValidation,
     sharing_accounting: Option<Box<SharingAccounting>>,
-    /// Per-slot pending sharing renewal plans produced by `decide_equal_file_sharing` and
-    /// awaiting consumption by `renew_owned` on the exact same `slot_idx`. Zero heap
-    /// allocations when empty.
-    pending_sharing_plans: Vec<(usize, SharingRenewalPlan)>,
     ops: Vec<BoundSlotOp<C>>,
     preview_ops: Vec<(usize, PlannedAction)>,
     preview_descents: Vec<PlannedDescent<C>>,
@@ -1793,7 +1661,6 @@ impl<'a, C> SelectionBuilder<'a, C> {
             copy_policy: Some(copy_policy),
             sharing_validation: SharingValidation::Disabled,
             sharing_accounting: None,
-            pending_sharing_plans: Vec::new(),
             ops: Vec::new(),
             preview_ops: Vec::new(),
             preview_descents: Vec::new(),
@@ -1808,7 +1675,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
     /// Callers that configure [`XattrSyncPolicy`] or [`CopyPolicy`] via
     /// [`ScopeOptions`](super::ScopeOptions) rather than inside `policy` itself should call
     /// [`Self::preview_with_options`] so preview evaluates the exact same policies as live
-    /// execution. When [`SharingPolicy::EnsureShared`] is previewed without an execution
+    /// execution. When [`SharingPolicy::VerifyRepairedShared`] is previewed without an execution
     /// [`CopyPolicy`], [`LanePreview::sharing_validation`] records
     /// [`SharingValidation::ConditionalCopyPolicy`].
     pub fn preview<E: EffectPolicy<C>>(
@@ -1840,7 +1707,6 @@ impl<'a, C> SelectionBuilder<'a, C> {
             copy_policy,
             sharing_validation: SharingValidation::Disabled,
             sharing_accounting: None,
-            pending_sharing_plans: Vec::new(),
             ops: Vec::new(),
             preview_ops: Vec::new(),
             preview_descents: Vec::new(),
@@ -1880,40 +1746,6 @@ impl<'a, C> SelectionBuilder<'a, C> {
         }
     }
 
-    fn clear_pending_sharing_plan(&mut self, slot_idx: usize) {
-        if let Some(pos) = self
-            .pending_sharing_plans
-            .iter()
-            .position(|(idx, _)| *idx == slot_idx)
-        {
-            self.pending_sharing_plans.swap_remove(pos);
-        }
-    }
-
-    fn set_pending_sharing_plan(&mut self, slot_idx: usize, plan: Option<SharingRenewalPlan>) {
-        match plan {
-            Some(plan) => {
-                if let Some((_, existing)) = self
-                    .pending_sharing_plans
-                    .iter_mut()
-                    .find(|(idx, _)| *idx == slot_idx)
-                {
-                    *existing = plan;
-                } else {
-                    self.pending_sharing_plans.push((slot_idx, plan));
-                }
-            }
-            None => self.clear_pending_sharing_plan(slot_idx),
-        }
-    }
-
-    fn take_pending_sharing_plan(&mut self, slot_idx: usize) -> Option<SharingRenewalPlan> {
-        self.pending_sharing_plans
-            .iter()
-            .position(|(idx, _)| *idx == slot_idx)
-            .map(|pos| self.pending_sharing_plans.swap_remove(pos).1)
-    }
-
     fn slot_logical_len(&self, slot_idx: usize) -> u64 {
         let entry = self.entry(slot_idx);
         match entry.source {
@@ -1947,40 +1779,125 @@ impl<'a, C> SelectionBuilder<'a, C> {
         Ok(status)
     }
 
-    /// Probe (when enabled) and evaluate [`SharingPolicy`] for one `Comparison::Equal` slot.
-    ///
-    /// Prefer [`Self::select_equal_file_sharing`] when you want to decide AND enqueue the
-    /// renewal in one atomic step. When using this two-step API, any [`SharingSlotAction::Renew`]
-    /// decision records a per-slot pending `SharingRenewalPlan` that MUST be consumed by
-    /// [`Self::renew_owned`] on the exact same `slot_idx` before sealing.
-    pub fn decide_equal_file_sharing(
-        &mut self,
-        slot_idx: usize,
-        sharing_policy: SharingPolicy,
-    ) -> Result<EqualFileSharingDecision, EffectError> {
-        decide_equal_file_sharing(self, slot_idx, sharing_policy)
-    }
-
     /// Atomically evaluate [`SharingPolicy`] on a `Comparison::Equal` slot and, if renewal is
-    /// required, immediately claim `slot_idx` and bind [`Self::renew_owned`] with its
+    /// required, immediately claim `slot_idx` and bind `RenewOwned` with its
     /// `SharingRenewalPlan` in one step.
     ///
+    /// - Rejects out-of-bounds or already-claimed `slot_idx` with [`EffectErrorKind::InvalidChoice`]
+    ///   BEFORE probing or mutating [`SharingAccounting`], so calling this method a second time on
+    ///   a claimed slot (even with [`SharingPolicy::Disabled`] or
+    ///   [`SharingPolicy::EnsurePrivateInode`]) fails cleanly without cancelling verification or
+    ///   perturbing accounting.
+    /// - Performs ZERO block-map probes when `sharing_policy == SharingPolicy::Disabled`, when
+    ///   `sharing_policy == SharingPolicy::EnsurePrivateInode`, or when `slot_idx` is not a paired
+    ///   regular file.
+    /// - Enforces [`CopyPolicy::ReflinkRequired`] (for extent-sharing policies) and platform
+    ///   backend availability even if the caller did not call `validate_sharing_policy`.
+    /// - When `require_private_inode` is `true`, inspects inode privacy strictly from `Metadata`
+    ///   FIRST (independent of file length) so unequal-length hardlinked targets under custom
+    ///   `mtime`-only recipes can never silently slip past as `NotApplicable`.
     /// - When the returned [`EqualFileSharingDecision`] has `renew_reason().is_some()`, this
     ///   method has ALREADY claimed `slot_idx` and enqueued `RenewOwned` with its bound
-    ///   verification/accounting plan; the caller must NOT call `keep()`, `renew_owned()`, or
-    ///   `conform_xattrs()` on `slot_idx`.
+    ///   verification/accounting plan; the caller must NOT call `keep()`, `renew_owned()`,
+    ///   `conform_xattrs()`, or `select_equal_file_sharing()` again on `slot_idx`.
     /// - When `renew_reason().is_none()` (`Disabled`, `NotApplicable`, or
     ///   [`SharingSlotAction::Keep`]), `slot_idx` remains unclaimed so the caller can decide
     ///   whether to `keep(slot_idx)` or `conform_xattrs(slot_idx, ns)`.
+    /// - For pure read-only audit without binding a renewal obligation, use
+    ///   [`Self::probe_pair_sharing`] or [`Self::classify_pair_inode_relation`] with
+    ///   [`evaluate_pair_sharing`] / [`evaluate_inode_privacy`].
     pub fn select_equal_file_sharing(
         &mut self,
         slot_idx: usize,
         sharing_policy: SharingPolicy,
         replace_mode: ReplaceMode,
     ) -> Result<EqualFileSharingDecision, EffectError> {
-        let decision = decide_equal_file_sharing(self, slot_idx, sharing_policy)?;
+        let len = self.lane.len();
+        if slot_idx >= len {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.relative(),
+                format!("slot index {slot_idx} out of bounds (len={len})"),
+            ));
+        }
+        if self.seen.is_set(slot_idx) {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.lane.entry(slot_idx).rel,
+                "slot already selected",
+            ));
+        }
+        if sharing_policy == SharingPolicy::Disabled {
+            return Ok(EqualFileSharingDecision::Disabled);
+        }
+        if sharing_policy.requires_reflink()
+            && let Some(cp) = self.copy_policy
+            && cp != CopyPolicy::ReflinkRequired
+        {
+            return Err(EffectError::invalid_choice(
+                "select",
+                self.entry(slot_idx).rel,
+                "active SharingPolicy requires CopyPolicy::ReflinkRequired",
+            ));
+        }
+        if sharing_policy.requires_extent_backend() && !pair_sharing_backend_available() {
+            return Err(EffectError::unsupported(
+                "sharing",
+                self.entry(slot_idx).rel,
+                "pairwise block-sharing inspection requires Linux file-comparison backend",
+            ));
+        }
+
+        let summary = self.entry_summary(slot_idx);
+        let is_paired_file = matches!(
+            (summary.source_kind, summary.target_kind),
+            (
+                SourceObservation::Observed(Available::Present(Kind::File)),
+                Available::Present(Kind::File)
+            )
+        );
+        if !is_paired_file {
+            return Ok(EqualFileSharingDecision::NotApplicable);
+        }
+
+        let decision = if sharing_policy == SharingPolicy::EnsurePrivateInode {
+            // Pure-metadata, zero-FIEMAP privacy-only mode (`EnsurePrivateInode`).
+            let Some(inode) = self.classify_pair_inode_relation(slot_idx)? else {
+                return Ok(EqualFileSharingDecision::NotApplicable);
+            };
+            evaluate_inode_privacy(inode)
+        } else {
+            // Extent-sharing modes (`BestEffortShared` / `VerifyRepairedShared`): check inode
+            // privacy from Metadata FIRST (independent of file length) so an unequal-length
+            // hardlinked target under a custom `mtime`-only recipe can never bypass
+            // `require_private_inode: true`.
+            let metadata_inode = if sharing_policy.require_private_inode() {
+                self.classify_pair_inode_relation(slot_idx)?
+            } else {
+                None
+            };
+
+            match self.probe_pair_sharing(slot_idx)? {
+                Some(pair) => {
+                    evaluate_pair_sharing(pair, sharing_policy, self.entry(slot_idx).rel)?
+                }
+                None => {
+                    if let Some(inode) = metadata_inode
+                        && inode != InodeRelation::DistinctPrivateInode
+                    {
+                        evaluate_inode_privacy(inode)
+                    } else {
+                        return Ok(EqualFileSharingDecision::NotApplicable);
+                    }
+                }
+            }
+        };
+
+        let logical_len = self.slot_logical_len(slot_idx);
+        self.record_sharing_observation(decision, logical_len);
         if let Some(reason) = decision.renew_reason() {
-            self.renew_owned(slot_idx, replace_mode, reason)?;
+            let plan = SharingRenewalPlan::from_decision(decision, sharing_policy);
+            self.renew_owned_with_sharing_plan(slot_idx, replace_mode, reason, plan)?;
         }
         Ok(decision)
     }
@@ -2491,6 +2408,16 @@ impl<'a, C> SelectionBuilder<'a, C> {
         mode: ReplaceMode,
         reason: &'static str,
     ) -> Result<(), EffectError> {
+        self.renew_owned_with_sharing_plan(slot_idx, mode, reason, None)
+    }
+
+    fn renew_owned_with_sharing_plan(
+        &mut self,
+        slot_idx: usize,
+        mode: ReplaceMode,
+        reason: &'static str,
+        sharing_plan: Option<SharingRenewalPlan>,
+    ) -> Result<(), EffectError> {
         self.reject_if_route_only(slot_idx, "renew_owned")?;
         let summary = self.claim_slot(slot_idx)?;
         let src_kind = match summary.source_kind {
@@ -2520,7 +2447,6 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 "renew_owned requires Comparison::Equal",
             ));
         }
-        let sharing_plan = self.take_pending_sharing_plan(slot_idx);
         if let Some(plan) = sharing_plan
             && plan.requires_reflink
             && let Some(cp) = self.copy_policy
@@ -3130,13 +3056,6 @@ impl<'a, C> SelectionBuilder<'a, C> {
                     ));
                 }
             }
-        }
-        if let Some((slot_idx, _)) = self.pending_sharing_plans.first().copied() {
-            return Err(EffectError::invalid_choice(
-                "seal",
-                self.lane.entry(slot_idx).rel,
-                "pending sharing renewal obligation was not consumed by renew_owned before sealing",
-            ));
         }
         if let Some(cp) = self.copy_policy
             && cp != CopyPolicy::ReflinkRequired
@@ -3771,7 +3690,7 @@ mod tests {
                 require_private_inode: true,
                 on_unknown: UnknownSharingAction::Keep,
             },
-            SharingPolicy::EnsureShared {
+            SharingPolicy::VerifyRepairedShared {
                 require_private_inode: true,
                 on_unknown: UnknownSharingAction::Keep,
             },
@@ -3807,6 +3726,14 @@ mod tests {
         assert!(!SharingPolicy::EnsurePrivateInode.requires_reflink());
         assert!(SharingPolicy::EnsurePrivateInode.verifies_repairs());
         assert!(SharingPolicy::EnsurePrivateInode.require_private_inode());
+        assert_eq!(
+            SharingPolicy::VerifyRepairedShared {
+                require_private_inode: true,
+                on_unknown: UnknownSharingAction::Keep,
+            }
+            .mode_label(),
+            "verify-repaired"
+        );
         assert_eq!(
             SharingPolicy::EnsurePrivateInode.mode_label(),
             "ensure-private-inode"
@@ -3959,7 +3886,7 @@ mod tests {
                             ),
                             inode,
                         },
-                        SharingPolicy::EnsureShared {
+                        SharingPolicy::VerifyRepairedShared {
                             require_private_inode,
                             on_unknown,
                         },
@@ -3974,7 +3901,7 @@ mod tests {
         }
 
         // Inode privacy triggers SameInode and LinkedTarget distinctly when require_private_inode is true.
-        let private_keep = SharingPolicy::EnsureShared {
+        let private_keep = SharingPolicy::VerifyRepairedShared {
             require_private_inode: true,
             on_unknown: UnknownSharingAction::Keep,
         };
@@ -4009,7 +3936,7 @@ mod tests {
         assert_eq!(d_linked.renew_reason(), Some("privatize_shared_inode"));
 
         // When require_private_inode is false, SameInode + FullyShared is Kept.
-        let shared_only_keep = SharingPolicy::EnsureShared {
+        let shared_only_keep = SharingPolicy::VerifyRepairedShared {
             require_private_inode: false,
             on_unknown: UnknownSharingAction::Keep,
         };
@@ -4071,7 +3998,7 @@ mod tests {
         assert_eq!(d_unshared.renew_reason(), Some("repair_btrfs_sharing"));
 
         // Runtime Unknowns respect on_unknown Keep vs Renew while keeping observed verdict intact.
-        let private_renew = SharingPolicy::EnsureShared {
+        let private_renew = SharingPolicy::VerifyRepairedShared {
             require_private_inode: true,
             on_unknown: UnknownSharingAction::Renew,
         };
@@ -4121,7 +4048,7 @@ mod tests {
         acc.record_observation(EqualFileSharingDecision::NotApplicable, 4096);
         assert!(acc.is_empty());
 
-        let policy = SharingPolicy::EnsureShared {
+        let policy = SharingPolicy::VerifyRepairedShared {
             require_private_inode: true,
             on_unknown: UnknownSharingAction::Keep,
         };

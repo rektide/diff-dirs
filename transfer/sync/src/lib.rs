@@ -53,8 +53,8 @@ pub use stream::{
     SharingPolicy, SharingRenewalTrigger, SharingSlotAction, SharingUnknownBreakdown,
     SharingUnknownCount, SharingValidation, StreamFaults, StreamLaneReport, StreamLaneSpec,
     StreamScope, StreamSyncReport, SyncStream, SyncStreamConfig, UnknownSharingAction,
-    WriteOperation, XattrSyncPolicy, decide_equal_file_sharing, evaluate_inode_privacy,
-    evaluate_pair_sharing, validate_sharing_policy,
+    WriteOperation, XattrSyncPolicy, evaluate_inode_privacy, evaluate_pair_sharing,
+    validate_sharing_policy,
 };
 
 #[cfg(feature = "phase-diagnostics")]

@@ -129,20 +129,21 @@ listings in one pass:
     preserve the old leaf untouched (`FailureDisposition::PreRetirement`).
   - `CreateMode::{Default, VisibleDirect, PrivateStaged, RequirePrivate}` allows
     per-directory overrides inside `EffectPolicy`.
-  - `SharingPolicy::{Disabled, BestEffortShared, EnsureShared}` (default
+  - `SharingPolicy::{Disabled, EnsurePrivateInode, BestEffortShared, VerifyRepairedShared}` (default
     `Disabled`: zero `FIEMAP` ioctls and zero heap allocations) opts into
-    pairwise Btrfs extent-sharing observation and `CopyPolicy::ReflinkRequired`
+    equal-file inode-privacy and pairwise Btrfs extent-sharing observation and
     repair on `Comparison::Equal` regular files, recording structured
     [`SharingAccounting`](src/stream/policy.rs) (`observation_probes`,
     verdict/unknown breakdowns, privacy vs. sharing renewals, and post-repair
-    verification counts). `BestEffortShared` attempts renewals without
-    post-repair re-probing (`sharing_repairs_verified == 0`); `EnsureShared`
-    re-probes ONLY repaired pairs with fresh kernel evidence
-    (`probe_pair_sharing_fresh`) before crediting `sharing_repairs_verified`
-    and fails explicitly on unmet verification obligations. Pre-mutation
-    `validate_sharing_policy` / `pair_sharing_backend_available()` reject active
-    sharing policies when the `file-comparison` backend is absent or
-    `CopyPolicy` is not `ReflinkRequired`.
+    verification counts). `EnsurePrivateInode` performs pure-metadata, zero-`FIEMAP`
+    inode-privacy repair under any `CopyPolicy`; `BestEffortShared` attempts
+    `CopyPolicy::ReflinkRequired` renewals without post-repair re-probing
+    (`sharing_repairs_verified == 0`); `VerifyRepairedShared` re-probes ONLY
+    repaired pairs (`probe_pair_sharing_verify_repaired`) before crediting
+    `sharing_repairs_verified` and fails explicitly on unmet verification
+    obligations. Pre-mutation `validate_sharing_policy` /
+    `pair_sharing_backend_available()` reject active extent-sharing policies when
+    the `file-comparison` backend is absent or `CopyPolicy` is not `ReflinkRequired`.
 - **Conditional routing, transitions, failure provenance, and failure policies:**
   - `SelectionBuilder::traverse_dir` and `SelectionBuilder::create_route_if_needed`
     traverse or lazily materialize unselected routing-only ancestor directories
