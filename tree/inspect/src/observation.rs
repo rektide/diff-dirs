@@ -1327,6 +1327,12 @@ impl<C> ObservedGroup<C> {
     pub(crate) fn slot_has_target_cell(&self, slot_idx: usize, lane: usize) -> bool {
         self.slots.get(slot_idx).and_then(|s| s.target_cell(lane)).is_some()
     }
+
+    #[cfg(test)]
+    pub(crate) fn entry_demand(&self, lane: usize, entry_idx: usize) -> Option<SideDemands> {
+        let lane_data = self.lanes.iter().find(|l| l.lane == lane)?;
+        lane_data.entries.get(entry_idx).map(|e| e.demand)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2008,6 +2014,7 @@ impl<'a, C> ObservedLane<'a, C> {
         let source = match le.source_kind {
             SourceObservation::NotRequested => SourceObservation::NotRequested,
             SourceObservation::Observed(Available::Absent) => SourceObservation::Observed(None),
+            SourceObservation::Observed(_) if !lane_data.sides.source => SourceObservation::Observed(None),
             SourceObservation::Observed(kind) => {
                 let cell = match &slot.donor {
                     DonorSlot::Cell(c) => Some(c),
@@ -2064,6 +2071,7 @@ impl<'a, C> ObservedLane<'a, C> {
 
         let target = match le.target_kind {
             Available::Absent | Available::NotRequested => None,
+            _ if !lane_data.sides.target => None,
             kind => {
                 let cell = slot.target_cell(lane_data.lane);
                 cell.map(|c| {
@@ -2163,6 +2171,54 @@ impl<'a, C> ObservedLane<'a, C> {
     }
 }
 
+/// Lane-local eligibility for late enrichment on one side of an entry.
+enum SideEnrichmentAccess<'a> {
+    /// Side observation was explicitly `NotRequested` for this lane entry.
+    NotRequested,
+    /// Side was not observed present for this lane (absent on disk or excluded by `lane.sides`).
+    Absent,
+    /// Side was observed present for this lane and its live `AcquisitionCell` is accessible.
+    Present(&'a Arc<AcquisitionCell>),
+}
+
+/// Resolve lane-local donor eligibility BEFORE mutating demand or reading the shared donor slot.
+///
+/// Sharing a donor `AcquisitionCell` across peer lanes saves work for lanes that independently
+/// observed the donor side, but MUST NEVER grant a lane a side it did not observe or request.
+fn donor_enrichment_access<'a, C>(
+    sides: Sides,
+    entry: &LiveLaneEntry<C>,
+    slot: &'a LiveEntrySlot,
+) -> SideEnrichmentAccess<'a> {
+    match entry.source_kind {
+        SourceObservation::NotRequested => SideEnrichmentAccess::NotRequested,
+        SourceObservation::Observed(Available::Present(_)) if sides.source => match &slot.donor {
+            DonorSlot::Cell(c) => SideEnrichmentAccess::Present(c),
+            DonorSlot::Deferred(Some(Ok(Some(c)))) => SideEnrichmentAccess::Present(c),
+            DonorSlot::NotRequested => SideEnrichmentAccess::NotRequested,
+            _ => SideEnrichmentAccess::Absent,
+        },
+        _ => SideEnrichmentAccess::Absent,
+    }
+}
+
+/// Resolve lane-local target eligibility BEFORE mutating demand or reading this lane's target slot.
+fn target_enrichment_access<'a, C>(
+    lane_id: usize,
+    sides: Sides,
+    entry: &LiveLaneEntry<C>,
+    slot: &'a LiveEntrySlot,
+) -> SideEnrichmentAccess<'a> {
+    match entry.target_kind {
+        Available::NotRequested => SideEnrichmentAccess::NotRequested,
+        Available::Present(_) if sides.target => match slot.target_cell(lane_id) {
+            Some(c) => SideEnrichmentAccess::Present(c),
+            None => SideEnrichmentAccess::Absent,
+        },
+        _ => SideEnrichmentAccess::Absent,
+    }
+}
+
 /// Mutable, demand-enrichable view of one participating lane inside [`ObservedGroup`].
 ///
 /// Allows downstream sync layers (`EffectPolicy`) to enrich execution-only demands
@@ -2246,10 +2302,20 @@ impl<C> EnrichableLane<'_, C> {
 
     /// Enrich `literal_link` on the shared donor `AcquisitionCell` strictly for this lane.
     ///
-    /// Cross-lane isolation contract:
-    /// - Updates ONLY this lane's demand mask and link outcome slot.
-    /// - A failed `read_link` never poisons this or any peer lane's `kind`/`attributes`.
-    /// - A successful `read_link` stays `Available::NotRequested` in peer lanes.
+    /// # Lane-local eligibility & return contract
+    /// - Checks this lane's `sides.source` and `entry.source_kind` **before** mutating
+    ///   demand or touching the shared donor slot. A peer lane's donor cell never grants
+    ///   a `Sides::TARGET_ONLY` or `NotRequested` lane access to donor facts.
+    /// - `SourceObservation::NotRequested`: returns `Err(Error::Io)` with
+    ///   [`std::io::ErrorKind::InvalidInput`] (consistent with [`Self::enrich_donor_attributes`]
+    ///   and [`Self::enrich_donor_xattrs`]); performs zero syscalls and leaves demand untouched.
+    /// - `SourceObservation::Observed(Available::Absent)` (or `!self.sides().source`):
+    ///   returns `Err(Error::Io)` with [`std::io::ErrorKind::NotFound`]; performs zero
+    ///   syscalls and leaves demand untouched.
+    /// - `SourceObservation::Observed(Available::Present(_))` with `self.sides().source`:
+    ///   updates ONLY this lane's demand mask and link outcome slot. A failed `read_link`
+    ///   never poisons this or any peer lane's `kind`/`attributes`, and a successful
+    ///   `read_link` stays `Available::NotRequested` in peer lanes.
     pub fn enrich_donor_link(&mut self, entry_idx: usize) -> Result<PathBuf, Arc<Error>> {
         let resources = Arc::clone(&self.group.resources);
         let physical = Physical::new(&resources);
@@ -2264,32 +2330,27 @@ impl<C> EnrichableLane<'_, C> {
 
     pub(crate) fn enrich_donor_link_using(&mut self, entry_idx: usize, acquire: &impl Acquire) -> Result<PathBuf, Arc<Error>> {
         let lane_data = &mut self.group.lanes[self.lane_pos];
+        let sides = lane_data.sides;
         let entry = &mut lane_data.entries[entry_idx];
-        entry.demand.source.literal_link = true;
         let slot = &self.group.slots[entry.slot_idx];
-        let cell = match &slot.donor {
-            DonorSlot::Cell(c) => Some(c),
-            DonorSlot::Deferred(Some(Ok(Some(c)))) => Some(c),
-            DonorSlot::NotRequested => {
-                let err = Arc::new(Error::Io {
+        let cell = match donor_enrichment_access(sides, entry, slot) {
+            SideEnrichmentAccess::Present(c) => c,
+            SideEnrichmentAccess::NotRequested => {
+                return Err(Arc::new(Error::Io {
                     path: slot.rel.clone(),
                     operation: "read symlink",
                     source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "donor observation was NotRequested"),
-                });
-                entry.source_link = Some(Err(err.clone()));
-                return Err(err);
+                }));
             }
-            _ => None,
+            SideEnrichmentAccess::Absent => {
+                return Err(Arc::new(Error::Io {
+                    path: slot.rel.clone(),
+                    operation: "read symlink",
+                    source: std::io::Error::new(std::io::ErrorKind::NotFound, "donor entry absent"),
+                }));
+            }
         };
-        let Some(cell) = cell else {
-            let err = Arc::new(Error::Io {
-                path: slot.rel.clone(),
-                operation: "read symlink",
-                source: std::io::Error::new(std::io::ErrorKind::NotFound, "donor entry absent"),
-            });
-            entry.source_link = Some(Err(err.clone()));
-            return Err(err);
-        };
+        entry.demand.source.literal_link = true;
         let outcome = cell.acquire_link(acquire);
         entry.source_link = Some(outcome.clone());
         outcome.map(|p| (*p).clone())
@@ -2297,10 +2358,17 @@ impl<C> EnrichableLane<'_, C> {
 
     /// Enrich `attributes` on the shared donor `AcquisitionCell` strictly for this lane.
     ///
-    /// TODO(bucket-c): Harmonize `NotRequested` return consistency across `EnrichableLane`:
-    /// `enrich_donor_link` currently returns `Err(InvalidInput)` on `DonorSlot::NotRequested`,
-    /// whereas `enrich_donor_attributes` returns `Ok(None)`. Consider making both return an
-    /// explicit `NotRequested` error or unified result type once all callers migrate.
+    /// # Lane-local eligibility & return contract
+    /// - Checks this lane's `sides.source` and `entry.source_kind` **before** mutating
+    ///   demand or touching the shared donor slot. A peer lane's donor cell never grants
+    ///   a `Sides::TARGET_ONLY` or `NotRequested` lane access to donor facts.
+    /// - `SourceObservation::NotRequested`: returns `Err(Error::Io)` with
+    ///   [`std::io::ErrorKind::InvalidInput`] (consistent with [`Self::enrich_donor_link`]
+    ///   and [`Self::enrich_donor_xattrs`]); performs zero syscalls and leaves demand untouched.
+    /// - `SourceObservation::Observed(Available::Absent)` (or `!self.sides().source`):
+    ///   returns `Ok(None)`; performs zero syscalls and leaves demand untouched.
+    /// - `SourceObservation::Observed(Available::Present(_))` with `self.sides().source`:
+    ///   updates ONLY this lane's demand mask and metadata outcome slot and returns `Ok(Some(_))`.
     pub fn enrich_donor_attributes(&mut self, entry_idx: usize) -> Result<Option<Arc<Metadata>>, Arc<Error>> {
         let resources = Arc::clone(&self.group.resources);
         let physical = Physical::new(&resources);
@@ -2315,23 +2383,32 @@ impl<C> EnrichableLane<'_, C> {
 
     pub(crate) fn enrich_donor_attributes_using(&mut self, entry_idx: usize, acquire: &impl Acquire) -> Result<Option<Arc<Metadata>>, Arc<Error>> {
         let lane_data = &mut self.group.lanes[self.lane_pos];
+        let sides = lane_data.sides;
         let entry = &mut lane_data.entries[entry_idx];
-        entry.demand.source.attributes = true;
         let slot = &self.group.slots[entry.slot_idx];
-        let cell = match &slot.donor {
-            DonorSlot::Cell(c) => Some(c),
-            DonorSlot::Deferred(Some(Ok(Some(c)))) => Some(c),
-            _ => None,
+        let cell = match donor_enrichment_access(sides, entry, slot) {
+            SideEnrichmentAccess::Present(c) => c,
+            SideEnrichmentAccess::NotRequested => {
+                return Err(Arc::new(Error::Io {
+                    path: slot.rel.clone(),
+                    operation: "lstat",
+                    source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "donor observation was NotRequested"),
+                }));
+            }
+            SideEnrichmentAccess::Absent => return Ok(None),
         };
-        let Some(cell) = cell else {
-            return Ok(None);
-        };
+        entry.demand.source.attributes = true;
         let outcome = cell.acquire_metadata(acquire);
         entry.source_meta = Some(outcome.clone());
         outcome.map(Some)
     }
 
     /// Enrich `literal_link` on this lane's target `AcquisitionCell`.
+    ///
+    /// - `Available::NotRequested`: returns `Err(Error::Io)` with
+    ///   [`std::io::ErrorKind::InvalidInput`] without mutating demand.
+    /// - `Available::Absent` (or `!self.sides().target`): returns `Err(Error::Io)` with
+    ///   [`std::io::ErrorKind::NotFound`] without mutating demand.
     pub fn enrich_target_link(&mut self, entry_idx: usize) -> Result<PathBuf, Arc<Error>> {
         let lane_id = self.group.lanes[self.lane_pos].lane;
         let resources = Arc::clone(&self.group.resources);
@@ -2348,25 +2425,37 @@ impl<C> EnrichableLane<'_, C> {
     pub(crate) fn enrich_target_link_using(&mut self, entry_idx: usize, acquire: &impl Acquire) -> Result<PathBuf, Arc<Error>> {
         let lane_data = &mut self.group.lanes[self.lane_pos];
         let lane_id = lane_data.lane;
+        let sides = lane_data.sides;
         let entry = &mut lane_data.entries[entry_idx];
-        entry.demand.target.literal_link = true;
         let slot = &self.group.slots[entry.slot_idx];
-        let cell = slot.target_cell(lane_id);
-        let Some(cell) = cell else {
-            let err = Arc::new(Error::Io {
-                path: slot.rel.clone(),
-                operation: "read symlink",
-                source: std::io::Error::new(std::io::ErrorKind::NotFound, "target entry absent"),
-            });
-            entry.target_link = Some(Err(err.clone()));
-            return Err(err);
+        let cell = match target_enrichment_access(lane_id, sides, entry, slot) {
+            SideEnrichmentAccess::Present(c) => c,
+            SideEnrichmentAccess::NotRequested => {
+                return Err(Arc::new(Error::Io {
+                    path: slot.rel.clone(),
+                    operation: "read symlink",
+                    source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "target observation was NotRequested"),
+                }));
+            }
+            SideEnrichmentAccess::Absent => {
+                return Err(Arc::new(Error::Io {
+                    path: slot.rel.clone(),
+                    operation: "read symlink",
+                    source: std::io::Error::new(std::io::ErrorKind::NotFound, "target entry absent"),
+                }));
+            }
         };
+        entry.demand.target.literal_link = true;
         let outcome = cell.acquire_link(acquire);
         entry.target_link = Some(outcome.clone());
         outcome.map(|p| (*p).clone())
     }
 
     /// Enrich `attributes` on this lane's target `AcquisitionCell`.
+    ///
+    /// - `Available::NotRequested`: returns `Err(Error::Io)` with
+    ///   [`std::io::ErrorKind::InvalidInput`] without mutating demand.
+    /// - `Available::Absent` (or `!self.sides().target`): returns `Ok(None)` without mutating demand.
     pub fn enrich_target_attributes(&mut self, entry_idx: usize) -> Result<Option<Arc<Metadata>>, Arc<Error>> {
         let lane_id = self.group.lanes[self.lane_pos].lane;
         let resources = Arc::clone(&self.group.resources);
@@ -2383,13 +2472,21 @@ impl<C> EnrichableLane<'_, C> {
     pub(crate) fn enrich_target_attributes_using(&mut self, entry_idx: usize, acquire: &impl Acquire) -> Result<Option<Arc<Metadata>>, Arc<Error>> {
         let lane_data = &mut self.group.lanes[self.lane_pos];
         let lane_id = lane_data.lane;
+        let sides = lane_data.sides;
         let entry = &mut lane_data.entries[entry_idx];
-        entry.demand.target.attributes = true;
         let slot = &self.group.slots[entry.slot_idx];
-        let cell = slot.target_cell(lane_id);
-        let Some(cell) = cell else {
-            return Ok(None);
+        let cell = match target_enrichment_access(lane_id, sides, entry, slot) {
+            SideEnrichmentAccess::Present(c) => c,
+            SideEnrichmentAccess::NotRequested => {
+                return Err(Arc::new(Error::Io {
+                    path: slot.rel.clone(),
+                    operation: "lstat",
+                    source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "target observation was NotRequested"),
+                }));
+            }
+            SideEnrichmentAccess::Absent => return Ok(None),
         };
+        entry.demand.target.attributes = true;
         let outcome = cell.acquire_metadata(acquire);
         entry.target_meta = Some(outcome.clone());
         outcome.map(Some)
@@ -2397,10 +2494,19 @@ impl<C> EnrichableLane<'_, C> {
 
     /// Enrich extended attributes on the shared donor `AcquisitionCell` strictly for this lane.
     ///
-    /// Cross-lane isolation contract:
-    /// - Updates ONLY this lane's demand mask and xattr outcome slot.
-    /// - A failed xattr read never poisons this or any peer lane's `kind`/`attributes`.
-    /// - A successful xattr read stays `Available::NotRequested` in peer lanes.
+    /// # Lane-local eligibility & return contract
+    /// - Checks this lane's `sides.source` and `entry.source_kind` **before** mutating
+    ///   demand or touching the shared donor slot. A peer lane's donor cell never grants
+    ///   a `Sides::TARGET_ONLY` or `NotRequested` lane access to donor facts.
+    /// - `SourceObservation::NotRequested`: returns `Err(Error::Io)` with
+    ///   [`std::io::ErrorKind::InvalidInput`] (consistent with [`Self::enrich_donor_link`]
+    ///   and [`Self::enrich_donor_attributes`]); performs zero syscalls and leaves demand untouched.
+    /// - `SourceObservation::Observed(Available::Absent)` (or `!self.sides().source`):
+    ///   returns `Ok(None)`; performs zero syscalls and leaves demand untouched.
+    /// - `SourceObservation::Observed(Available::Present(_))` with `self.sides().source`:
+    ///   updates ONLY this lane's demand mask and xattr outcome slot. A failed xattr read
+    ///   never poisons this or any peer lane's `kind`/`attributes`, and a successful xattr
+    ///   read stays `Available::NotRequested` in peer lanes.
     pub fn enrich_donor_xattrs(
         &mut self,
         entry_idx: usize,
@@ -2424,18 +2530,22 @@ impl<C> EnrichableLane<'_, C> {
         acquire: &impl Acquire,
     ) -> Result<Option<Arc<observe::XattrObservation>>, Arc<Error>> {
         let lane_data = &mut self.group.lanes[self.lane_pos];
+        let sides = lane_data.sides;
         let entry = &mut lane_data.entries[entry_idx];
+        let slot = &self.group.slots[entry.slot_idx];
+        let cell = match donor_enrichment_access(sides, entry, slot) {
+            SideEnrichmentAccess::Present(c) => c,
+            SideEnrichmentAccess::NotRequested => {
+                return Err(Arc::new(Error::Io {
+                    path: slot.rel.clone(),
+                    operation: "read xattrs",
+                    source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "donor observation was NotRequested"),
+                }));
+            }
+            SideEnrichmentAccess::Absent => return Ok(None),
+        };
         let prev_demand = entry.demand.source.xattrs;
         entry.demand.source.xattrs = union_xattr_namespace(prev_demand, Some(ns));
-        let slot = &self.group.slots[entry.slot_idx];
-        let cell = match &slot.donor {
-            DonorSlot::Cell(c) => Some(c),
-            DonorSlot::Deferred(Some(Ok(Some(c)))) => Some(c),
-            _ => None,
-        };
-        let Some(cell) = cell else {
-            return Ok(None);
-        };
         let outcome = cell.acquire_xattrs(ns, acquire);
         // Preserve a stronger `All` cached view on this lane if caller only requested `UserOnly`.
         let keep_existing_all = prev_demand == Some(observe::XattrNamespace::All) && ns == observe::XattrNamespace::UserOnly;
@@ -2446,6 +2556,10 @@ impl<C> EnrichableLane<'_, C> {
     }
 
     /// Enrich extended attributes on this lane's target `AcquisitionCell`.
+    ///
+    /// - `Available::NotRequested`: returns `Err(Error::Io)` with
+    ///   [`std::io::ErrorKind::InvalidInput`] without mutating demand.
+    /// - `Available::Absent` (or `!self.sides().target`): returns `Ok(None)` without mutating demand.
     pub fn enrich_target_xattrs(
         &mut self,
         entry_idx: usize,
@@ -2471,14 +2585,22 @@ impl<C> EnrichableLane<'_, C> {
     ) -> Result<Option<Arc<observe::XattrObservation>>, Arc<Error>> {
         let lane_data = &mut self.group.lanes[self.lane_pos];
         let lane_id = lane_data.lane;
+        let sides = lane_data.sides;
         let entry = &mut lane_data.entries[entry_idx];
+        let slot = &self.group.slots[entry.slot_idx];
+        let cell = match target_enrichment_access(lane_id, sides, entry, slot) {
+            SideEnrichmentAccess::Present(c) => c,
+            SideEnrichmentAccess::NotRequested => {
+                return Err(Arc::new(Error::Io {
+                    path: slot.rel.clone(),
+                    operation: "read xattrs",
+                    source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "target observation was NotRequested"),
+                }));
+            }
+            SideEnrichmentAccess::Absent => return Ok(None),
+        };
         let prev_demand = entry.demand.target.xattrs;
         entry.demand.target.xattrs = union_xattr_namespace(prev_demand, Some(ns));
-        let slot = &self.group.slots[entry.slot_idx];
-        let cell = slot.target_cell(lane_id);
-        let Some(cell) = cell else {
-            return Ok(None);
-        };
         let outcome = cell.acquire_xattrs(ns, acquire);
         let keep_existing_all = prev_demand == Some(observe::XattrNamespace::All) && ns == observe::XattrNamespace::UserOnly;
         if !keep_existing_all {
@@ -2500,13 +2622,15 @@ impl<C> EnrichableLane<'_, C> {
         let (slot_idx, lane_id, is_paired_file) = {
             let lane_data = &self.group.lanes[self.lane_pos];
             let entry = &lane_data.entries[entry_idx];
-            let paired = matches!(
-                (entry.source_kind, entry.target_kind),
-                (
-                    SourceObservation::Observed(Available::Present(Kind::File)),
-                    Available::Present(Kind::File)
-                )
-            );
+            let paired = lane_data.sides.source
+                && lane_data.sides.target
+                && matches!(
+                    (entry.source_kind, entry.target_kind),
+                    (
+                        SourceObservation::Observed(Available::Present(Kind::File)),
+                        Available::Present(Kind::File)
+                    )
+                );
             (entry.slot_idx, lane_data.lane, paired)
         };
         if !is_paired_file {

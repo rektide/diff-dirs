@@ -1934,3 +1934,767 @@ fn directory_input_allows_unrestricted_subtree_collapse_checks_ancestors_and_des
     m_reopened.insert(PathBuf::from("a/sub"), DeclaredDirectory::PhysicalShallow);
     assert!(!DirectoryInput::Manifest(m_reopened).allows_unrestricted_subtree_collapse(Path::new("a")));
 }
+
+#[cfg(unix)]
+#[test]
+fn late_donor_enrichment_stays_lane_local_across_orders_warmth_and_inputs() {
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::symlink;
+    use crate::observation::{DeclaredDirectory, FocusedEntry, observe_peer_group};
+    use observe::{XattrNamespace, XattrObservation, XattrSet};
+
+    /// Counting wrapper over `Physical` that supplies `user.review=donor-tag` on donor paths
+    /// and tracks exact link/metadata/xattr acquisition counts across lanes.
+    struct DonorTagAcquire<'a> {
+        inner: Physical<'a>,
+        donor_root: PathBuf,
+        donor_link_calls: AtomicU64,
+        donor_meta_calls: AtomicU64,
+        donor_xattr_calls: AtomicU64,
+    }
+
+    impl<'a> DonorTagAcquire<'a> {
+        fn new(resources: &'a ObservationResources, donor_root: &Path) -> Self {
+            Self {
+                inner: Physical::new(resources),
+                donor_root: donor_root.to_path_buf(),
+                donor_link_calls: AtomicU64::new(0),
+                donor_meta_calls: AtomicU64::new(0),
+                donor_xattr_calls: AtomicU64::new(0),
+            }
+        }
+
+        fn is_donor(&self, path: &Path) -> bool {
+            path.starts_with(&self.donor_root)
+        }
+    }
+
+    impl Acquire for DonorTagAcquire<'_> {
+        fn list(&self, path: &Path) -> Result<Vec<observe::Entry>, Error> {
+            self.inner.list(path)
+        }
+        fn metadata(&self, entry: observe::Entry) -> Result<Metadata, Error> {
+            if self.is_donor(&entry.path()) {
+                self.donor_meta_calls.fetch_add(1, Ordering::Relaxed);
+            }
+            self.inner.metadata(entry)
+        }
+        fn root_metadata(&self, path: &Path) -> Result<Metadata, Error> {
+            self.inner.root_metadata(path)
+        }
+        fn path_metadata(&self, path: &Path) -> Result<Metadata, Error> {
+            if self.is_donor(path) {
+                self.donor_meta_calls.fetch_add(1, Ordering::Relaxed);
+            }
+            self.inner.path_metadata(path)
+        }
+        fn link(&self, path: &Path) -> Result<PathBuf, Error> {
+            if self.is_donor(path) {
+                self.donor_link_calls.fetch_add(1, Ordering::Relaxed);
+            }
+            self.inner.link(path)
+        }
+        fn xattrs(&self, path: &Path, ns: XattrNamespace) -> Result<XattrObservation, Error> {
+            if self.is_donor(path) {
+                self.donor_xattr_calls.fetch_add(1, Ordering::Relaxed);
+                let set = XattrSet::new([(b"user.review".as_slice(), b"donor-tag".as_slice())]);
+                return Ok(XattrObservation::Supported(set.filter_namespace(ns)));
+            }
+            Ok(XattrObservation::Supported(XattrSet::new(std::iter::empty::<(&[u8], &[u8])>())))
+        }
+    }
+
+    fn assert_io_err_kind(err: &Error, expected: std::io::ErrorKind) {
+        match err {
+            Error::Io { source, .. } => assert_eq!(source.kind(), expected, "unexpected io error kind: {err:?}"),
+            other => panic!("expected Error::Io({expected:?}), got {other:?}"),
+        }
+    }
+
+    // Replays the exact `recheck1` witness fixture plus an equal-length file `eq` (for
+    // `probe_pair_sharing`) and a `sub/` directory (for `Focused` `RouteOnly`).
+    let f = Fixture::new();
+    let receiver_b = f.root.join("receiver-b");
+    std::fs::create_dir(&receiver_b).unwrap();
+
+    symlink("donor-link", f.original.join("link")).unwrap();
+    file(&f.original.join("x"), b"some data"); // 9 bytes
+    file(&f.original.join("eq"), b"same-size");
+    std::fs::create_dir(f.original.join("sub")).unwrap();
+
+    for rx in [&f.target, &receiver_b] {
+        symlink("receiver-link", rx.join("link")).unwrap();
+        file(&rx.join("x"), b"z"); // 1 byte
+        file(&rx.join("eq"), b"same-size");
+        std::fs::create_dir(rx.join("sub")).unwrap();
+    }
+
+    let resources = Arc::new(ObservationResources::default());
+
+    let mut focused_map = BTreeMap::new();
+    focused_map.insert(
+        PathBuf::new(),
+        DeclaredDirectory::Focused(vec![
+            FocusedEntry::endpoint("eq", true, true),
+            FocusedEntry::endpoint("link", true, true),
+            FocusedEntry::endpoint("sub", true, true),
+            FocusedEntry::endpoint("x", true, true),
+        ]),
+    );
+    let focused_with_route_only = {
+        let mut m = BTreeMap::new();
+        m.insert(
+            PathBuf::new(),
+            DeclaredDirectory::Focused(vec![
+                FocusedEntry::endpoint("eq", true, true),
+                FocusedEntry::endpoint("link", true, true),
+                FocusedEntry::route_only("sub", true, true),
+                FocusedEntry::endpoint("x", true, true),
+            ]),
+        );
+        DirectoryInput::Manifest(m)
+    };
+    let focused_input = DirectoryInput::Manifest(focused_map);
+
+    let inputs: &[(&str, &DirectoryInput)] = &[
+        ("physical", &DirectoryInput::Physical),
+        ("manifest-focused", &focused_input),
+        ("manifest-focused-route-only", &focused_with_route_only),
+    ];
+
+    let find_idx = |group: &crate::observation::ObservedGroup<()>, lane_id: usize, name: &str| {
+        group
+            .lane(lane_id)
+            .unwrap()
+            .entries()
+            .find(|e| e.name == name)
+            .unwrap_or_else(|| panic!("lane {lane_id} missing entry {name}"))
+            .index
+    };
+
+    let assert_target_only_lane_gets_absent =
+        |group: &mut crate::observation::ObservedGroup<()>, lane_id: usize, acq: &DonorTagAcquire<'_>, label: &str| {
+            let link_idx = find_idx(group, lane_id, "link");
+            let x_idx = find_idx(group, lane_id, "x");
+            let eq_idx = find_idx(group, lane_id, "eq");
+            let sub_idx = find_idx(group, lane_id, "sub");
+
+            for idx in [link_idx, x_idx, eq_idx, sub_idx] {
+                assert_eq!(
+                    group.lane(lane_id).unwrap().entry_summary(idx).source_kind,
+                    SourceObservation::Observed(Available::Absent),
+                    "{label}: TARGET_ONLY source_kind must be Observed(Absent)"
+                );
+                assert_eq!(
+                    group.entry_demand(lane_id, idx).unwrap().source,
+                    Demand::default(),
+                    "{label}: TARGET_ONLY initial source demand must be empty"
+                );
+            }
+
+            let link_before = acq.donor_link_calls.load(Ordering::Relaxed);
+            let meta_before = acq.donor_meta_calls.load(Ordering::Relaxed);
+            let xattr_before = acq.donor_xattr_calls.load(Ordering::Relaxed);
+
+            {
+                let mut lane = group.lane_mut(lane_id).unwrap();
+                let link_err = lane.enrich_donor_link_using(link_idx, acq).unwrap_err();
+                assert_io_err_kind(&link_err, std::io::ErrorKind::NotFound);
+
+                let attrs = lane.enrich_donor_attributes_using(x_idx, acq).unwrap();
+                assert!(attrs.is_none(), "{label}: TARGET_ONLY enrich_donor_attributes must be Ok(None)");
+
+                let xattrs = lane
+                    .enrich_donor_xattrs_using(x_idx, XattrNamespace::UserOnly, acq)
+                    .unwrap();
+                assert!(xattrs.is_none(), "{label}: TARGET_ONLY enrich_donor_xattrs must be Ok(None)");
+
+                let sub_attrs = lane.enrich_donor_attributes_using(sub_idx, acq).unwrap();
+                assert!(sub_attrs.is_none(), "{label}: TARGET_ONLY RouteOnly/dir attrs must be Ok(None)");
+
+                let sharing = lane.probe_pair_sharing(eq_idx).unwrap();
+                assert!(sharing.is_none(), "{label}: TARGET_ONLY probe_pair_sharing must be Ok(None)");
+            }
+
+            // ZERO donor acquisitions triggered and ZERO demand mutation on TARGET_ONLY lane.
+            assert_eq!(acq.donor_link_calls.load(Ordering::Relaxed), link_before, "{label}: no donor link call");
+            assert_eq!(acq.donor_meta_calls.load(Ordering::Relaxed), meta_before, "{label}: no donor meta call");
+            assert_eq!(acq.donor_xattr_calls.load(Ordering::Relaxed), xattr_before, "{label}: no donor xattr call");
+            for idx in [link_idx, x_idx, eq_idx, sub_idx] {
+                assert_eq!(
+                    group.entry_demand(lane_id, idx).unwrap().source,
+                    Demand::default(),
+                    "{label}: TARGET_ONLY source demand must stay untouched after rejected enrichment"
+                );
+                assert!(
+                    matches!(group.lane(lane_id).unwrap().entry(idx).source, SourceObservation::Observed(None)),
+                    "{label}: TARGET_ONLY EntryView::source must remain Observed(None)"
+                );
+            }
+        };
+
+    let assert_paired_lane_gets_donor =
+        |group: &mut crate::observation::ObservedGroup<()>, lane_id: usize, acq: &DonorTagAcquire<'_>, label: &str| {
+            let link_idx = find_idx(group, lane_id, "link");
+            let x_idx = find_idx(group, lane_id, "x");
+            let eq_idx = find_idx(group, lane_id, "eq");
+
+            let mut lane = group.lane_mut(lane_id).unwrap();
+            let link_target = lane.enrich_donor_link_using(link_idx, acq).unwrap();
+            assert_eq!(link_target, Path::new("donor-link"), "{label}: paired lane must read donor link");
+
+            let attrs = lane.enrich_donor_attributes_using(x_idx, acq).unwrap().unwrap();
+            assert_eq!(attrs.len(), 9, "{label}: paired lane must read 9-byte donor file");
+
+            let xattrs = lane
+                .enrich_donor_xattrs_using(x_idx, XattrNamespace::UserOnly, acq)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                xattrs.as_set().unwrap().get(b"user.review"),
+                Some(b"donor-tag".as_slice()),
+                "{label}: paired lane must read donor xattr"
+            );
+
+            let sharing = lane.probe_pair_sharing(eq_idx).unwrap();
+            assert!(sharing.is_some(), "{label}: paired lane must probe pair sharing on equal-length file");
+        };
+
+    for &(mode_name, input) in inputs {
+        // 1. Lane 0 TARGET_ONLY alone.
+        {
+            let acq = DonorTagAcquire::new(&resources, &f.original);
+            let counters = Arc::new(ObservationCounters::new(1));
+            let mut obs = observe_group_using(
+                &ObserveAll::including_one_sided(),
+                &f.original,
+                Path::new(""),
+                None,
+                vec![GroupLaneRequest {
+                    lane: 0,
+                    sides: Sides::TARGET_ONLY,
+                    context: (),
+                    target_root: &f.target,
+                    target_route: None,
+                }],
+                input,
+                Execution::Sequential,
+                Arc::clone(&resources),
+                Arc::clone(&counters),
+                &acq,
+            );
+            assert!(obs.failed_lanes.is_empty(), "{mode_name} alone");
+            assert_target_only_lane_gets_absent(&mut obs.group, 0, &acq, &format!("{mode_name}/alone"));
+        }
+
+        // 2. Lane 0 TARGET_ONLY + Lane 1 BOTH (cold donor cell first, then warm).
+        for warm_first in [false, true] {
+            let acq = DonorTagAcquire::new(&resources, &f.original);
+            let counters = Arc::new(ObservationCounters::new(2));
+            let mut obs = observe_group_using(
+                &ObserveAll::including_one_sided(),
+                &f.original,
+                Path::new(""),
+                None,
+                vec![
+                    GroupLaneRequest {
+                        lane: 0,
+                        sides: Sides::TARGET_ONLY,
+                        context: (),
+                        target_root: &f.target,
+                        target_route: None,
+                    },
+                    GroupLaneRequest {
+                        lane: 1,
+                        sides: Sides::BOTH,
+                        context: (),
+                        target_root: &receiver_b,
+                        target_route: None,
+                    },
+                ],
+                input,
+                Execution::Sequential,
+                Arc::clone(&resources),
+                Arc::clone(&counters),
+                &acq,
+            );
+            assert!(obs.failed_lanes.is_empty(), "{mode_name} forward warm={warm_first}");
+            let label = format!("{mode_name}/forward/warm={warm_first}");
+            if warm_first {
+                assert_paired_lane_gets_donor(&mut obs.group, 1, &acq, &label);
+                assert_target_only_lane_gets_absent(&mut obs.group, 0, &acq, &label);
+            } else {
+                assert_target_only_lane_gets_absent(&mut obs.group, 0, &acq, &label);
+                assert_paired_lane_gets_donor(&mut obs.group, 1, &acq, &label);
+            }
+        }
+
+        // 3. Reversed lane order: Lane 0 BOTH + Lane 1 TARGET_ONLY (cold and warm).
+        for warm_first in [false, true] {
+            let acq = DonorTagAcquire::new(&resources, &f.original);
+            let counters = Arc::new(ObservationCounters::new(2));
+            let mut obs = observe_group_using(
+                &ObserveAll::including_one_sided(),
+                &f.original,
+                Path::new(""),
+                None,
+                vec![
+                    GroupLaneRequest {
+                        lane: 0,
+                        sides: Sides::BOTH,
+                        context: (),
+                        target_root: &receiver_b,
+                        target_route: None,
+                    },
+                    GroupLaneRequest {
+                        lane: 1,
+                        sides: Sides::TARGET_ONLY,
+                        context: (),
+                        target_root: &f.target,
+                        target_route: None,
+                    },
+                ],
+                input,
+                Execution::Sequential,
+                Arc::clone(&resources),
+                Arc::clone(&counters),
+                &acq,
+            );
+            assert!(obs.failed_lanes.is_empty(), "{mode_name} reversed warm={warm_first}");
+            let label = format!("{mode_name}/reversed/warm={warm_first}");
+            if warm_first {
+                assert_paired_lane_gets_donor(&mut obs.group, 0, &acq, &label);
+                assert_target_only_lane_gets_absent(&mut obs.group, 1, &acq, &label);
+            } else {
+                assert_target_only_lane_gets_absent(&mut obs.group, 1, &acq, &label);
+                assert_paired_lane_gets_donor(&mut obs.group, 0, &acq, &label);
+            }
+        }
+    }
+
+    // 4. Direct public `observe_group` replay of `recheck1` (alone vs paired, cold & warm).
+    for (with_paired, warm_first) in [(false, false), (true, false), (true, true)] {
+        let mut reqs = vec![GroupLaneRequest {
+            lane: 0,
+            sides: Sides::TARGET_ONLY,
+            context: (),
+            target_root: &f.target,
+            target_route: None,
+        }];
+        if with_paired {
+            reqs.push(GroupLaneRequest {
+                lane: 1,
+                sides: Sides::BOTH,
+                context: (),
+                target_root: &receiver_b,
+                target_route: None,
+            });
+        }
+        let counters = Arc::new(ObservationCounters::new(reqs.len()));
+        let mut obs = observe_group(
+            &ObserveAll::including_one_sided(),
+            &f.original,
+            Path::new(""),
+            None,
+            reqs,
+            &DirectoryInput::Physical,
+            Execution::Sequential,
+            Arc::clone(&resources),
+            Arc::clone(&counters),
+        );
+        assert!(obs.failed_lanes.is_empty());
+
+        let l0_link = find_idx(&obs.group, 0, "link");
+        let l0_x = find_idx(&obs.group, 0, "x");
+        if with_paired && warm_first {
+            let l1_link = find_idx(&obs.group, 1, "link");
+            let l1_x = find_idx(&obs.group, 1, "x");
+            let mut l1 = obs.group.lane_mut(1).unwrap();
+            assert_eq!(l1.enrich_donor_link(l1_link).unwrap(), Path::new("donor-link"));
+            assert_eq!(l1.enrich_donor_attributes(l1_x).unwrap().unwrap().len(), 9);
+            assert!(l1.enrich_donor_xattrs(l1_x, XattrNamespace::UserOnly).unwrap().is_some());
+        }
+
+        {
+            let mut l0 = obs.group.lane_mut(0).unwrap();
+            assert_io_err_kind(&l0.enrich_donor_link(l0_link).unwrap_err(), std::io::ErrorKind::NotFound);
+            assert!(l0.enrich_donor_attributes(l0_x).unwrap().is_none());
+            assert!(l0.enrich_donor_xattrs(l0_x, XattrNamespace::UserOnly).unwrap().is_none());
+        }
+
+        if with_paired && !warm_first {
+            let l1_link = find_idx(&obs.group, 1, "link");
+            let l1_x = find_idx(&obs.group, 1, "x");
+            let mut l1 = obs.group.lane_mut(1).unwrap();
+            assert_eq!(l1.enrich_donor_link(l1_link).unwrap(), Path::new("donor-link"));
+            assert_eq!(l1.enrich_donor_attributes(l1_x).unwrap().unwrap().len(), 9);
+            assert!(l1.enrich_donor_xattrs(l1_x, XattrNamespace::UserOnly).unwrap().is_some());
+        }
+    }
+
+    // 5. `observe_peer_group` classifies source as `NotRequested` across all lanes.
+    {
+        let counters = Arc::new(ObservationCounters::new(2));
+        let mut obs = observe_peer_group(
+            &ObserveAll::including_one_sided(),
+            Path::new(""),
+            vec![
+                GroupLaneRequest {
+                    lane: 0,
+                    sides: Sides::TARGET_ONLY,
+                    context: (),
+                    target_root: &f.target,
+                    target_route: None,
+                },
+                GroupLaneRequest {
+                    lane: 1,
+                    sides: Sides::TARGET_ONLY,
+                    context: (),
+                    target_root: &receiver_b,
+                    target_route: None,
+                },
+            ],
+            &DirectoryInput::Physical,
+            Execution::Sequential,
+            Arc::clone(&resources),
+            Arc::clone(&counters),
+        );
+        assert!(obs.failed_lanes.is_empty());
+        for lane_id in [0, 1] {
+            let link_idx = find_idx(&obs.group, lane_id, "link");
+            let x_idx = find_idx(&obs.group, lane_id, "x");
+            let eq_idx = find_idx(&obs.group, lane_id, "eq");
+            assert_eq!(
+                obs.group.lane(lane_id).unwrap().entry_summary(link_idx).source_kind,
+                SourceObservation::NotRequested
+            );
+            let mut lane = obs.group.lane_mut(lane_id).unwrap();
+            assert_io_err_kind(&lane.enrich_donor_link(link_idx).unwrap_err(), std::io::ErrorKind::InvalidInput);
+            assert_io_err_kind(&lane.enrich_donor_attributes(x_idx).unwrap_err(), std::io::ErrorKind::InvalidInput);
+            assert_io_err_kind(
+                &lane.enrich_donor_xattrs(x_idx, XattrNamespace::UserOnly).unwrap_err(),
+                std::io::ErrorKind::InvalidInput,
+            );
+            assert!(lane.probe_pair_sharing(eq_idx).unwrap().is_none());
+            assert_eq!(obs.group.entry_demand(lane_id, link_idx).unwrap().source, Demand::default());
+            assert_eq!(obs.group.entry_demand(lane_id, x_idx).unwrap().source, Demand::default());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn late_enrichment_harmonizes_not_requested_and_preserves_paired_donor_sharing() {
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::symlink;
+    use crate::observation::{DeclaredDirectory, FocusedEntry};
+    use observe::{XattrNamespace, XattrObservation, XattrSet};
+
+    /// Policy that observes `Sides::BOTH` with zero initial demands so late enrichment
+    /// performs and shares the single donor acquisition across two paired lanes.
+    struct LazyBothPolicy;
+    impl ObservationPolicy for LazyBothPolicy {
+        type Context = ();
+        fn bind_root(&self, _root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            Ok(RootAdmission::Enter {
+                context: (),
+                sides: Sides::BOTH,
+            })
+        }
+        fn shape(&self, _ctx: &(), _input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            Ok(ShapeDecision::omit())
+        }
+    }
+
+    struct CountingDonorAcquire<'a> {
+        inner: Physical<'a>,
+        donor_root: PathBuf,
+        donor_link_calls: AtomicU64,
+        donor_meta_calls: AtomicU64,
+        donor_xattr_calls: AtomicU64,
+    }
+
+    impl<'a> CountingDonorAcquire<'a> {
+        fn new(resources: &'a ObservationResources, donor_root: &Path) -> Self {
+            Self {
+                inner: Physical::new(resources),
+                donor_root: donor_root.to_path_buf(),
+                donor_link_calls: AtomicU64::new(0),
+                donor_meta_calls: AtomicU64::new(0),
+                donor_xattr_calls: AtomicU64::new(0),
+            }
+        }
+    }
+
+    impl Acquire for CountingDonorAcquire<'_> {
+        fn list(&self, path: &Path) -> Result<Vec<observe::Entry>, Error> {
+            self.inner.list(path)
+        }
+        fn metadata(&self, entry: observe::Entry) -> Result<Metadata, Error> {
+            if entry.path().starts_with(&self.donor_root) {
+                self.donor_meta_calls.fetch_add(1, Ordering::Relaxed);
+            }
+            self.inner.metadata(entry)
+        }
+        fn root_metadata(&self, path: &Path) -> Result<Metadata, Error> {
+            self.inner.root_metadata(path)
+        }
+        fn path_metadata(&self, path: &Path) -> Result<Metadata, Error> {
+            if path.starts_with(&self.donor_root) {
+                self.donor_meta_calls.fetch_add(1, Ordering::Relaxed);
+            }
+            self.inner.path_metadata(path)
+        }
+        fn link(&self, path: &Path) -> Result<PathBuf, Error> {
+            if path.starts_with(&self.donor_root) {
+                self.donor_link_calls.fetch_add(1, Ordering::Relaxed);
+            }
+            self.inner.link(path)
+        }
+        fn xattrs(&self, path: &Path, ns: XattrNamespace) -> Result<XattrObservation, Error> {
+            if path.starts_with(&self.donor_root) {
+                self.donor_xattr_calls.fetch_add(1, Ordering::Relaxed);
+                let set = XattrSet::new([(b"user.review".as_slice(), b"donor-tag".as_slice())]);
+                return Ok(XattrObservation::Supported(set.filter_namespace(ns)));
+            }
+            Ok(XattrObservation::Supported(XattrSet::new(std::iter::empty::<(&[u8], &[u8])>())))
+        }
+    }
+
+    fn assert_invalid_input(err: &Error) {
+        match err {
+            Error::Io { source, .. } => assert_eq!(source.kind(), std::io::ErrorKind::InvalidInput, "{err:?}"),
+            other => panic!("expected Error::Io(InvalidInput), got {other:?}"),
+        }
+    }
+
+    let f = Fixture::new();
+    let receiver_b = f.root.join("receiver-b");
+    std::fs::create_dir(&receiver_b).unwrap();
+    symlink("donor-link", f.original.join("link")).unwrap();
+    file(&f.original.join("x"), b"some data");
+    std::fs::create_dir(f.original.join("sub")).unwrap();
+    for rx in [&f.target, &receiver_b] {
+        symlink("receiver-link", rx.join("link")).unwrap();
+        file(&rx.join("x"), b"z");
+        std::fs::create_dir(rx.join("sub")).unwrap();
+    }
+
+    let resources = Arc::new(ObservationResources::default());
+
+    // 1. Declared `Focused` with `source_requested: false` (including `RouteOnly`):
+    //    ALL THREE `enrich_donor_*` uniformly return `Err(InvalidInput)` alone OR with paired lane,
+    //    with 0 donor syscalls and untouched demand.
+    let mut no_src_map = BTreeMap::new();
+    no_src_map.insert(
+        PathBuf::new(),
+        DeclaredDirectory::Focused(vec![
+            FocusedEntry::endpoint("link", false, true),
+            FocusedEntry::route_only("sub", false, true),
+            FocusedEntry::endpoint("x", false, true),
+        ]),
+    );
+    let no_src_input = DirectoryInput::Manifest(no_src_map);
+
+    for with_paired in [false, true] {
+        let acq = CountingDonorAcquire::new(&resources, &f.original);
+        let mut reqs = vec![GroupLaneRequest {
+            lane: 0,
+            sides: Sides::TARGET_ONLY,
+            context: (),
+            target_root: &f.target,
+            target_route: None,
+        }];
+        if with_paired {
+            reqs.push(GroupLaneRequest {
+                lane: 1,
+                sides: Sides::BOTH,
+                context: (),
+                target_root: &receiver_b,
+                target_route: None,
+            });
+        }
+        let counters = Arc::new(ObservationCounters::new(reqs.len()));
+        let mut obs = observe_group_using(
+            &ObserveAll::including_one_sided(),
+            &f.original,
+            Path::new(""),
+            None,
+            reqs,
+            &no_src_input,
+            Execution::Sequential,
+            Arc::clone(&resources),
+            Arc::clone(&counters),
+            &acq,
+        );
+        assert!(obs.failed_lanes.is_empty());
+
+        let lane_ids: Vec<usize> = if with_paired { vec![0, 1] } else { vec![0] };
+        for lane_id in lane_ids {
+            for idx in 0..3 {
+                assert_eq!(
+                    obs.group.lane(lane_id).unwrap().entry_summary(idx).source_kind,
+                    SourceObservation::NotRequested
+                );
+                {
+                    let mut lane = obs.group.lane_mut(lane_id).unwrap();
+                    assert_invalid_input(&lane.enrich_donor_link_using(idx, &acq).unwrap_err());
+                    assert_invalid_input(&lane.enrich_donor_attributes_using(idx, &acq).unwrap_err());
+                    assert_invalid_input(
+                        &lane.enrich_donor_xattrs_using(idx, XattrNamespace::UserOnly, &acq).unwrap_err(),
+                    );
+                }
+                assert_eq!(obs.group.entry_demand(lane_id, idx).unwrap().source, Demand::default());
+            }
+        }
+        assert_eq!(acq.donor_link_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(acq.donor_meta_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(acq.donor_xattr_calls.load(Ordering::Relaxed), 0);
+    }
+
+    // 2. Symmetry check: declared `target_requested: false` uniformly returns `Err(InvalidInput)`
+    //    across all three `enrich_target_*` methods without mutating target demand.
+    {
+        let mut no_tgt_map = BTreeMap::new();
+        no_tgt_map.insert(
+            PathBuf::new(),
+            DeclaredDirectory::Focused(vec![
+                FocusedEntry::endpoint("link", true, false),
+                FocusedEntry::endpoint("x", true, false),
+            ]),
+        );
+        let counters = Arc::new(ObservationCounters::new(1));
+        let mut obs = observe_group(
+            &ObserveAll::including_one_sided(),
+            &f.original,
+            Path::new(""),
+            None,
+            vec![GroupLaneRequest {
+                lane: 0,
+                sides: Sides::BOTH,
+                context: (),
+                target_root: &f.target,
+                target_route: None,
+            }],
+            &DirectoryInput::Manifest(no_tgt_map),
+            Execution::Sequential,
+            Arc::clone(&resources),
+            Arc::clone(&counters),
+        );
+        assert!(obs.failed_lanes.is_empty());
+        for idx in 0..2 {
+            assert_eq!(obs.group.lane(0).unwrap().entry_summary(idx).target_kind, Available::NotRequested);
+            {
+                let mut lane = obs.group.lane_mut(0).unwrap();
+                assert_invalid_input(&lane.enrich_target_link(idx).unwrap_err());
+                assert_invalid_input(&lane.enrich_target_attributes(idx).unwrap_err());
+                assert_invalid_input(&lane.enrich_target_xattrs(idx, XattrNamespace::UserOnly).unwrap_err());
+            }
+            assert_eq!(obs.group.entry_demand(0, idx).unwrap().target, Demand::default());
+        }
+    }
+
+    // 3. Positive paired sharing control: TWO paired `Sides::BOTH` lanes STILL share the
+    //    same donor `AcquisitionCell` (1 donor acquisition each for link, attributes, xattrs — NOT 2!)
+    //    while keeping per-lane demand masks isolated until each lane enriches.
+    {
+        let acq = CountingDonorAcquire::new(&resources, &f.original);
+        let counters = Arc::new(ObservationCounters::new(2));
+        let mut obs = observe_group_using(
+            &LazyBothPolicy,
+            &f.original,
+            Path::new(""),
+            None,
+            vec![
+                GroupLaneRequest {
+                    lane: 0,
+                    sides: Sides::BOTH,
+                    context: (),
+                    target_root: &f.target,
+                    target_route: None,
+                },
+                GroupLaneRequest {
+                    lane: 1,
+                    sides: Sides::BOTH,
+                    context: (),
+                    target_root: &receiver_b,
+                    target_route: None,
+                },
+            ],
+            &DirectoryInput::Physical,
+            Execution::Sequential,
+            Arc::clone(&resources),
+            Arc::clone(&counters),
+            &acq,
+        );
+        assert!(obs.failed_lanes.is_empty());
+
+        let l0_link = obs.group.lane(0).unwrap().entries().find(|e| e.name == "link").unwrap().index;
+        let l0_x = obs.group.lane(0).unwrap().entries().find(|e| e.name == "x").unwrap().index;
+        let l1_link = obs.group.lane(1).unwrap().entries().find(|e| e.name == "link").unwrap().index;
+        let l1_x = obs.group.lane(1).unwrap().entries().find(|e| e.name == "x").unwrap().index;
+
+        let meta_before = acq.donor_meta_calls.load(Ordering::Relaxed);
+        assert_eq!(acq.donor_link_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(acq.donor_xattr_calls.load(Ordering::Relaxed), 0);
+
+        // Lane 0 enriches donor link, attributes, and xattrs.
+        {
+            let mut l0 = obs.group.lane_mut(0).unwrap();
+            assert_eq!(l0.enrich_donor_link_using(l0_link, &acq).unwrap(), Path::new("donor-link"));
+            assert_eq!(l0.enrich_donor_attributes_using(l0_x, &acq).unwrap().unwrap().len(), 9);
+            let x0 = l0
+                .enrich_donor_xattrs_using(l0_x, XattrNamespace::UserOnly, &acq)
+                .unwrap()
+                .unwrap();
+            assert_eq!(x0.as_set().unwrap().get(b"user.review"), Some(b"donor-tag".as_slice()));
+        }
+        let link_after_l0 = acq.donor_link_calls.load(Ordering::Relaxed);
+        let meta_after_l0 = acq.donor_meta_calls.load(Ordering::Relaxed);
+        let xattr_after_l0 = acq.donor_xattr_calls.load(Ordering::Relaxed);
+        assert_eq!(link_after_l0, 1);
+        assert!(meta_after_l0 <= meta_before + 1);
+        assert_eq!(xattr_after_l0, 1);
+
+        // Before Lane 1 enriches, Lane 1's demand mask stays isolated (`NotRequested`).
+        assert_eq!(
+            obs.group.lane(1).unwrap().entry(l1_link).source.observed().unwrap().unwrap().literal_link,
+            Available::NotRequested
+        );
+        assert!(matches!(
+            obs.group.lane(1).unwrap().entry(l1_x).source.observed().unwrap().unwrap().attributes,
+            Available::NotRequested
+        ));
+        assert_eq!(
+            obs.group.lane(1).unwrap().entry(l1_x).source.observed().unwrap().unwrap().xattrs,
+            Available::NotRequested
+        );
+
+        // Lane 1 enriches the same donor facts -> reuses shared donor cells (ZERO extra calls!).
+        {
+            let mut l1 = obs.group.lane_mut(1).unwrap();
+            assert_eq!(l1.enrich_donor_link_using(l1_link, &acq).unwrap(), Path::new("donor-link"));
+            assert_eq!(l1.enrich_donor_attributes_using(l1_x, &acq).unwrap().unwrap().len(), 9);
+            let x1 = l1
+                .enrich_donor_xattrs_using(l1_x, XattrNamespace::UserOnly, &acq)
+                .unwrap()
+                .unwrap();
+            assert_eq!(x1.as_set().unwrap().get(b"user.review"), Some(b"donor-tag".as_slice()));
+        }
+        assert_eq!(
+            acq.donor_link_calls.load(Ordering::Relaxed),
+            link_after_l0,
+            "paired lane 1 must reuse lane 0's donor link acquisition"
+        );
+        assert_eq!(
+            acq.donor_meta_calls.load(Ordering::Relaxed),
+            meta_after_l0,
+            "paired lane 1 must reuse lane 0's donor metadata acquisition"
+        );
+        assert_eq!(
+            acq.donor_xattr_calls.load(Ordering::Relaxed),
+            xattr_after_l0,
+            "paired lane 1 must reuse lane 0's donor xattr acquisition"
+        );
+    }
+}
