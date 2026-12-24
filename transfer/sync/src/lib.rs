@@ -14,8 +14,9 @@ pub mod stream;
 
 pub use binding::{EffectBinding, Postcheck, Postcheck as InstallPostcheck};
 pub use diff_dirs_tree_inspect::{
-    DonorSharingCache, DonorSharingCacheStats, InodeRelation, PairSharing, SharingUnknownReason,
-    SharingVerdict, XattrNamespace, XattrObservation, XattrSet, classify_inode_relation_metadata,
+    DonorSharingCache, DonorSharingCacheStats, InodeRelation, PairProbeError, PairSharing,
+    SharingUnknownReason, SharingVerdict, XattrNamespace, XattrObservation, XattrSet,
+    classify_inode_relation_metadata, inode_privacy_backend_available,
     pair_sharing_backend_available, probe_pair_inode_relation_fresh, probe_pair_sharing_fresh,
     probe_pair_sharing_verify_repaired,
 };

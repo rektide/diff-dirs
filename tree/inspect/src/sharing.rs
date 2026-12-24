@@ -7,9 +7,9 @@
 
 #[cfg(all(target_os = "linux", feature = "file-comparison"))]
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs::{self, Metadata};
 use std::path::Path;
-#[cfg(all(target_os = "linux", feature = "file-comparison"))]
 use std::sync::Arc;
 
 use diff_dirs_tree_observe::ObservationResources;
@@ -21,7 +21,57 @@ use diff_dirs_tree_observe::layout::{LayoutBinding, LayoutRun};
 #[cfg(all(target_os = "linux", feature = "file-comparison"))]
 use diff_dirs_tree_observe::layout::{LayoutBindingCache, LayoutCursor, MAX_DIRECT_RUNS};
 
-use crate::Error;
+use crate::{Error, Side};
+
+/// Failure during a paired donor/target sharing or inode-privacy probe, preserving
+/// which physical side ([`Side::Original`] donor vs [`Side::Target`] target) failed.
+#[derive(Clone, Debug)]
+pub struct PairProbeError {
+    pub side: Side,
+    pub error: Arc<Error>,
+}
+
+impl PairProbeError {
+    #[inline]
+    pub fn new(side: Side, error: impl Into<Arc<Error>>) -> Self {
+        Self {
+            side,
+            error: error.into(),
+        }
+    }
+
+    #[inline]
+    pub fn donor(error: impl Into<Arc<Error>>) -> Self {
+        Self::new(Side::Original, error)
+    }
+
+    #[inline]
+    pub fn target(error: impl Into<Arc<Error>>) -> Self {
+        Self::new(Side::Target, error)
+    }
+
+    #[inline]
+    pub const fn side(&self) -> Side {
+        self.side
+    }
+
+    #[inline]
+    pub fn error(&self) -> &Error {
+        &self.error
+    }
+}
+
+impl fmt::Display for PairProbeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for PairProbeError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.error.as_ref())
+    }
+}
 
 /// Relationship between the donor and target inodes for a paired regular file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +82,9 @@ pub enum InodeRelation {
     DistinctPrivateInode,
     /// Distinct `(subvolume, inode)` from donor, but target `st_nlink > 1`.
     DistinctMultiplyLinkedInode,
+    /// Platform lacks metadata inode identity and link-count evidence to establish or disprove
+    /// receiver inode privacy.
+    Unavailable,
 }
 
 /// Conservative reason why pairwise extent sharing could neither be proven nor disproved.
@@ -78,6 +131,13 @@ pub struct PairSharing {
     pub inode: InodeRelation,
 }
 
+/// Returns `true` when this platform provides metadata inode identity and link-count
+/// evidence (`st_dev`, `st_ino`, `st_nlink`) for receiver inode-privacy classification.
+#[inline]
+pub const fn inode_privacy_backend_available() -> bool {
+    cfg!(unix)
+}
+
 /// Returns `true` when this build includes the platform pairwise physical extent-sharing
 /// backend (Linux with `feature = "file-comparison"`).
 ///
@@ -109,7 +169,8 @@ pub fn classify_inode_relation(
 /// independent of file length and requiring ZERO `FIEMAP` syscalls or `file-comparison` backend.
 ///
 /// On Unix, compares `(st_dev, st_ino)` for [`InodeRelation::SameInode`] and checks
-/// `target.nlink() > 1` for [`InodeRelation::DistinctMultiplyLinkedInode`].
+/// `target.nlink() > 1` for [`InodeRelation::DistinctMultiplyLinkedInode`]. On non-Unix
+/// platforms lacking metadata inode/link-count evidence, returns [`InodeRelation::Unavailable`].
 #[inline]
 pub fn classify_inode_relation_metadata(source: &Metadata, target: &Metadata) -> InodeRelation {
     #[cfg(unix)]
@@ -126,7 +187,7 @@ pub fn classify_inode_relation_metadata(source: &Metadata, target: &Metadata) ->
     #[cfg(not(unix))]
     {
         let _ = (source, target);
-        InodeRelation::DistinctPrivateInode
+        InodeRelation::Unavailable
     }
 }
 
@@ -584,7 +645,7 @@ pub(crate) fn probe_pair_sharing_live(
     donor_cache: &mut DonorSharingCache,
     mut layout_cache: LayoutCacheRef<'_>,
     refresh_non_ready_donor: bool,
-) -> Result<PairSharing, Arc<Error>> {
+) -> Result<PairSharing, PairProbeError> {
     let len = donor_meta.len();
     let fallback_inode = classify_inode_relation_metadata(donor_meta, target_meta);
     let Some(donor_stamp) = ObjectStamp::from_metadata(donor_meta) else {
@@ -595,8 +656,7 @@ pub(crate) fn probe_pair_sharing_live(
     };
 
     let target_file = match RegularFile::open(target_path, target_meta)
-        .map_err(Error::from)
-        .map_err(Arc::new)?
+        .map_err(|e| PairProbeError::target(Error::from(e)))?
     {
         Observed::Ready(f) => f,
         Observed::Unsupported(c) => {
@@ -622,8 +682,7 @@ pub(crate) fn probe_pair_sharing_live(
     });
     if !cache_valid {
         let sf = match RegularFile::open(donor_path, donor_meta)
-            .map_err(Error::from)
-            .map_err(Arc::new)?
+            .map_err(|e| PairProbeError::donor(Error::from(e)))?
         {
             Observed::Ready(f) => f,
             Observed::Unsupported(c) => {
@@ -639,7 +698,9 @@ pub(crate) fn probe_pair_sharing_live(
                 });
             }
         };
-        let sb = layout_cache.layout_binding(&sf)?;
+        let sb = layout_cache
+            .layout_binding(&sf)
+            .map_err(PairProbeError::donor)?;
         donor_cache.slots.insert(
             slot_idx,
             CachedDonorSharing {
@@ -672,7 +733,10 @@ pub(crate) fn probe_pair_sharing_live(
         }
     };
 
-    let tb = match layout_cache.layout_binding(&target_file)? {
+    let tb = match layout_cache
+        .layout_binding(&target_file)
+        .map_err(PairProbeError::target)?
+    {
         Observed::Ready(b) => b,
         Observed::Unsupported(c) => {
             return Ok(PairSharing {
@@ -699,7 +763,8 @@ pub(crate) fn probe_pair_sharing_live(
     if len == 0 {
         if let Some(sf) = &open_source
             && !matches!(
-                sf.verify().map_err(Error::from).map_err(Arc::new)?,
+                sf.verify()
+                    .map_err(|e| PairProbeError::donor(Error::from(e)))?,
                 Observed::Ready(())
             )
         {
@@ -711,8 +776,7 @@ pub(crate) fn probe_pair_sharing_live(
         if !matches!(
             target_file
                 .verify()
-                .map_err(Error::from)
-                .map_err(Arc::new)?,
+                .map_err(|e| PairProbeError::target(Error::from(e)))?,
             Observed::Ready(())
         ) {
             return Ok(PairSharing {
@@ -747,8 +811,7 @@ pub(crate) fn probe_pair_sharing_live(
         let sf = match open_source.take() {
             Some(f) => f,
             None => match RegularFile::open(donor_path, donor_meta)
-                .map_err(Error::from)
-                .map_err(Arc::new)?
+                .map_err(|e| PairProbeError::donor(Error::from(e)))?
             {
                 Observed::Ready(f) => f,
                 Observed::Unsupported(c) => {
@@ -766,7 +829,7 @@ pub(crate) fn probe_pair_sharing_live(
             },
         };
         donor_cache.stats.donor_fiemap_probes += 1;
-        match collect_donor_runs(&sf, len)? {
+        match collect_donor_runs(&sf, len).map_err(PairProbeError::donor)? {
             CollectRunsOutcome::Ready(runs) => {
                 donor_cache
                     .slots
@@ -823,8 +886,7 @@ pub(crate) fn probe_pair_sharing_live(
                         cursor_next_for_sharing(&mut tgt_cursor, len, |start, end| {
                             target_file
                                 .fiemap_page(start, end)
-                                .map_err(Error::from)
-                                .map_err(Arc::new)
+                                .map_err(|e| PairProbeError::target(Error::from(e)))
                         })
                     },
                 )?
@@ -832,8 +894,7 @@ pub(crate) fn probe_pair_sharing_live(
             if !matches!(
                 target_file
                     .verify()
-                    .map_err(Error::from)
-                    .map_err(Arc::new)?,
+                    .map_err(|e| PairProbeError::target(Error::from(e)))?,
                 Observed::Ready(())
             ) {
                 SharingVerdict::Unknown(SharingUnknownReason::UnresolvedMapping)
@@ -845,8 +906,7 @@ pub(crate) fn probe_pair_sharing_live(
             let sf = match open_source.take() {
                 Some(f) => f,
                 None => match RegularFile::open(donor_path, donor_meta)
-                    .map_err(Error::from)
-                    .map_err(Arc::new)?
+                    .map_err(|e| PairProbeError::donor(Error::from(e)))?
                 {
                     Observed::Ready(f) => f,
                     Observed::Unsupported(c) => {
@@ -876,28 +936,26 @@ pub(crate) fn probe_pair_sharing_live(
                 || {
                     cursor_next_for_sharing(&mut src_cursor, len, |start, end| {
                         sf.fiemap_page(start, end)
-                            .map_err(Error::from)
-                            .map_err(Arc::new)
+                            .map_err(|e| PairProbeError::donor(Error::from(e)))
                     })
                 },
                 || {
                     cursor_next_for_sharing(&mut tgt_cursor, len, |start, end| {
                         target_file
                             .fiemap_page(start, end)
-                            .map_err(Error::from)
-                            .map_err(Arc::new)
+                            .map_err(|e| PairProbeError::target(Error::from(e)))
                     })
                 },
             )?;
             let src_ok = matches!(
-                sf.verify().map_err(Error::from).map_err(Arc::new)?,
+                sf.verify()
+                    .map_err(|e| PairProbeError::donor(Error::from(e)))?,
                 Observed::Ready(())
             );
             let tgt_ok = matches!(
                 target_file
                     .verify()
-                    .map_err(Error::from)
-                    .map_err(Arc::new)?,
+                    .map_err(|e| PairProbeError::target(Error::from(e)))?,
                 Observed::Ready(())
             );
             if !src_ok || !tgt_ok {
@@ -921,7 +979,7 @@ pub(crate) fn probe_pair_sharing_live(
 pub fn probe_pair_sharing_fresh(
     donor_path: &Path,
     target_path: &Path,
-) -> Result<Option<PairSharing>, Error> {
+) -> Result<Option<PairSharing>, PairProbeError> {
     #[cfg(all(target_os = "linux", feature = "file-comparison"))]
     {
         let mut local_layout = LayoutBindingCache::new();
@@ -944,7 +1002,7 @@ pub fn probe_pair_sharing_fresh_with_resources(
     donor_path: &Path,
     target_path: &Path,
     resources: &ObservationResources,
-) -> Result<Option<PairSharing>, Error> {
+) -> Result<Option<PairSharing>, PairProbeError> {
     #[cfg(all(target_os = "linux", feature = "file-comparison"))]
     {
         probe_pair_sharing_fresh_inner(
@@ -971,16 +1029,20 @@ pub fn probe_pair_sharing_fresh_with_resources(
 pub fn probe_pair_inode_relation_fresh(
     donor_path: &Path,
     target_path: &Path,
-) -> Result<Option<InodeRelation>, Error> {
-    let donor_meta = fs::symlink_metadata(donor_path).map_err(|source| Error::Io {
-        path: donor_path.to_path_buf(),
-        operation: "stat donor for inode privacy check",
-        source,
+) -> Result<Option<InodeRelation>, PairProbeError> {
+    let donor_meta = fs::symlink_metadata(donor_path).map_err(|source| {
+        PairProbeError::donor(Error::Io {
+            path: donor_path.to_path_buf(),
+            operation: "stat donor for inode privacy check",
+            source,
+        })
     })?;
-    let target_meta = fs::symlink_metadata(target_path).map_err(|source| Error::Io {
-        path: target_path.to_path_buf(),
-        operation: "stat target for inode privacy check",
-        source,
+    let target_meta = fs::symlink_metadata(target_path).map_err(|source| {
+        PairProbeError::target(Error::Io {
+            path: target_path.to_path_buf(),
+            operation: "stat target for inode privacy check",
+            source,
+        })
     })?;
     if !donor_meta.file_type().is_file() || !target_meta.file_type().is_file() {
         return Ok(None);
@@ -1014,7 +1076,7 @@ pub fn probe_pair_sharing_verify_repaired(
     target_path: &Path,
     donor_cache: &mut DonorSharingCache,
     resources: &ObservationResources,
-) -> Result<Option<PairSharing>, Error> {
+) -> Result<Option<PairSharing>, PairProbeError> {
     #[cfg(all(target_os = "linux", feature = "file-comparison"))]
     {
         probe_pair_sharing_with_cache(
@@ -1038,7 +1100,7 @@ fn probe_pair_sharing_fresh_inner(
     donor_path: &Path,
     target_path: &Path,
     layout_cache: LayoutCacheRef<'_>,
-) -> Result<Option<PairSharing>, Error> {
+) -> Result<Option<PairSharing>, PairProbeError> {
     let mut fresh_cache = DonorSharingCache::new();
     probe_pair_sharing_with_cache(
         0,
@@ -1058,16 +1120,20 @@ fn probe_pair_sharing_with_cache(
     donor_cache: &mut DonorSharingCache,
     layout_cache: LayoutCacheRef<'_>,
     refresh_non_ready_donor: bool,
-) -> Result<Option<PairSharing>, Error> {
-    let donor_meta = fs::symlink_metadata(donor_path).map_err(|source| Error::Io {
-        path: donor_path.to_path_buf(),
-        operation: "stat donor for sharing verification",
-        source,
+) -> Result<Option<PairSharing>, PairProbeError> {
+    let donor_meta = fs::symlink_metadata(donor_path).map_err(|source| {
+        PairProbeError::donor(Error::Io {
+            path: donor_path.to_path_buf(),
+            operation: "stat donor for sharing verification",
+            source,
+        })
     })?;
-    let target_meta = fs::symlink_metadata(target_path).map_err(|source| Error::Io {
-        path: target_path.to_path_buf(),
-        operation: "stat target for sharing verification",
-        source,
+    let target_meta = fs::symlink_metadata(target_path).map_err(|source| {
+        PairProbeError::target(Error::Io {
+            path: target_path.to_path_buf(),
+            operation: "stat target for sharing verification",
+            source,
+        })
     })?;
     if !donor_meta.file_type().is_file()
         || !target_meta.file_type().is_file()
@@ -1076,7 +1142,7 @@ fn probe_pair_sharing_with_cache(
         return Ok(None);
     }
 
-    match probe_pair_sharing_live(
+    probe_pair_sharing_live(
         slot_idx,
         donor_path,
         &donor_meta,
@@ -1085,32 +1151,28 @@ fn probe_pair_sharing_with_cache(
         donor_cache,
         layout_cache,
         refresh_non_ready_donor,
-    ) {
-        Ok(pair) => Ok(Some(pair)),
-        Err(arc_err) => match Arc::try_unwrap(arc_err) {
-            Ok(err) => Err(err),
-            Err(arc_err) => Err(Error::Refused {
-                path: target_path.to_path_buf(),
-                source: arc_err.to_string().into(),
-            }),
-        },
-    }
+    )
+    .map(Some)
 }
 
 #[cfg(not(all(target_os = "linux", feature = "file-comparison")))]
 fn probe_pair_sharing_fresh_fallback(
     donor_path: &Path,
     target_path: &Path,
-) -> Result<Option<PairSharing>, Error> {
-    let donor_meta = fs::symlink_metadata(donor_path).map_err(|source| Error::Io {
-        path: donor_path.to_path_buf(),
-        operation: "stat donor for sharing verification",
-        source,
+) -> Result<Option<PairSharing>, PairProbeError> {
+    let donor_meta = fs::symlink_metadata(donor_path).map_err(|source| {
+        PairProbeError::donor(Error::Io {
+            path: donor_path.to_path_buf(),
+            operation: "stat donor for sharing verification",
+            source,
+        })
     })?;
-    let target_meta = fs::symlink_metadata(target_path).map_err(|source| Error::Io {
-        path: target_path.to_path_buf(),
-        operation: "stat target for sharing verification",
-        source,
+    let target_meta = fs::symlink_metadata(target_path).map_err(|source| {
+        PairProbeError::target(Error::Io {
+            path: target_path.to_path_buf(),
+            operation: "stat target for sharing verification",
+            source,
+        })
     })?;
     if !donor_meta.file_type().is_file()
         || !target_meta.file_type().is_file()
@@ -1692,5 +1754,40 @@ mod tests {
             Some(InodeRelation::DistinctPrivateInode)
         );
         assert_eq!(probe_pair_inode_relation_fresh(&donor, &dir).unwrap(), None);
+    }
+
+    #[test]
+    fn pair_probes_attribute_donor_vs_target_failures_with_typed_side() {
+        use crate::test_support::{Fixture, file};
+
+        assert_eq!(inode_privacy_backend_available(), cfg!(unix));
+
+        let fixture = Fixture::new();
+        let existing_donor = fixture.original.join("present");
+        let existing_target = fixture.target.join("present");
+        let missing_donor = fixture.original.join("missing");
+        let missing_target = fixture.target.join("missing");
+        file(&existing_donor, b"abc");
+        file(&existing_target, b"abc");
+
+        let err_donor_inode =
+            probe_pair_inode_relation_fresh(&missing_donor, &existing_target).unwrap_err();
+        assert_eq!(err_donor_inode.side(), Side::Original);
+        assert_eq!(err_donor_inode.error().path(), missing_donor);
+
+        let err_target_inode =
+            probe_pair_inode_relation_fresh(&existing_donor, &missing_target).unwrap_err();
+        assert_eq!(err_target_inode.side(), Side::Target);
+        assert_eq!(err_target_inode.error().path(), missing_target);
+
+        let err_donor_sharing =
+            probe_pair_sharing_fresh(&missing_donor, &existing_target).unwrap_err();
+        assert_eq!(err_donor_sharing.side(), Side::Original);
+        assert_eq!(err_donor_sharing.error().path(), missing_donor);
+
+        let err_target_sharing =
+            probe_pair_sharing_fresh(&existing_donor, &missing_target).unwrap_err();
+        assert_eq!(err_target_sharing.side(), Side::Target);
+        assert_eq!(err_target_sharing.error().path(), missing_target);
     }
 }

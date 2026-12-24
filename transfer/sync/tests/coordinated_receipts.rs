@@ -724,3 +724,214 @@ fn tag_only_directory_xattr_change_is_counted_and_quiet_repeat_is_zero() {
     );
     assert_eq!(repeat.lanes[0].accounting.progress, Progress::default());
 }
+
+/// Regression (`recheck2` P1): paired sharing probe (`probe_pair_sharing`) MUST preserve typed
+/// donor vs target attribution when either side returns `EACCES`, and changed-file donor `EACCES`
+/// must continue attributing to `FailureSide::Donor` (`open_donor`).
+#[cfg(all(target_os = "linux", feature = "file-comparison"))]
+#[test]
+fn paired_sharing_probe_and_changed_file_preserve_donor_vs_target_error_side() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::time::{Duration, SystemTime};
+
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("SKIPPED: running as root bypasses chmod 0000");
+        return;
+    }
+
+    struct RestoreMode(PathBuf);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o644));
+        }
+    }
+
+    let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_760_000_000);
+    let set_mtime = |p: &Path| {
+        fs::File::options()
+            .write(true)
+            .open(p)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+    };
+
+    let policy = MirrorEffectPolicy::default().with_sharing_policy(
+        SharingPolicy::VerifyRepairedShared {
+            require_private_inode: true,
+            on_unknown: UnknownSharingAction::Keep,
+        },
+    );
+    let opts = ScopeOptions {
+        copy_policy: CopyPolicy::ReflinkRequired,
+        ..ScopeOptions::default()
+    };
+
+    // 1. Equal file with donor chmod 0000 -> FailureSide::Donor and donor path in Issue + Receipt!
+    {
+        let s = Scratch::new("probe-pair-sharing-donor-eacces");
+        let donor = s.path("donor");
+        let target = s.path("target");
+        write_file(donor.join("cache/item"), &[b'x'; 64]);
+        write_file(target.join("cache/item"), &[b'x'; 64]);
+        set_mtime(&donor.join("cache/item"));
+        set_mtime(&target.join("cache/item"));
+        let old_target_ino = fs::symlink_metadata(target.join("cache/item"))
+            .unwrap()
+            .ino();
+
+        let _restore = RestoreMode(donor.join("cache/item"));
+        set_mode(donor.join("cache/item"), 0o000);
+
+        let report = SyncStream::bind(
+            ObserveAll::default(),
+            policy.clone(),
+            &donor,
+            vec![StreamLaneSpec::writer(&target, opts.clone())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        let lane = &report.lanes[0];
+        let fail = lane
+            .project_failure_with_roots(&donor, &target)
+            .expect("donor EACCES during probe_pair_sharing must fail");
+        let receipt = lane
+            .project_failure_receipt_with_roots(&donor, &target)
+            .expect("receipt expected");
+
+        assert_eq!(fail.primary.operation, "probe_pair_sharing");
+        assert_eq!(fail.side(), Some(FailureSide::Donor));
+        assert_eq!(fail.disposition(), Some(FailureDisposition::PreRetirement));
+        assert_eq!(fail.primary.path, donor.join("cache/item"));
+        assert_eq!(fail.raw_os_error(), Some(libc::EACCES));
+
+        assert_eq!(receipt.primary.stage, "probe_pair_sharing");
+        assert_eq!(receipt.primary.side, Some(FailureSide::Donor));
+        assert_eq!(
+            receipt.primary.disposition,
+            Some(FailureDisposition::PreRetirement)
+        );
+        assert_eq!(receipt.primary.path, donor.join("cache/item"));
+        assert_eq!(receipt.primary.relative, PathBuf::from("cache/item"));
+        assert_eq!(receipt.primary.raw_os_error, Some(libc::EACCES));
+        assert_eq!(
+            fs::symlink_metadata(target.join("cache/item"))
+                .unwrap()
+                .ino(),
+            old_target_ino,
+            "old target inode must survive pre-retirement donor probe error"
+        );
+    }
+
+    // 2. Equal file with target chmod 0000 -> FailureSide::Target and target path in Issue + Receipt!
+    {
+        let s = Scratch::new("probe-pair-sharing-target-eacces");
+        let donor = s.path("donor");
+        let target = s.path("target");
+        write_file(donor.join("cache/item"), &[b'x'; 64]);
+        write_file(target.join("cache/item"), &[b'x'; 64]);
+        set_mtime(&donor.join("cache/item"));
+        set_mtime(&target.join("cache/item"));
+        let old_target_ino = fs::symlink_metadata(target.join("cache/item"))
+            .unwrap()
+            .ino();
+
+        let _restore = RestoreMode(target.join("cache/item"));
+        set_mode(target.join("cache/item"), 0o000);
+
+        let report = SyncStream::bind(
+            ObserveAll::default(),
+            policy.clone(),
+            &donor,
+            vec![StreamLaneSpec::writer(&target, opts.clone())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        let lane = &report.lanes[0];
+        let fail = lane
+            .project_failure_with_roots(&donor, &target)
+            .expect("target EACCES during probe_pair_sharing must fail");
+        let receipt = lane
+            .project_failure_receipt_with_roots(&donor, &target)
+            .expect("receipt expected");
+
+        assert_eq!(fail.primary.operation, "probe_pair_sharing");
+        assert_eq!(fail.side(), Some(FailureSide::Target));
+        assert_eq!(fail.disposition(), Some(FailureDisposition::PreRetirement));
+        assert_eq!(fail.primary.path, target.join("cache/item"));
+        assert_eq!(fail.raw_os_error(), Some(libc::EACCES));
+
+        assert_eq!(receipt.primary.stage, "probe_pair_sharing");
+        assert_eq!(receipt.primary.side, Some(FailureSide::Target));
+        assert_eq!(
+            receipt.primary.disposition,
+            Some(FailureDisposition::PreRetirement)
+        );
+        assert_eq!(receipt.primary.path, target.join("cache/item"));
+        assert_eq!(receipt.primary.relative, PathBuf::from("cache/item"));
+        assert_eq!(receipt.primary.raw_os_error, Some(libc::EACCES));
+        assert_eq!(
+            fs::symlink_metadata(target.join("cache/item"))
+                .unwrap()
+                .ino(),
+            old_target_ino
+        );
+    }
+
+    // 3. Changed file with donor chmod 0000 -> open_donor, FailureSide::Donor, donor path.
+    {
+        let s = Scratch::new("changed-file-donor-eacces");
+        let donor = s.path("donor");
+        let target = s.path("target");
+        write_file(donor.join("cache/item"), &[b'd'; 80]);
+        write_file(target.join("cache/item"), &[b't'; 64]);
+        let old_target_ino = fs::symlink_metadata(target.join("cache/item"))
+            .unwrap()
+            .ino();
+
+        let _restore = RestoreMode(donor.join("cache/item"));
+        set_mode(donor.join("cache/item"), 0o000);
+
+        let report = SyncStream::bind(
+            ObserveAll::default(),
+            policy,
+            &donor,
+            vec![StreamLaneSpec::writer(&target, opts)],
+            SyncStreamConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap();
+
+        let lane = &report.lanes[0];
+        let fail = lane
+            .project_failure_with_roots(&donor, &target)
+            .expect("donor EACCES on changed file must fail");
+        let receipt = lane
+            .project_failure_receipt_with_roots(&donor, &target)
+            .expect("receipt expected");
+
+        assert_eq!(fail.primary.operation, "open_donor");
+        assert_eq!(fail.side(), Some(FailureSide::Donor));
+        assert_eq!(fail.disposition(), Some(FailureDisposition::PreRetirement));
+        assert_eq!(fail.primary.path, donor.join("cache/item"));
+        assert_eq!(fail.raw_os_error(), Some(libc::EACCES));
+
+        assert_eq!(receipt.primary.stage, "open_donor");
+        assert_eq!(receipt.primary.side, Some(FailureSide::Donor));
+        assert_eq!(receipt.primary.path, donor.join("cache/item"));
+        assert_eq!(receipt.primary.raw_os_error, Some(libc::EACCES));
+        assert_eq!(
+            fs::symlink_metadata(target.join("cache/item"))
+                .unwrap()
+                .ino(),
+            old_target_ino
+        );
+    }
+}

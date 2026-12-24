@@ -3824,9 +3824,17 @@ fn verify_repaired_pair(
             }
             Err(err) => {
                 accounting.sharing_mut().sharing_verification_unmet += 1;
-                return Err(EffectError::from_inspect("verify_privacy", rel, &err));
+                return Err(EffectError::from_pair_probe("verify_privacy", rel, &err));
             }
         };
+        if plan.require_private_inode && inode == InodeRelation::Unavailable {
+            accounting.sharing_mut().sharing_verification_unmet += 1;
+            return Err(EffectError::unsupported(
+                "verify_privacy",
+                rel,
+                "inode privacy inspection requires Unix inode/link-count metadata",
+            ));
+        }
         if plan.require_private_inode && inode != InodeRelation::DistinctPrivateInode {
             accounting.sharing_mut().sharing_verification_unmet += 1;
             return Err(EffectError::refused(
@@ -3857,9 +3865,18 @@ fn verify_repaired_pair(
         }
         Err(err) => {
             accounting.sharing_mut().sharing_verification_unmet += 1;
-            return Err(EffectError::from_inspect("verify_sharing", rel, &err));
+            return Err(EffectError::from_pair_probe("verify_sharing", rel, &err));
         }
     };
+
+    if plan.require_private_inode && fresh.inode == InodeRelation::Unavailable {
+        accounting.sharing_mut().sharing_verification_unmet += 1;
+        return Err(EffectError::unsupported(
+            "verify_sharing",
+            rel,
+            "inode privacy inspection requires Unix inode/link-count metadata",
+        ));
+    }
 
     let privacy_ok =
         !plan.require_private_inode || fresh.inode == InodeRelation::DistinctPrivateInode;
@@ -5402,5 +5419,130 @@ mod tests {
             "final basename must remain absent on disk while staged"
         );
         assert!(stage_path.is_dir());
+    }
+
+    #[test]
+    fn verify_repaired_pair_attributes_donor_vs_target_failures_with_typed_side() {
+        use super::super::policy::FailureSide;
+
+        let dir = tempfile::tempdir().unwrap();
+        let existing_donor = dir.path().join("donor.bin");
+        let existing_target = dir.path().join("target.bin");
+        let missing_donor = dir.path().join("missing_donor.bin");
+        let missing_target = dir.path().join("missing_target.bin");
+        fs::write(&existing_donor, b"payload").unwrap();
+        fs::write(&existing_target, b"payload").unwrap();
+
+        let resources = ObservationResources::default();
+        let mut cache = DonorSharingCache::new();
+
+        for (verify_extents, expected_stage) in
+            [(false, "verify_privacy"), (true, "verify_sharing")]
+        {
+            let plan = SharingRenewalPlan {
+                privacy_repair: true,
+                sharing_repair: verify_extents,
+                require_private_inode: true,
+                require_shared_extents: verify_extents,
+                requires_reflink: verify_extents,
+                verify_after_install: true,
+                verify_extents,
+            };
+            let mut accounting = ScopeAccounting::default();
+
+            let err_donor = verify_repaired_pair(
+                0,
+                &missing_donor,
+                &existing_target,
+                Path::new("item.bin"),
+                plan,
+                &mut cache,
+                &resources,
+                &mut accounting,
+            )
+            .unwrap_err();
+            assert_eq!(err_donor.stage, expected_stage);
+            assert_eq!(err_donor.side, FailureSide::Donor);
+
+            let err_target = verify_repaired_pair(
+                0,
+                &existing_donor,
+                &missing_target,
+                Path::new("item.bin"),
+                plan,
+                &mut cache,
+                &resources,
+                &mut accounting,
+            )
+            .unwrap_err();
+            assert_eq!(err_target.stage, expected_stage);
+            assert_eq!(err_target.side, FailureSide::Target);
+        }
+
+        // On Linux with `file-comparison` as non-root, also cover chmod 0000 open failure
+        // inside `probe_pair_sharing_verify_repaired` (donor vs target EACCES).
+        #[cfg(all(target_os = "linux", feature = "file-comparison"))]
+        if unsafe { libc::geteuid() } != 0 {
+            use std::os::unix::fs::PermissionsExt;
+
+            struct RestoreMode(PathBuf);
+            impl Drop for RestoreMode {
+                fn drop(&mut self) {
+                    let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o644));
+                }
+            }
+
+            let plan = SharingRenewalPlan {
+                privacy_repair: false,
+                sharing_repair: true,
+                require_private_inode: true,
+                require_shared_extents: true,
+                requires_reflink: true,
+                verify_after_install: true,
+                verify_extents: true,
+            };
+
+            {
+                let _guard = RestoreMode(existing_donor.clone());
+                fs::set_permissions(&existing_donor, fs::Permissions::from_mode(0o000)).unwrap();
+                let mut fresh_cache = DonorSharingCache::new();
+                let mut accounting = ScopeAccounting::default();
+                let err = verify_repaired_pair(
+                    0,
+                    &existing_donor,
+                    &existing_target,
+                    Path::new("item.bin"),
+                    plan,
+                    &mut fresh_cache,
+                    &resources,
+                    &mut accounting,
+                )
+                .unwrap_err();
+                assert_eq!(err.stage, "verify_sharing");
+                assert_eq!(err.side, FailureSide::Donor);
+                assert_eq!(err.kind.raw_os_error(), Some(libc::EACCES));
+            }
+
+            {
+                let _guard = RestoreMode(existing_target.clone());
+                fs::set_permissions(&existing_target, fs::Permissions::from_mode(0o000)).unwrap();
+                let mut fresh_cache = DonorSharingCache::new();
+                let mut accounting = ScopeAccounting::default();
+                let err = verify_repaired_pair(
+                    0,
+                    &existing_donor,
+                    &existing_target,
+                    Path::new("item.bin"),
+                    plan,
+                    &mut fresh_cache,
+                    &resources,
+                    &mut accounting,
+                )
+                .unwrap_err();
+                assert_eq!(err.stage, "verify_sharing");
+                assert_eq!(err.side, FailureSide::Target);
+                assert_eq!(err.kind.raw_os_error(), Some(libc::EACCES));
+            }
+        }
     }
 }

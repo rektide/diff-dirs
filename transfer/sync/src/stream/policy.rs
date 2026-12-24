@@ -13,9 +13,9 @@ use diff_dirs_tree_inspect::observation::{
     Sides, SourceObservation,
 };
 use diff_dirs_tree_inspect::{
-    Comparison, Error as InspectError, InodeRelation, Kind, PairSharing, SharingUnknownReason,
-    SharingVerdict, XattrNamespace, XattrObservation, XattrSet, pair_sharing_backend_available,
-    xattrs_equal,
+    Comparison, Error as InspectError, InodeRelation, Kind, PairProbeError, PairSharing,
+    SharingUnknownReason, SharingVerdict, Side, XattrNamespace, XattrObservation, XattrSet,
+    inode_privacy_backend_available, pair_sharing_backend_available, xattrs_equal,
 };
 use serde::{Deserialize, Serialize};
 
@@ -383,8 +383,13 @@ impl EqualFileSharingDecision {
 }
 
 /// Pure evaluation of a metadata-derived [`InodeRelation`] when receiver inode privacy is required.
-#[inline]
-pub const fn evaluate_inode_privacy(inode: InodeRelation) -> EqualFileSharingDecision {
+///
+/// Fails closed with [`EffectErrorKind::Unsupported`] on [`InodeRelation::Unavailable`] rather
+/// than silently claiming [`SharingSlotAction::Keep`].
+pub fn evaluate_inode_privacy(
+    inode: InodeRelation,
+    relative: &Path,
+) -> Result<EqualFileSharingDecision, EffectError> {
     let (privacy_unsatisfied, action) = match inode {
         InodeRelation::SameInode => (
             true,
@@ -395,20 +400,30 @@ pub const fn evaluate_inode_privacy(inode: InodeRelation) -> EqualFileSharingDec
             SharingSlotAction::Renew(SharingRenewalTrigger::LinkedTarget),
         ),
         InodeRelation::DistinctPrivateInode => (false, SharingSlotAction::Keep),
+        InodeRelation::Unavailable => {
+            return Err(EffectError::unsupported(
+                "sharing",
+                relative,
+                "inode privacy inspection requires Unix inode/link-count metadata",
+            ));
+        }
     };
-    EqualFileSharingDecision::PrivacyEvaluated {
+    Ok(EqualFileSharingDecision::PrivacyEvaluated {
         inode,
         privacy_unsatisfied,
         action,
-    }
+    })
 }
 
 /// Validate sharing policy configuration and platform backend availability before any mutation.
 ///
 /// - Rejects `renew_equal_files && sharing_policy != SharingPolicy::Disabled` with
 ///   [`EffectErrorKind::InvalidChoice`].
+/// - Rejects [`SharingPolicy::EnsurePrivateInode`] and any extent-sharing policy with
+///   `require_private_inode: true` with [`EffectErrorKind::Unsupported`] when
+///   `!inode_privacy_backend_available()`.
 /// - Accepts [`SharingPolicy::EnsurePrivateInode`] under EVERY [`CopyPolicy`] and even when
-///   `!pair_sharing_backend_available()` (returning [`SharingValidation::Ready`]), since
+///   `!pair_sharing_backend_available()` on Unix (returning [`SharingValidation::Ready`]), since
 ///   inode privatization uses pure `Metadata` checks and works with any copy or reflink.
 /// - For extent-sharing policies (`BestEffortShared` / `VerifyRepairedShared`):
 ///   - Rejects explicit `copy_policy` other than [`CopyPolicy::ReflinkRequired`] with
@@ -424,6 +439,24 @@ pub fn validate_sharing_policy(
     copy_policy: Option<CopyPolicy>,
     relative: &Path,
 ) -> Result<SharingValidation, EffectError> {
+    validate_sharing_policy_with_backends(
+        sharing_policy,
+        renew_equal_files,
+        copy_policy,
+        relative,
+        inode_privacy_backend_available(),
+        pair_sharing_backend_available(),
+    )
+}
+
+fn validate_sharing_policy_with_backends(
+    sharing_policy: SharingPolicy,
+    renew_equal_files: bool,
+    copy_policy: Option<CopyPolicy>,
+    relative: &Path,
+    inode_privacy_available: bool,
+    extent_backend_available: bool,
+) -> Result<SharingValidation, EffectError> {
     if sharing_policy == SharingPolicy::Disabled {
         return Ok(SharingValidation::Disabled);
     }
@@ -434,21 +467,29 @@ pub fn validate_sharing_policy(
             "renew_equal_files cannot be combined with an active SharingPolicy",
         ));
     }
+    if sharing_policy.requires_reflink() {
+        match copy_policy {
+            Some(CopyPolicy::ReflinkRequired) | None => {}
+            Some(_) => {
+                return Err(EffectError::invalid_choice(
+                    "select",
+                    relative,
+                    "active SharingPolicy requires CopyPolicy::ReflinkRequired",
+                ));
+            }
+        }
+    }
+    if sharing_policy.require_private_inode() && !inode_privacy_available {
+        return Err(EffectError::unsupported(
+            "sharing",
+            relative,
+            "inode privacy inspection requires Unix inode/link-count metadata",
+        ));
+    }
     if !sharing_policy.requires_extent_backend() {
         return Ok(SharingValidation::Ready);
     }
-    match copy_policy {
-        Some(CopyPolicy::ReflinkRequired) => {}
-        Some(_) => {
-            return Err(EffectError::invalid_choice(
-                "select",
-                relative,
-                "active SharingPolicy requires CopyPolicy::ReflinkRequired",
-            ));
-        }
-        None => {}
-    }
-    if !pair_sharing_backend_available() {
+    if !extent_backend_available {
         return Err(EffectError::unsupported(
             "sharing",
             relative,
@@ -465,11 +506,13 @@ pub fn validate_sharing_policy(
 /// Pure evaluation of one probed [`PairSharing`] observation under [`SharingPolicy`].
 ///
 /// - Under [`SharingPolicy::EnsurePrivateInode`], evaluates `pair.inode` directly without
-///   requiring an extent backend (does not fail on `BackendUnavailable`).
+///   requiring an extent backend (does not fail on `BackendUnavailable`, but fails closed
+///   with [`EffectErrorKind::Unsupported`] on [`InodeRelation::Unavailable`]).
 /// - Under `BestEffortShared` / `VerifyRepairedShared`, defensively fails closed with
 ///   [`EffectErrorKind::Unsupported`] on [`SharingUnknownReason::BackendUnavailable`]
-///   (regardless of `require_private_inode` or `on_unknown`), never silently mapping an
-///   unavailable backend to `Keep` or `Renew`.
+///   (regardless of `require_private_inode` or `on_unknown`), and on
+///   [`InodeRelation::Unavailable`] when `require_private_inode` is `true`, never silently
+///   mapping an unavailable backend to `Keep` or `Renew`.
 pub fn evaluate_pair_sharing(
     pair: PairSharing,
     sharing_policy: SharingPolicy,
@@ -477,7 +520,7 @@ pub fn evaluate_pair_sharing(
 ) -> Result<EqualFileSharingDecision, EffectError> {
     let (require_private_inode, on_unknown) = match sharing_policy {
         SharingPolicy::Disabled => return Ok(EqualFileSharingDecision::Disabled),
-        SharingPolicy::EnsurePrivateInode => return Ok(evaluate_inode_privacy(pair.inode)),
+        SharingPolicy::EnsurePrivateInode => return evaluate_inode_privacy(pair.inode, relative),
         SharingPolicy::BestEffortShared {
             require_private_inode,
             on_unknown,
@@ -496,6 +539,14 @@ pub fn evaluate_pair_sharing(
         ));
     }
 
+    if require_private_inode && pair.inode == InodeRelation::Unavailable {
+        return Err(EffectError::unsupported(
+            "sharing",
+            relative,
+            "inode privacy inspection requires Unix inode/link-count metadata",
+        ));
+    }
+
     let privacy_unsatisfied =
         require_private_inode && pair.inode != InodeRelation::DistinctPrivateInode;
     let action = if privacy_unsatisfied {
@@ -504,8 +555,8 @@ pub fn evaluate_pair_sharing(
             InodeRelation::DistinctMultiplyLinkedInode => {
                 SharingSlotAction::Renew(SharingRenewalTrigger::LinkedTarget)
             }
-            InodeRelation::DistinctPrivateInode => {
-                unreachable!("privacy_unsatisfied is false for DistinctPrivateInode")
+            InodeRelation::DistinctPrivateInode | InodeRelation::Unavailable => {
+                unreachable!("privacy_unsatisfied is false for DistinctPrivateInode and Unavailable fails above")
             }
         }
     } else {
@@ -673,7 +724,7 @@ impl SharingAccounting {
                 InodeRelation::DistinctMultiplyLinkedInode => {
                     self.observed_linked_target_files += 1
                 }
-                InodeRelation::DistinctPrivateInode => {}
+                InodeRelation::DistinctPrivateInode | InodeRelation::Unavailable => {}
             },
             EqualFileSharingDecision::Evaluated {
                 observed, action, ..
@@ -684,7 +735,7 @@ impl SharingAccounting {
                     InodeRelation::DistinctMultiplyLinkedInode => {
                         self.observed_linked_target_files += 1
                     }
-                    InodeRelation::DistinctPrivateInode => {}
+                    InodeRelation::DistinctPrivateInode | InodeRelation::Unavailable => {}
                 }
                 match observed.verdict {
                     SharingVerdict::FullyShared { shared_bytes } => {
@@ -1221,6 +1272,21 @@ impl EffectError {
             }
         };
         Self::with_kind(kind, stage, relative, err.to_string())
+    }
+
+    /// Construct a typed [`EffectError`] from a [`PairProbeError`], preserving whether the
+    /// failure occurred on the donor ([`Side::Original`] -> [`FailureSide::Donor`]) or target
+    /// ([`Side::Target`] -> [`FailureSide::Target`]) side without path-prefix heuristics.
+    pub fn from_pair_probe(
+        stage: &'static str,
+        relative: impl Into<PathBuf>,
+        err: &PairProbeError,
+    ) -> Self {
+        let base = Self::from_inspect(stage, relative, err.error());
+        match err.side() {
+            Side::Original => base.on_donor(),
+            Side::Target => base,
+        }
     }
 
     pub fn from_io(stage: &'static str, relative: impl Into<PathBuf>, err: &io::Error) -> Self {
@@ -1840,6 +1906,13 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 "active SharingPolicy requires CopyPolicy::ReflinkRequired",
             ));
         }
+        if sharing_policy.require_private_inode() && !inode_privacy_backend_available() {
+            return Err(EffectError::unsupported(
+                "sharing",
+                self.entry(slot_idx).rel,
+                "inode privacy inspection requires Unix inode/link-count metadata",
+            ));
+        }
         if sharing_policy.requires_extent_backend() && !pair_sharing_backend_available() {
             return Err(EffectError::unsupported(
                 "sharing",
@@ -1865,7 +1938,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
             let Some(inode) = self.classify_pair_inode_relation(slot_idx)? else {
                 return Ok(EqualFileSharingDecision::NotApplicable);
             };
-            evaluate_inode_privacy(inode)
+            evaluate_inode_privacy(inode, self.entry(slot_idx).rel)?
         } else {
             // Extent-sharing modes (`BestEffortShared` / `VerifyRepairedShared`): check inode
             // privacy from Metadata FIRST (independent of file length) so an unequal-length
@@ -1885,7 +1958,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
                     if let Some(inode) = metadata_inode
                         && inode != InodeRelation::DistinctPrivateInode
                     {
-                        evaluate_inode_privacy(inode)
+                        evaluate_inode_privacy(inode, self.entry(slot_idx).rel)?
                     } else {
                         return Ok(EqualFileSharingDecision::NotApplicable);
                     }
@@ -2029,7 +2102,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
         let rel = self.slot_rel(slot_idx)?;
         self.lane
             .classify_pair_inode_relation(slot_idx)
-            .map_err(|e| EffectError::from_inspect("classify_pair_inode_relation", rel, &e))
+            .map_err(|e| EffectError::from_pair_probe("classify_pair_inode_relation", rel, &e))
     }
 
     /// Lazily probe pairwise Btrfs extent sharing and inode-privacy relation for a paired
@@ -2046,7 +2119,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
         let rel = self.slot_rel(slot_idx)?;
         self.lane
             .probe_pair_sharing(slot_idx)
-            .map_err(|e| EffectError::from_inspect("probe_pair_sharing", rel, &e))
+            .map_err(|e| EffectError::from_pair_probe("probe_pair_sharing", rel, &e))
     }
 
     #[inline]
@@ -3838,7 +3911,7 @@ mod tests {
             ),
             (InodeRelation::DistinctPrivateInode, false, None),
         ] {
-            let d_meta = evaluate_inode_privacy(inode);
+            let d_meta = evaluate_inode_privacy(inode, rel).unwrap();
             let d_pair = evaluate_pair_sharing(
                 PairSharing {
                     verdict: SharingVerdict::Unknown(SharingUnknownReason::BackendUnavailable),
@@ -4199,18 +4272,156 @@ mod tests {
         // FIEMAP observation_probes, and leaves already-private accounting empty.
         let mut priv_acc = SharingAccounting::default();
         priv_acc.record_observation(
-            evaluate_inode_privacy(InodeRelation::DistinctPrivateInode),
+            evaluate_inode_privacy(InodeRelation::DistinctPrivateInode, rel).unwrap(),
             64,
         );
         assert!(priv_acc.is_empty());
         priv_acc.record_observation(
-            evaluate_inode_privacy(InodeRelation::DistinctMultiplyLinkedInode),
+            evaluate_inode_privacy(InodeRelation::DistinctMultiplyLinkedInode, rel).unwrap(),
             63,
         );
-        priv_acc.record_observation(evaluate_inode_privacy(InodeRelation::SameInode), 64);
+        priv_acc.record_observation(
+            evaluate_inode_privacy(InodeRelation::SameInode, rel).unwrap(),
+            64,
+        );
         assert!(!priv_acc.is_empty());
         assert_eq!(priv_acc.observation_probes, 0);
         assert_eq!(priv_acc.observed_linked_target_files, 1);
         assert_eq!(priv_acc.observed_same_inode_files, 1);
+    }
+
+    #[test]
+    fn unavailable_inode_privacy_fails_closed_across_validation_and_evaluators() {
+        let rel = Path::new("cache/item.bin");
+
+        // 1. evaluate_inode_privacy(InodeRelation::Unavailable) fails closed with Unsupported.
+        let err = evaluate_inode_privacy(InodeRelation::Unavailable, rel).unwrap_err();
+        assert_eq!(err.kind, EffectErrorKind::Unsupported);
+        assert_eq!(err.stage, "sharing");
+        assert_eq!(err.relative, rel);
+
+        // 2. evaluate_pair_sharing with InodeRelation::Unavailable fails closed when privacy is required.
+        let unavailable_pair = PairSharing {
+            verdict: SharingVerdict::FullyShared { shared_bytes: 8192 },
+            inode: InodeRelation::Unavailable,
+        };
+        for policy in [
+            SharingPolicy::EnsurePrivateInode,
+            SharingPolicy::BestEffortShared {
+                require_private_inode: true,
+                on_unknown: UnknownSharingAction::Keep,
+            },
+            SharingPolicy::VerifyRepairedShared {
+                require_private_inode: true,
+                on_unknown: UnknownSharingAction::Keep,
+            },
+        ] {
+            let err = evaluate_pair_sharing(unavailable_pair, policy, rel).unwrap_err();
+            assert_eq!(err.kind, EffectErrorKind::Unsupported, "{policy:?}");
+            assert_eq!(err.stage, "sharing", "{policy:?}");
+        }
+
+        // When require_private_inode == false, extent-sharing evaluation does not require inode privacy.
+        let shared_only = evaluate_pair_sharing(
+            unavailable_pair,
+            SharingPolicy::VerifyRepairedShared {
+                require_private_inode: false,
+                on_unknown: UnknownSharingAction::Keep,
+            },
+            rel,
+        )
+        .unwrap();
+        assert_eq!(
+            shared_only,
+            EqualFileSharingDecision::Evaluated {
+                observed: unavailable_pair,
+                privacy_unsatisfied: false,
+                action: SharingSlotAction::Keep,
+            }
+        );
+
+        // 3. Simulated non-Unix validation (`inode_privacy_available = false`):
+        //    - Disabled still succeeds.
+        assert_eq!(
+            validate_sharing_policy_with_backends(
+                SharingPolicy::Disabled,
+                false,
+                Some(CopyPolicy::Copy),
+                rel,
+                false,
+                false,
+            )
+            .unwrap(),
+            SharingValidation::Disabled
+        );
+
+        //    - EnsurePrivateInode fails pre-mutation with Unsupported under EVERY CopyPolicy.
+        for cp in [
+            None,
+            Some(CopyPolicy::Copy),
+            Some(CopyPolicy::ReflinkOrCopy),
+            Some(CopyPolicy::ReflinkRequired),
+        ] {
+            let err = validate_sharing_policy_with_backends(
+                SharingPolicy::EnsurePrivateInode,
+                false,
+                cp,
+                rel,
+                false,
+                true,
+            )
+            .unwrap_err();
+            assert_eq!(err.kind, EffectErrorKind::Unsupported, "{cp:?}");
+            assert_eq!(err.stage, "sharing", "{cp:?}");
+        }
+
+        //    - Extent-sharing policies with require_private_inode: true fail with Unsupported
+        //      even when extent_backend_available is true, while bad CopyPolicy still yields InvalidChoice.
+        for policy in [
+            SharingPolicy::BestEffortShared {
+                require_private_inode: true,
+                on_unknown: UnknownSharingAction::Keep,
+            },
+            SharingPolicy::VerifyRepairedShared {
+                require_private_inode: true,
+                on_unknown: UnknownSharingAction::Keep,
+            },
+        ] {
+            let bad_cp = validate_sharing_policy_with_backends(
+                policy,
+                false,
+                Some(CopyPolicy::Copy),
+                rel,
+                false,
+                true,
+            )
+            .unwrap_err();
+            assert_eq!(bad_cp.kind, EffectErrorKind::InvalidChoice, "{policy:?}");
+
+            for cp in [None, Some(CopyPolicy::ReflinkRequired)] {
+                let err =
+                    validate_sharing_policy_with_backends(policy, false, cp, rel, false, true)
+                        .unwrap_err();
+                assert_eq!(err.kind, EffectErrorKind::Unsupported, "{policy:?} {cp:?}");
+                assert_eq!(err.stage, "sharing", "{policy:?} {cp:?}");
+            }
+        }
+
+        //    - Extent-sharing policy with require_private_inode: false succeeds when extent backend is available.
+        assert_eq!(
+            validate_sharing_policy_with_backends(
+                SharingPolicy::VerifyRepairedShared {
+                    require_private_inode: false,
+                    on_unknown: UnknownSharingAction::Keep,
+                },
+                false,
+                Some(CopyPolicy::ReflinkRequired),
+                rel,
+                false,
+                true,
+            )
+            .unwrap(),
+            SharingValidation::Ready
+        );
     }
 }

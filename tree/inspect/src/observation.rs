@@ -3104,7 +3104,7 @@ impl<C> EnrichableLane<'_, C> {
     pub fn classify_pair_inode_relation(
         &mut self,
         entry_idx: usize,
-    ) -> Result<Option<crate::InodeRelation>, Arc<Error>> {
+    ) -> Result<Option<crate::InodeRelation>, crate::PairProbeError> {
         let (slot_idx, lane_id, is_paired_file) = {
             let lane_data = &self.group.lanes[self.lane_pos];
             let entry = &lane_data.entries[entry_idx];
@@ -3151,8 +3151,12 @@ impl<C> EnrichableLane<'_, C> {
             side: CountSide::Target(lane_id),
         };
 
-        let donor_meta = donor_cell.acquire_metadata(&donor_acquire)?;
-        let target_meta = target_cell.acquire_metadata(&target_acquire)?;
+        let donor_meta = donor_cell
+            .acquire_metadata(&donor_acquire)
+            .map_err(crate::PairProbeError::donor)?;
+        let target_meta = target_cell
+            .acquire_metadata(&target_acquire)
+            .map_err(crate::PairProbeError::target)?;
         if !donor_meta.is_file() || !target_meta.is_file() {
             return Ok(None);
         }
@@ -3175,7 +3179,7 @@ impl<C> EnrichableLane<'_, C> {
     pub fn probe_pair_sharing(
         &mut self,
         entry_idx: usize,
-    ) -> Result<Option<crate::PairSharing>, Arc<Error>> {
+    ) -> Result<Option<crate::PairSharing>, crate::PairProbeError> {
         let (slot_idx, lane_id, is_paired_file) = {
             let lane_data = &self.group.lanes[self.lane_pos];
             let entry = &lane_data.entries[entry_idx];
@@ -3222,8 +3226,12 @@ impl<C> EnrichableLane<'_, C> {
             side: CountSide::Target(lane_id),
         };
 
-        let donor_meta = donor_cell.acquire_metadata(&donor_acquire)?;
-        let target_meta = target_cell.acquire_metadata(&target_acquire)?;
+        let donor_meta = donor_cell
+            .acquire_metadata(&donor_acquire)
+            .map_err(crate::PairProbeError::donor)?;
+        let target_meta = target_cell
+            .acquire_metadata(&target_acquire)
+            .map_err(crate::PairProbeError::target)?;
         if !donor_meta.is_file() || !target_meta.is_file() || donor_meta.len() != target_meta.len()
         {
             return Ok(None);
