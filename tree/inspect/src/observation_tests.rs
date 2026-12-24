@@ -3292,3 +3292,96 @@ fn manifest_observation_does_zero_eager_queries_and_lazy_queries_are_bounded() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn enrichable_lane_classify_pair_inode_relation_is_length_independent_and_zero_fiemap() {
+    use crate::InodeRelation;
+    use std::os::unix::fs::symlink;
+
+    let f = Fixture::new();
+    let outside = f.root.join("outside_alias");
+    file(&f.original.join("unequal_linked"), &[b'd'; 64]);
+    file(&f.target.join("unequal_linked"), &[b'r'; 63]);
+    std::fs::hard_link(f.target.join("unequal_linked"), &outside).unwrap();
+
+    file(&f.original.join("same_inode"), &[b's'; 32]);
+    std::fs::hard_link(f.original.join("same_inode"), f.target.join("same_inode")).unwrap();
+
+    file(&f.original.join("private_unequal"), &[b'a'; 10]);
+    file(&f.target.join("private_unequal"), &[b'b'; 20]);
+
+    symlink("same_inode", f.original.join("sym")).unwrap();
+    symlink("same_inode", f.target.join("sym")).unwrap();
+
+    let resources = Arc::new(ObservationResources::default());
+    let counters = Arc::new(ObservationCounters::new(2));
+    let mut obs = observe_group(
+        &ObserveAll::including_one_sided(),
+        &f.original,
+        Path::new(""),
+        None,
+        vec![
+            GroupLaneRequest {
+                lane: 0,
+                sides: Sides::BOTH,
+                context: (),
+                target_root: &f.target,
+                target_route: None,
+            },
+            GroupLaneRequest {
+                lane: 1,
+                sides: Sides::TARGET_ONLY,
+                context: (),
+                target_root: &f.target,
+                target_route: None,
+            },
+        ],
+        &DirectoryInput::Physical,
+        Execution::Sequential,
+        Arc::clone(&resources),
+        counters,
+    );
+    assert!(obs.failed_lanes.is_empty());
+
+    let find = |group: &crate::ObservedGroup<()>, lane_id: usize, name: &str| {
+        let lane = group.lane(lane_id).unwrap();
+        (0..lane.len()).find(|&i| lane.entry(i).name == name).unwrap()
+    };
+
+    let idx_linked = find(&obs.group, 0, "unequal_linked");
+    let idx_same = find(&obs.group, 0, "same_inode");
+    let idx_priv = find(&obs.group, 0, "private_unequal");
+    let idx_sym = find(&obs.group, 0, "sym");
+    let idx_to = find(&obs.group, 1, "unequal_linked");
+
+    {
+        let mut lane0 = obs.group.lane_mut(0).unwrap();
+        assert_eq!(
+            lane0.classify_pair_inode_relation(idx_linked).unwrap(),
+            Some(InodeRelation::DistinctMultiplyLinkedInode)
+        );
+        assert_eq!(
+            lane0.classify_pair_inode_relation(idx_same).unwrap(),
+            Some(InodeRelation::SameInode)
+        );
+        assert_eq!(
+            lane0.classify_pair_inode_relation(idx_priv).unwrap(),
+            Some(InodeRelation::DistinctPrivateInode)
+        );
+        assert_eq!(lane0.classify_pair_inode_relation(idx_sym).unwrap(), None);
+    }
+    {
+        let mut lane1 = obs.group.lane_mut(1).unwrap();
+        assert_eq!(
+            lane1.classify_pair_inode_relation(idx_to).unwrap(),
+            None,
+            "TARGET_ONLY lane must not observe donor inode relation"
+        );
+    }
+    assert_eq!(obs.group.donor_sharing_stats(), crate::DonorSharingCacheStats::default());
+    assert!(
+        obs.group.take_donor_sharing().is_empty(),
+        "classify_pair_inode_relation must perform zero FIEMAP probes"
+    );
+}

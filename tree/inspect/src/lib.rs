@@ -56,8 +56,8 @@ pub use scope::{NoScope, Scope, ScopeRef, Visit, scope_includes};
 pub use selection::{DesiredInput, Kind, LeafExpectation, LeafId, LeafKind, ManifestId, NativePlatform, NodeId, Shape};
 pub use sharing::{
     DonorSharingCache, DonorSharingCacheStats, InodeRelation, PairSharing, SharingUnknownReason, SharingVerdict, classify_inode_relation,
-    compare_bound_extent_runs, compare_extent_runs, pair_sharing_backend_available, probe_pair_sharing_fresh, probe_pair_sharing_fresh_with_resources,
-    probe_pair_sharing_verify_repaired,
+    classify_inode_relation_metadata, compare_bound_extent_runs, compare_extent_runs, pair_sharing_backend_available, probe_pair_inode_relation_fresh,
+    probe_pair_sharing_fresh, probe_pair_sharing_fresh_with_resources, probe_pair_sharing_verify_repaired,
 };
 pub use source::{SourceCacheLimits, SourceDiagnostics, SourceSession, SourceWork, SourceWorkDiagnostics};
 

@@ -2891,6 +2891,72 @@ impl<C> EnrichableLane<'_, C> {
         outcome.map(Some)
     }
 
+    /// Pure-metadata, zero-`FIEMAP` inode-privacy classification for a paired regular file entry.
+    ///
+    /// - Performs ZERO `FIEMAP` syscalls and works without the Linux `file-comparison` backend.
+    /// - Reuses already-acquired `Metadata` on the lane's `AcquisitionCell`s when present.
+    /// - Checks `(st_dev, st_ino)` equality (`SameInode`) and `target_meta.nlink() > 1`
+    ///   (`DistinctMultiplyLinkedInode`) strictly from `Metadata` — **independent of file length**
+    ///   so unequal-length hardlinked targets under custom `mtime`-only recipes are still caught.
+    /// - Returns `Ok(None)` when the slot is not a paired regular file (`Kind::File` on both
+    ///   donor and target) or when either side is absent / not requested for this lane.
+    /// - Never mutates `Comparison::Equal` or peer lanes' demand masks.
+    pub fn classify_pair_inode_relation(&mut self, entry_idx: usize) -> Result<Option<crate::InodeRelation>, Arc<Error>> {
+        let (slot_idx, lane_id, is_paired_file) = {
+            let lane_data = &self.group.lanes[self.lane_pos];
+            let entry = &lane_data.entries[entry_idx];
+            let paired = lane_data.sides.source
+                && lane_data.sides.target
+                && matches!(
+                    (entry.source_kind, entry.target_kind),
+                    (
+                        SourceObservation::Observed(Available::Present(Kind::File)),
+                        Available::Present(Kind::File)
+                    )
+                );
+            (entry.slot_idx, lane_data.lane, paired)
+        };
+        if !is_paired_file {
+            return Ok(None);
+        }
+
+        let (donor_cell, target_cell) = {
+            let slot = &self.group.slots[slot_idx];
+            let donor = match &slot.donor {
+                DonorSlot::Cell(c) => Some(Arc::clone(c)),
+                DonorSlot::Deferred(Some(Ok(Some(c)))) => Some(Arc::clone(c)),
+                _ => None,
+            };
+            let target = slot.target_cell(lane_id).map(Arc::clone);
+            match (donor, target) {
+                (Some(d), Some(t)) => (d, t),
+                _ => return Ok(None),
+            }
+        };
+
+        let resources = Arc::clone(&self.group.resources);
+        let physical = Physical::new(&resources);
+        let counters = Arc::clone(&self.group.counters);
+        let donor_acquire = CountingAcquire {
+            inner: &physical,
+            counters: &counters,
+            side: CountSide::Donor,
+        };
+        let target_acquire = CountingAcquire {
+            inner: &physical,
+            counters: &counters,
+            side: CountSide::Target(lane_id),
+        };
+
+        let donor_meta = donor_cell.acquire_metadata(&donor_acquire)?;
+        let target_meta = target_cell.acquire_metadata(&target_acquire)?;
+        if !donor_meta.is_file() || !target_meta.is_file() {
+            return Ok(None);
+        }
+
+        Ok(Some(crate::sharing::classify_inode_relation_metadata(&donor_meta, &target_meta)))
+    }
+
     /// Lazily probe pairwise Btrfs extent sharing and inode-privacy relation for a paired
     /// regular file entry.
     ///

@@ -98,9 +98,13 @@ pub fn classify_inode_relation(source: LayoutBinding, target: LayoutBinding, tar
     }
 }
 
-/// Fallback inode-relation classification from `lstat` metadata when Btrfs layout bindings are unavailable.
+/// Pure-metadata inode-relation classification from `lstat` / `symlink_metadata`,
+/// independent of file length and requiring ZERO `FIEMAP` syscalls or `file-comparison` backend.
+///
+/// On Unix, compares `(st_dev, st_ino)` for [`InodeRelation::SameInode`] and checks
+/// `target.nlink() > 1` for [`InodeRelation::DistinctMultiplyLinkedInode`].
 #[inline]
-pub(crate) fn classify_inode_relation_metadata(source: &Metadata, target: &Metadata) -> InodeRelation {
+pub fn classify_inode_relation_metadata(source: &Metadata, target: &Metadata) -> InodeRelation {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -362,13 +366,20 @@ pub(crate) fn compare_extent_streams<E>(
 }
 
 /// Diagnostic counters for per-directory donor extent-sharing reuse.
+///
+/// Reusing cached `Ready` donor extent runs across peer lanes or `EnsureShared`
+/// post-repair verifications operates under the stable-layout assumption: donor
+/// `ObjectStamp` matching checks `dev`/`ino`/`len`/`mtime`/`ctime` rather than a
+/// kernel write-generation counter. Callers requiring an uncached two-sided probe
+/// should call [`probe_pair_sharing_fresh`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DonorSharingCacheStats {
     /// Number of donor `FIEMAP_FLAG_SYNC` run collections executed.
     pub donor_fiemap_probes: u64,
-    /// Number of pairwise sharing checks (peer-lane observations or post-repair
-    /// verifications) that reused cached `Ready` donor extent runs without
-    /// re-opening or re-probing the donor.
+    /// Number of pairwise sharing checks (peer-lane observations or `EnsureShared`
+    /// post-repair verifications) that compared a fresh target probe against the
+    /// same directory group's cached `Ready` donor extent runs without re-opening
+    /// or re-probing the donor (valid under the stable-layout assumption).
     pub donor_run_reuses: u64,
     /// Number of target `FIEMAP_FLAG_SYNC` stream probes executed.
     pub target_fiemap_probes: u64,
@@ -400,12 +411,14 @@ struct CachedDonorSharing {
 /// Per-directory donor extent-sharing cache owned by [`ObservedGroup`](crate::ObservedGroup)
 /// and shared across peer lanes and post-repair verification within the same directory step.
 ///
-/// Zero-sized when the Linux `file-comparison` backend is not active, and zero heap
-/// allocations when empty (unused when sharing observation is disabled).
+/// Zero-sized (`size_of::<DonorSharingCache>() == 0`) when the Linux `file-comparison`
+/// backend is not active, and zero heap allocations when empty (unused when sharing
+/// observation is disabled).
 #[derive(Default)]
 pub struct DonorSharingCache {
     #[cfg(all(target_os = "linux", feature = "file-comparison"))]
     slots: BTreeMap<usize, CachedDonorSharing>,
+    #[cfg(all(target_os = "linux", feature = "file-comparison"))]
     stats: DonorSharingCacheStats,
 }
 
@@ -426,7 +439,14 @@ impl DonorSharingCache {
     }
 
     pub fn stats(&self) -> DonorSharingCacheStats {
-        self.stats
+        #[cfg(all(target_os = "linux", feature = "file-comparison"))]
+        {
+            self.stats
+        }
+        #[cfg(not(all(target_os = "linux", feature = "file-comparison")))]
+        {
+            DonorSharingCacheStats::default()
+        }
     }
 }
 
@@ -806,14 +826,42 @@ pub fn probe_pair_sharing_fresh_with_resources(
     }
 }
 
+/// Pure-metadata, zero-`FIEMAP` fresh inode-privacy probe between `(donor_path, target_path)`.
+///
+/// Uses fresh `symlink_metadata` on both paths and classifies `(st_dev, st_ino)` equality
+/// (`SameInode`) and `target.nlink() > 1` (`DistinctMultiplyLinkedInode`) strictly from
+/// `Metadata` — **independent of file length**, issuing ZERO `FIEMAP` syscalls, and working
+/// on every Unix filesystem even when the `file-comparison` feature is disabled.
+///
+/// Returns `Ok(None)` when either path is not a regular file.
+pub fn probe_pair_inode_relation_fresh(donor_path: &Path, target_path: &Path) -> Result<Option<InodeRelation>, Error> {
+    let donor_meta = fs::symlink_metadata(donor_path).map_err(|source| Error::Io {
+        path: donor_path.to_path_buf(),
+        operation: "stat donor for inode privacy check",
+        source,
+    })?;
+    let target_meta = fs::symlink_metadata(target_path).map_err(|source| Error::Io {
+        path: target_path.to_path_buf(),
+        operation: "stat target for inode privacy check",
+        source,
+    })?;
+    if !donor_meta.file_type().is_file() || !target_meta.file_type().is_file() {
+        return Ok(None);
+    }
+    Ok(Some(classify_inode_relation_metadata(&donor_meta, &target_meta)))
+}
+
 /// Post-repair pairwise Btrfs extent-sharing verification with hybrid donor extent reuse.
 ///
 /// - ALWAYS opens and `FIEMAP_FLAG_SYNC`-probes the repaired `target_path` completely fresh.
 /// - For the donor at `slot_idx`, checks fresh `symlink_metadata(donor_path)` against
-///   `donor_cache`:
-///   - If the cached stamp matches, `binding` is `Ready`, and `runs` is already `Ready`
-///     (flushed via `FIEMAP_FLAG_SYNC` earlier in this exact directory step), reuses the
-///     cached donor binding and extent runs directly (0 donor opens, 0 donor FIEMAPs).
+///   `donor_cache` under the stable-layout assumption:
+///   - If the cached `ObjectStamp` matches, `binding` is `Ready`, and `runs` is already `Ready`
+///     (flushed via `FIEMAP_FLAG_SYNC` earlier in this exact directory step), compares the fresh
+///     target probe against the cached donor extent runs directly (0 donor opens, 0 donor
+///     FIEMAPs). Note that `ObjectStamp` is not a live write-generation counter; callers
+///     requiring an uncached two-sided probe without donor-map reuse should use
+///     [`probe_pair_sharing_fresh`].
 ///   - Otherwise (cold cache, `Unloaded`, `Unknown(_)` such as pre-`FICLONE` delalloc,
 ///     `TooManyRuns`, or changed donor stamp), probes the donor fresh ONCE, updates
 ///     `donor_cache[slot_idx]`, and shares that fresh donor map with remaining peers.
@@ -1405,5 +1453,50 @@ mod tests {
             .unwrap();
         assert!(matches!(r6.verdict, SharingVerdict::NotFullyShared { .. }));
         assert_eq!(cache.stats().donor_fiemap_probes, 3);
+    }
+
+    #[cfg(not(all(target_os = "linux", feature = "file-comparison")))]
+    #[test]
+    fn donor_sharing_cache_is_truly_zero_sized_when_backend_inactive() {
+        assert_eq!(std::mem::size_of::<DonorSharingCache>(), 0);
+        let cache = DonorSharingCache::new();
+        assert!(cache.is_empty());
+        assert_eq!(cache.stats(), DonorSharingCacheStats::default());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_pair_inode_relation_fresh_classifies_unequal_lengths_and_hardlinks_without_fiemap() {
+        use crate::test_support::{Fixture, file};
+
+        let fixture = Fixture::new();
+        let donor = fixture.original.join("x");
+        let target_linked = fixture.target.join("x");
+        let outside = fixture.target.join("outside_alias");
+        let target_same = fixture.target.join("same_inode");
+        let target_private = fixture.target.join("private");
+        let dir = fixture.target.join("subdir");
+
+        // 64 B donor vs 63 B hardlinked target (outside alias, nlink == 2) — unequal lengths!
+        file(&donor, &[b'd'; 64]);
+        file(&target_linked, &[b'r'; 63]);
+        fs::hard_link(&target_linked, &outside).unwrap();
+        fs::hard_link(&donor, &target_same).unwrap();
+        file(&target_private, &[b'p'; 17]);
+        fs::create_dir(&dir).unwrap();
+
+        assert_eq!(
+            probe_pair_inode_relation_fresh(&donor, &target_linked).unwrap(),
+            Some(InodeRelation::DistinctMultiplyLinkedInode)
+        );
+        assert_eq!(
+            probe_pair_inode_relation_fresh(&donor, &target_same).unwrap(),
+            Some(InodeRelation::SameInode)
+        );
+        assert_eq!(
+            probe_pair_inode_relation_fresh(&donor, &target_private).unwrap(),
+            Some(InodeRelation::DistinctPrivateInode)
+        );
+        assert_eq!(probe_pair_inode_relation_fresh(&donor, &dir).unwrap(), None);
     }
 }
