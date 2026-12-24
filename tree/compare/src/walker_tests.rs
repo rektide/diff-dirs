@@ -538,7 +538,7 @@ fn manifest_declared_exact_and_target_census_respect_not_requested() {
     manifest.insert(PathBuf::from("obsolete_dir"), DeclaredDirectory::TargetCensus);
 
     let config = WalkerConfig {
-        input: DirectoryInput::Manifest(manifest),
+        input: DirectoryInput::manifest(manifest),
         ..WalkerConfig::default()
     };
     let mut walker = Walker::bind_roots_with_config(ManifestPolicy, &f.original, vec![LaneSpec::new(&f.target)], config).unwrap();
@@ -1424,7 +1424,7 @@ fn focused_traversal_physical_shallow_vs_subtree_and_exact_override_inheritance(
         &f.original,
         vec![LaneSpec::new(&f.target)],
         WalkerConfig {
-            input: DirectoryInput::Manifest(manifest),
+            input: DirectoryInput::manifest(manifest),
             ..WalkerConfig::default()
         },
     )

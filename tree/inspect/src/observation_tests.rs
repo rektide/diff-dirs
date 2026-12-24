@@ -857,7 +857,7 @@ fn per_admitting_target_early_admission_skips_pruned_lane_cells_and_stats() {
             target_requested: true,
         }]),
     );
-    let input = DirectoryInput::Manifest(manifest);
+    let input = DirectoryInput::manifest(manifest);
     assert!(input.is_focused_directory(Path::new("")));
     assert!(!input.is_focused_directory(Path::new("shallow")));
     assert!(
@@ -1772,7 +1772,7 @@ fn declared_exact_and_focused_reject_conflicting_duplicates_and_accept_identical
     ] {
         let mut manifest = BTreeMap::new();
         manifest.insert(PathBuf::new(), DeclaredDirectory::Focused(entries));
-        let obs = run(&DirectoryInput::Manifest(manifest));
+        let obs = run(&DirectoryInput::manifest(manifest));
         assert_eq!(obs.group.slot_count(), 0, "conflicting Focused duplicate must admit 0 slots");
         assert!(obs.group.is_empty(), "conflicting Focused duplicate must admit 0 healthy lanes");
         assert_eq!(obs.failed_lanes.len(), 2, "all participating lanes must fail cleanly");
@@ -1801,7 +1801,7 @@ fn declared_exact_and_focused_reject_conflicting_duplicates_and_accept_identical
                 FocusedEntry::endpoint("a", true, true),
             ]),
         );
-        let obs = run(&DirectoryInput::Manifest(manifest));
+        let obs = run(&DirectoryInput::manifest(manifest));
         assert!(obs.failed_lanes.is_empty());
         assert_eq!(obs.group.slot_count(), 1);
         let lane0 = obs.group.lane(0).unwrap();
@@ -1839,7 +1839,7 @@ fn declared_exact_and_focused_reject_conflicting_duplicates_and_accept_identical
     ] {
         let mut manifest = BTreeMap::new();
         manifest.insert(PathBuf::new(), DeclaredDirectory::Exact(entries));
-        let obs = run(&DirectoryInput::Manifest(manifest));
+        let obs = run(&DirectoryInput::manifest(manifest));
         assert_eq!(obs.group.slot_count(), 0, "conflicting Exact duplicate must admit 0 slots");
         assert!(obs.group.is_empty());
         assert_eq!(obs.failed_lanes.len(), 2);
@@ -1890,7 +1890,7 @@ fn directory_input_allows_unrestricted_subtree_collapse_checks_ancestors_and_des
     // Root PhysicalSubtree without overrides -> allowed.
     let mut m_open = BTreeMap::new();
     m_open.insert(PathBuf::new(), DeclaredDirectory::PhysicalSubtree);
-    let open = DirectoryInput::Manifest(m_open);
+    let open = DirectoryInput::manifest(m_open);
     assert!(open.allows_unrestricted_subtree_collapse(Path::new("a")));
     assert!(open.allows_unrestricted_subtree_collapse(Path::new("a/b")));
 
@@ -1901,26 +1901,26 @@ fn directory_input_allows_unrestricted_subtree_collapse_checks_ancestors_and_des
         PathBuf::from("a"),
         DeclaredDirectory::Focused(vec![FocusedEntry::route_only("hidden", true, true)]),
     );
-    assert!(!DirectoryInput::Manifest(m_focused).allows_unrestricted_subtree_collapse(Path::new("a")));
+    assert!(!DirectoryInput::manifest(m_focused).allows_unrestricted_subtree_collapse(Path::new("a")));
 
     // Root PhysicalSubtree + "a" narrowed to Exact([]) -> refused.
     let mut m_exact = BTreeMap::new();
     m_exact.insert(PathBuf::new(), DeclaredDirectory::PhysicalSubtree);
     m_exact.insert(PathBuf::from("a"), DeclaredDirectory::Exact(Vec::new()));
-    assert!(!DirectoryInput::Manifest(m_exact).allows_unrestricted_subtree_collapse(Path::new("a")));
+    assert!(!DirectoryInput::manifest(m_exact).allows_unrestricted_subtree_collapse(Path::new("a")));
 
     // Root PhysicalSubtree + deeper "a/sub" narrowed to Exact([]) -> refused for "a", allowed for sibling "ab".
     let mut m_deep = BTreeMap::new();
     m_deep.insert(PathBuf::new(), DeclaredDirectory::PhysicalSubtree);
     m_deep.insert(PathBuf::from("a/sub"), DeclaredDirectory::Exact(Vec::new()));
-    let deep = DirectoryInput::Manifest(m_deep);
+    let deep = DirectoryInput::manifest(m_deep);
     assert!(!deep.allows_unrestricted_subtree_collapse(Path::new("a")));
     assert!(deep.allows_unrestricted_subtree_collapse(Path::new("ab")));
 
     // Root PhysicalShallow -> never grants subtree authority.
     let mut m_shallow = BTreeMap::new();
     m_shallow.insert(PathBuf::new(), DeclaredDirectory::PhysicalShallow);
-    assert!(!DirectoryInput::Manifest(m_shallow).allows_unrestricted_subtree_collapse(Path::new("a")));
+    assert!(!DirectoryInput::manifest(m_shallow).allows_unrestricted_subtree_collapse(Path::new("a")));
 
     // Explicit "a" -> PhysicalSubtree below Focused root -> allowed unless narrowed below "a".
     let mut m_reopened = BTreeMap::new();
@@ -1929,10 +1929,10 @@ fn directory_input_allows_unrestricted_subtree_collapse_checks_ancestors_and_des
         DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("a", true, true)]),
     );
     m_reopened.insert(PathBuf::from("a"), DeclaredDirectory::PhysicalSubtree);
-    assert!(DirectoryInput::Manifest(m_reopened.clone()).allows_unrestricted_subtree_collapse(Path::new("a")));
+    assert!(DirectoryInput::manifest(m_reopened.clone()).allows_unrestricted_subtree_collapse(Path::new("a")));
 
     m_reopened.insert(PathBuf::from("a/sub"), DeclaredDirectory::PhysicalShallow);
-    assert!(!DirectoryInput::Manifest(m_reopened).allows_unrestricted_subtree_collapse(Path::new("a")));
+    assert!(!DirectoryInput::manifest(m_reopened).allows_unrestricted_subtree_collapse(Path::new("a")));
 }
 
 #[cfg(unix)]
@@ -2052,9 +2052,9 @@ fn late_donor_enrichment_stays_lane_local_across_orders_warmth_and_inputs() {
                 FocusedEntry::endpoint("x", true, true),
             ]),
         );
-        DirectoryInput::Manifest(m)
+        DirectoryInput::manifest(m)
     };
-    let focused_input = DirectoryInput::Manifest(focused_map);
+    let focused_input = DirectoryInput::manifest(focused_map);
 
     let inputs: &[(&str, &DirectoryInput)] = &[
         ("physical", &DirectoryInput::Physical),
@@ -2494,7 +2494,7 @@ fn late_enrichment_harmonizes_not_requested_and_preserves_paired_donor_sharing()
             FocusedEntry::endpoint("x", false, true),
         ]),
     );
-    let no_src_input = DirectoryInput::Manifest(no_src_map);
+    let no_src_input = DirectoryInput::manifest(no_src_map);
 
     for with_paired in [false, true] {
         let acq = CountingDonorAcquire::new(&resources, &f.original);
@@ -2576,7 +2576,7 @@ fn late_enrichment_harmonizes_not_requested_and_preserves_paired_donor_sharing()
                 target_root: &f.target,
                 target_route: None,
             }],
-            &DirectoryInput::Manifest(no_tgt_map),
+            &DirectoryInput::manifest(no_tgt_map),
             Execution::Sequential,
             Arc::clone(&resources),
             Arc::clone(&counters),
@@ -2695,6 +2695,600 @@ fn late_enrichment_harmonizes_not_requested_and_preserves_paired_donor_sharing()
             acq.donor_xattr_calls.load(Ordering::Relaxed),
             xattr_after_l0,
             "paired lane 1 must reuse lane 0's donor xattr acquisition"
+        );
+    }
+}
+
+#[test]
+fn directory_manifest_rejects_non_canonical_keys_and_conflicts() {
+    use crate::observation::{DeclaredDirectory, DirectoryManifest};
+    use std::collections::BTreeMap;
+
+    // Canonical keys (including root "" and nested paths) succeed via all constructors.
+    let mut valid = BTreeMap::new();
+    valid.insert(PathBuf::new(), DeclaredDirectory::PhysicalSubtree);
+    valid.insert(PathBuf::from("a"), DeclaredDirectory::PhysicalShallow);
+    valid.insert(PathBuf::from("a/x/y"), DeclaredDirectory::Exact(Vec::new()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        valid.insert(
+            PathBuf::from(OsStr::from_bytes(b"a/\xff")),
+            DeclaredDirectory::Exact(Vec::new()),
+        );
+    }
+    let manifest = DirectoryManifest::try_new(valid.clone()).expect("canonical keys must succeed");
+    assert_eq!(manifest.len(), valid.len());
+    assert_eq!(DirectoryManifest::try_from(valid.clone()).unwrap(), manifest);
+    assert_eq!(DirectoryManifest::from_entries(valid.clone()).unwrap(), manifest);
+    assert!(DirectoryInput::try_manifest(valid).is_ok());
+
+    // Non-canonical and unsafe keys MUST be rejected so component-wise `BTreeMap::range`
+    // can never miss a narrowing.
+    let bad_keys: &[&str] = &[
+        "a/./x",
+        "./a",
+        ".",
+        "a/x/",
+        "a//x",
+        "..",
+        "a/../x",
+        "/",
+        "/a",
+    ];
+    for &bad in bad_keys {
+        let mut map = BTreeMap::new();
+        map.insert(PathBuf::from(bad), DeclaredDirectory::Exact(Vec::new()));
+        let err = DirectoryManifest::try_new(map).expect_err(&format!("must reject key {bad:?}"));
+        assert_eq!(err.path(), Path::new(bad));
+        let err2 = DirectoryManifest::from_entries([(PathBuf::from(bad), DeclaredDirectory::Exact(Vec::new()))])
+            .expect_err(&format!("from_entries must reject key {bad:?}"));
+        assert_eq!(err2.path(), Path::new(bad));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let nul_key = PathBuf::from(OsStr::from_bytes(b"a\0b"));
+        let mut map = BTreeMap::new();
+        map.insert(nul_key.clone(), DeclaredDirectory::Exact(Vec::new()));
+        let err = DirectoryManifest::try_new(map).expect_err("must reject NUL key");
+        assert_eq!(err.path(), nul_key.as_path());
+    }
+
+    // Identical duplicate in `from_entries` succeeds idempotently; conflicting duplicate fails.
+    let dup_ok = DirectoryManifest::from_entries([
+        (PathBuf::from("a"), DeclaredDirectory::PhysicalSubtree),
+        (PathBuf::from("a"), DeclaredDirectory::PhysicalSubtree),
+    ])
+    .expect("identical duplicate must succeed");
+    assert_eq!(dup_ok.len(), 1);
+
+    let dup_err = DirectoryManifest::from_entries([
+        (PathBuf::from("a"), DeclaredDirectory::PhysicalSubtree),
+        (PathBuf::from("a"), DeclaredDirectory::Exact(Vec::new())),
+    ])
+    .expect_err("conflicting duplicate must fail");
+    assert_eq!(dup_err.path(), Path::new("a"));
+
+    // Standalone collapse queries with non-normal paths (`./a`, `..`, `a/../b`, `/a`)
+    // MUST refuse collapse even when root is `PhysicalSubtree` so a narrowing at `"a"`
+    // cannot be bypassed via unnormalized query spelling.
+    let open = DirectoryInput::manifest(BTreeMap::from([
+        (PathBuf::new(), DeclaredDirectory::PhysicalSubtree),
+        (PathBuf::from("a"), DeclaredDirectory::Exact(Vec::new())),
+    ]));
+    for unsafe_q in ["./a", ".", "..", "a/../b", "/a"] {
+        assert!(
+            !open.allows_unrestricted_subtree_collapse(Path::new(unsafe_q)),
+            "standalone collapse query must refuse non-normal path {unsafe_q:?}"
+        );
+    }
+}
+
+#[test]
+fn manifest_range_predicates_match_reference_oracle_exhaustively() {
+    use crate::observation::{
+        DeclaredDirectory, DeclaredEntry, DeclaredRole, DirectoryManifest, FocusedEntry,
+        manifest_allows_collapse_with_parent, manifest_has_requested_descendants_with_parent,
+    };
+    use std::collections::BTreeMap;
+
+    // Simple brute-force reference oracles matching the original 9344c7a3 semantics.
+    fn ref_allows_collapse(map: &BTreeMap<PathBuf, DeclaredDirectory>, dir_rel: &Path) -> bool {
+        let mut has_subtree_authority = false;
+        let mut cursor: Option<&Path> = Some(dir_rel);
+        while let Some(cur) = cursor {
+            if let Some(dir) = map.get(cur) {
+                has_subtree_authority = matches!(dir, DeclaredDirectory::PhysicalSubtree);
+                break;
+            }
+            cursor = cur.parent();
+        }
+        if !has_subtree_authority {
+            return false;
+        }
+        !map.iter().any(|(k, v)| {
+            (k == dir_rel || k.starts_with(dir_rel)) && !matches!(v, DeclaredDirectory::PhysicalSubtree)
+        })
+    }
+
+    fn ref_has_requested_descendants(map: &BTreeMap<PathBuf, DeclaredDirectory>, dir_rel: &Path) -> bool {
+        let mut exact_at_self = false;
+        for (k, dir) in map {
+            if k == dir_rel {
+                exact_at_self = true;
+            }
+            if k == dir_rel || k.starts_with(dir_rel) {
+                let non_empty = match dir {
+                    DeclaredDirectory::Exact(v) => !v.is_empty(),
+                    DeclaredDirectory::Focused(v) => !v.is_empty(),
+                    DeclaredDirectory::PhysicalShallow
+                    | DeclaredDirectory::PhysicalSubtree
+                    | DeclaredDirectory::TargetCensus => true,
+                };
+                if non_empty {
+                    return true;
+                }
+            }
+        }
+        if exact_at_self {
+            return false;
+        }
+        let mut ancestor = dir_rel.parent();
+        while let Some(anc) = ancestor {
+            if let Some(dir) = map.get(anc) {
+                return matches!(dir, DeclaredDirectory::PhysicalSubtree);
+            }
+            ancestor = anc.parent();
+        }
+        false
+    }
+
+    fn ref_parent_inherits(map: &BTreeMap<PathBuf, DeclaredDirectory>, dir_rel: &Path) -> bool {
+        let mut ancestor = dir_rel.parent();
+        while let Some(anc) = ancestor {
+            if let Some(dir) = map.get(anc) {
+                return matches!(dir, DeclaredDirectory::PhysicalSubtree);
+            }
+            ancestor = anc.parent();
+        }
+        false
+    }
+
+    let states: [Option<DeclaredDirectory>; 8] = [
+        None,
+        Some(DeclaredDirectory::Exact(Vec::new())),
+        Some(DeclaredDirectory::Exact(vec![DeclaredEntry {
+            name: "f".into(),
+            source_requested: true,
+            target_requested: true,
+        }])),
+        Some(DeclaredDirectory::Focused(Vec::new())),
+        Some(DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("f", true, true)])),
+        Some(DeclaredDirectory::PhysicalShallow),
+        Some(DeclaredDirectory::PhysicalSubtree),
+        Some(DeclaredDirectory::TargetCensus),
+    ];
+
+    let keys: [PathBuf; 6] = [
+        PathBuf::new(),
+        PathBuf::from("a"),
+        PathBuf::from("a/x"),
+        PathBuf::from("a/x/y"),
+        PathBuf::from("a-"),
+        PathBuf::from("ab"),
+    ];
+
+    #[cfg(unix)]
+    let non_utf8_child: PathBuf = {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(OsStr::from_bytes(b"a/\xff"))
+    };
+    #[cfg(not(unix))]
+    let non_utf8_child: PathBuf = PathBuf::from("a/z");
+
+    let queries: [PathBuf; 10] = [
+        PathBuf::new(),
+        PathBuf::from("a"),
+        PathBuf::from("a/x"),
+        PathBuf::from("a/x/y"),
+        PathBuf::from("a-"),
+        PathBuf::from("ab"),
+        PathBuf::from("a/./x"),
+        PathBuf::from("a/x/y/unmapped"),
+        PathBuf::from("a/unmapped"),
+        non_utf8_child.clone(),
+    ];
+
+    // Exhaustively enumerate all 8^6 = 262,144 combinations (alternating an extra
+    // non-UTF-8 child narrowing on odd indices), matching 2,621,440 answer pairs!
+    let mut map: BTreeMap<PathBuf, DeclaredDirectory> = BTreeMap::new();
+    let mut checked_pairs: u64 = 0;
+
+    for code in 0u32..(8u32.pow(6)) {
+        map.clear();
+        let mut n = code;
+        for key in &keys {
+            let s = (n & 7) as usize;
+            n >>= 3;
+            if let Some(dir) = &states[s] {
+                map.insert(key.clone(), dir.clone());
+            }
+        }
+        if code & 1 == 1 {
+            let extra = if code & 2 == 0 {
+                DeclaredDirectory::Exact(Vec::new())
+            } else {
+                DeclaredDirectory::PhysicalSubtree
+            };
+            map.insert(non_utf8_child.clone(), extra);
+        }
+
+        for q in &queries {
+            let parent_inherits = ref_parent_inherits(&map, q);
+            let got_collapse = manifest_allows_collapse_with_parent(&map, q, || parent_inherits);
+            let exp_collapse = ref_allows_collapse(&map, q);
+            assert_eq!(
+                got_collapse, exp_collapse,
+                "collapse mismatch at code={code} q={q:?} map={map:?}"
+            );
+
+            let got_requested = manifest_has_requested_descendants_with_parent(&map, q, || parent_inherits);
+            let exp_requested = ref_has_requested_descendants(&map, q);
+            assert_eq!(
+                got_requested, exp_requested,
+                "requested mismatch at code={code} q={q:?} map={map:?}"
+            );
+            checked_pairs += 1;
+        }
+    }
+    assert_eq!(checked_pairs, 2_621_440);
+
+    // Also verify `DirectoryInput::DeclaredExact` range-limited `has_requested_descendants`
+    // against a brute-force reference oracle.
+    let exact_states: [Option<Vec<DeclaredEntry>>; 3] = [
+        None,
+        Some(Vec::new()),
+        Some(vec![DeclaredEntry {
+            name: "e".into(),
+            source_requested: true,
+            target_requested: true,
+        }]),
+    ];
+    for code in 0u32..(3u32.pow(6)) {
+        let mut exact_map: BTreeMap<PathBuf, Vec<DeclaredEntry>> = BTreeMap::new();
+        let mut n = code;
+        for key in &keys {
+            let s = (n % 3) as usize;
+            n /= 3;
+            if let Some(entries) = &exact_states[s] {
+                exact_map.insert(key.clone(), entries.clone());
+            }
+        }
+        let input = DirectoryInput::DeclaredExact(exact_map.clone());
+        for q in &queries {
+            let exp = exact_map
+                .iter()
+                .any(|(k, entries)| (k == q || k.starts_with(q)) && !entries.is_empty());
+            assert_eq!(
+                input.has_requested_descendants(q),
+                exp,
+                "DeclaredExact requested mismatch at code={code} q={q:?}"
+            );
+        }
+    }
+
+    // Verify live `ObservedGroup` / `ObservedLane` / `RebasedLane` lazy predicates match
+    // the reference oracle, including detached after dropping `DirectoryInput` and rebased views.
+    let f = Fixture::new();
+    std::fs::create_dir_all(f.original.join("a/x")).unwrap();
+    std::fs::create_dir_all(f.original.join("ab")).unwrap();
+    std::fs::create_dir_all(f.target.join("a/x")).unwrap();
+    std::fs::create_dir_all(f.target.join("ab")).unwrap();
+    let resources = Arc::new(ObservationResources::default());
+
+    let live_cases: Vec<(&str, PathBuf, BTreeMap<PathBuf, DeclaredDirectory>)> = vec![
+        (
+            "root_subtree_with_empty_override_above_deeper_request",
+            PathBuf::new(),
+            BTreeMap::from([
+                (PathBuf::new(), DeclaredDirectory::PhysicalSubtree),
+                (PathBuf::from("a"), DeclaredDirectory::Exact(Vec::new())),
+                (
+                    PathBuf::from("a/x"),
+                    DeclaredDirectory::Exact(vec![DeclaredEntry {
+                        name: "leaf".into(),
+                        source_requested: true,
+                        target_requested: true,
+                    }]),
+                ),
+            ]),
+        ),
+        (
+            "root_focused_route_only_with_empty_override_above_deeper_request",
+            PathBuf::new(),
+            BTreeMap::from([
+                (
+                    PathBuf::new(),
+                    DeclaredDirectory::Focused(vec![
+                        FocusedEntry::route_only("a", true, true),
+                        FocusedEntry::endpoint("ab", true, true),
+                    ]),
+                ),
+                (PathBuf::from("a"), DeclaredDirectory::Exact(Vec::new())),
+                (
+                    PathBuf::from("a/x"),
+                    DeclaredDirectory::Exact(vec![DeclaredEntry {
+                        name: "leaf".into(),
+                        source_requested: true,
+                        target_requested: true,
+                    }]),
+                ),
+                (PathBuf::from("ab"), DeclaredDirectory::PhysicalSubtree),
+            ]),
+        ),
+        (
+            "root_shallow_never_inherits_collapse",
+            PathBuf::new(),
+            BTreeMap::from([
+                (PathBuf::new(), DeclaredDirectory::PhysicalShallow),
+                (PathBuf::from("ab"), DeclaredDirectory::PhysicalSubtree),
+            ]),
+        ),
+        (
+            "nested_dir_under_root_subtree_with_narrowed_child",
+            PathBuf::from("a"),
+            BTreeMap::from([
+                (PathBuf::new(), DeclaredDirectory::PhysicalSubtree),
+                (PathBuf::from("a/x"), DeclaredDirectory::PhysicalShallow),
+            ]),
+        ),
+    ];
+
+    for (label, rel, map) in live_cases {
+        let obs = {
+            let input = DirectoryInput::Manifest(DirectoryManifest::try_new(map.clone()).unwrap());
+            let counters = Arc::new(ObservationCounters::new(1));
+            observe_group(
+                &ObserveAll::including_one_sided(),
+                &f.original,
+                &rel,
+                None,
+                vec![GroupLaneRequest {
+                    lane: 0,
+                    sides: Sides::BOTH,
+                    context: (),
+                    target_root: &f.target,
+                    target_route: None,
+                }],
+                &input,
+                Execution::Sequential,
+                Arc::clone(&resources),
+                counters,
+            )
+            // `input` drops here: `obs.group` must answer lazily from its bound handle!
+        };
+        assert!(obs.failed_lanes.is_empty(), "{label}");
+        let lane = obs.group.lane(0).unwrap();
+        let rebased = lane.rebased(7, Path::new("display-prefix"));
+        let rebased_view = rebased.as_observed();
+        assert!(!lane.is_empty(), "{label}");
+        for idx in 0..lane.len() {
+            let entry = lane.entry(idx);
+            let exp_collapse = ref_allows_collapse(&map, entry.rel);
+            let exp_requested = entry.declared_role == Some(DeclaredRole::RouteOnly)
+                && ref_has_requested_descendants(&map, entry.rel);
+            assert_eq!(
+                lane.slot_allows_unrestricted_subtree_collapse(idx),
+                exp_collapse,
+                "{label} slot={:?} collapse",
+                entry.rel
+            );
+            assert_eq!(
+                lane.slot_has_requested_descendants(idx),
+                exp_requested,
+                "{label} slot={:?} requested",
+                entry.rel
+            );
+            // Rebased lane MUST resolve against original `slot.rel`, never the display prefix!
+            assert_eq!(
+                rebased_view.slot_allows_unrestricted_subtree_collapse(idx),
+                exp_collapse,
+                "{label} rebased slot={:?} collapse",
+                entry.rel
+            );
+            assert_eq!(
+                rebased_view.slot_has_requested_descendants(idx),
+                exp_requested,
+                "{label} rebased slot={:?} requested",
+                entry.rel
+            );
+        }
+    }
+}
+
+#[test]
+fn manifest_observation_does_zero_eager_queries_and_lazy_queries_are_bounded() {
+    use crate::observation::{DeclaredDirectory, FocusedEntry, manifest_query_metrics};
+    use std::collections::BTreeMap;
+
+    // Part A: `recheck0` witness — 2,048 paired equal files under `payload/` with
+    // 0, 128, 512, and 2,048 unrelated overrides under `other/rNNNN` (before `payload/`)
+    // and `zzz/rNNNN` (after `payload/`, forcing the single outside-stop row).
+    let f = Fixture::new();
+    let payload_s = f.original.join("payload");
+    let payload_t = f.target.join("payload");
+    std::fs::create_dir(&payload_s).unwrap();
+    std::fs::create_dir(&payload_t).unwrap();
+    for i in 0..2048 {
+        let name = format!("f{i:04}");
+        file(&payload_s.join(&name), b"");
+        file(&payload_t.join(&name), b"");
+    }
+    let resources = Arc::new(ObservationResources::default());
+
+    for unrelated in [0usize, 128, 512, 2048] {
+        for (prefix, expected_query_visits) in [("other", 0u64), ("zzz", u64::from(unrelated > 0))] {
+            let mut map = BTreeMap::from([(PathBuf::new(), DeclaredDirectory::PhysicalSubtree)]);
+            for i in 0..unrelated {
+                map.insert(
+                    PathBuf::from(format!("{prefix}/r{i:04}")),
+                    DeclaredDirectory::Exact(Vec::new()),
+                );
+            }
+            let input = DirectoryInput::manifest(map);
+            let counters = Arc::new(ObservationCounters::new(1));
+
+            manifest_query_metrics::reset();
+            let result = observe_group(
+                &ObserveAll::including_one_sided(),
+                &f.original,
+                Path::new("payload"),
+                None,
+                vec![GroupLaneRequest {
+                    lane: 0,
+                    sides: Sides::BOTH,
+                    context: (),
+                    target_root: &f.target,
+                    target_route: None,
+                }],
+                &input,
+                Execution::Sequential,
+                Arc::clone(&resources),
+                counters,
+            );
+            assert!(result.failed_lanes.is_empty());
+            assert_eq!(result.group.lane(0).unwrap().len(), 2048);
+            assert_eq!(
+                manifest_query_metrics::collapse_row_visits(),
+                0,
+                "observation must do 0 eager collapse row visits (prefix={prefix}, unrelated={unrelated})"
+            );
+            assert_eq!(
+                manifest_query_metrics::requested_row_visits(),
+                0,
+                "observation must do 0 eager requested-descendant row visits (prefix={prefix}, unrelated={unrelated})"
+            );
+
+            // Drop input to prove the detached `ObservedGroup` keeps answering accurately.
+            drop(input);
+
+            let lane = result.group.lane(0).unwrap();
+            assert_eq!(lane.entry(0).rel, Path::new("payload/f0000"));
+            manifest_query_metrics::reset();
+            assert!(lane.slot_allows_unrestricted_subtree_collapse(0));
+            let visits = manifest_query_metrics::collapse_row_visits();
+            assert_eq!(
+                visits, expected_query_visits,
+                "single lazy collapse query must visit <= 1 outside-stop row (prefix={prefix}, unrelated={unrelated})"
+            );
+            assert!(visits <= 1);
+        }
+    }
+
+    // Part B: `R` sorted `RouteOnly` children cost O(R log M) (1 row visit per route),
+    // NOT O(R^2) = R(R+3)/2.
+    let f_routes = Fixture::new();
+    const ROUTE_COUNT: usize = 512;
+    let mut root_entries = Vec::with_capacity(ROUTE_COUNT);
+    let mut populated_map = BTreeMap::new();
+    let mut empty_map = BTreeMap::new();
+    for i in 0..ROUTE_COUNT {
+        let name = format!("r{i:04}");
+        std::fs::create_dir(f_routes.original.join(&name)).unwrap();
+        std::fs::create_dir(f_routes.target.join(&name)).unwrap();
+        root_entries.push(FocusedEntry::route_only(&name, true, true));
+        populated_map.insert(
+            PathBuf::from(&name),
+            DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("leaf", true, true)]),
+        );
+    }
+    populated_map.insert(PathBuf::new(), DeclaredDirectory::Focused(root_entries.clone()));
+    empty_map.insert(PathBuf::new(), DeclaredDirectory::Focused(root_entries));
+    for i in 0..ROUTE_COUNT {
+        empty_map.insert(
+            PathBuf::from(format!("zzz/u{i:04}")),
+            DeclaredDirectory::Exact(Vec::new()),
+        );
+    }
+
+    // Populated routes: 0 visits during observation, exact 1 visit per queried route (512 vs 131,840).
+    {
+        let input = DirectoryInput::manifest(populated_map);
+        let counters = Arc::new(ObservationCounters::new(1));
+        manifest_query_metrics::reset();
+        let obs = observe_group(
+            &ObserveAll::including_one_sided(),
+            &f_routes.original,
+            Path::new(""),
+            None,
+            vec![GroupLaneRequest {
+                lane: 0,
+                sides: Sides::BOTH,
+                context: (),
+                target_root: &f_routes.target,
+                target_route: None,
+            }],
+            &input,
+            Execution::Sequential,
+            Arc::clone(&resources),
+            counters,
+        );
+        assert!(obs.failed_lanes.is_empty());
+        assert_eq!(manifest_query_metrics::collapse_row_visits(), 0);
+        assert_eq!(manifest_query_metrics::requested_row_visits(), 0);
+
+        let lane = obs.group.lane(0).unwrap();
+        assert_eq!(lane.len(), ROUTE_COUNT);
+        manifest_query_metrics::reset();
+        for i in 0..ROUTE_COUNT {
+            assert!(lane.slot_has_requested_descendants(i));
+        }
+        assert_eq!(
+            manifest_query_metrics::requested_row_visits(),
+            ROUTE_COUNT as u64,
+            "querying all R populated RouteOnly children must visit 1 row per route (O(R log M)), not O(R^2)"
+        );
+    }
+
+    // Empty/unmapped routes with 512 unrelated trailing rows: 0 visits during observation,
+    // <= 1 outside-stop row per queried route.
+    {
+        let input = DirectoryInput::manifest(empty_map);
+        let counters = Arc::new(ObservationCounters::new(1));
+        manifest_query_metrics::reset();
+        let obs = observe_group(
+            &ObserveAll::including_one_sided(),
+            &f_routes.original,
+            Path::new(""),
+            None,
+            vec![GroupLaneRequest {
+                lane: 0,
+                sides: Sides::BOTH,
+                context: (),
+                target_root: &f_routes.target,
+                target_route: None,
+            }],
+            &input,
+            Execution::Sequential,
+            Arc::clone(&resources),
+            counters,
+        );
+        assert!(obs.failed_lanes.is_empty());
+        assert_eq!(manifest_query_metrics::collapse_row_visits(), 0);
+        assert_eq!(manifest_query_metrics::requested_row_visits(), 0);
+
+        let lane = obs.group.lane(0).unwrap();
+        assert_eq!(lane.len(), ROUTE_COUNT);
+        manifest_query_metrics::reset();
+        for i in 0..ROUTE_COUNT {
+            assert!(!lane.slot_has_requested_descendants(i));
+        }
+        assert_eq!(
+            manifest_query_metrics::requested_row_visits(),
+            ROUTE_COUNT as u64,
+            "querying all R empty RouteOnly children must visit <= 1 outside-stop row per route"
         );
     }
 }

@@ -1376,7 +1376,8 @@ pub(crate) fn directory_input_fingerprint(input: &DirectoryInput) -> String {
                 }
             }
         }
-        DirectoryInput::Manifest(map) => {
+        DirectoryInput::Manifest(manifest) => {
+            let map = manifest.entries();
             h.update(&[3u8]);
             h.update(&(map.len() as u64).to_le_bytes());
             for (path, dir) in map {

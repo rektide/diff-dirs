@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
-use diff_dirs_tree_api::{DeclaredDirectory, DeclaredRole, EntryView, FocusedEntry};
+use diff_dirs_tree_api::{DeclaredDirectory, DeclaredRole, DirectoryManifest, EntryView, FocusedEntry};
 
 pub mod linker;
 pub mod pick_two;
@@ -25,7 +25,7 @@ pub mod pick_two;
 ///
 /// Every entry requests both source and target lookup (`source_requested: true`,
 /// `target_requested: true`) and is deduplicated in native byte order per directory.
-pub fn build_focused_manifest(paths: impl IntoIterator<Item = PathBuf>) -> BTreeMap<PathBuf, DeclaredDirectory> {
+pub fn build_focused_manifest(paths: impl IntoIterator<Item = PathBuf>) -> DirectoryManifest {
     let mut per_dir: BTreeMap<PathBuf, BTreeMap<Vec<u8>, (OsString, DeclaredRole)>> = BTreeMap::new();
 
     for path in paths {
@@ -53,19 +53,21 @@ pub fn build_focused_manifest(paths: impl IntoIterator<Item = PathBuf>) -> BTree
         }
     }
 
-    per_dir
-        .into_iter()
-        .map(|(dir, entries_map)| {
-            let entries = entries_map
-                .into_values()
-                .map(|(name, role)| match role {
-                    DeclaredRole::Endpoint => FocusedEntry::endpoint(name, true, true),
-                    DeclaredRole::RouteOnly => FocusedEntry::route_only(name, true, true),
-                })
-                .collect();
-            (dir, DeclaredDirectory::Focused(entries))
-        })
-        .collect()
+    DirectoryManifest::new(
+        per_dir
+            .into_iter()
+            .map(|(dir, entries_map)| {
+                let entries = entries_map
+                    .into_values()
+                    .map(|(name, role)| match role {
+                        DeclaredRole::Endpoint => FocusedEntry::endpoint(name, true, true),
+                        DeclaredRole::RouteOnly => FocusedEntry::route_only(name, true, true),
+                    })
+                    .collect();
+                (dir, DeclaredDirectory::Focused(entries))
+            })
+            .collect(),
+    )
 }
 
 /// Encode raw `OsStr` bytes as lowercase hex for lossless line-oriented witness spools.

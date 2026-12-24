@@ -44,7 +44,8 @@ pub use diff_dirs_tree_inspect::observation;
 pub use diff_dirs_tree_inspect::{
     AddedRemoved, AdmittedRoute, Assessment, Available, ChangedAddedRemoved, Check, CheckError, CheckRef, ChildDescent, Comparator, Comparison,
     ComparisonInput, ComparisonRecipe, ContentCheck, CorrespondenceMembers, CorrespondenceRow, CorrespondenceScratch, Correspondences, DeclaredDirectory,
-    DeclaredEntry, DeclaredRole, Demand, DesiredInput, DirDiff, DirectoryInput, EarlyFacts, EarlyHints, EarlySidePresence, EnrichableLane, Entry, EntryCounts,
+    DeclaredEntry, DeclaredRole, Demand, DesiredInput, DirDiff, DirectoryInput, DirectoryManifest, DirectoryManifestError, EarlyFacts, EarlyHints,
+    EarlySidePresence, EnrichableLane, Entry, EntryCounts,
     EntryFacts, EntrySummary, EntryView, Error, Execution, FactOrigin, FileComparisonFacts, FileKind, FocusedEntry, FullDigest, GroupLaneFailure,
     GroupLaneRequest, GroupObservation, InodeRelation, Kind, LaneCountersSnapshot, LayoutBinding, LayoutCheck, LayoutDomain, LeafExpectation, LeafId,
     LeafKind, ManifestId, NameAdmission, NativePlatform, NoCheck, NoScope, NodeId, ObjectStamp, ObservationBackend, ObservationConfig, ObservationCounters,

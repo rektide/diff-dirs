@@ -5,9 +5,10 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::fmt::Debug;
+use std::fmt::{self, Debug};
 use std::fs::Metadata;
-use std::path::{Path, PathBuf};
+use std::ops::Bound;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
@@ -559,6 +560,256 @@ pub enum DeclaredDirectory {
     PhysicalSubtree,
 }
 
+/// Validation error returned when constructing a [`DirectoryManifest`] with a
+/// non-canonical, unsafe, or conflicting relative directory key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectoryManifestError {
+    path: PathBuf,
+    reason: &'static str,
+}
+
+impl DirectoryManifestError {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn reason(&self) -> &'static str {
+        self.reason
+    }
+}
+
+impl fmt::Display for DirectoryManifestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid directory manifest key {:?}: {}", self.path, self.reason)
+    }
+}
+
+impl std::error::Error for DirectoryManifestError {}
+
+fn validate_manifest_key(path: &Path) -> Result<(), DirectoryManifestError> {
+    if path.as_os_str().as_encoded_bytes().contains(&0) {
+        return Err(DirectoryManifestError {
+            path: path.to_path_buf(),
+            reason: "manifest key must not contain NUL bytes",
+        });
+    }
+    let mut rebuilt = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Normal(seg) => rebuilt.push(seg),
+            Component::CurDir => {
+                return Err(DirectoryManifestError {
+                    path: path.to_path_buf(),
+                    reason: "manifest key must not contain '.' components",
+                });
+            }
+            Component::ParentDir => {
+                return Err(DirectoryManifestError {
+                    path: path.to_path_buf(),
+                    reason: "manifest key must not contain '..' components",
+                });
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(DirectoryManifestError {
+                    path: path.to_path_buf(),
+                    reason: "manifest key must be a relative path without root or prefix",
+                });
+            }
+        }
+    }
+    if rebuilt.as_os_str() != path.as_os_str() {
+        return Err(DirectoryManifestError {
+            path: path.to_path_buf(),
+            reason: "manifest key must be canonical (no redundant separators, trailing slashes, or embedded '.')",
+        });
+    }
+    Ok(())
+}
+
+/// Immutable, shared, canonical-key directory manifest bound into [`DirectoryInput::Manifest`]
+/// and live [`ObservedGroup`] instances.
+///
+/// Every key is validated at construction to be a canonical normal relative path (`""` for
+/// the root, or `Component::Normal` segments joined without `.`, `..`, root/prefix, NUL
+/// bytes, redundant separators, or trailing slashes). That invariant guarantees Rust's
+/// component-wise [`Path`] ordering makes `BTreeMap::range((Included(q), Unbounded))`
+/// yield the exact contiguous `starts_with(q)` interval (self first, then strict descendants).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DirectoryManifest(Arc<BTreeMap<PathBuf, DeclaredDirectory>>);
+
+impl DirectoryManifest {
+    /// Construct an empty manifest.
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    /// Validate every key in `entries` and wrap the map in an immutable shared handle
+    /// without reallocating the map.
+    pub fn try_new(entries: BTreeMap<PathBuf, DeclaredDirectory>) -> Result<Self, DirectoryManifestError> {
+        for key in entries.keys() {
+            validate_manifest_key(key)?;
+        }
+        Ok(Self(Arc::new(entries)))
+    }
+
+    /// Validate keys and construct a manifest from `(path, mode)` entries, rejecting
+    /// non-canonical keys and conflicting duplicate keys.
+    pub fn from_entries(entries: impl IntoIterator<Item = (PathBuf, DeclaredDirectory)>) -> Result<Self, DirectoryManifestError> {
+        let mut map = BTreeMap::new();
+        for (key, dir) in entries {
+            validate_manifest_key(&key)?;
+            if let Some(existing) = map.get(&key) {
+                if existing != &dir {
+                    return Err(DirectoryManifestError {
+                        path: key,
+                        reason: "conflicting duplicate manifest key",
+                    });
+                }
+                continue;
+            }
+            map.insert(key, dir);
+        }
+        Ok(Self(Arc::new(map)))
+    }
+
+    /// Infallible convenience wrapper over [`Self::try_new`] for callers with known-canonical keys.
+    ///
+    /// # Panics
+    /// Panics if any key fails canonical relative path validation.
+    pub fn new(entries: BTreeMap<PathBuf, DeclaredDirectory>) -> Self {
+        Self::try_new(entries).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn get(&self, path: &Path) -> Option<&DeclaredDirectory> {
+        self.0.get(path)
+    }
+
+    pub fn iter(&self) -> std::collections::btree_map::Iter<'_, PathBuf, DeclaredDirectory> {
+        self.0.iter()
+    }
+
+    pub fn entries(&self) -> &BTreeMap<PathBuf, DeclaredDirectory> {
+        self.0.as_ref()
+    }
+}
+
+impl TryFrom<BTreeMap<PathBuf, DeclaredDirectory>> for DirectoryManifest {
+    type Error = DirectoryManifestError;
+
+    fn try_from(entries: BTreeMap<PathBuf, DeclaredDirectory>) -> Result<Self, Self::Error> {
+        Self::try_new(entries)
+    }
+}
+
+#[inline]
+fn declared_dir_asks(dir: &DeclaredDirectory) -> bool {
+    match dir {
+        DeclaredDirectory::Exact(v) => !v.is_empty(),
+        DeclaredDirectory::Focused(v) => !v.is_empty(),
+        DeclaredDirectory::PhysicalShallow
+        | DeclaredDirectory::PhysicalSubtree
+        | DeclaredDirectory::TargetCensus => true,
+    }
+}
+
+fn manifest_parent_inherits_physical_subtree(map: &BTreeMap<PathBuf, DeclaredDirectory>, rel: &Path) -> bool {
+    let mut ancestor = rel.parent();
+    while let Some(anc) = ancestor {
+        if let Some(dir) = map.get(anc) {
+            return matches!(dir, DeclaredDirectory::PhysicalSubtree);
+        }
+        ancestor = anc.parent();
+    }
+    false
+}
+
+pub(crate) fn manifest_allows_collapse_with_parent(
+    map: &BTreeMap<PathBuf, DeclaredDirectory>,
+    q: &Path,
+    parent_inherits: impl FnOnce() -> bool,
+) -> bool {
+    let mut iter = map.range::<Path, _>((Bound::Included(q), Bound::Unbounded));
+    let Some((first_k, first_v)) = iter.next() else {
+        return parent_inherits();
+    };
+    manifest_query_metrics::record_collapse_row_visit();
+    if !first_k.starts_with(q) {
+        return parent_inherits();
+    }
+    let is_subtree = matches!(first_v, DeclaredDirectory::PhysicalSubtree);
+    let allowed = if first_k.as_path() == q {
+        is_subtree
+    } else {
+        is_subtree && parent_inherits()
+    };
+    if !allowed {
+        return false;
+    }
+    for (k, v) in iter {
+        manifest_query_metrics::record_collapse_row_visit();
+        if !k.starts_with(q) {
+            break;
+        }
+        if !matches!(v, DeclaredDirectory::PhysicalSubtree) {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) fn manifest_has_requested_descendants_with_parent(
+    map: &BTreeMap<PathBuf, DeclaredDirectory>,
+    q: &Path,
+    parent_inherits: impl FnOnce() -> bool,
+) -> bool {
+    let mut iter = map.range::<Path, _>((Bound::Included(q), Bound::Unbounded));
+    let Some((first_k, first_v)) = iter.next() else {
+        return parent_inherits();
+    };
+    manifest_query_metrics::record_requested_row_visit();
+    if !first_k.starts_with(q) {
+        return parent_inherits();
+    }
+    let asks = declared_dir_asks(first_v);
+    let requested = if first_k.as_path() == q {
+        asks
+    } else {
+        asks || parent_inherits()
+    };
+    if requested {
+        return true;
+    }
+    for (k, v) in iter {
+        manifest_query_metrics::record_requested_row_visit();
+        if !k.starts_with(q) {
+            break;
+        }
+        if declared_dir_asks(v) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Authority source bound once onto an [`ObservedGroup`] so slot predicates can be
+/// evaluated lazily on demand without per-slot sweeps or detached-input drift.
+enum ManifestAuthority {
+    Unrestricted,
+    Restricted,
+    Bound {
+        manifest: DirectoryManifest,
+        parent_inherits_physical_subtree: bool,
+    },
+}
+
 /// How a directory's child names are discovered: physical union `readdir`,
 /// exact declared manifest, target-only census, or mixed per-directory manifest.
 #[derive(Clone, Debug, Default)]
@@ -567,10 +818,23 @@ pub enum DirectoryInput {
     Physical,
     DeclaredExact(BTreeMap<PathBuf, Vec<DeclaredEntry>>),
     TargetCensus,
-    Manifest(BTreeMap<PathBuf, DeclaredDirectory>),
+    Manifest(DirectoryManifest),
 }
 
 impl DirectoryInput {
+    /// Fallible constructor wrapping a validated [`DirectoryManifest`] in [`Self::Manifest`].
+    pub fn try_manifest(entries: BTreeMap<PathBuf, DeclaredDirectory>) -> Result<Self, DirectoryManifestError> {
+        Ok(Self::Manifest(DirectoryManifest::try_new(entries)?))
+    }
+
+    /// Convenience constructor wrapping known-canonical entries in [`Self::Manifest`].
+    ///
+    /// # Panics
+    /// Panics if any key fails [`DirectoryManifest::try_new`] validation.
+    pub fn manifest(entries: BTreeMap<PathBuf, DeclaredDirectory>) -> Self {
+        Self::Manifest(DirectoryManifest::new(entries))
+    }
+
     /// Returns `true` when `rel` is observed via a focused/exact subset (`Exact` or
     /// `Focused`, including unmentioned descendants outside a `PhysicalSubtree`) rather
     /// than a complete physical or target-census listing.
@@ -593,22 +857,12 @@ impl DirectoryInput {
         match self {
             Self::Physical => true,
             Self::TargetCensus | Self::DeclaredExact(_) => false,
-            Self::Manifest(map) => {
-                let mut has_subtree_authority = false;
-                let mut cursor: Option<&Path> = Some(dir_rel);
-                while let Some(cur) = cursor {
-                    if let Some(dir) = map.get(cur) {
-                        has_subtree_authority = matches!(dir, DeclaredDirectory::PhysicalSubtree);
-                        break;
-                    }
-                    cursor = cur.parent();
-                }
-                if !has_subtree_authority {
+            Self::Manifest(manifest) => {
+                if !dir_rel.components().all(|c| matches!(c, Component::Normal(_))) {
                     return false;
                 }
-                !map.iter().any(|(k, v)| {
-                    (k == dir_rel || k.starts_with(dir_rel)) && !matches!(v, DeclaredDirectory::PhysicalSubtree)
-                })
+                let map = manifest.entries();
+                manifest_allows_collapse_with_parent(map, dir_rel, || manifest_parent_inherits_physical_subtree(map, dir_rel))
             }
         }
     }
@@ -622,70 +876,53 @@ impl DirectoryInput {
         match self {
             Self::Physical | Self::TargetCensus => true,
             Self::DeclaredExact(map) => map
-                .iter()
-                .any(|(k, entries)| (k == dir_rel || k.starts_with(dir_rel)) && !entries.is_empty()),
-            Self::Manifest(map) => {
-                let mut exact_at_self = false;
-                for (k, dir) in map {
-                    if k == dir_rel {
-                        exact_at_self = true;
-                    }
-                    if k == dir_rel || k.starts_with(dir_rel) {
-                        let non_empty = match dir {
-                            DeclaredDirectory::Exact(v) => !v.is_empty(),
-                            DeclaredDirectory::Focused(v) => !v.is_empty(),
-                            DeclaredDirectory::PhysicalShallow
-                            | DeclaredDirectory::PhysicalSubtree
-                            | DeclaredDirectory::TargetCensus => true,
-                        };
-                        if non_empty {
-                            return true;
-                        }
-                    }
-                }
-                if exact_at_self {
-                    return false;
-                }
-                let mut ancestor = dir_rel.parent();
-                while let Some(anc) = ancestor {
-                    if let Some(dir) = map.get(anc) {
-                        return matches!(dir, DeclaredDirectory::PhysicalSubtree);
-                    }
-                    ancestor = anc.parent();
-                }
-                false
+                .range::<Path, _>((Bound::Included(dir_rel), Bound::Unbounded))
+                .take_while(|(k, _)| k.starts_with(dir_rel))
+                .any(|(_, entries)| !entries.is_empty()),
+            Self::Manifest(manifest) => {
+                let map = manifest.entries();
+                manifest_has_requested_descendants_with_parent(map, dir_rel, || manifest_parent_inherits_physical_subtree(map, dir_rel))
             }
         }
     }
 
     pub(crate) fn for_directory<'a>(&'a self, rel: &Path) -> ResolvedDirectoryInput<'a> {
+        self.for_directory_with_authority(rel).0
+    }
+
+    fn for_directory_with_authority<'a>(&'a self, rel: &Path) -> (ResolvedDirectoryInput<'a>, ManifestAuthority) {
         match self {
-            Self::Physical => ResolvedDirectoryInput::Physical,
-            Self::DeclaredExact(map) => ResolvedDirectoryInput::Exact(map.get(rel).map(Vec::as_slice).unwrap_or(&[])),
-            Self::TargetCensus => ResolvedDirectoryInput::TargetCensus,
-            Self::Manifest(map) => {
-                if let Some(dir) = map.get(rel) {
-                    return match dir {
-                        DeclaredDirectory::Exact(entries) => ResolvedDirectoryInput::Exact(entries.as_slice()),
-                        DeclaredDirectory::TargetCensus => ResolvedDirectoryInput::TargetCensus,
-                        DeclaredDirectory::Focused(entries) => ResolvedDirectoryInput::Focused(entries.as_slice()),
-                        DeclaredDirectory::PhysicalShallow | DeclaredDirectory::PhysicalSubtree => ResolvedDirectoryInput::Physical,
-                    };
-                }
-                let mut ancestor = rel.parent();
-                while let Some(anc) = ancestor {
-                    if let Some(dir) = map.get(anc) {
-                        return match dir {
-                            DeclaredDirectory::PhysicalSubtree => ResolvedDirectoryInput::Physical,
-                            DeclaredDirectory::Exact(_)
-                            | DeclaredDirectory::TargetCensus
-                            | DeclaredDirectory::Focused(_)
-                            | DeclaredDirectory::PhysicalShallow => ResolvedDirectoryInput::Exact(&[]),
-                        };
+            Self::Physical => (ResolvedDirectoryInput::Physical, ManifestAuthority::Unrestricted),
+            Self::DeclaredExact(map) => (
+                ResolvedDirectoryInput::Exact(map.get(rel).map(Vec::as_slice).unwrap_or(&[])),
+                ManifestAuthority::Restricted,
+            ),
+            Self::TargetCensus => (ResolvedDirectoryInput::TargetCensus, ManifestAuthority::Restricted),
+            Self::Manifest(manifest) => {
+                let map = manifest.entries();
+                let (resolved, parent_inherits_physical_subtree) = if let Some(dir) = map.get(rel) {
+                    match dir {
+                        DeclaredDirectory::Exact(entries) => (ResolvedDirectoryInput::Exact(entries.as_slice()), false),
+                        DeclaredDirectory::TargetCensus => (ResolvedDirectoryInput::TargetCensus, false),
+                        DeclaredDirectory::Focused(entries) => (ResolvedDirectoryInput::Focused(entries.as_slice()), false),
+                        DeclaredDirectory::PhysicalShallow => (ResolvedDirectoryInput::Physical, false),
+                        DeclaredDirectory::PhysicalSubtree => (ResolvedDirectoryInput::Physical, true),
                     }
-                    ancestor = anc.parent();
-                }
-                ResolvedDirectoryInput::Exact(&[])
+                } else {
+                    let inherited_subtree = manifest_parent_inherits_physical_subtree(map, rel);
+                    if inherited_subtree {
+                        (ResolvedDirectoryInput::Physical, true)
+                    } else {
+                        (ResolvedDirectoryInput::Exact(&[]), false)
+                    }
+                };
+                (
+                    resolved,
+                    ManifestAuthority::Bound {
+                        manifest: manifest.clone(),
+                        parent_inherits_physical_subtree,
+                    },
+                )
             }
         }
     }
@@ -1120,8 +1357,6 @@ struct LiveEntrySlot {
     targets: TargetSlots,
     target_not_requested: bool,
     declared_role: Option<DeclaredRole>,
-    route_has_requested_descendants: bool,
-    allows_unrestricted_subtree_collapse: bool,
 }
 
 impl LiveEntrySlot {
@@ -1221,6 +1456,7 @@ pub struct ObservedGroup<C> {
     slots: Vec<LiveEntrySlot>,
     lanes: Vec<LiveLaneData<C>>,
     is_focused: bool,
+    authority: ManifestAuthority,
     resources: Arc<ObservationResources>,
     counters: Arc<ObservationCounters>,
     donor_sharing: crate::sharing::DonorSharingCache,
@@ -2164,17 +2400,50 @@ impl<'a, C> ObservedLane<'a, C> {
 
     /// Returns `true` when slot `idx` is a `DeclaredRole::RouteOnly` prefix whose active
     /// `DirectoryInput` manifest requests descendants at or below that directory.
+    ///
+    /// Evaluated lazily against the bound manifest authority using the slot's canonical
+    /// observation-relative path (never a rebased display path).
     pub fn slot_has_requested_descendants(&self, idx: usize) -> bool {
         let le = &self.group.lanes[self.lane_pos].entries[idx];
-        self.group.slots[le.slot_idx].route_has_requested_descendants
+        let slot = &self.group.slots[le.slot_idx];
+        if slot.declared_role != Some(DeclaredRole::RouteOnly) {
+            return false;
+        }
+        match &self.group.authority {
+            ManifestAuthority::Unrestricted => true,
+            ManifestAuthority::Restricted => false,
+            ManifestAuthority::Bound {
+                manifest,
+                parent_inherits_physical_subtree,
+            } => manifest_has_requested_descendants_with_parent(
+                manifest.entries(),
+                &slot.rel,
+                || *parent_inherits_physical_subtree,
+            ),
+        }
     }
 
     /// Returns `true` when the active `DirectoryInput` grants unrestricted recursive
     /// physical subtree authority at and below slot `idx`, permitting directory-to-leaf
     /// `Collapse`.
+    ///
+    /// Evaluated lazily against the bound manifest authority using the slot's canonical
+    /// observation-relative path (never a rebased display path).
     pub fn slot_allows_unrestricted_subtree_collapse(&self, idx: usize) -> bool {
         let le = &self.group.lanes[self.lane_pos].entries[idx];
-        self.group.slots[le.slot_idx].allows_unrestricted_subtree_collapse
+        let slot = &self.group.slots[le.slot_idx];
+        match &self.group.authority {
+            ManifestAuthority::Unrestricted => true,
+            ManifestAuthority::Restricted => false,
+            ManifestAuthority::Bound {
+                manifest,
+                parent_inherits_physical_subtree,
+            } => manifest_allows_collapse_with_parent(
+                manifest.entries(),
+                &slot.rel,
+                || *parent_inherits_physical_subtree,
+            ),
+        }
     }
 
     /// Shared group-wide donor slot index for lane entry `idx` (stable across peer lanes
@@ -2907,6 +3176,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                 slots: Vec::new(),
                 lanes: Vec::new(),
                 is_focused: false,
+                authority: ManifestAuthority::Restricted,
                 resources,
                 counters,
                 donor_sharing: crate::sharing::DonorSharingCache::new(),
@@ -2934,7 +3204,8 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
     let mut healthy_lanes: Vec<HealthyLaneState<'_, P::Context>> = Vec::with_capacity(lanes.len());
     let is_focused: bool;
 
-    match input.for_directory(relative) {
+    let (resolved_input, authority) = input.for_directory_with_authority(relative);
+    match resolved_input {
         ResolvedDirectoryInput::Physical => {
             is_focused = false;
             let any_source = lanes.iter().any(|l| l.sides.source);
@@ -2948,13 +3219,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                 let mut donor_err: Option<Arc<Error>> = None;
                 if any_source {
                     let donor_dir = join_rel(source_root, relative);
-                    if !matches!(input, DirectoryInput::Physical) {
-        for slot in &mut slots {
-            slot.allows_unrestricted_subtree_collapse = input.allows_unrestricted_subtree_collapse(&slot.rel);
-        }
-    }
-
-    let donor_acq = CountingAcquire {
+                    let donor_acq = CountingAcquire {
                         inner: acquire,
                         counters: &counters,
                         side: CountSide::Donor,
@@ -3021,8 +3286,6 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                                 targets: TargetSlots::Empty,
                                 target_not_requested: false,
                                 declared_role: None,
-                                route_has_requested_descendants: false,
-                                allows_unrestricted_subtree_collapse: true,
                             });
                             h_lane.admitted.push(slot_idx);
                         }
@@ -3068,8 +3331,6 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                             targets: TargetSlots::Empty,
                             target_not_requested: false,
                             declared_role: None,
-                            route_has_requested_descendants: false,
-                            allows_unrestricted_subtree_collapse: true,
                         });
                         for &h_idx in &admitting_lanes {
                             healthy_lanes[h_idx].admitted.push(slot_idx);
@@ -3084,13 +3345,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                 let mut donor_err: Option<Arc<Error>> = None;
                 if lane.sides.source {
                     let donor_dir = join_rel(source_root, relative);
-                    if !matches!(input, DirectoryInput::Physical) {
-        for slot in &mut slots {
-            slot.allows_unrestricted_subtree_collapse = input.allows_unrestricted_subtree_collapse(&slot.rel);
-        }
-    }
-
-    let donor_acq = CountingAcquire {
+                    let donor_acq = CountingAcquire {
                         inner: acquire,
                         counters: &counters,
                         side: CountSide::Donor,
@@ -3257,8 +3512,6 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                             targets,
                             target_not_requested: false,
                             declared_role: None,
-                            route_has_requested_descendants: false,
-                            allows_unrestricted_subtree_collapse: true,
                         });
                         h_lane.admitted.push(slot_idx);
                     }
@@ -3268,13 +3521,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                 let mut donor_err: Option<Arc<Error>> = None;
                 if any_source {
                     let donor_dir = join_rel(source_root, relative);
-                    if !matches!(input, DirectoryInput::Physical) {
-        for slot in &mut slots {
-            slot.allows_unrestricted_subtree_collapse = input.allows_unrestricted_subtree_collapse(&slot.rel);
-        }
-    }
-
-    let donor_acq = CountingAcquire {
+                    let donor_acq = CountingAcquire {
                         inner: acquire,
                         counters: &counters,
                         side: CountSide::Donor,
@@ -3386,6 +3633,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                             slots: Vec::new(),
                             lanes: Vec::new(),
                             is_focused: true,
+                            authority,
                             resources,
                             counters,
                             donor_sharing: crate::sharing::DonorSharingCache::new(),
@@ -3423,6 +3671,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                                     slots: Vec::new(),
                                     lanes: Vec::new(),
                                     is_focused: true,
+                                    authority,
                                     resources,
                                     counters,
                                     donor_sharing: crate::sharing::DonorSharingCache::new(),
@@ -3443,7 +3692,6 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                 relative,
                 &mut healthy_lanes,
                 union_map.into_iter().map(|(NativeName(n), (s, t, r))| (n, s, t, r)),
-                input,
                 peer_only,
                 &mut slots,
             );
@@ -3474,6 +3722,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                             slots: Vec::new(),
                             lanes: Vec::new(),
                             is_focused: true,
+                            authority,
                             resources,
                             counters,
                             donor_sharing: crate::sharing::DonorSharingCache::new(),
@@ -3511,6 +3760,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                                     slots: Vec::new(),
                                     lanes: Vec::new(),
                                     is_focused: true,
+                                    authority,
                                     resources,
                                     counters,
                                     donor_sharing: crate::sharing::DonorSharingCache::new(),
@@ -3531,7 +3781,6 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                 relative,
                 &mut healthy_lanes,
                 union_map.into_iter().map(|(NativeName(n), (s, t, r))| (n, s, t, r)),
-                input,
                 peer_only,
                 &mut slots,
             );
@@ -3584,8 +3833,6 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                                 targets: TargetSlots::OneCell(lane_id, Arc::new(AcquisitionCell::listed(entry))),
                                 target_not_requested: false,
                                 declared_role: None,
-                                route_has_requested_descendants: false,
-                                allows_unrestricted_subtree_collapse: false,
                             });
                             h_lane.admitted.push(slot_idx);
                         }
@@ -3652,12 +3899,6 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
                     );
                 }
             }
-        }
-    }
-
-    if !matches!(input, DirectoryInput::Physical) {
-        for slot in &mut slots {
-            slot.allows_unrestricted_subtree_collapse = input.allows_unrestricted_subtree_collapse(&slot.rel);
         }
     }
 
@@ -3770,6 +4011,7 @@ fn observe_group_using_mode<P: ObservationPolicy, A: Acquire>(
         slots,
         lanes: live_lanes,
         is_focused,
+        authority,
         resources,
         counters,
         donor_sharing: crate::sharing::DonorSharingCache::new(),
@@ -4370,8 +4612,6 @@ fn merge_k_way_early_admission<P: ObservationPolicy>(
                 targets,
                 target_not_requested: false,
                 declared_role: None,
-                route_has_requested_descendants: false,
-                allows_unrestricted_subtree_collapse: true,
             });
             for &h_idx in &admitting_lanes {
                 healthy_lanes[h_idx].admitted.push(slot_idx);
@@ -4389,7 +4629,6 @@ fn admit_declared_entries<P: ObservationPolicy>(
     relative: &Path,
     healthy_lanes: &mut [HealthyLaneState<'_, P::Context>],
     entries: impl IntoIterator<Item = (OsString, bool, bool, DeclaredRole)>,
-    input: &DirectoryInput,
     peer_only: bool,
     slots: &mut Vec<LiveEntrySlot>,
 ) {
@@ -4450,7 +4689,6 @@ fn admit_declared_entries<P: ObservationPolicy>(
             TargetSlots::Empty
         };
         let rel = join_rel_name(relative, &name);
-        let route_has_requested_descendants = role == DeclaredRole::RouteOnly && input.has_requested_descendants(&rel);
         let slot_idx = slots.len();
         slots.push(LiveEntrySlot {
             name,
@@ -4459,8 +4697,6 @@ fn admit_declared_entries<P: ObservationPolicy>(
             targets,
             target_not_requested: !target_requested,
             declared_role: Some(role),
-            route_has_requested_descendants,
-            allows_unrestricted_subtree_collapse: false,
         });
         for &h_idx in &admitting_lanes {
             healthy_lanes[h_idx].admitted.push(slot_idx);
@@ -4558,4 +4794,46 @@ fn evaluate_lane_slots<T: Sync, E: Send, Err: Send>(
         entries.push(f(i, item, &mut observed_recipe)?);
     }
     Ok((entries, observed_recipe))
+}
+
+#[cfg(not(test))]
+mod manifest_query_metrics {
+    #[inline(always)]
+    pub(super) fn record_collapse_row_visit() {}
+
+    #[inline(always)]
+    pub(super) fn record_requested_row_visit() {}
+}
+
+#[cfg(test)]
+pub(crate) mod manifest_query_metrics {
+    use std::cell::Cell;
+
+    thread_local! {
+        static COLLAPSE_ROW_VISITS: Cell<u64> = const { Cell::new(0) };
+        static REQUESTED_ROW_VISITS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    #[inline]
+    pub(super) fn record_collapse_row_visit() {
+        COLLAPSE_ROW_VISITS.with(|c| c.set(c.get() + 1));
+    }
+
+    #[inline]
+    pub(super) fn record_requested_row_visit() {
+        REQUESTED_ROW_VISITS.with(|c| c.set(c.get() + 1));
+    }
+
+    pub(crate) fn reset() {
+        COLLAPSE_ROW_VISITS.with(|c| c.set(0));
+        REQUESTED_ROW_VISITS.with(|c| c.set(0));
+    }
+
+    pub(crate) fn collapse_row_visits() -> u64 {
+        COLLAPSE_ROW_VISITS.with(Cell::get)
+    }
+
+    pub(crate) fn requested_row_visits() -> u64 {
+        REQUESTED_ROW_VISITS.with(Cell::get)
+    }
 }

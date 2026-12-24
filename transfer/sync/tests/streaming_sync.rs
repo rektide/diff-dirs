@@ -4972,7 +4972,7 @@ fn wave3_astra_two_receiver_focused_traversal_refreshes_docs_preserves_b_cache_a
 
     let cfg = SyncStreamConfig {
         walker: WalkerConfig {
-            input: DirectoryInput::Manifest(manifest),
+            input: DirectoryInput::manifest(manifest),
             ..WalkerConfig::default()
         },
         ..SyncStreamConfig::default()
@@ -5052,7 +5052,7 @@ fn wave3_route_only_prefix_refuses_blocking_leaf_and_avoids_empty_dir_creation_o
         vec![StreamLaneSpec::writer(&target_blocked, ScopeOptions::default())],
         SyncStreamConfig {
             walker: WalkerConfig {
-                input: DirectoryInput::Manifest(manifest.clone()),
+                input: DirectoryInput::manifest(manifest.clone()),
                 ..WalkerConfig::default()
             },
             ..SyncStreamConfig::default()
@@ -5109,7 +5109,7 @@ fn wave3_route_only_prefix_refuses_blocking_leaf_and_avoids_empty_dir_creation_o
         vec![StreamLaneSpec::writer(&target_noop, ScopeOptions::default())],
         SyncStreamConfig {
             walker: WalkerConfig {
-                input: DirectoryInput::Manifest(noop_manifest),
+                input: DirectoryInput::manifest(noop_manifest),
                 ..WalkerConfig::default()
             },
             ..SyncStreamConfig::default()
@@ -5141,7 +5141,7 @@ fn wave3_route_only_prefix_refuses_blocking_leaf_and_avoids_empty_dir_creation_o
         vec![StreamLaneSpec::writer(&target_write, ScopeOptions::default())],
         SyncStreamConfig {
             walker: WalkerConfig {
-                input: DirectoryInput::Manifest(manifest),
+                input: DirectoryInput::manifest(manifest),
                 ..WalkerConfig::default()
             },
             ..SyncStreamConfig::default()
@@ -5265,7 +5265,7 @@ fn wave3_selection_builder_enforces_route_only_guards_directly() {
         &donor,
         vec![LaneSpec::new(&target)],
         WalkerConfig {
-            input: DirectoryInput::Manifest(manifest),
+            input: DirectoryInput::manifest(manifest),
             ..WalkerConfig::default()
         },
     )
@@ -10475,7 +10475,7 @@ fn focused_and_exact_conflicting_duplicate_basenames_fail_closed_without_mutatio
             vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
             SyncStreamConfig {
                 walker: WalkerConfig {
-                    input: DirectoryInput::Manifest(manifest),
+                    input: DirectoryInput::manifest(manifest),
                     ..WalkerConfig::default()
                 },
                 ..SyncStreamConfig::default()
@@ -10529,7 +10529,7 @@ fn focused_and_exact_conflicting_duplicate_basenames_fail_closed_without_mutatio
             vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
             SyncStreamConfig {
                 walker: WalkerConfig {
-                    input: DirectoryInput::Manifest(manifest),
+                    input: DirectoryInput::manifest(manifest),
                     ..WalkerConfig::default()
                 },
                 ..SyncStreamConfig::default()
@@ -10576,7 +10576,7 @@ fn focused_and_exact_conflicting_duplicate_basenames_fail_closed_without_mutatio
             vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
             SyncStreamConfig {
                 walker: WalkerConfig {
-                    input: DirectoryInput::Manifest(manifest),
+                    input: DirectoryInput::manifest(manifest),
                     ..WalkerConfig::default()
                 },
                 ..SyncStreamConfig::default()
@@ -10627,7 +10627,7 @@ fn focused_and_exact_conflicting_duplicate_basenames_fail_closed_without_mutatio
             vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
             SyncStreamConfig {
                 walker: WalkerConfig {
-                    input: DirectoryInput::Manifest(manifest),
+                    input: DirectoryInput::manifest(manifest),
                     ..WalkerConfig::default()
                 },
                 ..SyncStreamConfig::default()
@@ -10699,7 +10699,7 @@ fn narrowed_manifest_focus_refuses_collapse_and_unrestricted_subtree_allows_coll
             vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
             SyncStreamConfig {
                 walker: WalkerConfig {
-                    input: DirectoryInput::Manifest(manifest),
+                    input: DirectoryInput::manifest(manifest),
                     ..WalkerConfig::default()
                 },
                 ..SyncStreamConfig::default()
@@ -10741,7 +10741,7 @@ fn narrowed_manifest_focus_refuses_collapse_and_unrestricted_subtree_allows_coll
             vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
             SyncStreamConfig {
                 walker: WalkerConfig {
-                    input: DirectoryInput::Manifest(manifest),
+                    input: DirectoryInput::manifest(manifest),
                     ..WalkerConfig::default()
                 },
                 ..SyncStreamConfig::default()
@@ -11205,7 +11205,7 @@ fn w1c_assessment_read_only_writer_parity_recipe_identity_and_physical_control()
 
     let size_only_recipe = ComparisonRecipe::stat(StatChecks::SIZE);
     let mut cfg = SyncStreamConfig::default().with_collect_observed_summary(true);
-    cfg.walker.input = DirectoryInput::Manifest(manifest);
+    cfg.walker.input = DirectoryInput::manifest(manifest);
 
     // 1. Writer lane and ReadOnly lane share ONE narrowed walk: BOTH must report partial coverage,
     //    `scoped == true`, `is_clean() == false`, and actual `size_only_recipe.identity()`.
@@ -11378,7 +11378,7 @@ fn w1c_assessment_exact_bytes_reports_exact_recipe_identity_and_detects_same_sta
         DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("a", true, true)]),
     );
     let mut cfg = SyncStreamConfig::default().with_collect_observed_summary(true);
-    cfg.walker.input = DirectoryInput::Manifest(manifest);
+    cfg.walker.input = DirectoryInput::manifest(manifest);
 
     let report = SyncStream::bind(
         ObserveAll::including_one_sided().with_recipe(ComparisonRecipe::exact_bytes()),
@@ -11458,7 +11458,7 @@ fn w1c_obligations_unrequested_side_is_not_assessed_on_both_permutations() {
             DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("a", src_req, tgt_req)]),
         );
         let mut cfg = SyncStreamConfig::default().with_collect_observed_summary(true);
-        cfg.walker.input = DirectoryInput::Manifest(manifest);
+        cfg.walker.input = DirectoryInput::manifest(manifest);
 
         let report = SyncStream::bind(
             ObserveAll::including_one_sided(),
@@ -11500,7 +11500,7 @@ fn w1c_obligations_unrequested_side_is_not_assessed_on_both_permutations() {
         DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("a", true, true)]),
     );
     let mut cfg_both = SyncStreamConfig::default().with_collect_observed_summary(true);
-    cfg_both.walker.input = DirectoryInput::Manifest(manifest_both);
+    cfg_both.walker.input = DirectoryInput::manifest(manifest_both);
     let ctrl = SyncStream::bind(
         ObserveAll::including_one_sided(),
         MirrorEffectPolicy::default(),
@@ -11670,7 +11670,7 @@ fn w1c_obligations_missing_donor_route_prefix_refuses_unanswered_child_while_con
         DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("old", true, true)]),
     );
     let mut cfg = SyncStreamConfig::default();
-    cfg.walker.input = DirectoryInput::Manifest(manifest);
+    cfg.walker.input = DirectoryInput::manifest(manifest);
 
     let report = SyncStream::bind(
         ObserveAll::including_one_sided(),
@@ -11705,7 +11705,7 @@ fn w1c_obligations_missing_donor_route_prefix_refuses_unanswered_child_while_con
     );
     empty_manifest.insert(PathBuf::from("lost"), DeclaredDirectory::Focused(Vec::new()));
     let mut empty_cfg = SyncStreamConfig::default();
-    empty_cfg.walker.input = DirectoryInput::Manifest(empty_manifest);
+    empty_cfg.walker.input = DirectoryInput::manifest(empty_manifest);
     let empty_rep = SyncStream::bind(
         ObserveAll::including_one_sided(),
         MirrorEffectPolicy::default(),
@@ -11735,7 +11735,7 @@ fn w1c_obligations_missing_donor_route_prefix_refuses_unanswered_child_while_con
         DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("a", true, true)]),
     );
     let mut paired_cfg = SyncStreamConfig::default();
-    paired_cfg.walker.input = DirectoryInput::Manifest(paired_manifest);
+    paired_cfg.walker.input = DirectoryInput::manifest(paired_manifest);
     let paired_rep = SyncStream::bind(
         ObserveAll::including_one_sided(),
         MirrorEffectPolicy::default(),
@@ -11766,7 +11766,7 @@ fn w1c_obligations_missing_donor_route_prefix_refuses_unanswered_child_while_con
         DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("a", true, true)]),
     );
     let mut lazy_cfg = SyncStreamConfig::default();
-    lazy_cfg.walker.input = DirectoryInput::Manifest(lazy_manifest);
+    lazy_cfg.walker.input = DirectoryInput::manifest(lazy_manifest);
     let lazy_rep = SyncStream::bind(
         ObserveAll::including_one_sided(),
         MirrorEffectPolicy::default(),
@@ -12029,7 +12029,7 @@ fn w1c_snapshots_reflect_live_lazy_parent_credit_without_consuming_or_doubling()
     );
     manifest.insert(PathBuf::from("p"), DeclaredDirectory::PhysicalSubtree);
     let mut cfg = SyncStreamConfig::default();
-    cfg.walker.input = DirectoryInput::Manifest(manifest);
+    cfg.walker.input = DirectoryInput::manifest(manifest);
 
     let mut stream = SyncStream::bind(
         ObserveAll::including_one_sided(),
@@ -12119,7 +12119,7 @@ fn w1c_resume_every_legal_cut_preserves_partiality_summary_and_obligations_in_pa
             PathBuf::from("docs"),
             DeclaredDirectory::Focused(vec![FocusedEntry::endpoint("a", true, true)]),
         );
-        DirectoryInput::Manifest(manifest)
+        DirectoryInput::manifest(manifest)
     };
 
     // 1. Measure uninterrupted reference run and total step count.
@@ -12338,7 +12338,7 @@ fn w1c_resume_rejects_changed_effect_policy_observation_policy_input_and_caller_
     );
 
     let mut cfg = SyncStreamConfig::default().with_policy_identity("job-v1/docs-only");
-    cfg.walker.input = DirectoryInput::Manifest(manifest.clone());
+    cfg.walker.input = DirectoryInput::manifest(manifest.clone());
 
     let mut q = QuiescentSync::bind(
         ObserveAll::including_one_sided(),
@@ -12374,7 +12374,7 @@ fn w1c_resume_rejects_changed_effect_policy_observation_policy_input_and_caller_
             ObserveAll::including_one_sided(),
             bad_effect,
             WalkerConfig {
-                input: DirectoryInput::Manifest(manifest.clone()),
+                input: DirectoryInput::manifest(manifest.clone()),
                 ..WalkerConfig::default()
             },
             Some("job-v1/docs-only".to_owned()),
@@ -12411,7 +12411,7 @@ fn w1c_resume_rejects_changed_effect_policy_observation_policy_input_and_caller_
         ObserveAll::including_one_sided().with_recipe(ComparisonRecipe::stat(StatChecks::SIZE)),
         MirrorEffectPolicy::default(),
         WalkerConfig {
-            input: DirectoryInput::Manifest(manifest.clone()),
+            input: DirectoryInput::manifest(manifest.clone()),
             ..WalkerConfig::default()
         },
         Some("job-v1/docs-only".to_owned()),
@@ -12430,7 +12430,7 @@ fn w1c_resume_rejects_changed_effect_policy_observation_policy_input_and_caller_
             ObserveAll::including_one_sided(),
             MirrorEffectPolicy::default(),
             WalkerConfig {
-                input: DirectoryInput::Manifest(manifest.clone()),
+                input: DirectoryInput::manifest(manifest.clone()),
                 ..WalkerConfig::default()
             },
             bad_id.clone(),
@@ -12453,7 +12453,7 @@ fn w1c_resume_rejects_changed_effect_policy_observation_policy_input_and_caller_
         ObserveAll::including_one_sided(),
         MirrorEffectPolicy::default(),
         WalkerConfig {
-            input: DirectoryInput::Manifest(manifest),
+            input: DirectoryInput::manifest(manifest),
             ..WalkerConfig::default()
         },
         Some("job-v1/docs-only".to_owned()),
@@ -13763,7 +13763,7 @@ fn g_n1_preview_and_execution_agree_on_narrowed_manifest_collapse() {
             &donor,
             vec![LaneSpec::new(&target)],
             WalkerConfig {
-                input: DirectoryInput::Manifest(manifest.clone()),
+                input: DirectoryInput::manifest(manifest.clone()),
                 ..WalkerConfig::default()
             },
         )
@@ -13792,7 +13792,7 @@ fn g_n1_preview_and_execution_agree_on_narrowed_manifest_collapse() {
             vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
             SyncStreamConfig {
                 walker: WalkerConfig {
-                    input: DirectoryInput::Manifest(manifest),
+                    input: DirectoryInput::manifest(manifest),
                     ..WalkerConfig::default()
                 },
                 ..SyncStreamConfig::default()
@@ -13829,7 +13829,7 @@ fn g_n1_preview_and_execution_agree_on_narrowed_manifest_collapse() {
             &donor,
             vec![LaneSpec::new(&target)],
             WalkerConfig {
-                input: DirectoryInput::Manifest(manifest.clone()),
+                input: DirectoryInput::manifest(manifest.clone()),
                 ..WalkerConfig::default()
             },
         )
@@ -13853,7 +13853,7 @@ fn g_n1_preview_and_execution_agree_on_narrowed_manifest_collapse() {
             vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
             SyncStreamConfig {
                 walker: WalkerConfig {
-                    input: DirectoryInput::Manifest(manifest),
+                    input: DirectoryInput::manifest(manifest),
                     ..WalkerConfig::default()
                 },
                 ..SyncStreamConfig::default()
@@ -13920,7 +13920,7 @@ fn g_n2_step_cleanup_preserves_focused_scope_when_lane_fails_inside_focused_dir(
         vec![StreamLaneSpec::writer(&target, ScopeOptions::default())],
         SyncStreamConfig {
             walker: WalkerConfig {
-                input: DirectoryInput::Manifest(manifest),
+                input: DirectoryInput::manifest(manifest),
                 ..WalkerConfig::default()
             },
             collect_observed_summary: true,
@@ -14387,4 +14387,154 @@ fn p0_coordinated_coverage_never_certifies_unvisited_paired_subtree() {
         assert!(obs.is_complete(), "{label}");
         assert!(obs.is_clean(), "{label}");
     }
+}
+
+/// Regression control for `diffdir-tree-coordinated-manifest-cost`:
+/// 1. Detached `SelectionBuilder::preview` after dropping `DirectoryInput` preserves exact
+///    G-N1 narrowed-collapse refusal and unrestricted-collapse acceptance.
+/// 2. An empty override at `a -> Exact([])` above a deeper request `a/x -> Exact([leaf])`
+///    still reports `slot_has_requested_descendants == true` on a `RouteOnly` prefix (refusing
+///    missing donor rather than silently earning satisfaction) while still refusing collapse on `a`.
+#[test]
+fn manifest_detached_preview_and_empty_override_above_deeper_request() {
+    use std::collections::BTreeMap;
+    use diff_dirs_tree_inspect::{
+        DeclaredDirectory, Execution, FocusedEntry, GroupLaneRequest, ObservationCounters, ObservationResources, observe_group,
+    };
+
+    let s = Scratch::new("manifest_detached_preview");
+    let resources = Arc::new(ObservationResources::default());
+
+    // 1. Detached preview after dropping `DirectoryInput`:
+    //    - narrowed at `a/sub -> Exact([])` => preview refuses `collapse` on `a`
+    //    - unrestricted `"" -> PhysicalSubtree` => preview accepts `collapse` on `a`
+    let donor_c = s.path("collapse_donor");
+    let target_c = s.path("collapse_target");
+    write_file(donor_c.join("a"), b"donor-leaf");
+    write_file(target_c.join("a/sub/keep"), b"keep-bytes");
+
+    for (label, narrowed) in [("narrowed", true), ("unrestricted", false)] {
+        let mut obs = {
+            let mut manifest = BTreeMap::new();
+            manifest.insert(PathBuf::new(), DeclaredDirectory::PhysicalSubtree);
+            if narrowed {
+                manifest.insert(PathBuf::from("a/sub"), DeclaredDirectory::Exact(Vec::new()));
+            }
+            let input = DirectoryInput::manifest(manifest);
+            let counters = Arc::new(ObservationCounters::new(1));
+            observe_group(
+                &ObserveAll::including_one_sided(),
+                &donor_c,
+                Path::new(""),
+                None,
+                vec![GroupLaneRequest {
+                    lane: 0,
+                    sides: Sides::BOTH,
+                    context: (),
+                    target_root: &target_c,
+                    target_route: None,
+                }],
+                &input,
+                Execution::Sequential,
+                Arc::clone(&resources),
+                counters,
+            )
+            // `input` drops here before `SelectionBuilder::preview` runs!
+        };
+        assert!(obs.failed_lanes.is_empty(), "{label}");
+        let lane = obs.group.lane_mut(0).unwrap();
+        let policy = MirrorEffectPolicy::default();
+        let preview = SelectionBuilder::preview(lane, &policy);
+        if narrowed {
+            let err = preview.expect_err("detached preview must refuse narrowed collapse");
+            assert_eq!(err.kind, EffectErrorKind::Refused);
+            assert_eq!(err.stage, "collapse");
+            assert_eq!(err.relative, Path::new("a"));
+        } else {
+            let plan = preview.expect("detached preview must allow unrestricted collapse");
+            assert_eq!(plan.ops.len(), 1);
+            assert_eq!(plan.ops[0].1, PlannedAction::Collapse);
+        }
+        assert_eq!(std::fs::read(target_c.join("a/sub/keep")).unwrap(), b"keep-bytes");
+    }
+
+    // 2. Empty override at `a -> Exact([])` above deeper request `a/x -> Exact([leaf])`:
+    //    missing donor on `RouteOnly("a")` MUST refuse in BOTH writer execution AND
+    //    detached `SelectionBuilder::preview` (never silently earning satisfaction).
+    let donor_r = s.path("route_donor");
+    let target_r_w = s.path("route_target_w");
+    std::fs::create_dir_all(&donor_r).unwrap();
+    write_file(target_r_w.join("a/x/leaf"), b"target-only");
+
+    let mut manifest = BTreeMap::new();
+    manifest.insert(
+        PathBuf::new(),
+        DeclaredDirectory::Focused(vec![FocusedEntry::route_only("a", true, true)]),
+    );
+    manifest.insert(PathBuf::from("a"), DeclaredDirectory::Exact(Vec::new()));
+    manifest.insert(
+        PathBuf::from("a/x"),
+        DeclaredDirectory::Exact(vec![DeclaredEntry {
+            name: "leaf".into(),
+            source_requested: true,
+            target_requested: true,
+        }]),
+    );
+
+    // 2a. Detached `SelectionBuilder::preview` after dropping `DirectoryInput`.
+    {
+        let mut obs = {
+            let input = DirectoryInput::manifest(manifest.clone());
+            let counters = Arc::new(ObservationCounters::new(1));
+            observe_group(
+                &ObserveAll::including_one_sided(),
+                &donor_r,
+                Path::new(""),
+                None,
+                vec![GroupLaneRequest {
+                    lane: 0,
+                    sides: Sides::BOTH,
+                    context: (),
+                    target_root: &target_r_w,
+                    target_route: None,
+                }],
+                &input,
+                Execution::Sequential,
+                Arc::clone(&resources),
+                counters,
+            )
+        };
+        assert!(obs.failed_lanes.is_empty());
+        let lane = obs.group.lane_mut(0).unwrap();
+        let err = SelectionBuilder::preview(lane, &MirrorEffectPolicy::default())
+            .expect_err("detached preview must refuse missing donor on RouteOnly prefix with deeper request beneath empty override");
+        assert_eq!(err.kind, EffectErrorKind::Refused);
+        assert_eq!(err.relative, Path::new("a"));
+    }
+
+    // 2b. Writer `SyncStream` execution.
+    let mut cfg = SyncStreamConfig::default();
+    cfg.walker.input = DirectoryInput::manifest(manifest);
+    let rep = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor_r,
+        vec![StreamLaneSpec::writer(&target_r_w, ScopeOptions::default())],
+        cfg,
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    let lane = &rep.lanes[0];
+    assert!(
+        matches!(lane.outcome, LaneOutcome::Failed { .. }),
+        "writer must refuse missing donor on RouteOnly prefix with deeper request beneath empty override: {:?}",
+        lane.outcome
+    );
+    let err = lane.primary_effect_error.as_ref().expect("effect error");
+    assert_eq!(err.kind, EffectErrorKind::Refused);
+    assert_eq!(err.relative, Path::new("a"));
+    assert!(!lane.accounting.policy.satisfied);
+    assert_eq!(std::fs::read(target_r_w.join("a/x/leaf")).unwrap(), b"target-only");
 }

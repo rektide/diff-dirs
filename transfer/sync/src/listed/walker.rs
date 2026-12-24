@@ -620,7 +620,7 @@ fn build_manifest<G: ListedGuard>(desired: &PreparedLeafList, targets: &[ListedT
         })
         .collect();
 
-    DirectoryInput::Manifest(manifest)
+    DirectoryInput::manifest(manifest)
 }
 
 /// Entry point for unified `Walker`-backed manifest reconciliation.
