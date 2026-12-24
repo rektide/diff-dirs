@@ -4,9 +4,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use diff_dirs_tree_compare::{LaneOutcome, WalkerError};
 use diff_dirs_tree_inspect::observation::{
@@ -17,10 +15,8 @@ use diff_dirs_tree_inspect::{
     Check, Comparison, ComparisonRecipe, Demand, Entry, Error as InspectError, Kind, NoScope, Purpose, Scope, Side, SideDemands, Visit,
 };
 
-use crate::model::{EffectFailureCause, Issue, Policy};
 use crate::stream::{
-    EffectError, EffectErrorKind, EffectPolicy, FailureDisposition, FailureSide, MirrorEffectPolicy, ScopeOptions, SelectionBuilder, StreamLaneSpec,
-    StreamSyncReport, SyncStream, SyncStreamConfig,
+    EffectError, EffectPolicy, MirrorEffectPolicy, ScopeOptions, SelectionBuilder, StreamLaneSpec, StreamSyncReport, SyncStream, SyncStreamConfig,
 };
 use crate::{CopyPolicy, Failure, Report};
 
@@ -420,44 +416,6 @@ fn walker_err_to_failure(operation: &'static str, path: &Path, err: WalkerError)
     }
 }
 
-fn effect_err_to_issue(source_root: &Path, target_root: &Path, err: &EffectError) -> Issue {
-    let base = match err.side {
-        FailureSide::Donor => source_root,
-        FailureSide::Target => target_root,
-    };
-    let path = if err.relative.as_os_str().is_empty() {
-        base.to_path_buf()
-    } else {
-        base.join(&err.relative)
-    };
-    let raw_cause: Box<dyn std::error::Error + Send + Sync> = match &err.kind {
-        EffectErrorKind::Io { kind, raw_os_error } => {
-            if let Some(code) = raw_os_error {
-                Box::new(io::Error::from_raw_os_error(*code))
-            } else {
-                Box::new(io::Error::new(*kind, err.message.clone()))
-            }
-        }
-        EffectErrorKind::Refused => Box::new(InspectError::Refused {
-            path: path.clone(),
-            source: err.message.clone().into(),
-        }),
-        EffectErrorKind::Collision => Box::new(io::Error::new(io::ErrorKind::AlreadyExists, err.message.clone())),
-        EffectErrorKind::Unsupported => Box::new(io::Error::new(io::ErrorKind::Unsupported, err.message.clone())),
-        _ => Box::new(io::Error::other(err.message.clone())),
-    };
-    let cause: Box<dyn std::error::Error + Send + Sync> = if err.disposition == FailureDisposition::PreRetirement {
-        raw_cause
-    } else {
-        Box::new(EffectFailureCause::new(err.disposition, raw_cause))
-    };
-    Issue {
-        operation: err.stage,
-        path,
-        cause,
-    }
-}
-
 fn single_lane_report(source_root: &Path, target_root: &Path, report: StreamSyncReport) -> Result<Report, Failure> {
     let lane = report
         .lanes
@@ -472,62 +430,9 @@ fn single_lane_report(source_root: &Path, target_root: &Path, report: StreamSync
             observed: lane.observed,
         }),
         LaneOutcome::Active => Err(Failure::invalid("sync", target_root, "stream lane remained active")),
-        LaneOutcome::Failed {
-            primary,
-            secondary_cleanup,
-            ..
-        } => {
-            let mut secondary: Vec<Issue> = Vec::with_capacity(secondary_cleanup.len());
-            let mut skip_prefix = 0usize;
-            if let Some(eff) = &lane.primary_effect_error
-                && !eff.secondary.is_empty()
-                && secondary_cleanup.len() >= eff.secondary.len()
-            {
-                for sec in &eff.secondary {
-                    secondary.push(effect_err_to_issue(source_root, target_root, sec));
-                }
-                skip_prefix = eff.secondary.len();
-            }
-            for e in secondary_cleanup.into_iter().skip(skip_prefix) {
-                secondary.push(Issue {
-                    operation: e.stage,
-                    path: target_root.join(&e.relative),
-                    cause: Box::new(io::Error::other(e.message)),
-                });
-            }
-            let primary_issue = if let Some(eff) = &lane.primary_effect_error {
-                Box::new(effect_err_to_issue(source_root, target_root, eff))
-            } else if let Some(src) = primary.source {
-                let err = match Arc::try_unwrap(src) {
-                    Ok(e) => e,
-                    Err(shared) => InspectError::Refused {
-                        path: target_root.join(&primary.relative),
-                        source: shared.to_string().into(),
-                    },
-                };
-                Failure::checked(err).primary
-            } else {
-                Box::new(Issue {
-                    operation: primary.stage,
-                    path: target_root.join(&primary.relative),
-                    cause: Box::new(InspectError::Refused {
-                        path: target_root.join(&primary.relative),
-                        source: primary.message.into(),
-                    }),
-                })
-            };
-            Err(Failure {
-                planned: lane.accounting.planned,
-                completed: lane.accounting.progress,
-                policy: Box::new(Policy {
-                    satisfied: false,
-                    ..lane.accounting.policy
-                }),
-                observed: lane.observed.map(Box::new),
-                primary: primary_issue,
-                secondary: Box::new(secondary),
-            })
-        }
+        LaneOutcome::Failed { .. } => Err(lane
+            .project_failure_with_roots(source_root, target_root)
+            .expect("failed lane always projects to Failure")),
     }
 }
 

@@ -742,12 +742,10 @@ fn d2_facade_reports_donor_path_on_unreadable_source_and_retired_disposition_on_
             f.source.join("a"),
             "donor open failure MUST report donor path S/a, not target path T/a"
         );
-        assert_eq!(fail.disposition(), FailureDisposition::PreRetirement);
+        assert_eq!(fail.disposition(), Some(FailureDisposition::PreRetirement));
+        assert_eq!(fail.side(), Some(diff_dirs_transfer_sync::FailureSide::Donor));
         assert_eq!(
-            fail.primary
-                .cause
-                .downcast_ref::<std::io::Error>()
-                .map(std::io::Error::kind),
+            fail.primary.io_error().map(std::io::Error::kind),
             Some(std::io::ErrorKind::PermissionDenied)
         );
         assert_eq!(fail.completed.files_copied, 0);
@@ -766,7 +764,8 @@ fn d2_facade_reports_donor_path_on_unreadable_source_and_retired_disposition_on_
         })
         .expect_err("donor refusal must fail");
         assert_eq!(fail_src.primary.path, f_chk.source.join("a"));
-        assert_eq!(fail_src.disposition(), FailureDisposition::PreRetirement);
+        assert_eq!(fail_src.disposition(), Some(FailureDisposition::PreRetirement));
+        assert_eq!(fail_src.side(), Some(diff_dirs_transfer_sync::FailureSide::Donor));
     }
 
     // 2. Real incompatible Btrfs `+C` clone under facade::mirror(..., ReflinkRequired):
@@ -803,7 +802,9 @@ fn d2_facade_reports_donor_path_on_unreadable_source_and_retired_disposition_on_
                     .expect_err("ReflinkRequired into +C target must fail");
                 assert_eq!(fail.primary.operation, "reflink_file");
                 assert_eq!(fail.primary.path, f.target.join("a"));
-                assert_eq!(fail.disposition(), FailureDisposition::RetiredUnfilled);
+                assert_eq!(fail.disposition(), Some(FailureDisposition::RetiredUnfilled));
+                assert_eq!(fail.side(), Some(diff_dirs_transfer_sync::FailureSide::Target));
+                assert_eq!(fail.raw_os_error(), Some(libc::EINVAL));
                 assert!(
                     fail.to_string().contains("old target retired, installation incomplete"),
                     "display must explain target retirement: {fail}"

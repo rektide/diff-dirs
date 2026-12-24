@@ -25,7 +25,10 @@ pub use listed::{
     ListedObserved, ListedOutcome, ListedRelation, ListedReport, ListedRouteCandidate, ListedSideFacts, ListedTarget, ManifestCoverage, ManifestId,
     NoListedGuard, OwnedLeafSet, PreparedLeafList, RetainedAttributes, TargetId, reconcile_listed,
 };
-pub use model::{CopyPolicy, EffectFailureCause, Failure, Issue, Policy, Progress, Report};
+pub use model::{
+    CopyPolicy, EffectFailureCause, Failure, Issue, IssueReceipt, LaneFailureReceipt, Policy, Progress, Report, project_lane_failure,
+    project_lane_failure_receipt,
+};
 pub use seed::seed_leaves;
 #[cfg(feature = "parallel")]
 pub use stream::ParallelLeafWorkers;

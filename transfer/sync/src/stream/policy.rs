@@ -833,6 +833,29 @@ pub enum EffectErrorKind {
     Other,
 }
 
+impl EffectErrorKind {
+    /// Stable machine-readable category tag for cold-path failure receipts.
+    pub const fn category_str(&self) -> &'static str {
+        match self {
+            Self::Io { .. } => "io",
+            Self::Refused => "refused",
+            Self::Unsupported => "unsupported",
+            Self::Collision => "collision",
+            Self::InvalidChoice => "invalid_choice",
+            Self::InjectedFault => "injected_fault",
+            Self::Other => "other",
+        }
+    }
+
+    /// Underlying raw OS error code when this category is [`Self::Io`].
+    pub const fn raw_os_error(&self) -> Option<i32> {
+        match self {
+            Self::Io { raw_os_error, .. } => *raw_os_error,
+            _ => None,
+        }
+    }
+}
+
 /// Which filesystem side an [`EffectError`] occurred on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FailureSide {
@@ -841,6 +864,16 @@ pub enum FailureSide {
     /// Error occurred while mutating, publishing, or cleaning up the target side.
     #[default]
     Target,
+}
+
+impl FailureSide {
+    /// Stable machine-readable side label (`"donor"` or `"target"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Donor => "donor",
+            Self::Target => "target",
+        }
+    }
 }
 
 /// Disposition of the affected target name when an [`EffectError`] occurred.
@@ -868,6 +901,18 @@ pub enum FailureDisposition {
     /// wrapper `rmdir` failure after `atomic_noreplace_rename`, or post-write mode
     /// restoration failure).
     PublishedCleanupFailed,
+}
+
+impl FailureDisposition {
+    /// Stable machine-readable disposition label.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PreRetirement => "pre_retirement",
+            Self::RetiredUnfilled => "retired_unfilled",
+            Self::InstalledVerificationUnmet => "installed_verification_unmet",
+            Self::PublishedCleanupFailed => "published_cleanup_failed",
+        }
+    }
 }
 
 /// Typed error raised while lowering or executing streaming effects for one lane.
@@ -1644,7 +1689,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
         let obs = self
             .lane
             .enrich_donor_xattrs(slot_idx, ns)
-            .map_err(|e| EffectError::from_inspect("enrich_donor_xattrs", &rel, &e))?;
+            .map_err(|e| EffectError::from_inspect("enrich_donor_xattrs", &rel, &e).on_donor())?;
         match obs.as_deref() {
             Some(XattrObservation::Supported(set)) => {
                 if set.is_empty() {
@@ -1662,7 +1707,8 @@ impl<'a, C> SelectionBuilder<'a, C> {
                         "enrich_donor_xattrs",
                         rel,
                         "extended attributes are unsupported on donor filesystem",
-                    ))
+                    )
+                    .on_donor())
                 } else {
                     Ok(None)
                 }
@@ -1679,7 +1725,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
         let donor_obs = self
             .lane
             .enrich_donor_xattrs(slot_idx, ns)
-            .map_err(|e| EffectError::from_inspect("enrich_donor_xattrs", &rel, &e))?;
+            .map_err(|e| EffectError::from_inspect("enrich_donor_xattrs", &rel, &e).on_donor())?;
         let target_obs = self
             .lane
             .enrich_target_xattrs(slot_idx, ns)
@@ -1733,8 +1779,10 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 let meta = self
                     .lane
                     .enrich_donor_attributes(slot_idx)
-                    .map_err(|e| EffectError::from_inspect("enrich_donor_attributes", &rel, &e))?
-                    .ok_or_else(|| EffectError::invalid_choice("enrich_donor_attributes", &rel, "donor file metadata absent"))?;
+                    .map_err(|e| EffectError::from_inspect("enrich_donor_attributes", &rel, &e).on_donor())?
+                    .ok_or_else(|| {
+                        EffectError::invalid_choice("enrich_donor_attributes", &rel, "donor file metadata absent").on_donor()
+                    })?;
                 Ok(LeafPayload::File {
                     source_abs,
                     metadata: meta,
@@ -1745,11 +1793,11 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 let link_target = self
                     .lane
                     .enrich_donor_link(slot_idx)
-                    .map_err(|e| EffectError::from_inspect("enrich_donor_link", &rel, &e))?;
+                    .map_err(|e| EffectError::from_inspect("enrich_donor_link", &rel, &e).on_donor())?;
                 let metadata = if cfg!(windows) {
                     self.lane
                         .enrich_donor_attributes(slot_idx)
-                        .map_err(|e| EffectError::from_inspect("enrich_donor_attributes", &rel, &e))?
+                        .map_err(|e| EffectError::from_inspect("enrich_donor_attributes", &rel, &e).on_donor())?
                 } else {
                     None
                 };

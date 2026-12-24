@@ -267,6 +267,9 @@ pub struct StreamLaneReport {
     /// Structured typed [`EffectError`] when this lane failed during effect selection,
     /// opening, application, or finalization (`None` for completed or observation-only failures).
     pub primary_effect_error: Option<EffectError>,
+    /// Ordered cold-path typed cleanup/restoration [`EffectError`]s emitted while unwinding
+    /// this lane after failure (empty on every successful lane).
+    pub secondary_cleanup_errors: Vec<EffectError>,
     pub accounting: ScopeAccounting,
     pub read_only_counts: ReadOnlyCounts,
     /// Exact count of directories finalized on `Step::Finish` (always maintained even when
@@ -284,6 +287,44 @@ pub struct StreamLaneReport {
     /// `SyncStreamConfig::collect_observed_summary == true` and this lane entered as a
     /// paired `Sides::BOTH` walk).
     pub observed: Option<Summary>,
+}
+
+impl StreamLaneReport {
+    /// Cold-path canonical conversion of a failed lane into a [`crate::Failure`] using
+    /// `source_root` and this lane's bound `target_root`.
+    ///
+    /// Returns `None` if this lane did not fail.
+    pub fn project_failure(&self, source_root: &Path) -> Option<crate::Failure> {
+        crate::project_lane_failure(self, source_root, &self.target_root)
+    }
+
+    /// Cold-path canonical conversion of a failed lane into a [`crate::Failure`] against
+    /// explicit bound `(source_root, target_root)`.
+    ///
+    /// Returns `None` if this lane did not fail.
+    pub fn project_failure_with_roots(&self, source_root: &Path, target_root: &Path) -> Option<crate::Failure> {
+        crate::project_lane_failure(self, source_root, target_root)
+    }
+
+    /// Cold-path canonical conversion of a failed lane into a serializable
+    /// [`crate::LaneFailureReceipt`] using `source_root` and this lane's bound `target_root`.
+    ///
+    /// Returns `None` if this lane did not fail.
+    pub fn project_failure_receipt(&self, source_root: &Path) -> Option<crate::LaneFailureReceipt> {
+        crate::project_lane_failure_receipt(self, source_root, &self.target_root)
+    }
+
+    /// Cold-path canonical conversion of a failed lane into a serializable
+    /// [`crate::LaneFailureReceipt`] against explicit bound `(source_root, target_root)`.
+    ///
+    /// Returns `None` if this lane did not fail.
+    pub fn project_failure_receipt_with_roots(
+        &self,
+        source_root: &Path,
+        target_root: &Path,
+    ) -> Option<crate::LaneFailureReceipt> {
+        crate::project_lane_failure_receipt(self, source_root, target_root)
+    }
 }
 
 /// Complete report returned by [`SyncStream::run_to_completion`].
@@ -316,6 +357,7 @@ pub(crate) struct StreamLaneState {
     pub(crate) materialized_lazy_ancestors: Vec<PathBuf>,
     pub(crate) last_coverage: Option<Coverage>,
     pub(crate) primary_effect_error: Option<EffectError>,
+    pub(crate) secondary_cleanup_errors: Vec<EffectError>,
     pub(crate) observed: Option<Summary>,
     pub(crate) observed_recipe: ObservedRecipe,
     pub(crate) caller_pruned_children: usize,
@@ -508,6 +550,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                 materialized_lazy_ancestors: Vec::new(),
                 last_coverage: None,
                 primary_effect_error: None,
+                secondary_cleanup_errors: Vec::new(),
                 observed: None,
                 observed_recipe: ObservedRecipe::None,
                 caller_pruned_children: 0,
@@ -1338,8 +1381,9 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                 self.lanes[lane_id].primary_effect_error.get_or_insert(err.clone());
                                 // Best-effort cleanup of this scope's stage if finalize failed on a private/expand stage!
                                 let parent_for_cleanup = finish.parent_state.as_deref_mut().and_then(LaneFrame::as_writer_mut);
-                                if let Err(ce) = scope.cleanup_on_failure(parent_for_cleanup) {
-                                    sec_errs.push(ce);
+                                if let Err(ce) = scope.cleanup_on_failure_effect(parent_for_cleanup) {
+                                    self.lanes[lane_id].secondary_cleanup_errors.push(ce.clone());
+                                    sec_errs.push(ce.into_lane_error());
                                 }
                                 if scope.did_materialize_lazy_self() {
                                     self.lanes[lane_id]
@@ -1397,8 +1441,9 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
 
                 if let LaneFrame::Writer(scope) = &mut cleanup.state {
                     let parent_writer = cleanup.parent_state.as_deref_mut().and_then(LaneFrame::as_writer_mut);
-                    if let Err(sec) = scope.cleanup_on_failure(parent_writer) {
-                        secondary = Some(sec);
+                    if let Err(sec) = scope.cleanup_on_failure_effect(parent_writer) {
+                        self.lanes[lane_id].secondary_cleanup_errors.push(sec.clone());
+                        secondary = Some(sec.into_lane_error());
                     }
                     if scope.did_materialize_lazy_self() {
                         self.lanes[lane_id].materialized_lazy_ancestors.push(rel.clone());
@@ -1528,6 +1573,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                     target_root: state.target_root.clone(),
                     outcome: outcome.clone(),
                     primary_effect_error: state.primary_effect_error.clone(),
+                    secondary_cleanup_errors: state.secondary_cleanup_errors.clone(),
                     accounting,
                     read_only_counts,
                     finished_dirs: state.finished_dirs,

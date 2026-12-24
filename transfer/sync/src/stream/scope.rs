@@ -2872,6 +2872,12 @@ impl StreamScope {
     /// - Preserves secondary cleanup errors instead of swallowing them.
     /// - Folds honest visible completed credit (0 for unpublished private stages) into `parent`.
     pub fn cleanup_on_failure(&mut self, parent: Option<&mut StreamScope>) -> Result<(), LaneError> {
+        self.cleanup_on_failure_effect(parent).map_err(EffectError::into_lane_error)
+    }
+
+    /// Cold-path typed variant of [`Self::cleanup_on_failure`] preserving [`EffectError`]
+    /// kind, OS error code, side, and post-publication disposition.
+    pub(crate) fn cleanup_on_failure_effect(&mut self, parent: Option<&mut StreamScope>) -> Result<(), EffectError> {
         self.cleaned_up = true;
         self.sync_lazy_write_lease();
 
@@ -2882,7 +2888,7 @@ impl StreamScope {
         let injected = self.options.faults.check_cleanup(&self.relative);
 
         let mut stage_was_published = false;
-        let physical_res: Result<(), LaneError> = match &mut self.kind {
+        let physical_res: Result<(), EffectError> = match &mut self.kind {
             ScopeKind::ExpandStage(stage) => {
                 // Unpublished ExpandStage NEVER credits visible work and NEVER touches old leaf,
                 // while truthfully recording locally completed staged work as `unpublished_aborted`.
@@ -2895,7 +2901,7 @@ impl StreamScope {
                 self.accounting.merge_aborted_disposition(&staged);
                 if stage.stage_path.exists() {
                     make_tree_writable_and_remove(&stage.stage_path)
-                        .map_err(|e| LaneError::new("cleanup_expand_stage", &self.relative, e.to_string()))
+                        .map_err(|e| EffectError::from_io("cleanup_expand_stage", &self.relative, &e))
                 } else {
                     Ok(())
                 }
@@ -2908,8 +2914,10 @@ impl StreamScope {
                     if let PrivateStageLayout::Wrapper { wrapper_path, .. } = &stage.layout
                         && wrapper_path.exists()
                     {
-                        fs::remove_dir(wrapper_path)
-                            .map_err(|e| LaneError::new("cleanup_private_wrapper", &self.relative, e.to_string()))
+                        fs::remove_dir(wrapper_path).map_err(|e| {
+                            EffectError::from_io("cleanup_private_wrapper", &self.relative, &e)
+                                .with_disposition(FailureDisposition::PublishedCleanupFailed)
+                        })
                     } else {
                         Ok(())
                     }
@@ -2924,7 +2932,7 @@ impl StreamScope {
                     let root = stage.cleanup_root().to_path_buf();
                     if root.exists() {
                         make_tree_writable_and_remove(&root)
-                            .map_err(|e| LaneError::new("cleanup_private_stage", &self.relative, e.to_string()))
+                            .map_err(|e| EffectError::from_io("cleanup_private_stage", &self.relative, &e))
                     } else {
                         Ok(())
                     }
@@ -2937,7 +2945,6 @@ impl StreamScope {
             } => {
                 if !self.inside_private && *needs_deferred_finalize && self.physical_path.exists() {
                     set_unix_mode(&self.physical_path, *desired_mode, &self.relative, self.phases.as_phases())
-                        .map_err(EffectError::into_lane_error)
                 } else {
                     Ok(())
                 }
@@ -2952,7 +2959,6 @@ impl StreamScope {
                     };
                     if materialized && needs_finalize && self.physical_path.exists() {
                         set_unix_mode(&self.physical_path, mode, &self.relative, self.phases.as_phases())
-                            .map_err(EffectError::into_lane_error)
                     } else {
                         Ok(())
                     }
@@ -2969,7 +2975,7 @@ impl StreamScope {
                         .operation(kernel::effect::EFFECT_SET_PERMISSIONS, || {
                             fs::set_permissions(&self.physical_path, orig)
                         })
-                        .map_err(|e| LaneError::new("cleanup_restore_dir_permissions", &self.relative, e.to_string()))?;
+                        .map_err(|e| EffectError::from_io("cleanup_restore_dir_permissions", &self.relative, &e))?;
                     self.write_access = WriteAccess::Unchecked;
                     Ok(())
                 } else {
@@ -2997,7 +3003,11 @@ impl StreamScope {
         }
 
         if let Err(err) = injected {
-            return Err(err.into_lane_error());
+            return Err(if stage_was_published {
+                err.with_disposition(FailureDisposition::PublishedCleanupFailed)
+            } else {
+                err
+            });
         }
         physical_res
     }

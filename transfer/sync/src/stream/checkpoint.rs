@@ -14,6 +14,7 @@
 //! - In-process [`SyncStream`] callers pay ZERO checkpoint cost.
 
 use std::ffi::OsString;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use diff_dirs_tree_compare::{
@@ -29,7 +30,8 @@ use crate::model::{CopyPolicy, Policy, Progress};
 use crate::Postcheck;
 
 use super::policy::{
-    CreateMode, DesiredXattrs, EffectPolicy, FailPolicy, PublicationPolicy, SharingAccounting, XattrSyncPolicy,
+    CreateMode, DesiredXattrs, EffectError, EffectErrorKind, EffectPolicy, FailPolicy, FailureDisposition, FailureSide, PublicationPolicy,
+    SharingAccounting, XattrSyncPolicy,
 };
 use super::scope::{ChildOpenIntent, LaneFrame, ObsTrack, ScopeAccounting, ScopeOptions, StreamFaults, StreamScope};
 use super::{LaneMode, ReadOnlyCounts, StreamLaneSpec, StreamLaneState, StreamSyncReport, SyncStream, SyncStreamConfig};
@@ -192,6 +194,193 @@ pub struct SavedLaneError {
     pub stage: String,
     pub relative: PathBuf,
     pub message: String,
+}
+
+/// Serializable representation of [`EffectErrorKind`] for quiescent checkpoints.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SavedEffectErrorKind {
+    Io {
+        kind: String,
+        raw_os_error: Option<i32>,
+    },
+    Refused,
+    Unsupported,
+    Collision,
+    InvalidChoice,
+    InjectedFault,
+    Other,
+}
+
+fn io_error_kind_to_str(kind: io::ErrorKind) -> &'static str {
+    match kind {
+        io::ErrorKind::NotFound => "not_found",
+        io::ErrorKind::PermissionDenied => "permission_denied",
+        io::ErrorKind::AlreadyExists => "already_exists",
+        io::ErrorKind::WouldBlock => "would_block",
+        io::ErrorKind::InvalidInput => "invalid_input",
+        io::ErrorKind::InvalidData => "invalid_data",
+        io::ErrorKind::TimedOut => "timed_out",
+        io::ErrorKind::WriteZero => "write_zero",
+        io::ErrorKind::Interrupted => "interrupted",
+        io::ErrorKind::Unsupported => "unsupported",
+        io::ErrorKind::UnexpectedEof => "unexpected_eof",
+        io::ErrorKind::OutOfMemory => "out_of_memory",
+        io::ErrorKind::DirectoryNotEmpty => "directory_not_empty",
+        io::ErrorKind::NotADirectory => "not_a_directory",
+        io::ErrorKind::IsADirectory => "is_a_directory",
+        io::ErrorKind::ReadOnlyFilesystem => "read_only_filesystem",
+        io::ErrorKind::CrossesDevices => "crosses_devices",
+        io::ErrorKind::ResourceBusy => "resource_busy",
+        io::ErrorKind::StorageFull => "storage_full",
+        _ => "other",
+    }
+}
+
+fn io_error_kind_from_str(s: &str) -> io::ErrorKind {
+    match s {
+        "not_found" => io::ErrorKind::NotFound,
+        "permission_denied" => io::ErrorKind::PermissionDenied,
+        "already_exists" => io::ErrorKind::AlreadyExists,
+        "would_block" => io::ErrorKind::WouldBlock,
+        "invalid_input" => io::ErrorKind::InvalidInput,
+        "invalid_data" => io::ErrorKind::InvalidData,
+        "timed_out" => io::ErrorKind::TimedOut,
+        "write_zero" => io::ErrorKind::WriteZero,
+        "interrupted" => io::ErrorKind::Interrupted,
+        "unsupported" => io::ErrorKind::Unsupported,
+        "unexpected_eof" => io::ErrorKind::UnexpectedEof,
+        "out_of_memory" => io::ErrorKind::OutOfMemory,
+        "directory_not_empty" => io::ErrorKind::DirectoryNotEmpty,
+        "not_a_directory" => io::ErrorKind::NotADirectory,
+        "is_a_directory" => io::ErrorKind::IsADirectory,
+        "read_only_filesystem" => io::ErrorKind::ReadOnlyFilesystem,
+        "crosses_devices" => io::ErrorKind::CrossesDevices,
+        "resource_busy" => io::ErrorKind::ResourceBusy,
+        "storage_full" => io::ErrorKind::StorageFull,
+        _ => io::ErrorKind::Other,
+    }
+}
+
+fn intern_known_stage(stage: &str) -> &'static str {
+    match stage {
+        "select" => "select",
+        "open_donor" => "open_donor",
+        "reflink_file" => "reflink_file",
+        "copy_file" => "copy_file",
+        "create_file_excl" => "create_file_excl",
+        "create_symlink" => "create_symlink",
+        "mkdir" => "mkdir",
+        "remove_leaf" => "remove_leaf",
+        "remove_dir" => "remove_dir",
+        "replace_unlink" => "replace_unlink",
+        "replace_rename" => "replace_rename",
+        "conform_metadata" => "conform_metadata",
+        "conform_xattrs" => "conform_xattrs",
+        "xattrs" => "xattrs",
+        "set_xattr" => "set_xattr",
+        "remove_xattr" => "remove_xattr",
+        "set_mtime" => "set_mtime",
+        "postcheck" => "postcheck",
+        "verify_sharing" => "verify_sharing",
+        "probe_pair_sharing" => "probe_pair_sharing",
+        "enrich_donor_xattrs" => "enrich_donor_xattrs",
+        "enrich_target_xattrs" => "enrich_target_xattrs",
+        "enrich_donor_attributes" => "enrich_donor_attributes",
+        "enrich_donor_link" => "enrich_donor_link",
+        "prepare_leaf" => "prepare_leaf",
+        "stat_dir" => "stat_dir",
+        "relax_dir" => "relax_dir",
+        "restore_dir_permissions" => "restore_dir_permissions",
+        "open_private_stage" => "open_private_stage",
+        "publish_private_noreplace" => "publish_private_noreplace",
+        "remove_private_wrapper" => "remove_private_wrapper",
+        "expand_unlink_old_leaf" => "expand_unlink_old_leaf",
+        "expand_publish_rename" => "expand_publish_rename",
+        "collapse" => "collapse",
+        "collapse_preflight" => "collapse_preflight",
+        "cleanup_lazy_dir" => "cleanup_lazy_dir",
+        "cleanup_stage_dir" => "cleanup_stage_dir",
+        "cleanup_staged_leaf" => "cleanup_staged_leaf",
+        "cleanup_expand_stage" => "cleanup_expand_stage",
+        "cleanup_private_wrapper" => "cleanup_private_wrapper",
+        "cleanup_private_stage" => "cleanup_private_stage",
+        "cleanup_restore_dir_permissions" => "cleanup_restore_dir_permissions",
+        "chmod_created_dir" => "chmod_created_dir",
+        "stat_created_dir" => "stat_created_dir",
+        "write" => "write",
+        "clone" => "clone",
+        "publish" => "publish",
+        "finalize" => "finalize",
+        "cleanup" => "cleanup",
+        _ => "resumed_effect",
+    }
+}
+
+/// Serializable cold-path mirror of [`EffectError`] so a failed lane resumed from
+/// [`PartsV7`] retains exact structured `side`, `disposition`, `kind`, `raw_os_error`,
+/// `relative`, and ordered `secondary` causes without display-string parsing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedEffectError {
+    pub kind: SavedEffectErrorKind,
+    pub stage: String,
+    pub relative: PathBuf,
+    pub message: String,
+    pub side: FailureSide,
+    pub disposition: FailureDisposition,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secondary: Vec<SavedEffectError>,
+}
+
+impl From<&EffectError> for SavedEffectError {
+    fn from(err: &EffectError) -> Self {
+        let kind = match &err.kind {
+            EffectErrorKind::Io { kind, raw_os_error } => SavedEffectErrorKind::Io {
+                kind: io_error_kind_to_str(*kind).to_owned(),
+                raw_os_error: *raw_os_error,
+            },
+            EffectErrorKind::Refused => SavedEffectErrorKind::Refused,
+            EffectErrorKind::Unsupported => SavedEffectErrorKind::Unsupported,
+            EffectErrorKind::Collision => SavedEffectErrorKind::Collision,
+            EffectErrorKind::InvalidChoice => SavedEffectErrorKind::InvalidChoice,
+            EffectErrorKind::InjectedFault => SavedEffectErrorKind::InjectedFault,
+            EffectErrorKind::Other => SavedEffectErrorKind::Other,
+        };
+        Self {
+            kind,
+            stage: err.stage.to_owned(),
+            relative: err.relative.clone(),
+            message: err.message.clone(),
+            side: err.side,
+            disposition: err.disposition,
+            secondary: err.secondary.iter().map(Self::from).collect(),
+        }
+    }
+}
+
+impl From<&SavedEffectError> for EffectError {
+    fn from(saved: &SavedEffectError) -> Self {
+        let kind = match &saved.kind {
+            SavedEffectErrorKind::Io { kind, raw_os_error } => EffectErrorKind::Io {
+                kind: io_error_kind_from_str(kind),
+                raw_os_error: *raw_os_error,
+            },
+            SavedEffectErrorKind::Refused => EffectErrorKind::Refused,
+            SavedEffectErrorKind::Unsupported => EffectErrorKind::Unsupported,
+            SavedEffectErrorKind::Collision => EffectErrorKind::Collision,
+            SavedEffectErrorKind::InvalidChoice => EffectErrorKind::InvalidChoice,
+            SavedEffectErrorKind::InjectedFault => EffectErrorKind::InjectedFault,
+            SavedEffectErrorKind::Other => EffectErrorKind::Other,
+        };
+        Self {
+            kind,
+            stage: intern_known_stage(&saved.stage),
+            relative: saved.relative.clone(),
+            message: saved.message.clone(),
+            side: saved.side,
+            disposition: saved.disposition,
+            secondary: saved.secondary.iter().map(EffectError::from).collect(),
+        }
+    }
 }
 
 /// Serializable lane outcome inside [`PartsV6`].
@@ -492,6 +681,10 @@ pub struct QuiescentLaneState {
     pub last_coverage: Option<SavedCoverage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed: Option<SavedObservedSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_effect_error: Option<SavedEffectError>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secondary_cleanup_errors: Vec<SavedEffectError>,
 }
 
 /// Serializable kind tag for `SavedOpenIntent::Expand`.
@@ -1015,7 +1208,8 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                 cleanups: Vec::new(),
                 materialized_lazy_ancestors: l.materialized_lazy_ancestors.clone(),
                 last_coverage: l.last_coverage.map(Coverage::from),
-                primary_effect_error: None,
+                primary_effect_error: l.primary_effect_error.as_ref().map(EffectError::from),
+                secondary_cleanup_errors: l.secondary_cleanup_errors.iter().map(EffectError::from).collect(),
                 observed,
                 observed_recipe,
                 caller_pruned_children: l.caller_pruned_children,
@@ -1246,6 +1440,12 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                     .observed
                     .as_ref()
                     .map(|s| SavedObservedSummary::from_summary(s, lane_state.observed_recipe)),
+                primary_effect_error: lane_state.primary_effect_error.as_ref().map(SavedEffectError::from),
+                secondary_cleanup_errors: lane_state
+                    .secondary_cleanup_errors
+                    .iter()
+                    .map(SavedEffectError::from)
+                    .collect(),
             });
         }
 
