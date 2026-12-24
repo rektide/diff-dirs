@@ -436,8 +436,14 @@ pub struct IssueReceipt {
     pub stage: String,
     /// Native bound path resolved against `source_root` (`FailureSide::Donor`)
     /// or `target_root` (`FailureSide::Target`), or the underlying inspect path.
+    /// Serialized losslessly: plain string for valid UTF-8, tagged native units for
+    /// non-UTF-8 OS bytes/code-units.
+    #[serde(with = "crate::native_wire::path_utf8_or_units")]
     pub path: PathBuf,
     /// Relative coordinate within the synced root when known.
+    /// Serialized losslessly: plain string for valid UTF-8, tagged native units for
+    /// non-UTF-8 OS bytes/code-units.
+    #[serde(with = "crate::native_wire::path_utf8_or_units")]
     pub relative: PathBuf,
     /// Which filesystem side failed (`None` when unavailable).
     pub side: Option<FailureSide>,

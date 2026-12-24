@@ -785,7 +785,7 @@ fn paired_sharing_probe_and_changed_file_preserve_donor_vs_target_error_side() {
 
         let report = SyncStream::bind(
             ObserveAll::default(),
-            policy.clone(),
+            policy,
             &donor,
             vec![StreamLaneSpec::writer(&target, opts.clone())],
             SyncStreamConfig::default(),
@@ -844,7 +844,7 @@ fn paired_sharing_probe_and_changed_file_preserve_donor_vs_target_error_side() {
 
         let report = SyncStream::bind(
             ObserveAll::default(),
-            policy.clone(),
+            policy,
             &donor,
             vec![StreamLaneSpec::writer(&target, opts.clone())],
             SyncStreamConfig::default(),
@@ -934,4 +934,155 @@ fn paired_sharing_probe_and_changed_file_preserve_donor_vs_target_error_side() {
             old_target_ino
         );
     }
+}
+
+/// Regression (`recheck2` wire gap): `IssueReceipt::{path, relative}` on `LaneFailureReceipt`
+/// MUST serialize and deserialize losslessly through `serde_json` for non-UTF-8 Unix filenames
+/// (both primary and secondary receipts), while keeping ordinary UTF-8 paths readable as JSON strings.
+#[cfg(unix)]
+#[test]
+fn lane_failure_receipt_lossless_serde_json_for_non_utf8_and_utf8_paths() {
+    use diff_dirs_transfer_sync::LaneFailureReceipt;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let s = Scratch::new("receipt-non-utf8-json");
+    let donor = s.path("donor");
+    let target_bad = s.path("target_bad");
+    let target_ok = s.path("target_ok");
+
+    let non_utf8_dir = OsStr::from_bytes(b"dir_\xfe");
+    let non_utf8_file = OsStr::from_bytes(b"x\xff");
+    let non_utf8_rel = PathBuf::from(non_utf8_dir).join(non_utf8_file);
+
+    fs::create_dir_all(donor.join(non_utf8_dir)).unwrap();
+    fs::write(donor.join(&non_utf8_rel), b"payload-non-utf8").unwrap();
+    fs::write(donor.join("normal.txt"), b"payload-utf8").unwrap();
+    fs::create_dir_all(target_bad.join(non_utf8_dir)).unwrap();
+    fs::create_dir_all(&target_ok).unwrap();
+
+    // Inject both a write failure on the non-UTF-8 file AND a directory cleanup failure on its
+    // non-UTF-8 parent directory so BOTH primary and secondary receipts carry raw non-UTF-8 bytes!
+    let faults = StreamFaults::new();
+    faults.inject_write_error(&non_utf8_rel, "injected write error on non-utf8 leaf");
+    faults.inject_cleanup_error(
+        PathBuf::from(non_utf8_dir),
+        "injected cleanup error on non-utf8 dir",
+    );
+
+    let report = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![
+            StreamLaneSpec::writer(
+                &target_bad,
+                ScopeOptions {
+                    copy_policy: CopyPolicy::Copy,
+                    faults,
+                    ..ScopeOptions::default()
+                },
+            ),
+            StreamLaneSpec::writer(&target_ok, ScopeOptions::default()),
+        ],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+
+    // Healthy peer succeeds with exact non-UTF-8 file bytes.
+    assert_eq!(
+        report.lanes[1].outcome,
+        diff_dirs_tree_compare::LaneOutcome::Completed
+    );
+    assert_eq!(
+        fs::read(target_ok.join(&non_utf8_rel)).unwrap(),
+        b"payload-non-utf8"
+    );
+
+    // Failed lane projects a receipt carrying non-UTF-8 primary + secondary paths and round-trips
+    // losslessly through serde_json!
+    let receipt = report.lanes[0]
+        .project_failure_receipt(&donor)
+        .expect("failed lane must project receipt");
+    assert_eq!(
+        receipt.primary.relative.as_os_str().as_bytes(),
+        non_utf8_rel.as_os_str().as_bytes()
+    );
+    assert_eq!(
+        receipt.primary.path.as_os_str().as_bytes(),
+        target_bad.join(&non_utf8_rel).as_os_str().as_bytes()
+    );
+    assert!(
+        !receipt.secondary.is_empty(),
+        "expected secondary cleanup receipt on non-utf8 dir"
+    );
+    assert_eq!(
+        receipt.secondary[0].relative.as_os_str().as_bytes(),
+        non_utf8_dir.as_bytes()
+    );
+    assert_eq!(
+        receipt.secondary[0].path.as_os_str().as_bytes(),
+        target_bad.join(non_utf8_dir).as_os_str().as_bytes()
+    );
+
+    let json_bytes = serde_json::to_vec(&receipt).expect("non-utf8 receipt must serialize to JSON");
+    let decoded: LaneFailureReceipt =
+        serde_json::from_slice(&json_bytes).expect("non-utf8 receipt must deserialize from JSON");
+    assert_eq!(decoded, receipt);
+    assert_eq!(
+        decoded.primary.path.as_os_str().as_bytes(),
+        target_bad.join(&non_utf8_rel).as_os_str().as_bytes()
+    );
+    assert_eq!(
+        decoded.primary.relative.as_os_str().as_bytes(),
+        non_utf8_rel.as_os_str().as_bytes()
+    );
+    assert_eq!(
+        decoded.secondary[0].path.as_os_str().as_bytes(),
+        target_bad.join(non_utf8_dir).as_os_str().as_bytes()
+    );
+    assert_eq!(
+        decoded.secondary[0].relative.as_os_str().as_bytes(),
+        non_utf8_dir.as_bytes()
+    );
+
+    // Ordinary UTF-8 paths remain readable as plain JSON strings and round-trip identically.
+    let utf8_faults = StreamFaults::new();
+    utf8_faults.inject_write_error("normal.txt", "injected write error on utf8 leaf");
+    let target_utf8 = s.path("target_utf8");
+    fs::create_dir_all(&target_utf8).unwrap();
+    let utf8_rep = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &donor,
+        vec![StreamLaneSpec::writer(
+            &target_utf8,
+            ScopeOptions {
+                copy_policy: CopyPolicy::Copy,
+                faults: utf8_faults,
+                ..ScopeOptions::default()
+            },
+        )],
+        SyncStreamConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    let utf8_receipt = utf8_rep.lanes[0]
+        .project_failure_receipt(&donor)
+        .expect("utf8 failure receipt");
+    let utf8_value = serde_json::to_value(&utf8_receipt).expect("serialize utf8 receipt");
+    assert!(
+        utf8_value["primary"]["relative"].is_string(),
+        "valid UTF-8 relative path must serialize as plain JSON string, got: {utf8_value}"
+    );
+    assert!(
+        utf8_value["primary"]["path"].is_string(),
+        "valid UTF-8 bound path must serialize as plain JSON string, got: {utf8_value}"
+    );
+    let utf8_roundtrip: LaneFailureReceipt =
+        serde_json::from_value(utf8_value).expect("deserialize utf8 receipt");
+    assert_eq!(utf8_roundtrip, utf8_receipt);
 }

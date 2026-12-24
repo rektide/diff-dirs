@@ -7,6 +7,7 @@ mod facade;
 mod kernel;
 mod listed;
 mod model;
+mod native_wire;
 mod paths;
 mod platform;
 mod seed;
