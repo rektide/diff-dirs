@@ -195,7 +195,7 @@ impl From<WalkerError> for CheckpointError {
     }
 }
 
-/// Serializable copy-policy tag inside [`PartsV6`].
+/// Serializable copy-policy tag inside [`PartsV7`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SavedCopyPolicy {
     Copy,
@@ -223,7 +223,7 @@ impl From<SavedCopyPolicy> for CopyPolicy {
     }
 }
 
-/// Serializable postcheck tag inside [`PartsV6`].
+/// Serializable postcheck tag inside [`PartsV7`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SavedPostcheck {
     None,
@@ -248,7 +248,7 @@ impl From<SavedPostcheck> for Postcheck {
     }
 }
 
-/// Serializable mirror of [`Progress`] for [`PartsV6`].
+/// Serializable mirror of [`Progress`] for [`PartsV7`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedProgress {
     pub files_copied: u64,
@@ -584,7 +584,7 @@ impl From<&SavedEffectError> for EffectError {
     }
 }
 
-/// Serializable lane outcome inside [`PartsV6`].
+/// Serializable lane outcome inside [`PartsV7`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SavedLaneOutcome {
     Active,
@@ -922,7 +922,7 @@ impl From<SavedLeafKind> for Kind {
     }
 }
 
-/// Serializable mirror of [`DesiredXattrs`] stored on pending child edges in [`PartsV6`].
+/// Serializable mirror of [`DesiredXattrs`] stored on pending child edges in [`PartsV7`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedDesiredXattrs {
     pub policy: XattrSyncPolicy,
@@ -947,7 +947,7 @@ impl From<SavedDesiredXattrs> for DesiredXattrs {
     }
 }
 
-/// Serializable mirror of inert [`ChildOpenIntent`] stored on pending child edges in [`PartsV6`].
+/// Serializable mirror of inert [`ChildOpenIntent`] stored on pending child edges in [`PartsV7`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SavedOpenIntent {
     Visible {

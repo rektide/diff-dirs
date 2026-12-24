@@ -28,6 +28,18 @@ impl Fixture {
         fs::create_dir(&target).unwrap();
         Self { _temp: temp, source, target }
     }
+
+    /// Short-path tempdir fixture for Unix-domain socket tests so `UnixListener::bind`
+    /// stays well under Linux's 108-byte `SUN_LEN` even in deep checkouts or unpacked crates.
+    #[cfg(unix)]
+    fn new_socket(tag: &str) -> Self {
+        let temp = tempfile::Builder::new().prefix(&format!("dd-{tag}-")).tempdir().unwrap();
+        let source = temp.path().join("s");
+        let target = temp.path().join("t");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&target).unwrap();
+        Self { _temp: temp, source, target }
+    }
 }
 
 #[cfg(unix)]
@@ -682,21 +694,21 @@ fn annealing1_target_only_special_socket_refused_by_mirror_and_update_but_preser
     use std::os::unix::net::UnixListener;
 
     // 1. `mirror` refuses target-only Unix socket and leaves it intact.
-    let f = Fixture::new("special-mirror");
+    let f = Fixture::new_socket("sm");
     let _sock = UnixListener::bind(f.target.join("special")).unwrap();
     let fail = mirror(&f.source, &f.target, CopyPolicy::Copy).expect_err("target-only socket must fail closed in mirror");
     assert!(!fail.policy.satisfied);
     assert!(f.target.join("special").exists(), "refused target-only socket must remain untouched");
 
     // 2. `update` also refuses unpruned, non-omitted target-only Unix socket.
-    let f_upd = Fixture::new("special-update");
+    let f_upd = Fixture::new_socket("su");
     let _sock_upd = UnixListener::bind(f_upd.target.join("special")).unwrap();
     let fail_upd = update(&f_upd.source, &f_upd.target, CopyPolicy::Copy).expect_err("target-only socket must fail closed in update");
     assert!(!fail_upd.policy.satisfied);
     assert!(f_upd.target.join("special").exists());
 
     // 3. `clear` with `Visit::PreserveTree` leaves preserved socket untouched while clearing siblings.
-    let f_clr = Fixture::new("special-clear-scoped");
+    let f_clr = Fixture::new_socket("sc");
     let _sock_clr = UnixListener::bind(f_clr.target.join("keep-sock")).unwrap();
     file(f_clr.target.join("drop.txt"), b"bye");
     let report = clear(

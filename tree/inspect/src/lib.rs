@@ -62,7 +62,6 @@ pub use sharing::{
 pub use source::{SourceCacheLimits, SourceDiagnostics, SourceSession, SourceWork, SourceWorkDiagnostics};
 
 #[cfg(test)]
-#[path = "../../../tests/support/fixture.rs"]
 mod test_support;
 
 #[cfg(test)]

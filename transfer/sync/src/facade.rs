@@ -447,7 +447,7 @@ pub fn mirror(original: impl AsRef<Path>, target: impl AsRef<Path>, policy: Copy
     )
 }
 
-/// Mirror `original` onto `target` with an explicit [`PhaseRunRecorder`] attached to
+/// Mirror `original` onto `target` with an explicit [`crate::PhaseRunRecorder`] attached to
 /// both observation and physical effect primitives.
 #[cfg(feature = "phase-diagnostics")]
 pub fn mirror_diagnosed(
@@ -499,7 +499,7 @@ pub fn mirror_checked<C: Check>(original: impl AsRef<Path>, target: impl AsRef<P
     )
 }
 
-/// Checked mirror with an explicit [`PhaseRunRecorder`] attached to both observation and
+/// Checked mirror with an explicit [`crate::PhaseRunRecorder`] attached to both observation and
 /// physical effect primitives.
 #[cfg(feature = "phase-diagnostics")]
 pub fn mirror_checked_diagnosed<C: Check>(
@@ -610,7 +610,7 @@ pub fn mirror_in_pool(
     )
 }
 
-/// Parallel mirror with an explicit [`PhaseRunRecorder`] attached to both observation and
+/// Parallel mirror with an explicit [`crate::PhaseRunRecorder`] attached to both observation and
 /// physical effect primitives.
 #[cfg(all(feature = "parallel", feature = "phase-diagnostics"))]
 pub fn mirror_in_pool_diagnosed(
@@ -691,7 +691,7 @@ pub fn mirror_checked_in_pool<C: Check>(
     )
 }
 
-/// Checked parallel mirror with an explicit [`PhaseRunRecorder`] attached to both observation
+/// Checked parallel mirror with an explicit [`crate::PhaseRunRecorder`] attached to both observation
 /// and physical effect primitives.
 #[cfg(all(feature = "parallel", feature = "phase-diagnostics"))]
 pub fn mirror_checked_in_pool_diagnosed<C: Check>(

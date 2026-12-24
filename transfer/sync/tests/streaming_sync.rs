@@ -45,6 +45,15 @@ impl Scratch {
         Self { _dir: dir, root }
     }
 
+    /// Short-path tempdir scratch for Unix-domain socket tests so `UnixListener::bind`
+    /// stays well under Linux's 108-byte `SUN_LEN` even in deep checkouts or unpacked crates.
+    #[cfg(unix)]
+    fn new_socket(tag: &str) -> Self {
+        let dir = tempfile::Builder::new().prefix(&format!("dd-{tag}-")).tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        Self { _dir: dir, root }
+    }
+
     fn path(&self, rel: &str) -> PathBuf {
         self.root.join(rel)
     }
@@ -5934,9 +5943,9 @@ fn annealing1_special_files_fail_closed_unless_pruned_or_omitted() {
     use std::os::unix::net::UnixListener;
 
     // 1. Default mirror stream fails closed with EffectErrorKind::Unsupported on target-only Unix socket.
-    let s = Scratch::new("special-stream-fail");
-    let donor = s.path("donor");
-    let target = s.path("target");
+    let s = Scratch::new_socket("sf");
+    let donor = s.path("d");
+    let target = s.path("t");
     fs::create_dir(&donor).unwrap();
     fs::create_dir(&target).unwrap();
     let _sock = UnixListener::bind(target.join("special")).unwrap();
@@ -5982,9 +5991,9 @@ fn annealing1_special_files_fail_closed_unless_pruned_or_omitted() {
     }
 
     for prune in [true, false] {
-        let s2 = Scratch::new(&format!("special-stream-keep-{prune}"));
-        let donor2 = s2.path("donor");
-        let target2 = s2.path("target");
+        let s2 = Scratch::new_socket(if prune { "sk1" } else { "sk0" });
+        let donor2 = s2.path("d");
+        let target2 = s2.path("t");
         fs::create_dir(&donor2).unwrap();
         fs::create_dir(&target2).unwrap();
         write_file(donor2.join("normal.txt"), b"ok");

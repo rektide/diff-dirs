@@ -31,7 +31,6 @@ pub use walker::{
 };
 
 #[cfg(test)]
-#[path = "../../../tests/support/fixture.rs"]
 mod test_support;
 
 #[cfg(test)]

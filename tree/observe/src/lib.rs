@@ -42,5 +42,4 @@ pub fn read_link(path: &Path) -> Result<PathBuf, Error> {
 mod tests;
 
 #[cfg(test)]
-#[path = "../../../tests/support/fixture.rs"]
 mod test_support;

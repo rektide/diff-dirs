@@ -7,6 +7,8 @@ status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-22 }
 updated: { by: "model:openai/gpt-6-astra#high", at: 2026-10-28 }
 sources:
+  - resource: "agy://c5b9ba28-4b38-4d43-978f-c5b37bc04c6a"
+    title: Updated dependency description to document libc on Unix/Linux and self-contained test fixtures
   - resource: "opencode://ses_e7eb31c84ffev4GUeYjdmZO7mY"
     title: Connects the delivered coordinated module and its continuation owner to the facade guide
   - resource: "opencode://ses_e9d314c29ffeboK450qrHM3qhF"
@@ -39,20 +41,22 @@ The [coordinated guide](../compare/README.md#coordinated-comparison) owns constr
 binding, per-call policy loans and restoration. The separate sync crate composes
 that frontier with production effects; the facade itself stays read-only.
 
-Default builds are std-only. `parallel` forwards to inspection/comparison and
-adds a direct optional Rayon dependency used by the `perf` example. `native-dirent`
-forwards the opt-in Linux/nightly backend; it is never a default. The existing
-`parallel-bench` and `parallel-diagnostics` features forward their separate control
-and instrumentation paths. `walk()` remains sequential regardless of features.
+Default builds depend only on `std` plus `libc` on Unix/Linux (via
+`diff-dirs-tree-observe` for no-follow `fstatat` and extended-attribute
+syscalls; verify with `cargo tree -p diff-dirs-tree-api -e normal`).
+`file-comparison` enables optional content/layout checks (`xxhash-rust` and
+Linux `rustix`). `parallel` forwards to inspection/comparison and adds a direct
+optional Rayon dependency. `native-dirent` forwards the opt-in Linux/nightly
+backend; it is never a default. `phase-diagnostics` and `phase-histograms`
+forward per-run phase accounting. `walk()` remains sequential regardless of
+features.
 
-API integration tests live in `tests/`; their dependency-free fixture is shared
-from `/tests/support/fixture.rs`. The comparison harness retains target name
-`perf` in `examples/perf.rs`:
+API integration tests live in `tests/` with their self-contained fixture helper
+in `tests/support/mod.rs`:
 
 ```sh
 cargo nextest run -p diff-dirs-tree-api --all-targets
 cargo test -p diff-dirs-tree-api --doc
-cargo check -p diff-dirs-tree-api --example perf --features parallel-bench,parallel-diagnostics
 ```
 
 The [root specification](/README.md) governs behavior. The

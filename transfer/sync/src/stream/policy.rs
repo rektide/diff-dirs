@@ -974,7 +974,7 @@ pub enum ReplaceMode {
 }
 
 /// Publication strategy for creating absent directory roots (`CreateDir` or absent
-/// lane root). Completely orthogonal to [`CopyPolicy`](crate::CopyPolicy) (`ReflinkRequired`,
+/// lane root). Completely orthogonal to [`CopyPolicy`] (`ReflinkRequired`,
 /// `ReflinkOrCopy`, `Copy`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PublicationPolicy {

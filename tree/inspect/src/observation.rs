@@ -189,7 +189,7 @@ pub struct RootBinding<'a> {
     pub target_root: &'a Path,
     /// Donor root kind when a donor root was bound and exists on disk; `None` when absent
     /// or in a peer-only walk. Inspect [`Self::source`] to distinguish
-    /// [`SourceObservation::NotRequested`] (peer-only) from [`SourceObservation::Observed(None)`] (absent).
+    /// [`SourceObservation::NotRequested`] (peer-only) from [`SourceObservation::Observed`]`(None)` (absent).
     pub source_kind: Option<Kind>,
     pub target_kind: Option<Kind>,
     pub source_metadata: Option<&'a Metadata>,
@@ -1445,7 +1445,7 @@ struct LiveLaneData<C> {
     observed_recipe: ObservedRecipe,
 }
 
-/// Live neutral observation group holding shared [`AcquisitionCell`]s for the
+/// Live neutral observation group holding shared `AcquisitionCell`s for the
 /// currently active directory across participating lanes.
 ///
 /// Dropped immediately on `GroupVisit::commit()` or uncommitted drop so live
@@ -2504,7 +2504,7 @@ fn target_enrichment_access<'a, C>(
 /// Mutable, demand-enrichable view of one participating lane inside [`ObservedGroup`].
 ///
 /// Allows downstream sync layers (`EffectPolicy`) to enrich execution-only demands
-/// (`literal_link`, `attributes`) on the SAME live [`AcquisitionCell`]s without
+/// (`literal_link`, `attributes`) on the SAME live `AcquisitionCell`s without
 /// poisoning or leaking facts into any peer lane's masked view.
 pub struct EnrichableLane<'a, C> {
     group: &'a mut ObservedGroup<C>,

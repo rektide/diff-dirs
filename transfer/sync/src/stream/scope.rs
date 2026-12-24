@@ -1002,10 +1002,10 @@ impl LaneFrame {
     }
 
     /// Returns `true` if this frame represents a pinned (non-quiescent) active scope that
-    /// cannot cross a `PartsV6` checkpoint boundary without draining first.
+    /// cannot cross a `PartsV7` checkpoint boundary without draining first.
     ///
     /// Inert unentered `PendingWriter` edges hold zero disk resources and are NOT pinned;
-    /// their [`ChildOpenIntent`] is serialized directly into `PartsV6`.
+    /// their [`ChildOpenIntent`] is serialized directly into `PartsV7`.
     pub fn is_pinned(&self) -> bool {
         match self {
             Self::ReadOnly(_) | Self::PendingWriter(_) => false,
@@ -1117,7 +1117,7 @@ impl StreamScope {
         }
     }
 
-    /// Reconstruct a clean paired visible scope for `QuiescentSync::resume(PartsV6)`.
+    /// Reconstruct a clean paired visible scope for `QuiescentSync::resume(PartsV7)`.
     pub fn visible_at(relative: PathBuf, target_abs: PathBuf, options: ScopeOptions) -> Self {
         Self::visible_at_with_umask(relative, target_abs, options, read_process_umask())
     }
