@@ -781,6 +781,7 @@ pub(crate) struct ObservedLeafMeta<'a> {
 
 /// Compact 1-byte per-frame observation-summary tracking shared by both read-only and
 /// writer lanes so `topmost_divergent` and `changed_dirs` fold identically across lane modes.
+#[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ObsTrack(u8);
 
@@ -945,7 +946,7 @@ impl LaneFrame {
         Self::ReadOnly(ObsTrack::new())
     }
 
-    pub const fn read_only_with_obs(obs: ObsTrack) -> Self {
+    pub(crate) const fn read_only_with_obs(obs: ObsTrack) -> Self {
         Self::ReadOnly(obs)
     }
 

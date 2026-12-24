@@ -37,9 +37,10 @@ pub use policy::{
     XattrSyncPolicy, decide_equal_file_sharing, evaluate_inode_privacy, evaluate_pair_sharing, validate_sharing_policy,
 };
 pub use scope::{
-    ChildOpenIntent, ExpandStageState, LaneFrame, LazyAncestor, ObsTrack, PrivateStageLayout, PrivateStageState, ScopeAccounting, ScopeKind, ScopeOptions,
+    ChildOpenIntent, ExpandStageState, LaneFrame, LazyAncestor, PrivateStageLayout, PrivateStageState, ScopeAccounting, ScopeKind, ScopeOptions,
     StreamFaults, StreamScope,
 };
+use scope::ObsTrack;
 
 use policy::{BoundAction, SelectionReceipt};
 use scope::ObservedLeafMeta;
@@ -169,6 +170,7 @@ pub struct SyncStreamConfig {
     /// Optional caller-owned policy/input identity bound into [`PartsV7`] checkpoints and
     /// checked before resuming via [`QuiescentSync::resume_with_policy_identity`].
     /// Defaults to `None` (zero cost for in-process callers).
+    #[cfg(feature = "experimental-continuation")]
     pub policy_identity: Option<String>,
     /// Optional bounded parallel sibling `CreateLeaf` execution inside absent / private scopes.
     #[cfg(feature = "parallel")]
@@ -197,6 +199,7 @@ impl SyncStreamConfig {
 
     /// Attach a caller-owned policy/input identity persisted in [`PartsV7`] checkpoints and
     /// validated on resume before touching the filesystem.
+    #[cfg(feature = "experimental-continuation")]
     pub fn with_policy_identity(mut self, id: impl Into<String>) -> Self {
         self.policy_identity = Some(id.into());
         self

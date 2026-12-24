@@ -51,7 +51,16 @@ struct Inner {
     pool: Mutex<Pool>,
     layout_cache: Mutex<LayoutBindingCache>,
 }
-/// Cheap shared handle. Borrow never waits for an idle slot or holds a lock over I/O.
+/// Cheap shared handle to caller-owned enumeration buffers and per-device Btrfs
+/// layout identity caching. Borrow never waits for an idle slot or holds a lock over I/O.
+///
+/// # Layout binding cache lifetime
+///
+/// The internal per-`st_dev` Btrfs layout binding cache is scoped to stable mounts for
+/// the lifetime of this `ObservationResources` instance (never process-global).
+/// Use a fresh `ObservationResources` per walk, or explicitly call
+/// [`ObservationResources::clear_layout_cache`] across remounts or subvolume topology
+/// changes when reusing a long-lived `ObservationResources` handle.
 #[derive(Clone, Debug)]
 pub struct ObservationResources(Arc<Inner>);
 impl Default for ObservationResources {
@@ -112,21 +121,35 @@ impl ObservationResources {
         self.0.pool.lock().expect("resource lock poisoned").capacity
     }
 
-    /// Observe Btrfs [`LayoutBinding`] using this handle's per-walk `st_dev` cache
+    /// Observe Btrfs [`LayoutBinding`] using this handle's per-`st_dev` cache
     /// without holding any lock across syscalls.
+    ///
+    /// The cache assumes stable mounts for the lifetime of this handle; call
+    /// [`Self::clear_layout_cache`] across remounts or subvolume changes if reusing
+    /// a long-lived `ObservationResources` instance.
     pub fn layout_binding(&self, file: &RegularFile) -> Result<Observed<LayoutBinding>, Error> {
         file.layout_binding_with_resources(self)
     }
 
-    /// Snapshot `(cached_devices, hits, misses)` from the per-walk Btrfs `st_dev` cache.
+    /// Snapshot `(cached_devices, hits, misses)` from this handle's Btrfs `st_dev` cache.
     pub fn layout_binding_cache_stats(&self) -> (usize, u64, u64) {
         let cache = self.0.layout_cache.lock().expect("layout cache lock poisoned");
         (cache.len(), cache.hits(), cache.misses())
     }
 
-    /// Clear cached per-device Btrfs `st_dev` entries and reset hit/miss counters.
-    pub fn clear_layout_binding_cache(&self) {
+    /// Flush all cached per-`st_dev` Btrfs layout binding entries and reset hit/miss counters.
+    ///
+    /// Call this on a reused `ObservationResources` handle after remounts or subvolume
+    /// topology changes so subsequent [`Self::layout_binding`] queries re-probe device
+    /// identity from the kernel.
+    pub fn clear_layout_cache(&self) {
         self.0.layout_cache.lock().expect("layout cache lock poisoned").clear();
+    }
+
+    /// Alias for [`Self::clear_layout_cache`]: clear cached per-device Btrfs `st_dev`
+    /// entries and reset hit/miss counters.
+    pub fn clear_layout_binding_cache(&self) {
+        self.clear_layout_cache();
     }
 
     #[cfg_attr(not(all(target_os = "linux", feature = "file-comparison")), allow(dead_code))]
@@ -227,5 +250,28 @@ mod tests {
         let b = resources.buffer();
         drop((a, b));
         assert_eq!(resources.retained_capacity(), 1024);
+    }
+
+    #[test]
+    fn clear_layout_cache_resets_cached_devices_and_counters() {
+        let resources = ObservationResources::default();
+        let peer_handle = resources.clone();
+        assert_eq!(resources.layout_binding_cache_stats(), (0, 0, 0));
+        assert!(resources.lookup_layout_device(42).is_none());
+
+        let cached = Observed::Ready(CachedBtrfsDevice {
+            filesystem: [7u8; 16],
+            subvolume: 256,
+        });
+        resources.record_layout_device(42, cached.clone());
+        assert_eq!(peer_handle.lookup_layout_device(42), Some(cached.clone()));
+        assert_eq!(resources.lookup_layout_device(42), Some(cached));
+        assert_eq!(resources.layout_binding_cache_stats(), (1, 2, 1));
+
+        // Explicit flush on one handle clears shared state and counters for all clones.
+        peer_handle.clear_layout_cache();
+        assert_eq!(resources.layout_binding_cache_stats(), (0, 0, 0));
+        assert!(resources.lookup_layout_device(42).is_none());
+        assert_eq!(resources.layout_binding_cache_stats(), (0, 0, 0));
     }
 }
