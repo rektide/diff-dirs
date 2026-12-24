@@ -505,14 +505,8 @@ impl ObservationPolicy for ImmediateAssessmentPolicy {
         Ok(ShapeDecision::compare(
             ComparisonRecipe::stat_key(),
             SideDemands {
-                source: Demand {
-                    attributes: src_present,
-                    literal_link: false,
-                },
-                target: Demand {
-                    attributes: tgt_present,
-                    literal_link: false,
-                },
+                source: Demand::NONE.with_attributes(src_present),
+                target: Demand::NONE.with_attributes(tgt_present),
             },
         ))
     }

@@ -236,6 +236,9 @@ dependencies = [
 [[package]]
 name = "diff-dirs-tree-observe"
 version = "0.13.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "digest"
