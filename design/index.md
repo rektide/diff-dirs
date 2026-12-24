@@ -12,7 +12,10 @@ sources:
   - resource: "agy://0206d7f1-fa76-41cf-8d41-a9eab7113b8a"
     title: "Updated design index with Wave 4 reviews and joint decision."
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Connect both reviews, the four-wave plan, multi-tree 1.0 scope and independent workspace qualification."
+    title: "Connect both reviews, the four-wave plan, multi-tree qualification and the follow-up API and consumer tests."
+  - resource: /design/performance-safety/recheck3.gpt63a.md
+    revision: f210a5b6
+    title: "24 December provider fixes, actual consumer break, trial port and preview requirements."
   - resource: /design/performance-safety/recheck2.gpt63a.md
     revision: 3bcc7cd1
     title: "24 December checks on the provider and JW, including an external packaged consumer."
@@ -108,6 +111,9 @@ sources:
 
 The [root specification](../README.md) owns the current public contract.
 
+- [24 December follow-up — tightened API and JW port](performance-safety/recheck3.gpt63a.md):
+  which fixes held, why the current pair fails to build, what worked in
+  the trial migration and what the new inventory misses.
 - [24 December — multi-workspace qualification](performance-safety/recheck2.gpt63a.md):
   actual `jw add` and `jw reseed` work counts, repaired cases, two remaining
   behavioral failures and what to settle before freezing the public API.

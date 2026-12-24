@@ -14,7 +14,10 @@ sources:
   - resource: /design/performance-safety/wave4-decision0.gem4nh.md
     title: "Wave 4 joint correctness/performance decision and verified pair receipts (diff-dirs 9344c7a3 + jj-waltz b328ba13)."
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Replayed path, failure and metadata cases, traced multi-name add and isolated a remaining pair-probe attribution error through JW."
+    title: "Traced multi-name add, isolated pair-probe attribution and confirmed its repair on a disposable port to the tightened provider."
+  - resource: /design/performance-safety/recheck3.gpt63a.md
+    revision: f210a5b6
+    title: "Consumer build incompatibility and four-file API port with real CLI replays."
   - resource: /design/performance-safety/recheck2.gpt63a.md
     revision: 3bcc7cd1
     title: "Work counts, qualification, privacy and failure limits at cea2fca9 with JW 0baebf36."
@@ -120,6 +123,14 @@ The [active delivery](/design/architecture/delivery0.gpt6ax.md) now owns the
 commissioned broader scope and actual implementation receipts.
 
 ## Current contextual adoption
+
+**December 24 follow-up: JW `0baebf36` / provider `2a07dc1c`.**
+This combination fails to compile after the configuration and policy API
+changes. The [trial port and exact substitutions](/design/performance-safety/recheck3.gpt63a.md#the-pair-as-checked-in)
+restored the release scenarios and confirmed correct donor attribution
+in preview, JSON and text. That port was tested in an archive. The
+[mixed-policy preview issue](/design/performance-safety/recheck3.gpt63a.md#preview-can-lose-a-copy-requirement)
+concerns custom selection; JW validates a uniform policy per lane.
 
 **December 24: JW `0baebf36` / provider `cea2fca9`.**
 The [release recheck](/design/performance-safety/recheck2.gpt63a.md#what-earned-the-baseline)

@@ -14,7 +14,10 @@ sources:
   - resource: /design/performance-safety/wave4-decision0.gem4nh.md
     title: "Wave 4 joint decision and verified pair receipts (diff-dirs 9344c7a3 + jj-waltz b328ba13)."
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Performance-first brief, owner's multi-tree 1.0 direction and rechecks through the real JW qualification."
+    title: "Performance-first brief, owner's multi-tree 1.0 direction, real JW qualification and trial port after the API changes."
+  - resource: /design/performance-safety/recheck3.gpt63a.md
+    revision: f210a5b6
+    title: "Tightened provider, consumer build break, isolated port and remaining preview and inventory issues."
   - resource: /design/performance-safety/recheck2.gpt63a.md
     revision: 3bcc7cd1
     title: "Joined work counts, privacy and error witnesses, and the 1.0 boundary on cea2fca9 and JW 0baebf36."
@@ -45,6 +48,14 @@ sources:
 ---
 
 # Correctness and failure safety on a fast path
+
+## After the API changes · 24 December
+
+**[The provider fixes held; the consumer needs a port](recheck3.gpt63a.md).**
+JW `0baebf36` no longer builds against `2a07dc1c`. The trial migration
+passed the real release scenarios, including a separate replay of the
+unreadable-donor failure. Before the freeze, see [mixed-policy preview](recheck3.gpt63a.md#preview-can-lose-a-copy-requirement)
+and [the API inventory control](recheck3.gpt63a.md#how-much-to-trust-the-new-inventory).
 
 ## After multi-workspace qualification · 24 December
 

@@ -8,7 +8,10 @@ generated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-15" }
 updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-24" }
 sources:
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Joined all five answers and connected the original findings to the four-wave build, multi-tree proposal and measured JW qualification."
+    title: "Connected the original findings to the four-wave build, measured JW qualification and follow-up after the public API changes."
+  - resource: /design/performance-safety/recheck3.gpt63a.md
+    revision: f210a5b6
+    title: "Provider corrections and external JW trial migration."
   - resource: /design/performance-safety/recheck2.gpt63a.md
     revision: 3bcc7cd1
     title: "Which original failures now pass and what still prevents a 1.0 freeze."
@@ -39,9 +42,11 @@ sources:
 
 # Rebuild reviews · 15–24 December 2026
 
-**Considering 1.0?** Start with the [24 December multi-workspace results](../performance-safety/recheck2.gpt63a.md).
-Compare the [acceptance scenario](../roadmap/multi-tree-v1-0.gpt63a.md)
-with the [23 December failures](../performance-safety/recheck1.gpt63a.md).
+**Considering 1.0?** Start with the [API and JW follow-up](../performance-safety/recheck3.gpt63a.md).
+It distinguishes the [working multi-workspace pair](../performance-safety/recheck2.gpt63a.md)
+from the later provider and the trial consumer port. Compare the
+[acceptance scenario](../roadmap/multi-tree-v1-0.gpt63a.md) with the
+[23 December failures](../performance-safety/recheck1.gpt63a.md).
 
 **Returning after the four waves? [Start with the 22 December assessment](../performance-safety/assessment0.gpt63a.md).**
 It recommends keeping the fast writer and holding off on accepting the
