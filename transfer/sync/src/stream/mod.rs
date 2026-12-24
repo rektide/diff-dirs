@@ -807,6 +807,8 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                 fold_observed_group(summary, &obs, None, &mut obs_track);
                             }
                             let child_obs = ObsTrack::child_of(obs_track);
+                            let mut stopped_paired = 0u64;
+                            let is_paired_dir_visit = obs.sides() == Sides::BOTH;
                             for idx in 0..obs.len() {
                                 let entry = obs.entry(idx);
                                 if !entry.omitted {
@@ -825,7 +827,8 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                         },
                                     }
                                 }
-                                if let Some(descent) = obs.default_descent(idx) {
+                                let descent_opt = obs.default_descent(idx);
+                                if let Some(descent) = descent_opt {
                                     child_descents.push(ChildChoice {
                                         name: entry.name.to_os_string(),
                                         sides: descent.sides,
@@ -834,6 +837,18 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                         acc: ReadOnlyCounts::default(),
                                     });
                                 }
+                                if is_paired_dir_visit
+                                    && obs.entry_summary(idx).is_paired_directory()
+                                    && !descent_opt.is_some_and(|d| d.sides == Sides::BOTH)
+                                {
+                                    stopped_paired += 1;
+                                }
+                            }
+                            if stopped_paired > 0
+                                && let Some(summary) = &mut self.lanes[lane_id].observed
+                            {
+                                summary.stopped_paired += stopped_paired;
+                                summary.scoped = true;
                             }
                         }
                         if let Some(slot_obs) = visit.lane_state_mut(lane_id).and_then(LaneFrame::obs_track_mut) {
@@ -959,6 +974,11 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                         {
                             lane_state.observed_recipe.merge(obs.observed_recipe());
                             fold_observed_group(summary, &obs, Some(receipt), scope.obs_track_mut());
+                            let stopped_paired = count_writer_stopped_paired(&obs, &sealed);
+                            if stopped_paired > 0 {
+                                summary.stopped_paired += stopped_paired;
+                                summary.scoped = true;
+                            }
                         }
                     }
 
@@ -1240,6 +1260,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                 let lane_id = finish.lane;
                 let coverage = finish.coverage;
                 let caller_pruned = finish.caller_pruned_children();
+                let stopped_paired = finish.stopped_paired_children();
                 let focused_scope = finish.is_focused_scope();
                 let is_root = finish.parent_state.is_none();
 
@@ -1259,7 +1280,10 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                     parent_obs.mark_subtree_changed();
                                 }
                             }
-                            if focused_scope || (coverage != Coverage::Complete && summary.pruned.is_empty() && summary.excluded == 0) {
+                            if focused_scope
+                                || stopped_paired > 0
+                                || (coverage != Coverage::Complete && summary.pruned.is_empty() && summary.excluded == 0)
+                            {
                                 summary.scoped = true;
                             }
                         }
@@ -1291,7 +1315,10 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                             p.mark_obs_subtree_changed();
                                         }
                                     }
-                                    if focused_scope || (coverage != Coverage::Complete && summary.pruned.is_empty() && summary.excluded == 0) {
+                                    if focused_scope
+                                        || stopped_paired > 0
+                                        || (coverage != Coverage::Complete && summary.pruned.is_empty() && summary.excluded == 0)
+                                    {
                                         summary.scoped = true;
                                     }
                                 }
@@ -1326,7 +1353,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                                             p.mark_obs_subtree_changed();
                                         }
                                     }
-                                    if focused_scope {
+                                    if focused_scope || stopped_paired > 0 {
                                         summary.scoped = true;
                                     }
                                 }
@@ -1350,6 +1377,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                 let rel = cleanup.relative.clone();
                 let was_visited = cleanup.was_visited;
                 let focused_scope = cleanup.is_focused_scope();
+                let stopped_paired = cleanup.stopped_paired_children();
                 let is_root = cleanup.parent_state.is_none();
                 let primary_msg = cleanup.primary_error.to_string();
                 self.lanes[lane_id].caller_pruned_children += cleanup.caller_pruned_children();
@@ -1361,7 +1389,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                 let mut secondary: Option<LaneError> = None;
                 let mut visible_override: Option<usize> = None;
 
-                if focused_scope
+                if (focused_scope || stopped_paired > 0)
                     && let Some(summary) = &mut self.lanes[lane_id].observed
                 {
                     summary.scoped = true;
@@ -1459,6 +1487,21 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                     read_only_counts.merge_from(frame_ro);
                 }
 
+                let open_pruned = self.walker.open_pruned_children(lane);
+                let open_stopped_paired = self.walker.open_stopped_paired_children(lane);
+                let open_focused = self.walker.open_focused_scope(lane);
+                let open_partial = open_pruned > 0 || open_stopped_paired > 0 || open_focused;
+
+                let last_coverage = match (state.last_coverage, open_partial) {
+                    (Some(Coverage::Partial { pruned_children }), true) => Some(Coverage::Partial {
+                        pruned_children: pruned_children.max(open_pruned),
+                    }),
+                    (Some(Coverage::Complete) | None, true) => Some(Coverage::Partial {
+                        pruned_children: open_pruned,
+                    }),
+                    (existing, false) => existing,
+                };
+
                 let observed = state.observed.clone().map(|mut summary| {
                     let mut propagated = false;
                     for (rel, frame_state) in self.walker.open_frame_states(lane).rev() {
@@ -1468,7 +1511,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                             propagated = true;
                         }
                     }
-                    if self.walker.open_focused_scope(lane) {
+                    if open_focused || open_stopped_paired > 0 || summary.stopped_paired > 0 {
                         summary.scoped = true;
                     }
                     summary.comparator = state.observed_recipe.single().map(ComparisonRecipe::identity);
@@ -1491,7 +1534,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
                     finishes: state.finishes.clone(),
                     cleanups: state.cleanups.clone(),
                     materialized_lazy_ancestors,
-                    last_coverage: state.last_coverage,
+                    last_coverage,
                     observed,
                 }
             })
@@ -1555,6 +1598,28 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             leaf_pool: None,
         }
     }
+}
+
+/// Count admitted paired directories in `obs` that lack an actual paired (`Sides::BOTH`)
+/// continuation in the sealed writer batch (independent of observation `default_descent`).
+fn count_writer_stopped_paired<C>(obs: &ObservedLane<'_, C>, sealed: &policy::SealedLaneSelection<C>) -> u64 {
+    let total_paired_dirs = (0..obs.len())
+        .filter(|&i| obs.entry_summary(i).is_paired_directory())
+        .count();
+    if total_paired_dirs == 0 {
+        return 0;
+    }
+    let continued_paired_dirs = sealed
+        .ops
+        .iter()
+        .filter(|op| {
+            matches!(
+                op.action,
+                BoundAction::TraverseDir { sides: Sides::BOTH, .. } | BoundAction::KeepDir { sides: Sides::BOTH, .. }
+            ) && obs.entry_summary(op.slot_idx).is_paired_directory()
+        })
+        .count();
+    total_paired_dirs.saturating_sub(continued_paired_dirs) as u64
 }
 
 /// Fold pre-application paired comparison counts into `summary` for a `Sides::BOTH` directory.

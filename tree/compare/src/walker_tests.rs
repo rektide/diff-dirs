@@ -1689,3 +1689,238 @@ fn bind_peers_zero_donor_probes_enforces_target_only_and_matches_target_census_a
     assert_eq!(m_tc.observation.target_listings, 4);
     assert_eq!(m_phys.observation.target_listings, 4);
 }
+
+/// Regression (`diffdir-tree-coordinated-coverage`):
+/// Standalone `Walker` MUST never certify an unvisited paired subtree as `Coverage::Complete` —
+/// whether stopped by `ShapeDecision.default_descent = None`, omitted from `LaneCommit::child_descents`,
+/// downgraded to a one-sided descent, or pruned by `names()` — and must preserve stopped-paired
+/// partiality across upward finishes and `snapshot_frames()` / `resume_from_snapshot()`.
+#[test]
+fn stopped_paired_descent_never_certifies_complete_and_survives_snapshot_resume() {
+    use std::collections::BTreeMap;
+    use std::ffi::OsStr;
+    use crate::{ChildChoice, CommitPlan, Coverage, LaneCommit};
+    use diff_dirs_tree_inspect::observation::{
+        Available, EarlyHints, NameAdmission, ObservationPolicy, RootAdmission, RootBinding, ShapeDecision, ShapeInput, SidePresence, Sides,
+        SourceObservation,
+    };
+    use diff_dirs_tree_inspect::Kind;
+
+    let f = Fixture::new();
+    for root in [&f.original, &f.target] {
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::create_dir_all(root.join("nested/docs")).unwrap();
+        std::fs::create_dir_all(root.join("zzz")).unwrap();
+        file(&root.join("docs/a"), b"same-a");
+        file(&root.join("nested/docs/b"), b"same-b");
+        file(&root.join("zzz/z"), b"same-z");
+    }
+    file(&f.target.join("docs/local"), b"unseen-top");
+    file(&f.target.join("nested/docs/local"), b"unseen-nested");
+
+    // 1. Reader ObservationPolicy sets `default_descent = None` on any paired `docs` directory.
+    #[derive(Clone, Copy)]
+    struct StopDocsObs;
+    impl ObservationPolicy for StopDocsObs {
+        type Context = ();
+        fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            ObserveAll::including_one_sided().bind_root(root)
+        }
+        fn shape(&self, ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            let mut d = ObserveAll::including_one_sided().shape(ctx, input)?;
+            if input.name == OsStr::new("docs") {
+                d.default_descent = None;
+            }
+            Ok(d)
+        }
+    }
+
+    let mut w = Walker::bind_roots(StopDocsObs, &f.original, vec![LaneSpec::new(&f.target)]).unwrap();
+    let mut visited_dirs = Vec::new();
+    let mut finishes: BTreeMap<PathBuf, (Coverage, usize, usize)> = BTreeMap::new();
+    while let Some(step) = w.next_step().unwrap() {
+        match step {
+            Step::Group(visit) => {
+                visited_dirs.push(visit.relative().to_path_buf());
+                visit.commit_default();
+            }
+            Step::Finish(fin) => {
+                let entry = (fin.coverage, fin.stopped_paired_children(), fin.caller_pruned_children());
+                finishes.insert(fin.relative, entry);
+            }
+            Step::Cleanup(c) => panic!("unexpected cleanup: {}", c.primary_error),
+        }
+    }
+    assert!(!visited_dirs.iter().any(|p| p == Path::new("docs") || p == Path::new("nested/docs")));
+    assert_eq!(
+        finishes.get(Path::new("nested")),
+        Some(&(Coverage::Partial { pruned_children: 0 }, 1, 0))
+    );
+    assert_eq!(finishes.get(Path::new("zzz")), Some(&(Coverage::Complete, 0, 0)));
+    assert_eq!(
+        finishes.get(Path::new("")),
+        Some(&(Coverage::Partial { pruned_children: 0 }, 2, 0)),
+        "root must fold both top-level and nested stopped paired directories"
+    );
+
+    // 2. Snapshot/resume after `nested` finishes (and while `zzz` is pending) MUST retain stopped_paired_children == 2.
+    let mut w_snap = Walker::bind_roots(StopDocsObs, &f.original, vec![LaneSpec::new(&f.target)]).unwrap();
+    let mut saw_nested_finish = false;
+    while let Some(step) = w_snap.next_step().unwrap() {
+        match step {
+            Step::Group(visit) => visit.commit_default(),
+            Step::Finish(fin) => {
+                if fin.relative == Path::new("nested") {
+                    saw_nested_finish = true;
+                    break;
+                }
+            }
+            Step::Cleanup(c) => panic!("unexpected cleanup: {}", c.primary_error),
+        }
+    }
+    assert!(saw_nested_finish);
+    assert_eq!(w_snap.open_stopped_paired_children(0), 2);
+    let snap = w_snap.snapshot_frames();
+    assert_eq!(snap[0].lanes[0].stopped_paired_children, 2);
+
+    let mut w_resumed: Walker<StopDocsObs, (), ()> = Walker::resume_from_snapshot(
+        StopDocsObs,
+        &f.original,
+        vec![f.target.clone()],
+        w_snap.outcomes().to_vec(),
+        snap,
+        |_, _, _, _| (),
+        |_, _| (),
+        WalkerConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(w_resumed.open_stopped_paired_children(0), 2);
+    let mut resumed_root = None;
+    while let Some(step) = w_resumed.next_step().unwrap() {
+        match step {
+            Step::Group(visit) => visit.commit_default(),
+            Step::Finish(fin) => {
+                if fin.relative.as_os_str().is_empty() {
+                    resumed_root = Some((fin.coverage, fin.stopped_paired_children(), fin.caller_pruned_children()));
+                }
+            }
+            Step::Cleanup(c) => panic!("unexpected cleanup: {}", c.primary_error),
+        }
+    }
+    assert_eq!(resumed_root, Some((Coverage::Partial { pruned_children: 0 }, 2, 0)));
+
+    // 3. Custom commit omitting paired `docs` AND downgrading `nested/docs` to one-sided `SOURCE_ONLY`
+    //    even though `ObserveAll` supplied `default_descent = Some(Sides::BOTH)`.
+    let mut w_custom: Walker<ObserveAll, (), ()> =
+        Walker::bind_roots(ObserveAll::including_one_sided(), &f.original, vec![LaneSpec::new(&f.target)]).unwrap();
+    let mut custom_root = None;
+    while let Some(step) = w_custom.next_step().unwrap() {
+        match step {
+            Step::Group(visit) => {
+                let rel = visit.relative().to_path_buf();
+                let obs = visit.lane(0).unwrap();
+                let mut descents = Vec::new();
+                for i in 0..obs.len() {
+                    if let Some(d) = obs.default_descent(i) {
+                        let name = obs.entry(i).name.to_os_string();
+                        if rel.as_os_str().is_empty() && name == OsStr::new("docs") {
+                            continue; // omit paired descent completely
+                        }
+                        let sides = if rel == Path::new("nested") && name == OsStr::new("docs") {
+                            Sides::SOURCE_ONLY // downgrade paired directory to one-sided descent
+                        } else {
+                            d.sides
+                        };
+                        descents.push(ChildChoice {
+                            name,
+                            sides,
+                            context: d.context,
+                            state: (),
+                            acc: (),
+                        });
+                    }
+                }
+                visit.commit(CommitPlan {
+                    lanes: vec![LaneCommit {
+                        lane: 0,
+                        child_descents: descents,
+                        extra_pruned_children: 0,
+                    }],
+                });
+            }
+            Step::Finish(fin) => {
+                if fin.relative.as_os_str().is_empty() {
+                    custom_root = Some((fin.coverage, fin.stopped_paired_children(), fin.caller_pruned_children()));
+                }
+            }
+            Step::Cleanup(c) => panic!("unexpected cleanup: {}", c.primary_error),
+        }
+    }
+    assert_eq!(
+        custom_root,
+        Some((Coverage::Partial { pruned_children: 0 }, 2, 0)),
+        "omitted paired dir and one-sided-only paired dir must both count as stopped_paired"
+    );
+
+    // 4. `names()`-excluded paired `docs` at root cannot certify Complete.
+    struct ExcludeTopDocsObs;
+    impl ObservationPolicy for ExcludeTopDocsObs {
+        type Context = ();
+        fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            ObserveAll::including_one_sided().bind_root(root)
+        }
+        fn names(&self, _ctx: &(), parent: &Path, name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+            if parent.as_os_str().is_empty() && name == OsStr::new("docs") {
+                NameAdmission::Prune
+            } else {
+                NameAdmission::Observe
+            }
+        }
+        fn shape(&self, ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            ObserveAll::including_one_sided().shape(ctx, input)
+        }
+    }
+    let mut w_excl = Walker::bind_roots(ExcludeTopDocsObs, &f.original, vec![LaneSpec::new(&f.target)]).unwrap();
+    let mut excl_root = None;
+    while let Some(step) = w_excl.next_step().unwrap() {
+        match step {
+            Step::Group(visit) => visit.commit_default(),
+            Step::Finish(fin) => {
+                if fin.relative.as_os_str().is_empty() {
+                    excl_root = Some((fin.coverage, fin.stopped_paired_children(), fin.caller_pruned_children()));
+                }
+            }
+            Step::Cleanup(c) => panic!("unexpected cleanup: {}", c.primary_error),
+        }
+    }
+    assert_eq!(excl_root, Some((Coverage::Partial { pruned_children: 1 }, 0, 0)));
+
+    // 5. Positive control: normal full descent reports Complete with 0 stopped_paired and sees `docs/local`.
+    let mut w_full = Walker::bind_roots(ObserveAll::including_one_sided(), &f.original, vec![LaneSpec::new(&f.target)]).unwrap();
+    let mut saw_local = false;
+    let mut full_root = None;
+    while let Some(step) = w_full.next_step().unwrap() {
+        match step {
+            Step::Group(visit) => {
+                let obs = visit.lane(0).unwrap();
+                for e in obs.entries() {
+                    if e.rel == Path::new("docs/local")
+                        && matches!(e.source_kind(), SourceObservation::Observed(Available::Absent))
+                        && e.target_kind() == Available::Present(Kind::File)
+                    {
+                        saw_local = true;
+                    }
+                }
+                visit.commit_default();
+            }
+            Step::Finish(fin) => {
+                if fin.relative.as_os_str().is_empty() {
+                    full_root = Some((fin.coverage, fin.stopped_paired_children(), fin.caller_pruned_children()));
+                }
+            }
+            Step::Cleanup(c) => panic!("unexpected cleanup: {}", c.primary_error),
+        }
+    }
+    assert!(saw_local);
+    assert_eq!(full_root, Some((Coverage::Complete, 0, 0)));
+}

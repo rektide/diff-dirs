@@ -670,6 +670,8 @@ pub struct QuiescentFrameLane<C> {
     pub context: C,
     pub pruned_children: usize,
     pub caller_pruned_children: usize,
+    #[serde(default)]
+    pub stopped_paired_children: usize,
     pub focused_scope: bool,
     pub obs_flags: u8,
     pub visited: bool,
@@ -1061,6 +1063,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                         context: l.context,
                         pruned_children: l.pruned_children,
                         caller_pruned_children: l.caller_pruned_children,
+                        stopped_paired_children: l.stopped_paired_children,
                         focused_scope: l.focused_scope,
                         visited: l.visited,
                     })
@@ -1083,6 +1086,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                                 context: l.context,
                                 pruned_children: l.pruned_children,
                                 caller_pruned_children: l.caller_pruned_children,
+                                stopped_paired_children: l.stopped_paired_children,
                                 focused_scope: l.focused_scope,
                                 visited: l.visited,
                             })
@@ -1270,6 +1274,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                             context: l.context,
                             pruned_children: l.pruned_children,
                             caller_pruned_children: l.caller_pruned_children,
+                            stopped_paired_children: l.stopped_paired_children,
                             focused_scope: l.focused_scope,
                             obs_flags,
                             visited: l.visited,
@@ -1303,6 +1308,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> QuiescentSync<P, E> {
                                     context: l.context,
                                     pruned_children: l.pruned_children,
                                     caller_pruned_children: l.caller_pruned_children,
+                                    stopped_paired_children: l.stopped_paired_children,
                                     focused_scope: l.focused_scope,
                                     obs_flags,
                                     visited: l.visited,

@@ -13941,3 +13941,450 @@ fn g_n2_step_cleanup_preserves_focused_scope_when_lane_fails_inside_focused_dir(
     );
     assert!(!obs.is_clean(), "failed focused lane must never report is_clean()");
 }
+
+/// Regression (`diffdir-tree-coordinated-coverage`):
+/// Replays `adr-continuation0`'s exact witness (physical paired `docs/` where only the receiver
+/// has `docs/local`):
+/// 1. Reader with `ShapeDecision.default_descent = None` on `docs/`: uninterrupted, live
+///    `report_snapshot()`, and `PartsV7` pause/resume after root (and across sibling cuts) MUST
+///    all agree on `Coverage::Partial { pruned_children: 0 }`, `observed.scoped == true`,
+///    `observed.stopped_paired == 1`, `observed.is_clean() == false`, `caller_pruned_children == 0`,
+///    and `policy.satisfied == true` (scoped job).
+/// 2. Writer calling `builder.keep(i)` on paired `docs/` (with `default_descent` available):
+///    uninterrupted, live `report_snapshot()` (mid-stream even after sibling finishes AND post-finish),
+///    and `PartsV7` pause/resume MUST all agree on `Coverage::Partial { pruned_children: 0 }`,
+///    `observed.scoped == true`, `observed.stopped_paired == 1`, `observed.is_clean() == false`,
+///    `docs/local` untouched, `caller_pruned_children == 0`, and `policy.satisfied == true` —
+///    distinct from `prune_pending_children()` which increments `pruned_children` &
+///    `caller_pruned_children` and sets `policy.satisfied == false`.
+/// 3. `names()`-excluded paired `docs/` cannot certify `Complete` or `is_clean() == true` either.
+/// 4. Positive controls:
+///    - Normal descent on the `docs/local` fixture visits 2 dirs and detects `docs/local` (`different == 1`,
+///      `files.removed == 1`, `is_clean() == false`).
+///    - Normal descent on genuinely identical trees (`docs/a` equal, no `docs/local`) STILL reports
+///      `Coverage::Complete`, `observed.scoped == false`, `observed.stopped_paired == 0`,
+///      `observed.is_clean() == true`, and `policy.satisfied == true`.
+#[test]
+fn p0_coordinated_coverage_never_certifies_unvisited_paired_subtree() {
+    use std::time::{Duration, SystemTime};
+    use diff_dirs_tree_compare::ScanState;
+
+    let s = Scratch::new("p0-coordinated-coverage");
+    let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_760_000_000);
+
+    let set_mtime = |path: &Path| {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+    };
+
+    let make_witness = |tag: &str, with_sibling: bool, with_local: bool| -> (PathBuf, PathBuf) {
+        let donor = s.path(&format!("{tag}_donor"));
+        let target = s.path(&format!("{tag}_target"));
+        for root in [&donor, &target] {
+            write_file(root.join("docs/a"), b"same-a");
+            set_mtime(&root.join("docs/a"));
+            if with_sibling {
+                write_file(root.join("zzz/z"), b"same-z");
+                set_mtime(&root.join("zzz/z"));
+            }
+        }
+        if with_local {
+            write_file(target.join("docs/local"), b"receiver-only");
+        }
+        (donor, target)
+    };
+
+    // Reader policy: delegates to ObserveAll but sets `default_descent = None` on paired `docs/`.
+    #[derive(Clone, Copy)]
+    struct ReaderStopDocs;
+    impl ObservationPolicy for ReaderStopDocs {
+        type Context = ();
+        fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            ObserveAll::including_one_sided().bind_root(root)
+        }
+        fn shape(&self, ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            let mut d = ObserveAll::including_one_sided().shape(ctx, input)?;
+            if input.parent_rel.as_os_str().is_empty() && input.name == OsStr::new("docs") {
+                d.default_descent = None;
+            }
+            Ok(d)
+        }
+        fn policy_descriptor(&self) -> Option<String> {
+            Some("test.reader-stop-docs.v1".to_owned())
+        }
+    }
+
+    // Writer policy: delegates to MirrorEffectPolicy except calls `builder.keep(i)` on paired `docs/`
+    // even when `default_descent` IS available!
+    #[derive(Clone, Copy)]
+    struct WriterKeepDocs;
+    impl EffectPolicy<()> for WriterKeepDocs {
+        fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+            if !builder.relative().as_os_str().is_empty() {
+                return MirrorEffectPolicy::default().select(builder);
+            }
+            for idx in 0..builder.len() {
+                let name = builder.entry(idx).name.to_os_string();
+                let summary = builder.entry_summary(idx);
+                if name == OsStr::new("docs") && summary.is_paired_directory() {
+                    assert!(
+                        builder.default_descent(idx).is_some(),
+                        "witness requires default_descent to be available when writer calls builder.keep(i)"
+                    );
+                    builder.keep(idx)?;
+                } else if summary.is_paired_directory() {
+                    builder.keep_dir(idx, (), None)?;
+                } else {
+                    builder.keep(idx)?;
+                }
+            }
+            Ok(())
+        }
+        fn policy_descriptor(&self) -> Option<String> {
+            Some("test.writer-keep-docs.v1".to_owned())
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. Reader with `ShapeDecision.default_descent = None` on `docs/`:
+    //    uninterrupted, live `report_snapshot()`, and `PartsV7` resume after root!
+    // -------------------------------------------------------------------------
+    let (r_donor, r_target) = make_witness("ro_unint", false, true);
+    let mut ro_stream = SyncStream::bind(
+        ReaderStopDocs,
+        MirrorEffectPolicy::default(),
+        &r_donor,
+        vec![StreamLaneSpec::read_only(&r_target)],
+        SyncStreamConfig::default().with_collect_observed_summary(true),
+    )
+    .unwrap();
+
+    // Step 1: root GroupVisit commits (docs stopped -> 0 pending children; root still open!).
+    assert!(ro_stream.step_once().unwrap());
+    let ro_mid = ro_stream.report_snapshot();
+    let ro_mid_lane = &ro_mid.lanes[0];
+    assert_eq!(ro_mid_lane.outcome, LaneOutcome::Active);
+    assert_eq!(
+        ro_mid_lane.last_coverage,
+        Some(Coverage::Partial { pruned_children: 0 }),
+        "live mid-stream report_snapshot must already report Coverage::Partial after stopped paired dir"
+    );
+    assert_eq!(ro_mid_lane.accounting.caller_pruned_children, 0);
+    let ro_mid_obs = ro_mid_lane.observed.as_ref().expect("ro mid observed");
+    assert_eq!(ro_mid_obs.state, ScanState::Incomplete);
+    assert!(ro_mid_obs.scoped);
+    assert_eq!(ro_mid_obs.stopped_paired, 1);
+    assert_eq!(ro_mid_obs.examined_directories, 1);
+    assert!(!ro_mid_obs.is_clean());
+
+    // Step 2: root Step::Finish completes.
+    assert!(ro_stream.step_once().unwrap());
+    assert!(!ro_stream.step_once().unwrap());
+    let ro_live_done = ro_stream.report_snapshot();
+    let ro_terminal = ro_stream.into_report();
+
+    for (label, rep) in [("ro_live_done", &ro_live_done), ("ro_terminal", &ro_terminal)] {
+        let lane = &rep.lanes[0];
+        assert_eq!(lane.outcome, LaneOutcome::Completed, "{label}");
+        assert_eq!(lane.last_coverage, Some(Coverage::Partial { pruned_children: 0 }), "{label}");
+        assert_eq!(lane.accounting.caller_pruned_children, 0, "{label}");
+        assert!(lane.accounting.policy.satisfied, "{label}: scoped read-only stop may satisfy");
+        let obs = lane.observed.as_ref().expect("ro observed");
+        assert_eq!(obs.state, ScanState::Complete, "{label}");
+        assert!(obs.scoped, "{label}");
+        assert_eq!(obs.stopped_paired, 1, "{label}");
+        assert_eq!(obs.examined_directories, 1, "{label}");
+        assert!(!obs.is_complete(), "{label}");
+        assert!(!obs.is_clean(), "{label}");
+    }
+    assert!(r_target.join("docs/local").exists());
+
+    // Reader PartsV7 pause/resume right after root GroupVisit (before root Step::Finish):
+    let (r_p_donor, r_p_target) = make_witness("ro_pause", false, true);
+    let mut ro_q = QuiescentSync::bind(
+        ReaderStopDocs,
+        MirrorEffectPolicy::default(),
+        &r_p_donor,
+        vec![StreamLaneSpec::read_only(&r_p_target)],
+        SyncStreamConfig::default().with_collect_observed_summary(true),
+    )
+    .unwrap();
+    assert!(ro_q.step_once().unwrap()); // Root committed, docs stopped.
+    let PauseStatus::Paused(ro_parts) = ro_q.pause() else {
+        panic!("expected quiescent pause after root");
+    };
+    assert_eq!(ro_parts.frames[0].lanes[0].stopped_paired_children, 1);
+    let ro_decoded: PartsV7<()> = serde_json::from_str(&serde_json::to_string(&ro_parts).unwrap()).unwrap();
+    let ro_resumed = QuiescentSync::resume(ro_decoded, ReaderStopDocs, MirrorEffectPolicy::default(), WalkerConfig::default()).unwrap();
+    let ro_resumed_mid = ro_resumed.report_snapshot();
+    assert_eq!(ro_resumed_mid.lanes[0].last_coverage, Some(Coverage::Partial { pruned_children: 0 }));
+    assert_eq!(ro_resumed_mid.lanes[0].observed.as_ref().unwrap().stopped_paired, 1);
+    assert!(ro_resumed_mid.lanes[0].observed.as_ref().unwrap().scoped);
+    let ro_resumed_done = ro_resumed.run_to_completion().unwrap();
+    assert_eq!(ro_resumed_done.lanes[0].last_coverage, ro_terminal.lanes[0].last_coverage);
+    assert_eq!(ro_resumed_done.lanes[0].observed, ro_terminal.lanes[0].observed);
+    assert_eq!(
+        ro_resumed_done.lanes[0].accounting.policy.satisfied,
+        ro_terminal.lanes[0].accounting.policy.satisfied
+    );
+    assert_eq!(ro_resumed_done.lanes[0].accounting.caller_pruned_children, 0);
+
+    // -------------------------------------------------------------------------
+    // 2. Writer calling `builder.keep(i)` on paired `docs/` (with sibling `zzz/`
+    //    so we also verify mid-stream snapshot AFTER `zzz/` finishes NEVER flashes Complete
+    //    and EVERY legal PartsV7 cut agrees with uninterrupted!):
+    // -------------------------------------------------------------------------
+    let (w_donor, w_target) = make_witness("w_keep_unint", true, true);
+    let mut w_stream = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        WriterKeepDocs,
+        &w_donor,
+        vec![StreamLaneSpec::writer(&w_target, ScopeOptions::default())],
+        SyncStreamConfig::default().with_collect_observed_summary(true),
+    )
+    .unwrap();
+
+    let mut total_w_steps = 0usize;
+    while w_stream.step_once().unwrap() {
+        total_w_steps += 1;
+        let snap = w_stream.report_snapshot();
+        let lane = &snap.lanes[0];
+        assert_eq!(
+            lane.last_coverage,
+            Some(Coverage::Partial { pruned_children: 0 }),
+            "writer live report_snapshot at step {total_w_steps} must NEVER report Complete"
+        );
+        assert_eq!(lane.accounting.caller_pruned_children, 0, "step {total_w_steps}");
+        let obs = lane.observed.as_ref().expect("writer observed");
+        assert!(obs.scoped, "step {total_w_steps}");
+        assert_eq!(obs.stopped_paired, 1, "step {total_w_steps}");
+        assert!(!obs.is_clean(), "step {total_w_steps}");
+    }
+    assert!(total_w_steps >= 4, "expected root, zzz, zzz-finish, root-finish; got {total_w_steps}");
+    let w_live_done = w_stream.report_snapshot();
+    let w_terminal = w_stream.into_report();
+
+    for (label, rep) in [("w_live_done", &w_live_done), ("w_terminal", &w_terminal)] {
+        let lane = &rep.lanes[0];
+        assert_eq!(lane.outcome, LaneOutcome::Completed, "{label}");
+        assert_eq!(lane.last_coverage, Some(Coverage::Partial { pruned_children: 0 }), "{label}");
+        assert_eq!(lane.accounting.caller_pruned_children, 0, "{label}");
+        assert!(
+            lane.accounting.policy.satisfied,
+            "{label}: deliberate writer keep() on paired dir may satisfy a scoped job"
+        );
+        let obs = lane.observed.as_ref().expect("writer observed");
+        assert_eq!(obs.state, ScanState::Complete, "{label}");
+        assert!(obs.scoped, "{label}");
+        assert_eq!(obs.stopped_paired, 1, "{label}");
+        assert_eq!(obs.examined_directories, 2, "{label}: root + zzz (not docs)");
+        assert!(!obs.is_complete(), "{label}");
+        assert!(!obs.is_clean(), "{label}");
+    }
+    assert_eq!(fs::read(w_target.join("docs/local")).unwrap(), b"receiver-only");
+
+    // Replay EVERY legal PartsV7 cut (0..=total_w_steps) for WriterKeepDocs!
+    for cut in 0..=total_w_steps {
+        let (cd, ct) = make_witness(&format!("w_keep_cut_{cut}"), true, true);
+        let mut q = QuiescentSync::bind(
+            ObserveAll::including_one_sided(),
+            WriterKeepDocs,
+            &cd,
+            vec![StreamLaneSpec::writer(&ct, ScopeOptions::default())],
+            SyncStreamConfig::default().with_collect_observed_summary(true),
+        )
+        .unwrap();
+        for _ in 0..cut {
+            assert!(q.step_once().unwrap());
+        }
+        let PauseStatus::Paused(parts) = q.pause() else {
+            panic!("cut {cut} must be quiescent");
+        };
+        let decoded: PartsV7<()> = serde_json::from_str(&serde_json::to_string(&parts).unwrap()).unwrap();
+        let resumed = QuiescentSync::resume(decoded, ObserveAll::including_one_sided(), WriterKeepDocs, WalkerConfig::default())
+            .unwrap()
+            .run_to_completion()
+            .unwrap();
+        let got = &resumed.lanes[0];
+        let exp = &w_terminal.lanes[0];
+        assert_eq!(got.outcome, exp.outcome, "writer cut {cut}");
+        assert_eq!(got.last_coverage, exp.last_coverage, "writer cut {cut}");
+        assert_eq!(got.accounting.policy.satisfied, exp.accounting.policy.satisfied, "writer cut {cut}");
+        assert_eq!(got.accounting.caller_pruned_children, 0, "writer cut {cut}");
+        assert_eq!(got.observed, exp.observed, "writer cut {cut}");
+        assert_eq!(fs::read(ct.join("docs/local")).unwrap(), b"receiver-only", "writer cut {cut}");
+    }
+
+    // Contrast: explicit caller abandonment via `prune_pending_children(0)` on queued `docs/`
+    // MUST withhold `policy.satisfied` AND increment `pruned_children` & `caller_pruned_children`.
+    let (ap_donor, ap_target) = make_witness("w_prune_abandon", false, true);
+    let mut ap_stream = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &ap_donor,
+        vec![StreamLaneSpec::writer(&ap_target, ScopeOptions::default())],
+        SyncStreamConfig::default().with_collect_observed_summary(true),
+    )
+    .unwrap();
+    assert!(ap_stream.step_once().unwrap()); // Root visits, queues `docs`
+    assert_eq!(ap_stream.prune_pending_children(0), 1);
+    let ap_mid = ap_stream.report_snapshot();
+    assert_eq!(ap_mid.lanes[0].last_coverage, Some(Coverage::Partial { pruned_children: 1 }));
+    assert_eq!(ap_mid.lanes[0].accounting.caller_pruned_children, 1);
+    assert!(!ap_mid.lanes[0].accounting.policy.satisfied);
+    let ap_done = ap_stream.run_to_completion().unwrap();
+    assert_eq!(ap_done.lanes[0].outcome, LaneOutcome::Completed);
+    assert_eq!(ap_done.lanes[0].last_coverage, Some(Coverage::Partial { pruned_children: 1 }));
+    assert_eq!(ap_done.lanes[0].accounting.caller_pruned_children, 1);
+    assert!(
+        !ap_done.lanes[0].accounting.policy.satisfied,
+        "explicit caller abandonment via prune_pending_children MUST withhold policy.satisfied"
+    );
+    assert!(!ap_done.lanes[0].observed.as_ref().unwrap().is_clean());
+    assert!(ap_target.join("docs/local").exists());
+
+    // -------------------------------------------------------------------------
+    // 3. `names()`-omitted paired `docs/` (deliberate policy exclusion) cannot
+    //    certify Complete or is_clean() == true on either reader or writer!
+    // -------------------------------------------------------------------------
+    #[derive(Clone, Copy)]
+    struct ExcludePairedDocsObs;
+    impl ObservationPolicy for ExcludePairedDocsObs {
+        type Context = ();
+        fn bind_root(&self, root: RootBinding<'_>) -> Result<RootAdmission<()>, PolicyError> {
+            ObserveAll::including_one_sided().bind_root(root)
+        }
+        fn names(&self, _ctx: &(), parent: &Path, name: &OsStr, _presence: SidePresence, _early: EarlyHints) -> NameAdmission {
+            if parent.as_os_str().is_empty() && name == OsStr::new("docs") {
+                NameAdmission::Prune
+            } else {
+                NameAdmission::Observe
+            }
+        }
+        fn shape(&self, ctx: &(), input: ShapeInput<'_>) -> Result<ShapeDecision<()>, PolicyError> {
+            ObserveAll::including_one_sided().shape(ctx, input)
+        }
+    }
+
+    let (ex_donor, ex_target_w) = make_witness("excl_paired", false, true);
+    let (_, ex_target_ro) = make_witness("excl_paired_ro", false, true);
+    let mut ex_stream = SyncStream::bind(
+        ExcludePairedDocsObs,
+        MirrorEffectPolicy::default(),
+        &ex_donor,
+        vec![
+            StreamLaneSpec::writer(&ex_target_w, ScopeOptions::default()),
+            StreamLaneSpec::read_only(&ex_target_ro),
+        ],
+        SyncStreamConfig::default().with_collect_observed_summary(true),
+    )
+    .unwrap();
+    assert!(ex_stream.step_once().unwrap());
+    let ex_mid = ex_stream.report_snapshot();
+    for (idx, label) in [(0, "excl_w_mid"), (1, "excl_ro_mid")] {
+        assert_eq!(ex_mid.lanes[idx].last_coverage, Some(Coverage::Partial { pruned_children: 1 }), "{label}");
+        assert!(!ex_mid.lanes[idx].observed.as_ref().unwrap().is_clean(), "{label}");
+    }
+    let ex_done = ex_stream.run_to_completion().unwrap();
+    for (idx, label) in [(0, "excl_w_done"), (1, "excl_ro_done")] {
+        let lane = &ex_done.lanes[idx];
+        assert_eq!(lane.outcome, LaneOutcome::Completed, "{label}");
+        assert_eq!(lane.last_coverage, Some(Coverage::Partial { pruned_children: 1 }), "{label}");
+        assert_eq!(lane.accounting.caller_pruned_children, 0, "{label}");
+        assert!(lane.accounting.policy.satisfied, "{label}");
+        let obs = lane.observed.as_ref().expect("excluded observed");
+        assert_eq!(obs.excluded, 1, "{label}");
+        assert!(!obs.is_complete(), "{label}");
+        assert!(!obs.is_clean(), "{label}");
+    }
+    assert!(ex_target_w.join("docs/local").exists());
+    assert!(ex_target_ro.join("docs/local").exists());
+
+    // -------------------------------------------------------------------------
+    // 4. Positive controls:
+    //    4a. Normal descent on `docs/local` witness visits 2 dirs and detects `docs/local`.
+    //    4b. Normal descent on genuinely identical trees (`docs/a` equal, no `docs/local`)
+    //        STILL certifies `Coverage::Complete`, `scoped == false`, `stopped_paired == 0`,
+    //        `is_clean() == true`, `policy.satisfied == true`!
+    // -------------------------------------------------------------------------
+    let (p1_donor, p1_target_w) = make_witness("pos_local_w", false, true);
+    let (_, p1_target_ro) = make_witness("pos_local_ro", false, true);
+    let p1_rep = SyncStream::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &p1_donor,
+        vec![
+            StreamLaneSpec::writer(&p1_target_w, ScopeOptions::default()),
+            StreamLaneSpec::read_only(&p1_target_ro),
+        ],
+        SyncStreamConfig::default().with_collect_observed_summary(true),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    for (idx, label) in [(0, "pos_local_w"), (1, "pos_local_ro")] {
+        let lane = &p1_rep.lanes[idx];
+        assert_eq!(lane.outcome, LaneOutcome::Completed, "{label}");
+        assert_eq!(lane.last_coverage, Some(Coverage::Complete), "{label}");
+        assert!(lane.accounting.policy.satisfied, "{label}");
+        assert_eq!(lane.accounting.caller_pruned_children, 0, "{label}");
+        let obs = lane.observed.as_ref().expect("pos_local observed");
+        assert_eq!(obs.examined_directories, 2, "{label}");
+        assert_eq!(obs.stopped_paired, 0, "{label}");
+        assert!(!obs.scoped, "{label}");
+        assert!(obs.is_complete(), "{label}");
+        assert!(!obs.is_clean(), "{label}");
+        assert_eq!(obs.different, 1, "{label}");
+        assert_eq!(obs.counts.files.removed, 1, "{label}");
+    }
+    assert!(!p1_target_w.join("docs/local").exists());
+    assert!(p1_target_ro.join("docs/local").exists());
+
+    let (p2_donor, p2_target_w) = make_witness("pos_clean_w", false, false);
+    let (_, p2_target_ro) = make_witness("pos_clean_ro", false, false);
+    let mut p2_q = QuiescentSync::bind(
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        &p2_donor,
+        vec![
+            StreamLaneSpec::writer(&p2_target_w, ScopeOptions::default()),
+            StreamLaneSpec::read_only(&p2_target_ro),
+        ],
+        SyncStreamConfig::default().with_collect_observed_summary(true),
+    )
+    .unwrap();
+    // Pause after root, resume, and verify genuine identical trees STILL certify Complete + is_clean()!
+    assert!(p2_q.step_once().unwrap());
+    let PauseStatus::Paused(p2_parts) = p2_q.pause() else {
+        panic!("expected quiescent pause on clean positive control");
+    };
+    assert_eq!(p2_parts.frames[0].lanes[0].stopped_paired_children, 0);
+    assert_eq!(p2_parts.frames[0].lanes[1].stopped_paired_children, 0);
+    let p2_decoded: PartsV7<()> = serde_json::from_str(&serde_json::to_string(&p2_parts).unwrap()).unwrap();
+    let p2_rep = QuiescentSync::resume(
+        p2_decoded,
+        ObserveAll::including_one_sided(),
+        MirrorEffectPolicy::default(),
+        WalkerConfig::default(),
+    )
+    .unwrap()
+    .run_to_completion()
+    .unwrap();
+    for (idx, label) in [(0, "pos_clean_w"), (1, "pos_clean_ro")] {
+        let lane = &p2_rep.lanes[idx];
+        assert_eq!(lane.outcome, LaneOutcome::Completed, "{label}");
+        assert_eq!(lane.last_coverage, Some(Coverage::Complete), "{label}");
+        assert!(lane.accounting.policy.satisfied, "{label}");
+        assert_eq!(lane.accounting.caller_pruned_children, 0, "{label}");
+        let obs = lane.observed.as_ref().expect("pos_clean observed");
+        assert_eq!(obs.examined_directories, 2, "{label}");
+        assert_eq!(obs.stopped_paired, 0, "{label}");
+        assert!(!obs.scoped, "{label}");
+        assert!(obs.is_complete(), "{label}");
+        assert!(obs.is_clean(), "{label}");
+    }
+}

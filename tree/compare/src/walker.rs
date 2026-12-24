@@ -314,6 +314,7 @@ pub struct SnapshotLane<C> {
     pub context: C,
     pub pruned_children: usize,
     pub caller_pruned_children: usize,
+    pub stopped_paired_children: usize,
     pub focused_scope: bool,
     pub visited: bool,
 }
@@ -363,6 +364,7 @@ struct OpenLaneFrame<C, S, A> {
     target_route: Option<Arc<AdmittedRoute>>,
     pruned_children: usize,
     caller_pruned_children: usize,
+    stopped_paired_children: usize,
     focused_scope: bool,
     visited: bool,
 }
@@ -712,6 +714,7 @@ pub struct DirFinish<'w, C, S = (), A = ()> {
     pub parent_acc: Option<&'w mut A>,
     pub parent_state: Option<&'w mut S>,
     caller_pruned_children: usize,
+    stopped_paired_children: usize,
     focused_scope: bool,
     has_open_ancestors: bool,
     outcome: &'w mut LaneOutcome,
@@ -724,6 +727,13 @@ impl<C, S, A> DirFinish<'_, C, S, A> {
     /// subtree, distinct from policy-level `names()` exclusions or focused manifests.
     pub fn caller_pruned_children(&self) -> usize {
         self.caller_pruned_children
+    }
+
+    /// Count of admitted paired directories within this subtree that lacked a paired
+    /// (`Sides::BOTH`) continuation (distinct from caller-abandoned pruning and
+    /// `names()` exclusions).
+    pub fn stopped_paired_children(&self) -> usize {
+        self.stopped_paired_children
     }
 
     /// Returns `true` when this directory or any finished descendant was observed under a
@@ -773,6 +783,7 @@ pub struct CleanupFrame<'w, C, S = (), A = ()> {
     pub target_route: Option<Arc<AdmittedRoute>>,
     pub parent_state: Option<&'w mut S>,
     caller_pruned_children: usize,
+    stopped_paired_children: usize,
     focused_scope: bool,
     outcome: &'w mut LaneOutcome,
 }
@@ -781,6 +792,12 @@ impl<C, S, A> CleanupFrame<'_, C, S, A> {
     /// Count of child descents explicitly suppressed by the caller on this unwound frame.
     pub fn caller_pruned_children(&self) -> usize {
         self.caller_pruned_children
+    }
+
+    /// Count of admitted paired directories on this unwound frame that lacked a paired
+    /// (`Sides::BOTH`) continuation.
+    pub fn stopped_paired_children(&self) -> usize {
+        self.stopped_paired_children
     }
 
     /// Returns `true` when this unwound frame or any finished descendant was observed under a
@@ -918,6 +935,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                         target_route,
                         pruned_children: 0,
                         caller_pruned_children: 0,
+                        stopped_paired_children: 0,
                         focused_scope: false,
                         visited: false,
                     });
@@ -1038,6 +1056,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                         target_route,
                         pruned_children: 0,
                         caller_pruned_children: 0,
+                        stopped_paired_children: 0,
                         focused_scope: false,
                         visited: false,
                     });
@@ -1214,6 +1233,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                         context: l.context.clone(),
                         pruned_children: l.pruned_children,
                         caller_pruned_children: l.caller_pruned_children,
+                        stopped_paired_children: l.stopped_paired_children,
                         focused_scope: l.focused_scope,
                         visited: l.visited,
                     })
@@ -1233,6 +1253,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                                 context: l.context.clone(),
                                 pruned_children: 0,
                                 caller_pruned_children: 0,
+                                stopped_paired_children: 0,
                                 focused_scope: false,
                                 visited: false,
                             })
@@ -1369,6 +1390,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                     target_route,
                     pruned_children: sl.pruned_children,
                     caller_pruned_children: sl.caller_pruned_children,
+                    stopped_paired_children: sl.stopped_paired_children,
                     focused_scope: sl.focused_scope || (sl.visited && config.input.is_focused_directory(&snap.relative)),
                     visited: sl.visited,
                 });
@@ -1475,12 +1497,31 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             .any(|frame| frame.lanes.iter().any(|l| l.lane == lane && l.focused_scope))
     }
 
+    /// Total pruned children (policy `names()` exclusions + caller pruning) currently
+    /// recorded across open frames for `lane`.
+    pub fn open_pruned_children(&self, lane: usize) -> usize {
+        self.stack
+            .iter()
+            .filter_map(|frame| frame.lanes.iter().find(|l| l.lane == lane))
+            .map(|l| l.pruned_children)
+            .sum()
+    }
+
     /// Total caller-pruned pending children currently recorded across open frames for `lane`.
     pub fn open_caller_pruned_children(&self, lane: usize) -> usize {
         self.stack
             .iter()
             .filter_map(|frame| frame.lanes.iter().find(|l| l.lane == lane))
             .map(|l| l.caller_pruned_children)
+            .sum()
+    }
+
+    /// Total stopped paired directories currently recorded across open frames for `lane`.
+    pub fn open_stopped_paired_children(&self, lane: usize) -> usize {
+        self.stack
+            .iter()
+            .filter_map(|frame| frame.lanes.iter().find(|l| l.lane == lane))
+            .map(|l| l.stopped_paired_children)
             .sum()
     }
 
@@ -1689,6 +1730,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                             target_route: None,
                             parent_state,
                             caller_pruned_children: 0,
+                            stopped_paired_children: 0,
                             focused_scope: false,
                             outcome: &mut self.outcomes[unwind_lane],
                         })));
@@ -1727,6 +1769,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                             target_route: open.target_route,
                             parent_state,
                             caller_pruned_children: open.caller_pruned_children,
+                            stopped_paired_children: open.stopped_paired_children,
                             focused_scope: open.focused_scope,
                             outcome: &mut self.outcomes[unwind_lane],
                         })));
@@ -1812,7 +1855,10 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                 self.outcomes[lane] = LaneOutcome::Completed;
             }
 
-            let coverage = if open.pruned_children == 0 && !open.focused_scope {
+            let coverage = if open.pruned_children == 0
+                && open.stopped_paired_children == 0
+                && !open.focused_scope
+            {
                 Coverage::Complete
             } else {
                 Coverage::Partial {
@@ -1827,13 +1873,17 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                     .find_map(|f| f.lanes.iter_mut().find(|l| l.lane == lane))
                 {
                     Some(parent) => {
-                        // Fold subtree pruning and focused-scope partiality upward so ancestor
-                        // `Coverage` accurately reflects any pruned or unenumerated descendants
-                        // rather than reporting a false `Complete`.
+                        // Fold subtree pruning, stopped paired descents, and focused-scope
+                        // partiality upward so ancestor `Coverage` accurately reflects any
+                        // pruned, stopped, or unenumerated descendants rather than reporting
+                        // a false `Complete`.
                         parent.pruned_children = parent.pruned_children.saturating_add(open.pruned_children);
                         parent.caller_pruned_children = parent
                             .caller_pruned_children
                             .saturating_add(open.caller_pruned_children);
+                        parent.stopped_paired_children = parent
+                            .stopped_paired_children
+                            .saturating_add(open.stopped_paired_children);
                         parent.focused_scope |= open.focused_scope;
                         (Some(&mut parent.acc), Some(&mut parent.state))
                     }
@@ -1857,6 +1907,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                 parent_acc,
                 parent_state,
                 caller_pruned_children: open.caller_pruned_children,
+                stopped_paired_children: open.stopped_paired_children,
                 focused_scope: open.focused_scope,
                 has_open_ancestors,
                 outcome: &mut self.outcomes[lane],
@@ -1907,6 +1958,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                         target_route,
                         pruned_children: 0,
                         caller_pruned_children: 0,
+                        stopped_paired_children: 0,
                         focused_scope: false,
                         visited: false,
                     });
@@ -1999,6 +2051,7 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
                 target_route,
                 pruned_children: 0,
                 caller_pruned_children: 0,
+                stopped_paired_children: 0,
                 focused_scope: false,
                 visited: false,
             });
@@ -2180,6 +2233,12 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
             if let Some(open) = top.lanes.iter_mut().find(|l| l.lane == lane_id) {
                 open.pruned_children += pruned;
                 open.focused_scope |= group_is_focused;
+                if matches!(self.outcomes.get(lane_id), Some(LaneOutcome::Active))
+                    && let Some(obs) = group.lane(lane_id)
+                {
+                    let stopped = count_stopped_paired_dirs_for_lane(&obs, &plan.lanes, lane_id);
+                    open.stopped_paired_children += stopped;
+                }
             }
         }
         drop(group);
@@ -2313,6 +2372,91 @@ impl<P: ObservationPolicy, S, A> Walker<P, S, A> {
         };
         prefetch.retain_matching_commit(parent_rel, committed_child_names);
     }
+}
+
+fn count_stopped_paired_dirs_for_lane<C, S, A>(
+    obs: &ObservedLane<'_, C>,
+    lane_commits: &[LaneCommit<C, S, A>],
+    lane_id: usize,
+) -> usize {
+    if obs.sides() != Sides::BOTH || obs.is_empty() {
+        return 0;
+    }
+    let mut first_match: Option<&[ChildChoice<C, S, A>]> = None;
+    let mut multiple_matches = false;
+    for lc in lane_commits {
+        if lc.lane == lane_id {
+            if first_match.is_none() {
+                first_match = Some(&lc.child_descents);
+            } else {
+                multiple_matches = true;
+                break;
+            }
+        }
+    }
+    if multiple_matches {
+        return (0..obs.len())
+            .filter(|&i| {
+                if !obs.entry_summary(i).is_paired_directory() {
+                    return false;
+                }
+                let name_bytes = obs.entry_name(i).as_encoded_bytes();
+                !lane_commits.iter().any(|lc| {
+                    lc.lane == lane_id
+                        && lc
+                            .child_descents
+                            .iter()
+                            .any(|c| c.sides == Sides::BOTH && c.name.as_encoded_bytes() == name_bytes)
+                })
+            })
+            .count();
+    }
+    count_stopped_paired_dirs(obs, first_match.unwrap_or(&[]))
+}
+
+fn count_stopped_paired_dirs<C, S, A>(obs: &ObservedLane<'_, C>, child_descents: &[ChildChoice<C, S, A>]) -> usize {
+    if child_descents.is_empty() {
+        return (0..obs.len())
+            .filter(|&i| obs.entry_summary(i).is_paired_directory())
+            .count();
+    }
+    let descents_sorted = child_descents
+        .windows(2)
+        .all(|w| w[0].name.as_encoded_bytes() <= w[1].name.as_encoded_bytes());
+    let mut stopped = 0usize;
+    let mut cursor = 0usize;
+    for i in 0..obs.len() {
+        if !obs.entry_summary(i).is_paired_directory() {
+            continue;
+        }
+        let name_bytes = obs.entry_name(i).as_encoded_bytes();
+        let has_paired_descent = if descents_sorted {
+            if cursor < child_descents.len() && child_descents[cursor].name.as_encoded_bytes() > name_bytes {
+                cursor = child_descents.partition_point(|c| c.name.as_encoded_bytes() < name_bytes);
+            }
+            while cursor < child_descents.len() && child_descents[cursor].name.as_encoded_bytes() < name_bytes {
+                cursor += 1;
+            }
+            let mut scan = cursor;
+            let mut found = false;
+            while scan < child_descents.len() && child_descents[scan].name.as_encoded_bytes() == name_bytes {
+                if child_descents[scan].sides == Sides::BOTH {
+                    found = true;
+                    break;
+                }
+                scan += 1;
+            }
+            found
+        } else {
+            child_descents
+                .iter()
+                .any(|c| c.sides == Sides::BOTH && c.name.as_encoded_bytes() == name_bytes)
+        };
+        if !has_paired_descent {
+            stopped += 1;
+        }
+    }
+    stopped
 }
 
 fn admit_chained_route(

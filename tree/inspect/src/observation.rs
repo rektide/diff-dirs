@@ -1034,6 +1034,12 @@ impl EntrySummary {
             target: self.target_kind == Available::Present(Kind::Directory),
         }
     }
+
+    /// Returns `true` when both source and target were observed as real directories.
+    #[inline]
+    pub fn is_paired_directory(self) -> bool {
+        self.directory_sides() == Sides::BOTH
+    }
 }
 
 /// Per-lane failure discovered during group observation (never poisons peer lanes).
@@ -1991,6 +1997,13 @@ impl<'a, C> ObservedLane<'a, C> {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Borrow the entry basename at `idx` without constructing a full [`EntryView`].
+    #[inline]
+    pub fn entry_name(&self, idx: usize) -> &'a OsStr {
+        let le = &self.group.lanes[self.lane_pos].entries[idx];
+        self.group.slots[le.slot_idx].name.as_os_str()
     }
 
     pub fn entry_summary(&self, idx: usize) -> EntrySummary {
