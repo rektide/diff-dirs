@@ -16,10 +16,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[cfg(feature = "experimental-continuation")]
+use diff_dirs_transfer_sync::{CheckpointError, PARTS_V7_VERSION, PartsV7, PauseStatus, QuiescentSync};
 use diff_dirs_transfer_sync::{
-    CheckpointError, CopyPolicy, CreateMode, EffectError, EffectErrorKind, EffectPolicy, FailPolicy, FailureDisposition, FailureSide, LanePreview,
-    MirrorEffectPolicy, PARTS_V7_VERSION, PartsV7, PauseStatus, PlannedAction, PlannedDescent, PublicationPolicy, QuiescentSync, ReplaceMode,
-    ScopeOptions, SelectionBuilder, StreamFaults, StreamLaneSpec, SyncStream, SyncStreamConfig,
+    CopyPolicy, CreateMode, EffectError, EffectErrorKind, EffectPolicy, FailPolicy, FailureDisposition, FailureSide, LanePreview,
+    MirrorEffectPolicy, PlannedAction, PlannedDescent, PublicationPolicy, ReplaceMode, ScopeOptions, SelectionBuilder, StreamFaults,
+    StreamLaneSpec, SyncStream, SyncStreamConfig,
 };
 use diff_dirs_tree_compare::{ChildChoice, CommitPlan, Coverage, LaneCommit, LaneOutcome, LaneSpec, Step, Walker, WalkerConfig};
 use diff_dirs_tree_inspect::observation::{
@@ -749,6 +751,7 @@ fn direct_replace_vs_atomic_staged_replace() {
 /// - Hard `pause()` inside a pinned region (`CreateDir` / `ExpandStage`) -> `BusyPinnedRegion` (0 extra writes)
 /// - `drain_and_pause()` settles pinned region to its closing `Finish` -> valid resumable `PartsV6`
 /// - Unsupported versions (`version = 3` / `5`) rejected cleanly (zero migration code!).
+#[cfg(feature = "experimental-continuation")]
 #[test]
 fn quiescent_checkpoints_v6_pause_drain_resume_and_version_rejection() {
     let s = Scratch::new("quiescent-v6");
@@ -866,6 +869,7 @@ fn quiescent_checkpoints_v6_pause_drain_resume_and_version_rejection() {
 
 /// 8. Hard `pause()` returns `BusyPinnedRegion` inside BOTH `CreateDir` and `CreateIfNeeded`
 ///    pinned regions, and `drain_and_pause()` settles them cleanly before emitting `PartsV6`.
+#[cfg(feature = "experimental-continuation")]
 #[test]
 fn quiescent_pause_busy_inside_create_dir_and_create_if_needed() {
     let s = Scratch::new("quiescent-pinned-kinds");
@@ -1072,7 +1076,7 @@ fn direct_create_preserves_preexisting_collider_on_already_exists() {
 ///     either had read-only permissions temporarily relaxed OR carry a pending `desired_mode`,
 ///     so `pause()` returns `BusyPinnedRegion` and `drain_and_pause()` restores/finalizes
 ///     permissions before emitting `PartsV6`.
-#[cfg(unix)]
+#[cfg(all(unix, feature = "experimental-continuation"))]
 #[test]
 fn quiescent_pause_pins_relaxed_and_desired_mode_paired_dirs_and_restores_on_drain() {
     // Subcase A: read-only (`0555`) paired directory temporarily relaxed during `Step::Group`.
@@ -1906,6 +1910,7 @@ fn lane_permutation_invariant_for_cohort_projection() {
 /// A2 Witness 1: After 1 `step_once()` over 64 absent `PrivateStaged` sibling directories,
 /// 0 physical stages exist on disk, `is_pinned() == false`, and `drain_and_pause()` publishes
 /// 0 unentered siblings! Resuming `PartsV6` then materializes and publishes all 64 cleanly.
+#[cfg(feature = "experimental-continuation")]
 #[test]
 fn lazy_child_opening_creates_zero_stages_over_64_absent_private_siblings_and_drain_publishes_zero() {
     let s = Scratch::new("a2-lazy-64-siblings");
@@ -4319,31 +4324,34 @@ fn safe_prune_pending_children_skips_inert_private_siblings_without_leaking_stag
     assert_no_stage_artifacts(&target);
 
     // Also verify `QuiescentSync::prune_pending_children` exposes the same safe behavior!
-    let q_target = s.path("q_target");
-    fs::create_dir(&q_target).unwrap();
-    write_file(q_target.join("expand_me"), b"q-existing-leaf");
+    #[cfg(feature = "experimental-continuation")]
+    {
+        let q_target = s.path("q_target");
+        fs::create_dir(&q_target).unwrap();
+        write_file(q_target.join("expand_me"), b"q-existing-leaf");
 
-    let mut qsync = QuiescentSync::bind(
-        ObserveAll::including_one_sided(),
-        MirrorEffectPolicy::default().with_create_mode(CreateMode::PrivateStaged),
-        &donor,
-        vec![StreamLaneSpec::writer(&q_target, ScopeOptions::default())],
-        SyncStreamConfig::default(),
-    )
-    .unwrap();
+        let mut qsync = QuiescentSync::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default().with_create_mode(CreateMode::PrivateStaged),
+            &donor,
+            vec![StreamLaneSpec::writer(&q_target, ScopeOptions::default())],
+            SyncStreamConfig::default(),
+        )
+        .unwrap();
 
-    assert!(qsync.step_once().unwrap());
-    assert_eq!(qsync.prune_pending_children(0), 4);
-    let q_report = qsync.run_to_completion().unwrap();
-    assert_eq!(q_report.lanes[0].outcome, LaneOutcome::Completed);
-    assert!(q_report.lanes[0].cleanups.is_empty());
-    assert_eq!(q_report.lanes[0].accounting.staging_slots_created, 0);
-    assert_eq!(q_report.lanes[0].last_coverage, Some(Coverage::Partial { pruned_children: 4 }));
-    assert!(!q_target.join("sub_a").exists());
-    assert!(!q_target.join("sub_b").exists());
-    assert!(!q_target.join("sub_c").exists());
-    assert_eq!(fs::read(q_target.join("expand_me")).unwrap(), b"q-existing-leaf");
-    assert_no_stage_artifacts(&q_target);
+        assert!(qsync.step_once().unwrap());
+        assert_eq!(qsync.prune_pending_children(0), 4);
+        let q_report = qsync.run_to_completion().unwrap();
+        assert_eq!(q_report.lanes[0].outcome, LaneOutcome::Completed);
+        assert!(q_report.lanes[0].cleanups.is_empty());
+        assert_eq!(q_report.lanes[0].accounting.staging_slots_created, 0);
+        assert_eq!(q_report.lanes[0].last_coverage, Some(Coverage::Partial { pruned_children: 4 }));
+        assert!(!q_target.join("sub_a").exists());
+        assert!(!q_target.join("sub_b").exists());
+        assert!(!q_target.join("sub_c").exists());
+        assert_eq!(fs::read(q_target.join("expand_me")).unwrap(), b"q-existing-leaf");
+        assert_no_stage_artifacts(&q_target);
+    }
 }
 
 // ============================================================================
@@ -6508,6 +6516,7 @@ fn annealing1_pinned_prune_guard_blocks_incomplete_stage_publication_but_allows_
     }
 }
 
+#[cfg(feature = "experimental-continuation")]
 #[test]
 fn annealing1_continuation_parts_v6_child_validation_report_snapshot_and_next_step_pinned() {
     let s = Scratch::new("c1-continuation");
@@ -6625,7 +6634,7 @@ fn annealing1_continuation_parts_v6_child_validation_report_snapshot_and_next_st
     assert_eq!(fs::read(target_p.join("d/file.txt")).unwrap(), b"private-data");
 }
 
-#[cfg(feature = "parallel")]
+#[cfg(all(feature = "parallel", feature = "experimental-continuation"))]
 #[test]
 fn annealing1_quiescent_resume_forces_seal_target_prefetch_for_writers() {
     let s = Scratch::new("c1-resume-prefetch-seal");
@@ -12427,6 +12436,7 @@ fn w1c_snapshots_reflect_live_lazy_parent_credit_without_consuming_or_doubling()
 /// `observed.scoped == true`, `observed.is_clean() == false`, exact recipe comparator identity,
 /// and `docs/local` intact. Also verifies a full physical control across every cut and
 /// caller-abandoned pruning surviving pause.
+#[cfg(feature = "experimental-continuation")]
 #[test]
 fn w1c_resume_every_legal_cut_preserves_partiality_summary_and_obligations_in_parts_v7() {
     use diff_dirs_tree_inspect::{DeclaredDirectory, FocusedEntry, StatChecks};
@@ -12659,6 +12669,7 @@ fn w1c_resume_every_legal_cut_preserves_partiality_summary_and_obligations_in_pa
 /// recipe, a mutated `DirectoryInput` (e.g. narrowed manifest -> `Physical`), or a
 /// mismatched caller-supplied `policy_identity` MUST fail with
 /// `CheckpointError::PolicyMismatch` BEFORE admitting routes or mutating the filesystem.
+#[cfg(feature = "experimental-continuation")]
 #[test]
 fn w1c_resume_rejects_changed_effect_policy_observation_policy_input_and_caller_identity() {
     use diff_dirs_transfer_sync::{SharingPolicy, UnknownSharingAction, XattrSyncPolicy};
@@ -14445,34 +14456,37 @@ fn p0_coordinated_coverage_never_certifies_unvisited_paired_subtree() {
     assert!(r_target.join("docs/local").exists());
 
     // Reader PartsV7 pause/resume right after root GroupVisit (before root Step::Finish):
-    let (r_p_donor, r_p_target) = make_witness("ro_pause", false, true);
-    let mut ro_q = QuiescentSync::bind(
-        ReaderStopDocs,
-        MirrorEffectPolicy::default(),
-        &r_p_donor,
-        vec![StreamLaneSpec::read_only(&r_p_target)],
-        SyncStreamConfig::default().with_collect_observed_summary(true),
-    )
-    .unwrap();
-    assert!(ro_q.step_once().unwrap()); // Root committed, docs stopped.
-    let PauseStatus::Paused(ro_parts) = ro_q.pause().unwrap() else {
-        panic!("expected quiescent pause after root");
-    };
-    assert_eq!(ro_parts.frames[0].lanes[0].stopped_paired_children, 1);
-    let ro_decoded: PartsV7<()> = serde_json::from_str(&serde_json::to_string(&ro_parts).unwrap()).unwrap();
-    let ro_resumed = QuiescentSync::resume(ro_decoded, ReaderStopDocs, MirrorEffectPolicy::default(), WalkerConfig::default()).unwrap();
-    let ro_resumed_mid = ro_resumed.report_snapshot();
-    assert_eq!(ro_resumed_mid.lanes[0].last_coverage, Some(Coverage::Partial { pruned_children: 0 }));
-    assert_eq!(ro_resumed_mid.lanes[0].observed.as_ref().unwrap().stopped_paired, 1);
-    assert!(ro_resumed_mid.lanes[0].observed.as_ref().unwrap().scoped);
-    let ro_resumed_done = ro_resumed.run_to_completion().unwrap();
-    assert_eq!(ro_resumed_done.lanes[0].last_coverage, ro_terminal.lanes[0].last_coverage);
-    assert_eq!(ro_resumed_done.lanes[0].observed, ro_terminal.lanes[0].observed);
-    assert_eq!(
-        ro_resumed_done.lanes[0].accounting.policy.satisfied,
-        ro_terminal.lanes[0].accounting.policy.satisfied
-    );
-    assert_eq!(ro_resumed_done.lanes[0].accounting.caller_pruned_children, 0);
+    #[cfg(feature = "experimental-continuation")]
+    {
+        let (r_p_donor, r_p_target) = make_witness("ro_pause", false, true);
+        let mut ro_q = QuiescentSync::bind(
+            ReaderStopDocs,
+            MirrorEffectPolicy::default(),
+            &r_p_donor,
+            vec![StreamLaneSpec::read_only(&r_p_target)],
+            SyncStreamConfig::default().with_collect_observed_summary(true),
+        )
+        .unwrap();
+        assert!(ro_q.step_once().unwrap()); // Root committed, docs stopped.
+        let PauseStatus::Paused(ro_parts) = ro_q.pause().unwrap() else {
+            panic!("expected quiescent pause after root");
+        };
+        assert_eq!(ro_parts.frames[0].lanes[0].stopped_paired_children, 1);
+        let ro_decoded: PartsV7<()> = serde_json::from_str(&serde_json::to_string(&ro_parts).unwrap()).unwrap();
+        let ro_resumed = QuiescentSync::resume(ro_decoded, ReaderStopDocs, MirrorEffectPolicy::default(), WalkerConfig::default()).unwrap();
+        let ro_resumed_mid = ro_resumed.report_snapshot();
+        assert_eq!(ro_resumed_mid.lanes[0].last_coverage, Some(Coverage::Partial { pruned_children: 0 }));
+        assert_eq!(ro_resumed_mid.lanes[0].observed.as_ref().unwrap().stopped_paired, 1);
+        assert!(ro_resumed_mid.lanes[0].observed.as_ref().unwrap().scoped);
+        let ro_resumed_done = ro_resumed.run_to_completion().unwrap();
+        assert_eq!(ro_resumed_done.lanes[0].last_coverage, ro_terminal.lanes[0].last_coverage);
+        assert_eq!(ro_resumed_done.lanes[0].observed, ro_terminal.lanes[0].observed);
+        assert_eq!(
+            ro_resumed_done.lanes[0].accounting.policy.satisfied,
+            ro_terminal.lanes[0].accounting.policy.satisfied
+        );
+        assert_eq!(ro_resumed_done.lanes[0].accounting.caller_pruned_children, 0);
+    }
 
     // -------------------------------------------------------------------------
     // 2. Writer calling `builder.keep(i)` on paired `docs/` (with sibling `zzz/`
@@ -14529,6 +14543,7 @@ fn p0_coordinated_coverage_never_certifies_unvisited_paired_subtree() {
     assert_eq!(fs::read(w_target.join("docs/local")).unwrap(), b"receiver-only");
 
     // Replay EVERY legal PartsV7 cut (0..=total_w_steps) for WriterKeepDocs!
+    #[cfg(feature = "experimental-continuation")]
     for cut in 0..=total_w_steps {
         let (cd, ct) = make_witness(&format!("w_keep_cut_{cut}"), true, true);
         let mut q = QuiescentSync::bind(
@@ -14559,6 +14574,8 @@ fn p0_coordinated_coverage_never_certifies_unvisited_paired_subtree() {
         assert_eq!(got.observed, exp.observed, "writer cut {cut}");
         assert_eq!(fs::read(ct.join("docs/local")).unwrap(), b"receiver-only", "writer cut {cut}");
     }
+    #[cfg(not(feature = "experimental-continuation"))]
+    let _ = total_w_steps;
 
     // Contrast: explicit caller abandonment via `prune_pending_children(0)` on queued `docs/`
     // MUST withhold `policy.satisfied` AND increment `pruned_children` & `caller_pruned_children`.
@@ -14687,7 +14704,39 @@ fn p0_coordinated_coverage_never_certifies_unvisited_paired_subtree() {
 
     let (p2_donor, p2_target_w) = make_witness("pos_clean_w", false, false);
     let (_, p2_target_ro) = make_witness("pos_clean_ro", false, false);
-    let mut p2_q = QuiescentSync::bind(
+    #[cfg(feature = "experimental-continuation")]
+    let p2_rep = {
+        let mut p2_q = QuiescentSync::bind(
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            &p2_donor,
+            vec![
+                StreamLaneSpec::writer(&p2_target_w, ScopeOptions::default()),
+                StreamLaneSpec::read_only(&p2_target_ro),
+            ],
+            SyncStreamConfig::default().with_collect_observed_summary(true),
+        )
+        .unwrap();
+        // Pause after root, resume, and verify genuine identical trees STILL certify Complete + is_clean()!
+        assert!(p2_q.step_once().unwrap());
+        let PauseStatus::Paused(p2_parts) = p2_q.pause().unwrap() else {
+            panic!("expected quiescent pause on clean positive control");
+        };
+        assert_eq!(p2_parts.frames[0].lanes[0].stopped_paired_children, 0);
+        assert_eq!(p2_parts.frames[0].lanes[1].stopped_paired_children, 0);
+        let p2_decoded: PartsV7<()> = serde_json::from_str(&serde_json::to_string(&p2_parts).unwrap()).unwrap();
+        QuiescentSync::resume(
+            p2_decoded,
+            ObserveAll::including_one_sided(),
+            MirrorEffectPolicy::default(),
+            WalkerConfig::default(),
+        )
+        .unwrap()
+        .run_to_completion()
+        .unwrap()
+    };
+    #[cfg(not(feature = "experimental-continuation"))]
+    let p2_rep = SyncStream::bind(
         ObserveAll::including_one_sided(),
         MirrorEffectPolicy::default(),
         &p2_donor,
@@ -14696,21 +14745,6 @@ fn p0_coordinated_coverage_never_certifies_unvisited_paired_subtree() {
             StreamLaneSpec::read_only(&p2_target_ro),
         ],
         SyncStreamConfig::default().with_collect_observed_summary(true),
-    )
-    .unwrap();
-    // Pause after root, resume, and verify genuine identical trees STILL certify Complete + is_clean()!
-    assert!(p2_q.step_once().unwrap());
-    let PauseStatus::Paused(p2_parts) = p2_q.pause().unwrap() else {
-        panic!("expected quiescent pause on clean positive control");
-    };
-    assert_eq!(p2_parts.frames[0].lanes[0].stopped_paired_children, 0);
-    assert_eq!(p2_parts.frames[0].lanes[1].stopped_paired_children, 0);
-    let p2_decoded: PartsV7<()> = serde_json::from_str(&serde_json::to_string(&p2_parts).unwrap()).unwrap();
-    let p2_rep = QuiescentSync::resume(
-        p2_decoded,
-        ObserveAll::including_one_sided(),
-        MirrorEffectPolicy::default(),
-        WalkerConfig::default(),
     )
     .unwrap()
     .run_to_completion()
@@ -15038,7 +15072,7 @@ fn ensure_private_inode_privatizes_unequal_length_hardlinks_with_zero_fiemap_and
 /// - `reserved_stage_names` is persisted ONCE on the parent frame lane (not duplicated on pending children).
 /// - Resuming never allocates the entry's own final basename or any observed sibling stage name.
 /// - Final name stays absent until publication and publishes cleanly with zero `EEXIST`.
-#[cfg(unix)]
+#[cfg(all(unix, feature = "experimental-continuation"))]
 #[test]
 fn adr_continuation0_private_stage_name_collision_and_reserved_names_survive_pause() {
     let s = Scratch::new("adr-cont-stage-collision");
@@ -15142,7 +15176,7 @@ fn adr_continuation0_private_stage_name_collision_and_reserved_names_survive_pau
 ///   `current_dir()` without `fs::canonicalize`, keeping no-follow symlink rejection intact.
 /// - `PartsV7::validate()` and `QuiescentSync::resume()` reject relative `source_root` or
 ///   relative `target_root` with `CheckpointError::InvalidState` BEFORE touching disk.
-#[cfg(unix)]
+#[cfg(all(unix, feature = "experimental-continuation"))]
 #[test]
 fn adr_continuation0_relative_roots_bound_absolute_and_relative_checkpoint_rejected() {
     use std::os::unix::fs::symlink;
@@ -15243,7 +15277,7 @@ fn adr_continuation0_relative_roots_bound_absolute_and_relative_checkpoint_rejec
 /// - `LaneOutcome::Failed.primary.stage` stays `"remove_private_wrapper"` (NEVER `"resumed_failure"`)
 /// - `primary.message` stays identical across original, round-trip 1, and round-trip 2 (no repeated prefix)
 /// - `cleanups.len()` stays `1` across all three reports
-#[cfg(unix)]
+#[cfg(all(unix, feature = "experimental-continuation"))]
 #[test]
 fn adr_continuation0_nested_published_cleanup_failure_survives_double_json_round_trip() {
     let s = Scratch::new("adr-cont-double-resume-failure");

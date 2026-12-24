@@ -739,34 +739,37 @@ fn ordinary_refresh_uses_the_same_mask_and_postcheck_is_a_saved_binding() {
     assert_eq!(renewed.lanes[0].accounting.progress.files_reflinked, 1);
     assert_eq!(fs::metadata(f.targets[0].join("cache/deep/file")).unwrap().mode() & 0o7777, 0o640);
 
-    // Verify `Postcheck::Mtime` is saved inside forward-only `PartsV6` checkpoints.
-    let spec = StreamLaneSpec::writer(
-        &f.targets[0],
-        ScopeOptions {
-            copy_policy: CopyPolicy::ReflinkRequired,
-            postcheck: Postcheck::Mtime,
-            ..ScopeOptions::default()
-        },
-    );
-    let mut sync = QuiescentSync::bind(
-        ObserveAll::paired_only(),
-        MirrorEffectPolicy::default(),
-        &f.source,
-        vec![spec],
-        SyncStreamConfig::default(),
-    )
-    .unwrap();
-    let parts = sync.drain_and_pause().unwrap();
-    assert_eq!(parts.version, PARTS_V7_VERSION);
-    assert_eq!(parts.lanes[0].postcheck, diff_dirs_transfer_sync::stream::checkpoint::SavedPostcheck::Mtime);
-    let resumed = QuiescentSync::resume(
-        parts,
-        ObserveAll::paired_only(),
-        MirrorEffectPolicy::default(),
-        Default::default(),
-    )
-    .unwrap();
-    assert!(resumed.is_finished() || !resumed.is_pinned());
+    // Verify `Postcheck::Mtime` is saved inside forward-only `PartsV7` checkpoints.
+    #[cfg(feature = "experimental-continuation")]
+    {
+        let spec = StreamLaneSpec::writer(
+            &f.targets[0],
+            ScopeOptions {
+                copy_policy: CopyPolicy::ReflinkRequired,
+                postcheck: Postcheck::Mtime,
+                ..ScopeOptions::default()
+            },
+        );
+        let mut sync = QuiescentSync::bind(
+            ObserveAll::paired_only(),
+            MirrorEffectPolicy::default(),
+            &f.source,
+            vec![spec],
+            SyncStreamConfig::default(),
+        )
+        .unwrap();
+        let parts = sync.drain_and_pause().unwrap();
+        assert_eq!(parts.version, PARTS_V7_VERSION);
+        assert_eq!(parts.lanes[0].postcheck, diff_dirs_transfer_sync::stream::checkpoint::SavedPostcheck::Mtime);
+        let resumed = QuiescentSync::resume(
+            parts,
+            ObserveAll::paired_only(),
+            MirrorEffectPolicy::default(),
+            Default::default(),
+        )
+        .unwrap();
+        assert!(resumed.is_finished() || !resumed.is_pinned());
+    }
 }
 
 #[test]

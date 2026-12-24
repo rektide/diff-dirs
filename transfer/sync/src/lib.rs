@@ -37,13 +37,15 @@ pub use diff_dirs_tree_inspect::{
     XattrSet, classify_inode_relation_metadata, pair_sharing_backend_available, probe_pair_inode_relation_fresh, probe_pair_sharing_fresh,
     probe_pair_sharing_verify_repaired,
 };
+#[cfg(feature = "experimental-continuation")]
+pub use stream::{CheckpointError, PartsV7, PauseStatus, QuiescentSync, checkpoint::PARTS_V7_VERSION};
 pub use stream::{
-    CheckpointError, ChildOpenIntent, CleanupEvent, CreateMode, DesiredXattrs, EffectError, EffectErrorKind, EffectPolicy, EqualFileSharingDecision,
-    ExpandStageState, FailPolicy, FailureDisposition, FailureSide, LaneFrame, LaneMode, LanePreview, LazyAncestor, MirrorEffectPolicy, PartsV7,
-    PauseStatus, PlannedAction, PlannedDescent, PrivateStageLayout, PrivateStageState, PublicationPolicy, QuiescentSync, ReadOnlyCounts, ReplaceMode,
+    ChildOpenIntent, CleanupEvent, CreateMode, DesiredXattrs, EffectError, EffectErrorKind, EffectPolicy, EqualFileSharingDecision,
+    ExpandStageState, FailPolicy, FailureDisposition, FailureSide, LaneFrame, LaneMode, LanePreview, LazyAncestor, MirrorEffectPolicy,
+    PlannedAction, PlannedDescent, PrivateStageLayout, PrivateStageState, PublicationPolicy, ReadOnlyCounts, ReplaceMode,
     ScopeAccounting, ScopeKind, ScopeOptions, SelectionBuilder, SharingAccounting, SharingPolicy, SharingRenewalTrigger, SharingSlotAction,
     SharingUnknownBreakdown, SharingUnknownCount, SharingValidation, StreamFaults, StreamLaneReport, StreamLaneSpec, StreamScope, StreamSyncReport,
-    SyncStream, SyncStreamConfig, UnknownSharingAction, WriteOperation, XattrSyncPolicy, checkpoint::PARTS_V7_VERSION, decide_equal_file_sharing,
+    SyncStream, SyncStreamConfig, UnknownSharingAction, WriteOperation, XattrSyncPolicy, decide_equal_file_sharing,
     evaluate_inode_privacy, evaluate_pair_sharing, validate_sharing_policy,
 };
 

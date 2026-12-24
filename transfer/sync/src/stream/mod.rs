@@ -9,6 +9,7 @@
 //! - Opt-in quiescent-only checkpoints (`QuiescentSync` / `PartsV7`) with zero overhead
 //!   for in-process `SyncStream` callers.
 
+#[cfg(feature = "experimental-continuation")]
 pub mod checkpoint;
 pub mod policy;
 pub mod scope;
@@ -27,6 +28,7 @@ use diff_dirs_tree_inspect::observation::{
 use diff_dirs_tree_inspect::{Comparison, ComparisonRecipe, DonorSharingCacheStats, Error as InspectError, Kind, RouteValidation};
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "experimental-continuation")]
 pub use checkpoint::{CheckpointError, PartsV7, PauseStatus, QuiescentSync};
 pub use policy::{
     CreateMode, DesiredXattrs, EffectError, EffectErrorKind, EffectPolicy, EqualFileSharingDecision, FailPolicy, FailureDisposition, FailureSide,
@@ -347,6 +349,7 @@ impl StreamSyncReport {
 /// Consolidated per-lane state stored in ONE `Vec` inside [`SyncStream`] so binding avoids
 /// parallel per-field heap allocations.
 pub(crate) struct StreamLaneState {
+    #[cfg(feature = "experimental-continuation")]
     pub(crate) mode: LaneMode,
     pub(crate) target_root: PathBuf,
     pub(crate) accounting: ScopeAccounting,
@@ -370,6 +373,7 @@ pub struct SyncStream<P: ObservationPolicy, E: EffectPolicy<P::Context>> {
     fail_policy: FailPolicy,
     retain_finished_paths: bool,
     route_validation: RouteValidation,
+    #[cfg(feature = "experimental-continuation")]
     policy_identity: Option<String>,
     lanes: Vec<StreamLaneState>,
     leaf_scratch: scope::LeafPathScratch,
@@ -541,6 +545,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             };
             walker_specs.push(LaneSpec::with_state(bound_target_root.clone(), frame, ReadOnlyCounts::default()));
             lane_states.push(StreamLaneState {
+                #[cfg(feature = "experimental-continuation")]
                 mode: spec.mode,
                 target_root: bound_target_root,
                 accounting: ScopeAccounting::default(),
@@ -691,6 +696,7 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
             fail_policy: config.fail_policy,
             retain_finished_paths: config.retain_finished_paths,
             route_validation,
+            #[cfg(feature = "experimental-continuation")]
             policy_identity: config.policy_identity,
             lanes: lane_states,
             leaf_scratch: scope::LeafPathScratch::default(),
@@ -1601,26 +1607,32 @@ impl<P: ObservationPolicy, E: EffectPolicy<P::Context>> SyncStream<P, E> {
         self.report_snapshot()
     }
 
+    #[cfg(feature = "experimental-continuation")]
     pub(crate) fn source_root(&self) -> &Path {
         self.walker.source_root().expect("SyncStream walker always binds a donor source_root")
     }
 
+    #[cfg(feature = "experimental-continuation")]
     pub(crate) fn lanes(&self) -> &[StreamLaneState] {
         &self.lanes
     }
 
+    #[cfg(feature = "experimental-continuation")]
     pub(crate) fn retain_finished_paths(&self) -> bool {
         self.retain_finished_paths
     }
 
+    #[cfg(feature = "experimental-continuation")]
     pub(crate) fn effect_policy(&self) -> &E {
         &self.effect_policy
     }
 
+    #[cfg(feature = "experimental-continuation")]
     pub(crate) fn policy_identity(&self) -> Option<&str> {
         self.policy_identity.as_deref()
     }
 
+    #[cfg(feature = "experimental-continuation")]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_resumed(
         walker: Walker<P, LaneFrame, ReadOnlyCounts>,

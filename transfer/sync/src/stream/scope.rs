@@ -1186,6 +1186,7 @@ impl StreamScope {
     }
 
     #[inline]
+    #[cfg(feature = "experimental-continuation")]
     pub(crate) fn set_obs_track(&mut self, obs: ObsTrack) {
         self.obs_track = obs;
     }

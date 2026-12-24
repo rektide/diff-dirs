@@ -9,13 +9,16 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 use std::process::Command;
 
+#[cfg(feature = "experimental-continuation")]
+use diff_dirs_transfer_sync::{EffectErrorKind, FailPolicy, PartsV7, PauseStatus, QuiescentSync};
 use diff_dirs_transfer_sync::{
-    CopyPolicy, EffectErrorKind, FailPolicy, Failure, FailureDisposition, FailureSide, Issue, MirrorEffectPolicy, PartsV7, PauseStatus, Progress,
-    PublicationPolicy, QuiescentSync, ScopeOptions, StreamFaults, StreamLaneSpec, SyncStream, SyncStreamConfig, XattrNamespace, XattrSyncPolicy,
+    CopyPolicy, Failure, FailureDisposition, FailureSide, Issue, MirrorEffectPolicy, Progress,
+    PublicationPolicy, ScopeOptions, StreamFaults, StreamLaneSpec, SyncStream, SyncStreamConfig, XattrNamespace, XattrSyncPolicy,
     mirror, project_lane_failure, project_lane_failure_receipt,
 };
 #[cfg(target_os = "linux")]
 use diff_dirs_transfer_sync::{ReplaceMode, SharingPolicy, UnknownSharingAction};
+#[cfg(feature = "experimental-continuation")]
 use diff_dirs_tree_compare::WalkerConfig;
 use diff_dirs_tree_inspect::observation::ObserveAll;
 use diff_dirs_tree_inspect::{XattrObservation, read_xattrs_nofollow};
@@ -413,6 +416,7 @@ fn failure_after_successful_sibling_preserves_earlier_work_and_ordered_secondary
     assert_eq!(fs::read(target.join("b_fail")).unwrap(), b"old-b");
 }
 
+#[cfg(feature = "experimental-continuation")]
 #[test]
 fn resumed_failed_lane_preserves_structured_receipt_and_missing_checkpoint_evidence_stays_none() {
     let s = Scratch::new("resumed-failed-lane");
