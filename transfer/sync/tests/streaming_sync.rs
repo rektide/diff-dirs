@@ -18369,3 +18369,198 @@ fn adr_continuation0_nested_published_cleanup_failure_survives_double_json_round
     assert_eq!(fs::read(target.join("sub/x.txt")).unwrap(), b"nested-body");
     assert_no_stage_artifacts(&target);
 }
+
+/// Regression (`recheck3`): mixed per-slot `SharingPolicy` validation in `SelectionBuilder::preview`
+/// must fold `SharingValidation` monotonically (`ConditionalCopyPolicy > Ready > Disabled`) across
+/// both `validate_sharing_policy` and `select_equal_file_sharing`, independent of slot order and
+/// even when the caller uses `select_equal_file_sharing` directly without calling
+/// `validate_sharing_policy`.
+#[cfg(all(unix, target_os = "linux", feature = "file-comparison"))]
+#[test]
+fn recheck3_preview_folds_sharing_validation_monotonically_across_orders_and_selector_only() {
+    use diff_dirs_transfer_sync::{
+        CopyPolicy, EffectErrorKind, EffectPolicy, PlannedAction, ReplaceMode, SelectionBuilder,
+        SharingPolicy, SharingValidation, UnknownSharingAction, XattrSyncPolicy,
+    };
+    use diff_dirs_tree_compare::{LaneSpec, Step, Walker, WalkerConfig};
+    use diff_dirs_tree_inspect::ObserveAll;
+
+    let s = Scratch::new("recheck3-preview-validation");
+    let donor = s.path("donor");
+    let target = s.path("target");
+    let outside = s.path("outside");
+    fs::create_dir_all(&donor).unwrap();
+    fs::create_dir_all(&target).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+
+    let payload = [0x5Au8; 64];
+    for name in ["a", "b"] {
+        write_file(donor.join(name), &payload);
+        write_file(target.join(name), &payload);
+        fs::hard_link(target.join(name), outside.join(name)).unwrap();
+        let mtime = fs::metadata(donor.join(name)).unwrap().modified().unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(target.join(name))
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+    }
+
+    #[derive(Clone, Copy)]
+    struct MixedPreviewPolicy {
+        reverse_order: bool,
+        call_validate: bool,
+    }
+
+    impl EffectPolicy<()> for MixedPreviewPolicy {
+        fn select(&self, builder: &mut SelectionBuilder<'_, ()>) -> Result<(), EffectError> {
+            let strict = SharingPolicy::VerifyRepairedShared {
+                require_private_inode: true,
+                on_unknown: UnknownSharingAction::Renew,
+            };
+            let private_only = SharingPolicy::EnsurePrivateInode;
+
+            let mut indices: Vec<usize> = (0..builder.len()).collect();
+            if self.reverse_order {
+                indices.reverse();
+            }
+            for idx in indices {
+                let name = builder.entry(idx).name.to_string_lossy().into_owned();
+                let policy = if name == "a" { strict } else { private_only };
+                if self.call_validate {
+                    let expected = if policy == private_only || builder.copy_policy().is_some() {
+                        SharingValidation::Ready
+                    } else {
+                        SharingValidation::ConditionalCopyPolicy
+                    };
+                    let individual = builder.validate_sharing_policy(policy, false)?;
+                    assert_eq!(individual, expected, "individual status for {name}");
+                }
+                let decision = builder.select_equal_file_sharing(
+                    idx,
+                    policy,
+                    ReplaceMode::AtomicStagedReplace,
+                )?;
+                if decision.renew_reason().is_none() {
+                    builder.keep(idx)?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let run_preview = |policy: MixedPreviewPolicy, copy_policy: Option<CopyPolicy>| {
+        let mut walker: Walker<_, (), ()> = Walker::bind_roots_with_config(
+            ObserveAll::including_one_sided(),
+            &donor,
+            vec![LaneSpec::new(&target)],
+            WalkerConfig::default(),
+        )
+        .unwrap();
+        let Step::Group(mut visit) = walker.next_step().unwrap().unwrap() else {
+            panic!("expected root group");
+        };
+        let lane = visit.lane_mut(0).unwrap();
+        match copy_policy {
+            None => SelectionBuilder::preview(lane, &policy),
+            Some(cp) => SelectionBuilder::preview_with_options(
+                lane,
+                &policy,
+                XattrSyncPolicy::Disabled,
+                Some(cp),
+            ),
+        }
+    };
+
+    // 1. Omitted CopyPolicy: both orders and selector-only report ConditionalCopyPolicy.
+    for (label, policy) in [
+        (
+            "a_then_b_with_validate",
+            MixedPreviewPolicy {
+                reverse_order: false,
+                call_validate: true,
+            },
+        ),
+        (
+            "b_then_a_with_validate",
+            MixedPreviewPolicy {
+                reverse_order: true,
+                call_validate: true,
+            },
+        ),
+        (
+            "a_then_b_selector_only",
+            MixedPreviewPolicy {
+                reverse_order: false,
+                call_validate: false,
+            },
+        ),
+        (
+            "b_then_a_selector_only",
+            MixedPreviewPolicy {
+                reverse_order: true,
+                call_validate: false,
+            },
+        ),
+    ] {
+        let preview = run_preview(policy, None).unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert_eq!(
+            preview.sharing_validation,
+            SharingValidation::ConditionalCopyPolicy,
+            "{label}: omitted CopyPolicy must remain ConditionalCopyPolicy"
+        );
+        assert_eq!(preview.ops.len(), 2, "{label}");
+        assert!(
+            preview
+                .ops
+                .iter()
+                .all(|(_, op)| matches!(op, PlannedAction::RenewOwned { .. })),
+            "{label}: expected two planned renewals, got {:?}",
+            preview.ops
+        );
+        assert_eq!(
+            preview.sharing.as_deref().map(|s| s.observation_probes),
+            Some(1),
+            "{label}: only extent-policy slot `a` should probe extents"
+        );
+    }
+
+    // 2. Explicit CopyPolicy::ReflinkRequired: both orders and selector-only report Ready.
+    for reverse_order in [false, true] {
+        for call_validate in [true, false] {
+            let preview = run_preview(
+                MixedPreviewPolicy {
+                    reverse_order,
+                    call_validate,
+                },
+                Some(CopyPolicy::ReflinkRequired),
+            )
+            .unwrap();
+            assert_eq!(
+                preview.sharing_validation,
+                SharingValidation::Ready,
+                "reverse={reverse_order} validate={call_validate}"
+            );
+        }
+    }
+
+    // 3. Explicit CopyPolicy::Copy: rejected with InvalidChoice in every mode/order.
+    for reverse_order in [false, true] {
+        for call_validate in [true, false] {
+            let err = run_preview(
+                MixedPreviewPolicy {
+                    reverse_order,
+                    call_validate,
+                },
+                Some(CopyPolicy::Copy),
+            )
+            .unwrap_err();
+            assert_eq!(
+                err.kind,
+                EffectErrorKind::InvalidChoice,
+                "reverse={reverse_order} validate={call_validate}"
+            );
+        }
+    }
+}

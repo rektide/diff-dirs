@@ -209,18 +209,19 @@ impl SharingPolicy {
 /// Pre-mutation validation status returned by [`validate_sharing_policy`].
 ///
 /// Distinguishes disabled sharing, fully validated settings ([`SharingPolicy::EnsurePrivateInode`]
-/// under any copy policy/platform, or extent-sharing modes with `CopyPolicy::ReflinkRequired` and
+/// on Unix under any copy policy, or extent-sharing modes with `CopyPolicy::ReflinkRequired` and
 /// an available platform `file-comparison` backend), and read-only previews of extent-sharing
 /// modes that omitted execution [`CopyPolicy`] (`None`) so copy-policy compatibility remains
-/// conditional.
+/// conditional. On non-Unix platforms without inode/link-count metadata, privacy-requiring modes
+/// are rejected pre-mutation with [`EffectErrorKind::Unsupported`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SharingValidation {
     /// [`SharingPolicy::Disabled`]: zero privacy or extent-sharing checks active.
     #[default]
     Disabled,
-    /// Policy requirements are satisfied ([`SharingPolicy::EnsurePrivateInode`] on any copy
-    /// policy/backend, or an extent-sharing policy with explicit [`CopyPolicy::ReflinkRequired`]
-    /// and an available platform `file-comparison` backend).
+    /// Policy requirements are satisfied ([`SharingPolicy::EnsurePrivateInode`] on Unix under any
+    /// copy policy, or an extent-sharing policy with explicit [`CopyPolicy::ReflinkRequired`] and
+    /// an available platform `file-comparison` backend).
     Ready,
     /// An extent-sharing policy (`BestEffortShared` / `VerifyRepairedShared`) validated against an
     /// available platform `file-comparison` backend, but execution [`CopyPolicy`] was omitted
@@ -230,6 +231,19 @@ pub enum SharingValidation {
 }
 
 impl SharingValidation {
+    /// Fold two successful validation statuses monotonically:
+    /// `ConditionalCopyPolicy` dominates `Ready`, which dominates `Disabled`.
+    #[inline]
+    pub(crate) const fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::ConditionalCopyPolicy, _) | (_, Self::ConditionalCopyPolicy) => {
+                Self::ConditionalCopyPolicy
+            }
+            (Self::Ready, _) | (_, Self::Ready) => Self::Ready,
+            (Self::Disabled, Self::Disabled) => Self::Disabled,
+        }
+    }
+
     /// Returns `true` when copy-policy validation was deferred because execution `CopyPolicy`
     /// was omitted (`None`).
     #[inline]
@@ -1828,8 +1842,10 @@ impl<'a, C> SelectionBuilder<'a, C> {
     }
 
     /// Validate `sharing_policy` against `renew_equal_files`, this lane's configured
-    /// [`CopyPolicy`], and platform `file-comparison` availability, recording the resulting
-    /// [`SharingValidation`] on preview output ([`LanePreview::sharing_validation`]).
+    /// [`CopyPolicy`], and platform backend availability, folding the resulting
+    /// [`SharingValidation`] monotonically into preview output
+    /// ([`LanePreview::sharing_validation`]: `ConditionalCopyPolicy` dominates `Ready`, which
+    /// dominates `Disabled`) while returning this individual call's validation status.
     pub fn validate_sharing_policy(
         &mut self,
         sharing_policy: SharingPolicy,
@@ -1841,7 +1857,7 @@ impl<'a, C> SelectionBuilder<'a, C> {
             self.copy_policy,
             self.lane.relative(),
         )?;
-        self.sharing_validation = status;
+        self.sharing_validation = self.sharing_validation.merge(status);
         Ok(status)
     }
 
@@ -1893,32 +1909,15 @@ impl<'a, C> SelectionBuilder<'a, C> {
                 "slot already selected",
             ));
         }
+        let validation = validate_sharing_policy(
+            sharing_policy,
+            false,
+            self.copy_policy,
+            self.entry(slot_idx).rel,
+        )?;
+        self.sharing_validation = self.sharing_validation.merge(validation);
         if sharing_policy == SharingPolicy::Disabled {
             return Ok(EqualFileSharingDecision::Disabled);
-        }
-        if sharing_policy.requires_reflink()
-            && let Some(cp) = self.copy_policy
-            && cp != CopyPolicy::ReflinkRequired
-        {
-            return Err(EffectError::invalid_choice(
-                "select",
-                self.entry(slot_idx).rel,
-                "active SharingPolicy requires CopyPolicy::ReflinkRequired",
-            ));
-        }
-        if sharing_policy.require_private_inode() && !inode_privacy_backend_available() {
-            return Err(EffectError::unsupported(
-                "sharing",
-                self.entry(slot_idx).rel,
-                "inode privacy inspection requires Unix inode/link-count metadata",
-            ));
-        }
-        if sharing_policy.requires_extent_backend() && !pair_sharing_backend_available() {
-            return Err(EffectError::unsupported(
-                "sharing",
-                self.entry(slot_idx).rel,
-                "pairwise block-sharing inspection requires Linux file-comparison backend",
-            ));
         }
 
         let summary = self.entry_summary(slot_idx);
@@ -3825,11 +3824,17 @@ mod tests {
             Some(CopyPolicy::ReflinkOrCopy),
             Some(CopyPolicy::ReflinkRequired),
         ] {
-            let status =
-                validate_sharing_policy(SharingPolicy::EnsurePrivateInode, false, cp, rel).unwrap();
-            assert_eq!(status, SharingValidation::Ready, "{cp:?}");
-            assert!(!status.is_conditional(), "{cp:?}");
-            assert!(status.conditional_note().is_none(), "{cp:?}");
+            let res = validate_sharing_policy(SharingPolicy::EnsurePrivateInode, false, cp, rel);
+            if inode_privacy_backend_available() {
+                let status = res.unwrap();
+                assert_eq!(status, SharingValidation::Ready, "{cp:?}");
+                assert!(!status.is_conditional(), "{cp:?}");
+                assert!(status.conditional_note().is_none(), "{cp:?}");
+            } else {
+                let err = res.unwrap_err();
+                assert_eq!(err.kind, EffectErrorKind::Unsupported, "{cp:?}");
+                assert_eq!(err.stage, "sharing", "{cp:?}");
+            }
         }
 
         for policy in active_policies {
