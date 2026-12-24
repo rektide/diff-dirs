@@ -6,9 +6,11 @@
 > is retained as design evidence for the `0.13.0` observation/effect split. For
 > active `0.13.0` consumers, use
 > [`examples/reconcile`](/examples/reconcile/README.md) (`QuiescentSync` /
-> `PartsV6`), [`examples/cursor`](/examples/cursor/README.md) (`Walker` +
-> `ObservationPolicy`), or the upcoming `examples/correspondence` specimens
-> (RFC2 Wave 2).
+> `PartsV7` via `experimental-continuation`),
+> [`examples/cursor`](/examples/cursor/README.md) (`Walker` +
+> `ObservationPolicy`), or
+> [`examples/correspondence`](/examples/correspondence/README.md) (multi-tree
+> correspondence specimens).
 
 This Linux/Rust specimen binds one donor and two receivers. A has no `new`;
 B has a real `new` with an empty child and a directory where the donor has a

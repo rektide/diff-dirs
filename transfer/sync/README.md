@@ -5,8 +5,10 @@ description: Streaming Walker-driven filesystem synchronization, slot-bound Effe
 resource: /transfer/sync/README.md
 status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:google/gemini-4-neon#high", at: 2026-12-22 }
+updated: { by: "model:google/gemini-4-neon#high", at: 2026-12-24 }
 sources:
+  - resource: "agy://425bb18e-e3ea-4340-a9d2-4ee926570865"
+    title: Updated SharingPolicy (EnsurePrivateInode, atomic select_equal_file_sharing, VerifyRepairedShared), experimental-continuation feature gate and fallible pause, and v1.0 tightened surface
   - resource: "agy://66eb7505-c2bd-4d06-ba5f-1c7a4cc04845"
     title: "Wave 4 coordinator integration and maintained crate contract sync on diff-dirs 9344c7a3."
   - resource: "agy://0206d7f1-fa76-41cf-8d41-a9eab7113b8a"
@@ -132,18 +134,31 @@ listings in one pass:
   - `SharingPolicy::{Disabled, EnsurePrivateInode, BestEffortShared, VerifyRepairedShared}` (default
     `Disabled`: zero `FIEMAP` ioctls and zero heap allocations) opts into
     equal-file inode-privacy and pairwise Btrfs extent-sharing observation and
-    repair on `Comparison::Equal` regular files, recording structured
+    repair on `Comparison::Equal` regular files (newly created, mismatched, or
+    type-changing files follow the ordinary writer path), recording structured
     [`SharingAccounting`](src/stream/policy.rs) (`observation_probes`,
     verdict/unknown breakdowns, privacy vs. sharing renewals, and post-repair
-    verification counts). `EnsurePrivateInode` performs pure-metadata, zero-`FIEMAP`
-    inode-privacy repair under any `CopyPolicy`; `BestEffortShared` attempts
-    `CopyPolicy::ReflinkRequired` renewals without post-repair re-probing
-    (`sharing_repairs_verified == 0`); `VerifyRepairedShared` re-probes ONLY
-    repaired pairs (`probe_pair_sharing_verify_repaired`) before crediting
-    `sharing_repairs_verified` and fails explicitly on unmet verification
-    obligations. Pre-mutation `validate_sharing_policy` /
-    `pair_sharing_backend_available()` reject active extent-sharing policies when
-    the `file-comparison` backend is absent or `CopyPolicy` is not `ReflinkRequired`.
+    verification counts). Custom `EffectPolicy` selectors bind equal-file
+    sharing atomically through `SelectionBuilder::select_equal_file_sharing`
+    (there is no two-step `decide_equal_file_sharing` binding API).
+    - `EnsurePrivateInode` performs pure-metadata, zero-`FIEMAP` inode-privacy
+      inspection and repair on Unix under any `CopyPolicy` without requiring
+      `file-comparison`; it is refused pre-mutation on non-Unix targets where
+      inode-privacy evidence is unavailable (`inode_privacy_backend_available()`).
+    - `BestEffortShared` probes equal-length files and attempts
+      `CopyPolicy::ReflinkRequired` renewals without post-repair re-probing
+      (`sharing_repairs_verified == 0`).
+    - `VerifyRepairedShared` re-probes ONLY repaired pairs via
+      `probe_pair_sharing_verify_repaired` — running a fresh target
+      `FIEMAP_FLAG_SYNC` probe compared against the directory group's cached
+      `Ready` donor extent map while the donor `ObjectStamp` holds under the
+      stable-layout assumption (callers needing an uncached two-sided probe
+      should call `probe_pair_sharing_fresh`) — before crediting
+      `sharing_repairs_verified`, failing explicitly on unmet verification
+      obligations. Pre-mutation `validate_sharing_policy` /
+      `pair_sharing_backend_available()` reject active extent-sharing policies
+      when the `file-comparison` backend is absent or `CopyPolicy` is not
+      `ReflinkRequired`.
 - **Conditional routing, transitions, failure provenance, and failure policies:**
   - `SelectionBuilder::traverse_dir` and `SelectionBuilder::create_route_if_needed`
     traverse or lazily materialize unselected routing-only ancestor directories
@@ -174,16 +189,23 @@ listings in one pass:
     optionally verifies exact mtime read-back before publication; default is
     `Postcheck::None`.
 
+  - **Tightened `1.0` public surface:** Configuration structs
+    (`SyncStreamConfig`, `ScopeOptions`) are `#[non_exhaustive]` with
+    `Default` + builder setters (e.g., `.with_copy_policy(...)`,
+    `.with_publication(...)`, `.with_fail_policy(...)`, `.with_walker(...)`).
+    Projected failure receipts (`IssueReceipt`) serialize primary and secondary
+    paths losslessly across non-UTF-8 Unix bytes and Windows wide paths. The
+    checked-in [v1.0 public API export inventory](/doc/api/v1-surface.txt)
+    records the exact exports across all six library crates.
+
 ```rust,no_run
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-use diff_dirs_tree_compare::WalkerConfig;
 use diff_dirs_tree_inspect::ObserveAll;
 use diff_dirs_transfer_sync::{
     CopyPolicy, MirrorEffectPolicy, ScopeOptions, StreamLaneSpec, SyncStream, SyncStreamConfig,
 };
 
-let mut opts = ScopeOptions::default();
-opts.copy_policy = CopyPolicy::Copy;
+let opts = ScopeOptions::default().with_copy_policy(CopyPolicy::Copy);
 
 let stream = SyncStream::bind(
     ObserveAll::including_one_sided(),
@@ -193,7 +215,6 @@ let stream = SyncStream::bind(
         StreamLaneSpec::writer("target-a", opts.clone()),
         StreamLaneSpec::read_only("observer-b"),
     ],
-    WalkerConfig::default(),
     SyncStreamConfig::default(),
 )?;
 let report = stream.run_to_completion()?;
@@ -215,6 +236,11 @@ live `SyncStream` execution.
 
 ## Quiescent continuation (`QuiescentSync` and `PartsV7`)
 
+**Feature gate:** `QuiescentSync`, `PartsV7`, `PauseStatus`, `CheckpointError`,
+and their companion checkpoint types are gated behind the opt-in
+**`experimental-continuation`** Cargo feature on `diff-dirs-transfer-sync` (not
+enabled in default builds).
+
 [`QuiescentSync`](src/stream/checkpoint.rs) wraps `SyncStream` for opt-in
 cross-process continuation while imposing zero checkpoint overhead on in-process
 `SyncStream` callers. See the [continuation reading guide](/doc/continuation/README.md)
@@ -231,10 +257,13 @@ and runnable [`examples/reconcile`](/examples/reconcile/README.md) consumer.
   a checkpoint boundary, while accumulated partiality (`observed.scoped`,
   `caller_pruned_children`), `primary_effect_error`, and
   `materialized_lazy_ancestors` survive pause/resume intact.
-  - `pause()` returns `PauseStatus::Paused(PartsV7)` at quiescent boundaries or
-    `PauseStatus::BusyPinnedRegion` with zero extra writes when a lane holds a
-    pinned staging/removal/unfinalized region.
-  - `drain_and_pause()` settles active pinned regions through their closing
+  - `pause() -> Result<PauseStatus<P::Context>, CheckpointError>` validates that
+    all bound roots are absolute (returning `Err(CheckpointError::InvalidState)`
+    otherwise) and returns `Ok(PauseStatus::Paused(PartsV7))` at quiescent
+    boundaries or `Ok(PauseStatus::BusyPinnedRegion)` with zero extra writes
+    when a lane holds a pinned staging/removal/unfinalized region.
+  - `drain_and_pause() -> Result<PartsV7<P::Context>, CheckpointError>` validates
+    bound roots and settles active pinned regions through their closing
     `Step::Finish` before emitting `PartsV7`.
   - `resume(parts, ...)` validates `PartsV7`, checks policy/input compatibility,
     binds fresh policies, and re-admits all active-ancestry routes afresh in a

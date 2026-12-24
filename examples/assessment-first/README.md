@@ -5,8 +5,10 @@ description: Runnable paired drift, all-interior read-only assessment and option
 resource: /examples/assessment-first/README.md
 status: exploratory
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-12-05 }
-updated: { by: "model:google/gemini-4-carbon#high", at: 2026-12-15 }
+updated: { by: "model:google/gemini-4-neon#high", at: 2026-12-24 }
 sources:
+  - resource: "agy://425bb18e-e3ea-4340-a9d2-4ee926570865"
+    title: Updated historical banner to point to PartsV7 and implemented examples/correspondence
   - resource: "agy://3edb1ee5-c520-4893-a0cd-058d4d7fda3c"
     title: Marked as historical pre-0.13 prototype specimen and pointed active callers to 0.13.0 examples
   - resource: "opencode://ses_dbc5dcbc0ffe6Vutf7zN7Rg1OI"
@@ -25,9 +27,11 @@ sources:
 > `SyncCursor`) and is retained as design evidence for the `0.13.0` RFC1 split.
 > For active `0.13.0` consumers, use
 > [`examples/reconcile`](/examples/reconcile/README.md) (`QuiescentSync` /
-> `PartsV6`), [`examples/cursor`](/examples/cursor/README.md) (`Walker` +
-> `ObservationPolicy`), or the upcoming `examples/correspondence` specimens
-> (RFC2 Wave 2).
+> `PartsV7` via `experimental-continuation`),
+> [`examples/cursor`](/examples/cursor/README.md) (`Walker` +
+> `ObservationPolicy`), or
+> [`examples/correspondence`](/examples/correspondence/README.md) (multi-tree
+> correspondence specimens).
 
 Run from the diff-dirs checkout. The default demonstration is read-only **after**
 creating the fixture; `mirror` adds an effectful demonstration on a fresh fixture.

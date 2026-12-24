@@ -1,12 +1,14 @@
 ---
 type: CrateGuide
 title: Public tree comparison facade
-description: Convenient exports of immediate inspection, paired traversal and coordinated source-to-many continuation, without filesystem effects.
+description: Convenient exports of immediate inspection, unified Walker traversal, and read-only audits without filesystem effects.
 resource: /tree/api/README.md
 status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-22 }
-updated: { by: "model:openai/gpt-6-astra#high", at: 2026-10-28 }
+updated: { by: "model:google/gemini-4-neon#high", at: 2026-12-24 }
 sources:
+  - resource: "agy://425bb18e-e3ea-4340-a9d2-4ee926570865"
+    title: Removed retired coordinated/Parts section and documented the 0.13/1.0 diff-dirs-tree-api facade surface and experimental-continuation gate
   - resource: "agy://c5b9ba28-4b38-4d43-978f-c5b37bc04c6a"
     title: Updated dependency description to document libc on Unix/Linux and self-contained test fixtures
   - resource: "opencode://ses_e7eb31c84ffev4GUeYjdmZO7mY"
@@ -19,6 +21,8 @@ sources:
     title: Maintained comparison specification and embedding contract
   - resource: /tree/api/src/lib.rs
     title: Same-identity exports from inspection and comparison
+  - resource: /doc/api/v1-surface.txt
+    title: Checked-in v1.0 public API export inventory across all six library crates
 ---
 
 # Public tree comparison facade
@@ -28,18 +32,35 @@ sources:
 [`diff-dirs` executable](/app/cli/Cargo.toml) keeps its command name.
 
 This crate re-exports the same inspection types and comparison functions, not a
-second implementation. [Inspection](../inspect/README.md) owns immediate facts,
-visitor policy and validated plans; [comparison](../compare/README.md) owns paired
-and coordinated traversal, pruning, audits, summaries and owned continuation.
+second implementation. [Inspection](../inspect/README.md) owns neutral
+`ObservationPolicy`, `DirectoryManifest`, immediate facts, and comparison
+recipes; [comparison](../compare/README.md) owns unified `Walker` traversal,
+bounded prefetch, `Walk` / `PoolWalk`, prefix summaries, and read-only audits.
 Neither depends on the facade or on
 [filesystem synchronization](/transfer/sync/README.md).
 
-`diff_dirs_tree_api::coordinated` re-exports the comparison owner's module. Its
-`Coordinated` machine shares source observations across destination lanes and
-retains partial ancestor frames, child memberships and controls through `Parts`.
-The [coordinated guide](../compare/README.md#coordinated-comparison) owns construction,
-binding, per-call policy loans and restoration. The separate sync crate composes
-that frontier with production effects; the facade itself stays read-only.
+## Exported `0.13` / `1.0` surface
+
+- **Unified multi-lane traversal:** [`Walker`](../compare/README.md#unified-walker-pull-traversal),
+  `WalkerConfig`, `LaneSpec`, `Step::{Group, Finish, Cleanup}`, `GroupVisit`,
+  `DirFinish`, `CleanupFrame`, `CommitPlan`, `LaneCommit`, `ChildChoice`,
+  `LaneOutcome`, and `Coverage`.
+- **Neutral observation & manifests:** `ObservationPolicy`, `ObserveAll`,
+  `DirectoryInput`, `DirectoryManifest`, `DeclaredDirectory`, `DeclaredEntry`,
+  `DeclaredRole`, `FocusedEntry`, `ComparisonRecipe`, `Demand`, `SideDemands`,
+  `Correspondences`, `CorrespondenceScratch`, and `ObservationResources`.
+- **Compatibility paired walks & read-only audits:** `Walk`, `walk`,
+  `walk_checked`, `walk_scoped`, `walk_with_options*`, `PoolWalk` /
+  `walk_in_pool*` (under feature `parallel`), `Check`, `Scope`, `audit`, and
+  `audit_scoped`.
+- **Read-only boundary & continuation gate:** The facade stays strictly
+  read-only; filesystem effects live in
+  [`diff-dirs-transfer-sync`](/transfer/sync/README.md). Snapshot restoration
+  primitives (`experimental-continuation`) are feature-gated directly on
+  `diff-dirs-tree-compare` and `diff-dirs-transfer-sync` and are **not**
+  re-exported by `diff-dirs-tree-api` by default. See the checked-in
+  [v1.0 public API inventory](/doc/api/v1-surface.txt) for exact exports across
+  all feature sets.
 
 Default builds depend only on `std` plus `libc` on Unix/Linux (via
 `diff-dirs-tree-observe` for no-follow `fstatat` and extended-attribute

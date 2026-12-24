@@ -5,8 +5,10 @@ description: A bounded Unix byte-copy and generated-manifest specimen with expli
 resource: /examples/walk/README.md
 status: implemented-bounded-specimen
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-20 }
-updated: { by: "model:google/gemini-4-carbon#high", at: 2026-12-15 }
+updated: { by: "model:google/gemini-4-neon#high", at: 2026-12-24 }
 sources:
+  - resource: "agy://425bb18e-e3ea-4340-a9d2-4ee926570865"
+    title: Updated historical banner to point to PartsV7 and implemented examples/correspondence
   - resource: "agy://3edb1ee5-c520-4893-a0cd-058d4d7fda3c"
     title: Marked as historical pre-0.13 prototype specimen and pointed active callers to 0.13.0 examples
   - resource: "opencode://ses_e61d98bcaffeiaFqKs1lWbNlhq"
@@ -40,9 +42,11 @@ verification:
 > removed `0.12` inspection APIs (`inspect_directory` / `NoVisitor`) and is
 > retained as architectural history only. For active `0.13.0` examples, use
 > [`examples/reconcile`](/examples/reconcile/README.md) (`QuiescentSync` /
-> `PartsV6`), [`examples/cursor`](/examples/cursor/README.md) (`Walker` +
-> `ObservationPolicy`), or the upcoming `examples/correspondence` multi-tree
-> correspondence specimens (RFC2 Wave 2).
+> `PartsV7` via `experimental-continuation`),
+> [`examples/cursor`](/examples/cursor/README.md) (`Walker` +
+> `ObservationPolicy`), or
+> [`examples/correspondence`](/examples/correspondence/README.md) (multi-tree
+> correspondence specimens).
 
 This standalone nested crate demonstrates **real byte copying, effectful directory
 finishes and continuation through four processes**. It does not modify core, sync

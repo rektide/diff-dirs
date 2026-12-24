@@ -5,8 +5,10 @@ description: Deterministic paired and coordinated directory comparison, resumabl
 resource: /README.md
 status: implemented
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:google/gemini-4-neon#high", at: 2026-12-14 }
+updated: { by: "model:google/gemini-4-neon#high", at: 2026-12-24 }
 sources:
+  - resource: "agy://425bb18e-e3ea-4340-a9d2-4ee926570865"
+    title: Updated PartsV7 and experimental-continuation references, labeled historical 0.12 examples consistently, and repaired multi-receiver and reconcile CLI sections
   - resource: "opencode://ses_e5009bd83ffehhoGoyVjYkbBmu"
     title: Implements opt-in selected content/layout recipes while preserving default stat semantics and documents their ownership and observation contracts
   - resource: opencode://ses_e7a2771c3ffez3sv1oPgD5gPH4
@@ -78,7 +80,8 @@ all 8 legacy traversal and sync schedulers (`PolicyWalk`, `PlanWalk`, `Coordinat
 neutral [`ObservationPolicy`](tree/inspect/src/observation.rs) + lending pull
 [`Walker`](tree/compare/src/walker.rs) (with optional bounded `J`/`K` `Frontier`
 prefetch) + streaming [`SyncStream`](transfer/sync/src/stream/mod.rs) and
-opt-in quiescent [`QuiescentSync` / `PartsV6`](doc/continuation/README.md).
+opt-in quiescent [`QuiescentSync` / `PartsV7`](doc/continuation/README.md)
+(gated behind `experimental-continuation` on `diff-dirs-transfer-sync`).
 `~/src/jj-waltz` cutover onto `0.13.0` is tracked as Slice 5B.
 
 A general tree-reconciliation library: compare an **original** tree (source of
@@ -110,15 +113,22 @@ Its dependencies stay outside this core workspace. The
 [epic map and research waves](design/roadmap/waves0.gpt6a.md) track further work
 across execution, actions, observation, transfer, native adapters and evidence.
 
-The follow-up [component-built walking example](examples/walk/README.md) performs
-real byte-copy and generated-finish work, with separate assessment/effect budgets
-and fresh-process continuation. Its library is codec-free by default; optional
-Snapshot transport remains example-local.
+The standalone [correspondence example](examples/correspondence/README.md)
+exercises `0.13.0` multi-tree correspondence (`Walker::bind_peers_with_config`,
+`GroupVisit::correspondences_with`, `DirectoryInput::Manifest` focused rounds,
+and `seed_leaves`).
 
 The [production reconciliation example](examples/reconcile/README.md) drives
-`SyncStream` and `QuiescentSync` (`PartsV6`) across fresh processes through an
+`SyncStream` and `QuiescentSync` (`PartsV7`, gated behind
+`experimental-continuation`) across fresh processes through an
 application-owned JSON transport, including hard vs. draining pauses inside
 pinned directory scopes and multi-receiver refusal isolation.
+
+Historical pre-`0.13` prototype specimens — retained as architectural history
+and design evidence against removed `0.12` APIs, not active `0.13.0`
+consumers — live in [component-built walking](examples/walk/README.md),
+[assessment-first](examples/assessment-first/README.md), and
+[assessment-lowering](examples/assessment-lowering/README.md).
 
 ## Positioning
 
@@ -327,7 +337,8 @@ and `InspectionEpoch` surfaces were retired in favor of the clean RFC1 separatio
   bounded parallel absent/private sibling leaf writes, `CreateIfNeeded`,
   non-destructive `Expand`, read-only `Walker`-preflight `Collapse`, `Walker`-backed
   `reconcile_listed` / `seed_leaves`, and opt-in forward-only quiescent continuation
-  via [`QuiescentSync` (`PartsV6`)](doc/continuation/README.md).
+  via [`QuiescentSync` (`PartsV7`)](doc/continuation/README.md) (gated behind
+  the `experimental-continuation` feature on `diff-dirs-transfer-sync`).
 - **Compatibility read-only facade (`diff-dirs-tree-api`):** `Walk`, `PoolWalk`,
   `Check`, `Scope`, and `audit()`/`audit_scoped()` remain available as thin
   projections over `Walker` and `ObservationPolicy`.
@@ -386,7 +397,7 @@ join, divergence-seal, pruning, and J/K contracts are unchanged.
 `walk_with_options_checked` and `walk_in_pool_checked` are the execution variants.
 A checked comparison still leaves one-sided interiors opaque: successful iterator
 exhaustion certifies **comparison** coverage, not full recursive policy coverage.
-Use [checked sync](transfer/sync/README.md#checked-execution-and-audit) or explicit audit
+Use [checked sync](transfer/sync/README.md#convenience-entrypoints) or explicit audit
 for that. `audit(root, side, &check)` is a read-only sorted DFS of every entry,
 including a leaf root without following it. It returns side-local counts including
 the root; `AuditFailure` carries the successfully checked prefix. It neither
@@ -418,7 +429,7 @@ are false for scoped walks, even when no excluded name was encountered.
 `audit_scoped(root, side, &check, &scope)` also skips before observation, including
 one-sided interiors. Its `Audit.excluded` counts side-local excluded boundaries.
 Public records remain names/classification only, not policy certificates. The
-[sync specification](transfer/sync/README.md#scope-and-absence-authority) covers recursive
+[sync specification](transfer/sync/README.md#streaming-synchronization-syncstream-and-effectpolicy) covers recursive
 scope enforcement, retained ancestors, and source-absence authority.
 
 ### 1. Apply-in-loop — jj-waltz payload sync
@@ -539,10 +550,12 @@ diff-dirs-tree-api = { path = "/path/to/diff-dirs/tree/api" }
 
 Use `diff_dirs_tree_api` in Rust. Packages follow their repository paths:
 `diff-dirs-tree-{observe,inspect,compare,api}`, `diff-dirs-transfer-sync`, and
-`diff-dirs-app-cli`. The standalone examples are `diff-dirs-examples-cursor`,
-`diff-dirs-examples-walk` and `diff-dirs-examples-reconcile`, outside this workspace;
-their executables are `cursor`, `walk` and `reconcile`. No root package named
-`diff-dirs` remains.
+`diff-dirs-app-cli`. The standalone active examples are `diff-dirs-examples-cursor`,
+`diff-dirs-examples-reconcile`, and `diff-dirs-examples-correspondence`, outside
+this workspace; their executables are `cursor`, `reconcile`, and
+`correspondence`. (`examples/walk`, `examples/assessment-first`, and
+`examples/assessment-lowering` are historical `0.12` specimens.) No root
+package named `diff-dirs` remains.
 
 ### Optional cached Linux dirents
 
@@ -566,8 +579,8 @@ Structural roots reuse mandatory metadata (`FactOrigin::RootMetadata`), not
 listing facts. These hints are neither full stat nor equality/replacement proof.
 The [execution-state account](design/execution/state0.gpt6a.md#enumeration-can-already-provide-facts)
 records backend capabilities and bounded call-count/syscall verification; the
-[`EarlyFacts` visitor example](tree/inspect/src/visitor.rs) shows type filtering with explicit
-Unknown handling and `.jj` preservation independent of type.
+[`EarlyHints` / `ObservationPolicy` module](tree/inspect/src/observation.rs) exposes
+per-side `EarlyFacts` (`EarlyHints.source` / `target`) at pre-stat `names()` admission.
 
 jj-waltz now adopts these components for its public coordinated reseed command,
 including inherited ordinary regions, explicit native manifest renewal and optional
@@ -668,107 +681,71 @@ costs. Limits are caller policy; enabling Rayon alone promises no speedup.
 
 ## Coordinated multiple destinations
 
-`diff_dirs_tree_api::coordinated` implements a **streaming walk of one original
-and several destinations together**. Each immediate directory group shares one
-source listing and each demanded source-entry acquisition. Its destinations retain
-independent policy, differences, ordered errors, child membership and summaries.
-One frontier visits the merged paired-child sequence in native-name DFS order.
-One-sided directory interiors remain opaque separately for each destination.
+Unified multi-receiver traversal is owned by
+[`Walker`](tree/compare/README.md#unified-walker-pull-traversal) (re-exported by
+`diff-dirs-tree-api`). Each immediate directory group shares one donor listing
+and demanded donor-entry acquisitions across all participating destination
+lanes, while each lane retains independent `ObservationPolicy` admission,
+comparison recipes, errors, child descents, and postorder reductions. Peer-only
+multi-tree walks without a canonical donor use
+`Walker::bind_peers_with_config`.
 
 ```rust,no_run
-use diff_dirs_tree_api::{Execution, NoVisitor};
-use diff_dirs_tree_api::coordinated::{Bindings, Coordinated, TargetBinding, TargetPolicy};
+use diff_dirs_tree_api::{LaneSpec, ObserveAll, Step, Walker};
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let bindings = Bindings {
-    source: "/source".into(),
-    targets: vec![
-        TargetBinding::full("a".into(), "/target-a".into(), "mirror/v1".into()),
-        TargetBinding::full("b".into(), "/target-b".into(), "mirror/v1".into()),
-    ],
-};
-let visitor = NoVisitor;
-let policies: Vec<_> = bindings.targets.iter().map(|target|
-    TargetPolicy::full(&target.id, &target.policy, &visitor)
-).collect();
-let mut run = Coordinated::new(bindings.clone(), Execution::Sequential)?;
-run.bind(&policies)?;
-let first = run.next_group(&policies)?;
-// Save the actual partial frontier, including its open control window.
-let parts = run.into_parts();
-let mut run = Coordinated::from_parts(parts, Execution::Sequential)?;
-let restored_control = run.current_token(); // old runtime tokens are invalid
-run.bind(&policies)?;
-while let Some(group) = run.next_group(&policies)? {
-    for lane in group.outcomes {
-        match lane.outcome {
-            Ok(compared) => println!("{:?}: {:?}", lane.target, compared.diff),
-            Err(error) => eprintln!("{:?}: {error}", lane.target),
+let mut walker = Walker::<_, (), ()>::bind_roots(
+    ObserveAll::paired_only(),
+    "/source",
+    vec![LaneSpec::new("/target-a"), LaneSpec::new("/target-b")],
+)?;
+while let Some(step) = walker.next_step()? {
+    match step {
+        Step::Group(visit) => {
+            for lane_id in visit.participating_lanes() {
+                let lane = visit.lane(lane_id).unwrap();
+                println!("lane {lane_id} at {:?}: {} entries", lane.relative(), lane.len());
+            }
+            visit.commit_default();
+        }
+        Step::Finish(finish) => {
+            println!("lane {} finished {:?} ({:?})", finish.lane, finish.relative, finish.coverage);
+        }
+        Step::Cleanup(cleanup) => {
+            eprintln!("lane {} failed at {:?}: {}", cleanup.lane, cleanup.relative, cleanup.primary_error);
         }
     }
 }
-let summaries = run.prefix_summaries();
-# let _ = (first, restored_control, summaries);
 # Ok(()) }
 ```
 
-Groups include clean outcomes and return only after started inspection work joins.
-A slow lane backpressures its current group; a failed lane terminates once while
-healthy lanes continue. `prune_here(&token, &targets)` changes only the selected
-successful lanes' child memberships. `stop_lanes(&targets)` abandons their future
-memberships and leaves their coverage incomplete. Invalid control subsets are
-rejected atomically. Per-lane summaries preserve ordinary comparison semantics.
-
-**Resumability retains traversal and decisions.** The root and active ancestors
-can remain partial. `Parts` retains their lane-local reductions, remaining child
-suffixes, destination memberships and open control state. `heads()` shows lanes
-waiting at an ancestor while another descends. `prefix_summaries()` projects known
-ancestor changes without closing or mutating this state.
-
-Construction and restoration validate data without filesystem access; explicit
-`bind` reconstructs runtime root facts and checks compatible caller-supplied policy
-descriptors. Accepted ancestors and root policy are not replayed. Restored windows
-receive new runtime tokens without reemitting their groups. Failed/stopped/completed
-roots are not rebound; terminal continuation needs no tree access. Applications
-own transport, native-path encoding and separate output delivery.
-
-Roots are absolute normalized paths to existing real directories. Read-only aliases
-remain distinct lanes. Trees and frozen policy must remain stable across pauses;
-queued routes receive explicit no-follow checks, counted separately from shared
-entry acquisition. Current-group storage, child memberships and summary vectors
-remain width-sensitive. `Execution::Parallel` supports joined within-group metadata
-work in the current caller pool; inter-group traversal is sequential. Pair-walker
-J/K limits do not describe this composition.
-
-`next_group_with` exposes validated plans for consumer-owned lowering and optional
-ephemeral application facts; its payload never enters saved `Parts`. The
-[owner guide](tree/compare/README.md#coordinated-comparison) owns the detailed API.
-The [earlier proposal](design/architecture/draft1.gpt6a.md) remains design history;
-the [rebuild account](design/architecture/rebuild0.gpt6a.md) records delivered checks.
+Groups include clean outcomes and return only after started inspection work
+joins. A failed lane unwinds through `Step::Cleanup` while healthy peer lanes
+continue independently unless aborted. The
+[comparison guide](tree/compare/README.md#unified-walker-pull-traversal) owns
+the detailed `Walker` API, `DirectoryInput` manifests, and bounded prefetch.
+The [earlier proposal](design/architecture/draft1.gpt6a.md) remains design
+history; the [rebuild account](design/architecture/rebuild0.gpt6a.md) records
+delivered checkpoints.
 
 ## Coordinated reconciliation and process continuation
 
-`diff_dirs_transfer_sync::coordinated` composes `SyncCursor` with an independently
-owned `SyncRuntime`. Comparison owns paired-child traversal. Production sync owns
-each destination's opaque immediate application, including recursive one-sided
-copy/removal and coupled replacements. A group's application barrier can retain
-A's accepted result and B's unstarted decision while both root traversals remain
-partial.
+[`SyncStream`](transfer/sync/README.md#streaming-synchronization-syncstream-and-effectpolicy)
+drives `Walker` across one or more writer and read-only observer lanes in a
+single streaming pass with zero queued future batches. Opt-in cross-process
+continuation is layered on top via
+[`QuiescentSync` and `PartsV7`](transfer/sync/README.md#quiescent-continuation-quiescentsync-and-partsv7)
+behind the **`experimental-continuation`** Cargo feature on
+`diff-dirs-transfer-sync`.
 
-Saved `SyncParts` contains the comparison frontier, exact metadata-free selected
-decisions, application dispositions and cumulative returned accounting. Runtime
-callbacks, full plans, metadata, pools and in-flight operation progress are not
-saved. After restoration, unstarted current-group lanes refresh together and their
-complete decision signatures are checked before refreshed effects. Accepted
-applications and ancestor/root policy are not replayed. Source sharing is per
-inspection epoch; restored refresh and filesystem execution have their own I/O.
-
-An opaque application failure terminates its lane with its actual returned outcome;
-healthy destinations continue. Reports distinguish observed comparison, accepted
-applications and visible filesystem work. Explicit traversal pruning leaves
-reconciliation incomplete; policy preservation remains part of the chosen policy.
-Effect bindings require existing, disjoint real-directory roots, including
-cross-destination checks. The [sync guide](transfer/sync/README.md#coordinated-reconciliation-and-continuation)
-owns the API and reporting contract.
+`QuiescentSync::pause()` emits a forward-only `PartsV7` snapshot at quiescent
+boundaries (`PauseStatus::Paused(PartsV7)`) or returns
+`PauseStatus::BusyPinnedRegion` with zero extra writes while inside a pinned
+directory scope; `drain_and_pause()` settles active pinned regions through
+their closing `Step::Finish` before emitting `PartsV7`. Live handles,
+`StreamScope`s, open descriptors, and unfinalized staging scopes never cross
+the checkpoint boundary. See the
+[continuation reading guide](doc/continuation/README.md) for current wire and
+policy-identity boundaries.
 
 The standalone [fresh-process consumer](examples/reconcile/README.md) is runnable:
 
@@ -776,16 +753,18 @@ The standalone [fresh-process consumer](examples/reconcile/README.md) is runnabl
 cargo run --manifest-path examples/reconcile/Cargo.toml -- start \
   --source /data/source --target A=/data/target-a --target B=/data/target-b \
   --copy-policy copy --cursor /data/checkpoints/reconcile.json \
-  --groups 1 --applications 1
+  --steps 1 --drain
 cargo run --manifest-path examples/reconcile/Cargo.toml -- resume \
-  --cursor /data/checkpoints/reconcile.json --groups 2 --applications 3
+  --cursor /data/checkpoints/reconcile.json --steps 0
 ```
 
-Its versioned transport preserves native path spelling and publishes separately
-outside the tree roots. The example's transport/CLI dependencies stay outside the
-default library workspace. Budgets count joined groups and application requests;
-one opaque application can perform a whole subtree operation. Checkpoints preserve
-the route and decisions between returned calls, not partial-copy recovery state.
+Its versioned `PartsV7` JSON transport (`diff-dirs.reconcile-example.v7`)
+preserves native path spelling and publishes separately outside the tree roots.
+The example's transport/CLI dependencies stay outside the default library
+workspace. `--steps` bounds `Walker` steps (`0` on `resume` runs to
+completion); `--drain` settles pinned regions before writing the checkpoint.
+Checkpoints preserve quiescent traversal state and accumulated accounting
+between invocations, not partial-copy recovery state.
 
 ## Future enhancements
 
@@ -828,8 +807,9 @@ receiving locks. Earlier research coordinates and version statements remain
 historical evidence.
 
 Historical revision-bound research keeps its original coordinates. For current
-navigation: root `src/lib.rs` and API tests moved to `tree/api/`; `src/visitor.rs`
-is now `tree/inspect/src/visitor.rs`, listing/facts live in `tree/observe/src/`,
+navigation: root `src/lib.rs` and API tests moved to `tree/api/`; observation
+policies live in `tree/inspect/src/observation.rs`, listing/facts live in
+`tree/observe/src/`,
 and traversal lives in `tree/compare/src/`. Root `sync/` and `cli/` became
 `transfer/sync/` and `app/cli/`; `examples/perf.rs` is now
 `tree/api/examples/perf.rs`. This is a source/package relocation, not a serialized
