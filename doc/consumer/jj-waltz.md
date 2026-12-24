@@ -5,7 +5,7 @@ description: Current library adoption, demonstrated help, sharing limits and arc
 resource: /doc/consumer/jj-waltz.md
 status: maintained-assessment
 generated: { by: "model:openai/gpt-6-astra#xhigh", at: 2026-10-28 }
-updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-22" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-24" }
 sources:
   - resource: "agy://66eb7505-c2bd-4d06-ba5f-1c7a4cc04845"
     title: "Wave 4 coordinator join and consumer account sync on diff-dirs 9344c7a3 + jj-waltz b328ba13."
@@ -14,7 +14,10 @@ sources:
   - resource: /design/performance-safety/wave4-decision0.gem4nh.md
     title: "Wave 4 joint correctness/performance decision and verified pair receipts (diff-dirs 9344c7a3 + jj-waltz b328ba13)."
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Checked JW ordinary repair adoption and replayed final-pair path, failure and metadata cases through the CLI."
+    title: "Replayed path, failure and metadata cases, traced multi-name add and isolated a remaining pair-probe attribution error through JW."
+  - resource: /design/performance-safety/recheck2.gpt63a.md
+    revision: 3bcc7cd1
+    title: "Work counts, qualification, privacy and failure limits at cea2fca9 with JW 0baebf36."
   - resource: /design/performance-safety/recheck0.gpt63a.md
     revision: 47bd1a35
     title: "Selection and reporting differences at the corrected pair."
@@ -117,6 +120,23 @@ The [active delivery](/design/architecture/delivery0.gpt6ax.md) now owns the
 commissioned broader scope and actual implementation receipts.
 
 ## Current contextual adoption
+
+**December 24: JW `0baebf36` / provider `cea2fca9`.**
+The [release recheck](/design/performance-safety/recheck2.gpt63a.md#what-earned-the-baseline)
+verified a single multi-name add and joined reseeding in both receiver
+orders. For two receivers the reseed fixture used 4 donor listings and 9
+metadata acquisitions instead of 8 and 18. Literal ignore paths, tag-only
+reports and direct clone failure after retirement passed their CLI controls.
+On a different path, [sharing inspection can still blame the receiver
+for an unreadable donor](/design/performance-safety/recheck2.gpt63a.md#the-unreadable-donor-has-two-error-paths).
+
+The [ordinary selector](file:///home/rektide/src/jj-waltz/transfer/workspace/src/streaming.rs#L804)
+now binds each requested repair immediately. Private renewal handles
+unequal-length hardlinks under mtime-only comparison. The adapter can
+request metadata-only privacy; the CLI still couples private repair to
+extent inspection. Verified repairs may reuse a ready donor map under
+stable layout. Neither this nor ordinary required clones certify every
+retained output. See [the privacy and verification checks](/design/performance-safety/recheck2.gpt63a.md#privacy-works-a-repeated-decision-can-still-cancel-it).
 
 **December 22: JW `b328ba13` / provider `9344c7a3` (0.13.0 Waves 1–4).**
 The [Wave 4 joint decision](/design/performance-safety/wave4-decision0.gem4nh.md)

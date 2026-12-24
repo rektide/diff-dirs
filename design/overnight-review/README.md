@@ -5,10 +5,13 @@ description: "Compare the original findings, the fixes that landed, the correcte
 resource: /design/overnight-review/README.md
 status: maintained
 generated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-15" }
-updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-23" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-24" }
 sources:
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Joined all five answers and connected the original findings to the four-wave build, rechecks and multi-tree 1.0 ticket proposal."
+    title: "Joined all five answers and connected the original findings to the four-wave build, multi-tree proposal and measured JW qualification."
+  - resource: /design/performance-safety/recheck2.gpt63a.md
+    revision: 3bcc7cd1
+    title: "Which original failures now pass and what still prevents a 1.0 freeze."
   - resource: /design/performance-safety/assessment0.gpt63a.md
     revision: 5de767dd
     title: "Post-build assessment of the proposed defaults and recommended landing order."
@@ -34,11 +37,11 @@ sources:
 
 <a id="morning-review--15-december-2026"></a>
 
-# Rebuild reviews · 15–22 December 2026
+# Rebuild reviews · 15–24 December 2026
 
-**Considering 1.0?** Start with the [multi-workspace acceptance scenario
-and proposed tickets](../roadmap/multi-tree-v1-0.gpt63a.md) and the
-[23 December recheck](../performance-safety/recheck1.gpt63a.md).
+**Considering 1.0?** Start with the [24 December multi-workspace results](../performance-safety/recheck2.gpt63a.md).
+Compare the [acceptance scenario](../roadmap/multi-tree-v1-0.gpt63a.md)
+with the [23 December failures](../performance-safety/recheck1.gpt63a.md).
 
 **Returning after the four waves? [Start with the 22 December assessment](../performance-safety/assessment0.gpt63a.md).**
 It recommends keeping the fast writer and holding off on accepting the
@@ -46,6 +49,11 @@ proposed baseline. For the shortest route, read the [three default choices](../p
 and [recommended fix order](../performance-safety/assessment0.gpt63a.md#landing-order).
 
 ## Reading guide
+
+The table below records the questions at the 22 December handoff.
+The [replay results](../performance-safety/recheck2.gpt63a.md#earlier-cases-replayed)
+and [experimental continuation checks](../performance-safety/recheck2.gpt63a.md#experimental-continuation)
+update them for `cea2fca9` + JW `0baebf36`.
 
 The [15 December synthesis](review0-syn0.gpt63a.md) explains what prompted
 the work. The [Wave 4 handoff](../performance-safety/wave4-decision0.gem4nh.md#joint-per-promise-decision-table)

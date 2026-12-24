@@ -1,14 +1,17 @@
 ---
 type: Guide
-title: Reading production semantic continuations
-description: Delivered 0.13.0 forward-only quiescent continuation (QuiescentSync / PartsV7) over SyncStream and Walker, plus fresh-process transport via examples/reconcile. Legacy Coordinated / SyncCursor v3-v5 and PartsV6 continuations were retired with forward-only version checks.
+title: Reading experimental semantic continuations
+description: Experimental 0.13.0 quiescent continuation (QuiescentSync / PartsV7), fresh-process transport via examples/reconcile, trust limits and the retired Coordinated / SyncCursor archive.
 resource: /doc/continuation/README.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#medium", at: 2026-11-02 }
-updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-22" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-24" }
 sources:
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Qualified V7 claims after the fresh-process review and located retired files at the pre-cutover revision."
+    title: "Qualified V7 claims after the fresh-process review, located retired files and rechecked the experimental producer and reader."
+  - resource: /design/performance-safety/recheck2.gpt63a.md
+    revision: 3bcc7cd1
+    title: "Current checks of root binding, typed cleanup, stage names, policy drift and wire compatibility."
   - resource: /design/performance-safety/adr-continuation0.gpt63a.md
     revision: 242ffe32
     title: "Tests of relative roots, private stage names, typed errors, coverage, custom identity and JSON transport."
@@ -62,24 +65,25 @@ verification:
   result: Fixture reached A-accepted/B-unstarted, accepted-but-unreturned roots and satisfied completion; all 14 default process tests passed
 ---
 
-# Reading production semantic continuations
+<a id="reading-production-semantic-continuations"></a>
+
+# Reading experimental semantic continuations
 
 A continuation says **what has been accepted and what remains owed**, not merely
 which pathname to visit next.
 
 ## Current quiescent continuation (`QuiescentSync` / `PartsV7`, `0.13.0`)
 
-**Use absolute roots from the first bind.** V7 can save relative paths and
-resolve them against the next process's working directory. [A fresh-process
-test](/design/performance-safety/adr-continuation0.gpt63a.md#2-same-cursor-different-receiver)
-removed a file from a different receiver. Don't reuse a relative cursor
-without its trusted original base. The [open ADR](/design/performance-safety/adr-continuation0.gpt63a.md)
-also records a lost private-stage exclusion, missing typed failure details,
-custom-policy limits and JSON publication failure after writes.
+**Enable `experimental-continuation` on `diff-dirs-transfer-sync`.**
+At `cea2fca9` the stream binds absolute roots and rejects relative saved
+roots. The [earlier wrong-receiver test](/design/performance-safety/adr-continuation0.gpt63a.md#2-same-cursor-different-receiver)
+now passes. Use a trusted matching build and preserve policy and route
+settings: [the 24 December recheck](/design/performance-safety/recheck2.gpt63a.md#experimental-continuation)
+found a V7-to-V7 decoding mismatch and reproduced custom-policy drift.
 
 Delivered in **Slices 3–5A** (`0.13.0`) and hardened in **Wave 1 (`PartsV7`)**,
-[`QuiescentSync`](/transfer/sync/src/stream/checkpoint.rs) is the **only**
-production continuation surface — an **opt-in, forward-only** wrapper over
+[`QuiescentSync`](/transfer/sync/src/stream/checkpoint.rs) is the
+**opt-in, forward-only** writer continuation wrapper over
 [`SyncStream`](/transfer/sync/src/stream/mod.rs) and
 [`Walker`](/tree/compare/src/walker.rs). All legacy `Coordinated` (`Parts` v3),
 `SyncCursor` (`SyncParts` v4–v5), and earlier `PartsV6` checkpoints are retired
@@ -97,13 +101,15 @@ with zero compatibility or migration shims.
   recipe evidence when collected, and `materialized_lazy_ancestors`),
   and handle-free `QuiescentFrame<C>` stacks (`relative`, `unvisited`, lane
   contexts, per-frame `focused_scope`, and unentered `pending_children`).
-  Failure status and visible credit survive, but [restore clears the typed
-  primary effect error and cleanup events](/transfer/sync/src/stream/checkpoint.rs#L1010-L1019).
+  Current checkpoints preserve [typed effect errors and cleanup events](/transfer/sync/tests/streaming_sync.rs#L18474),
+  visible credit, stopped paired descent and [reserved stage names](/transfer/sync/tests/streaming_sync.rs#L18216)
+  for pending private creates.
   Live metadata, `AcquisitionCell`s, `StreamScope`s, `AdmittedRoute`s, FDs,
   `ExpandStage`s, `LazyConditional` chains, `RemoveDir`s, `PrivateStage`s, and
   unfinalized `CreateDir`s never cross a checkpoint boundary.
 - **Hard pause vs. draining pause:**
-  - `QuiescentSync::pause()` checks `is_pinned()`: at a quiescent paired boundary
+  - Both pause methods return `Result<_, CheckpointError>`.
+    `QuiescentSync::pause()?` checks `is_pinned()`: at a quiescent paired boundary
     (or completion) it returns `PauseStatus::Paused(PartsV7)`; inside any pinned
     region (`CreateDir`, `CreateIfNeeded`, `Expand`, `RemoveDir`, `PrivateStage`,
     relaxed-permission or pending-mode paired directories, or any unwinding lane)

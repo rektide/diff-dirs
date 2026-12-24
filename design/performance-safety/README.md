@@ -5,7 +5,7 @@ description: "Four-wave build, final-pair review, open design decisions, origina
 resource: /design/performance-safety/README.md
 status: proposed
 generated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-22" }
-updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-23" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-24" }
 sources:
   - resource: "agy://66eb7505-c2bd-4d06-ba5f-1c7a4cc04845"
     title: "Linked completed Wave 4 correctness/performance reviews and joint baseline decision."
@@ -14,7 +14,10 @@ sources:
   - resource: /design/performance-safety/wave4-decision0.gem4nh.md
     title: "Wave 4 joint decision and verified pair receipts (diff-dirs 9344c7a3 + jj-waltz b328ba13)."
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Performance-first brief, review, readiness checks and the owner's multi-tree 1.0 direction."
+    title: "Performance-first brief, owner's multi-tree 1.0 direction and rechecks through the real JW qualification."
+  - resource: /design/performance-safety/recheck2.gpt63a.md
+    revision: 3bcc7cd1
+    title: "Joined work counts, privacy and error witnesses, and the 1.0 boundary on cea2fca9 and JW 0baebf36."
   - resource: /design/roadmap/multi-tree-v1-0.gpt63a.md
     revision: 9a0cb360
     title: "Proposed tickets and the JW acceptance scenario."
@@ -42,6 +45,16 @@ sources:
 ---
 
 # Correctness and failure safety on a fast path
+
+## After multi-workspace qualification · 24 December
+
+**[Use the copier as the baseline; hold the API freeze](recheck2.gpt63a.md).**
+Real `jw add` and `jw reseed` share donor reads. The previous lane, coverage,
+literal-path and manifest failures have good controls. For the remaining
+work, start with [two decisions on one file](recheck2.gpt63a.md#privacy-works-a-repeated-decision-can-still-cancel-it)
+and [two ways an unreadable donor can fail](recheck2.gpt63a.md#the-unreadable-donor-has-two-error-paths).
+The [packaged consumer](recheck2.gpt63a.md#before-freezing-the-public-api)
+passed; the active cursor example still fails to build.
 
 ## Before 1.0 · 23 December
 

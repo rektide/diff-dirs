@@ -5,14 +5,17 @@ description: Reading paths through consumer fit, I/O research, implementation de
 resource: /design/index.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-23" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-24" }
 sources:
   - resource: "agy://66eb7505-c2bd-4d06-ba5f-1c7a4cc04845"
     title: "Linked Wave 4 correctness review, performance review, and joint baseline decision."
   - resource: "agy://0206d7f1-fa76-41cf-8d41-a9eab7113b8a"
     title: "Updated design index with Wave 4 reviews and joint decision."
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Connect both reviews, the four-wave plan, final-pair checks and corrected multi-tree 1.0 scope."
+    title: "Connect both reviews, the four-wave plan, multi-tree 1.0 scope and independent workspace qualification."
+  - resource: /design/performance-safety/recheck2.gpt63a.md
+    revision: 3bcc7cd1
+    title: "24 December checks on the provider and JW, including an external packaged consumer."
   - resource: "opencode://ses_d84c39a47ffer3gnPw5WN0EONo"
     title: "Connect the independent morning review and its reading guide."
   - resource: "agy://b97593d7-caf6-47bb-a005-c95ea886a5ad"
@@ -105,6 +108,9 @@ sources:
 
 The [root specification](../README.md) owns the current public contract.
 
+- [24 December — multi-workspace qualification](performance-safety/recheck2.gpt63a.md):
+  actual `jw add` and `jw reseed` work counts, repaired cases, two remaining
+  behavioral failures and what to settle before freezing the public API.
 - [1.0 — One donor, many workspaces](roadmap/multi-tree-v1-0.gpt63a.md):
   proposed epic, provider and JW tickets, acceptance scenario and performance
   controls. Multi-tree execution is required; continuation is experimental.
@@ -305,7 +311,7 @@ The [root specification](../README.md) owns the current public contract.
 
 - [What can we rely on after the rebuild?](overnight-review/README.md#reading-guide)
   Start with the findings that changed across reviews, or go straight to
-  the [proposed first tickets](roadmap/multi-tree-v1-0.gpt63a.md#start-first).
+  the [multi-tree evidence](performance-safety/recheck2.gpt63a.md#what-earned-the-baseline).
 - [Current Kubeless fit](architecture/kubeless-execution1.gpt62s.md):
   implemented comparison recipes, checked requests and Process-backed reference Walk,
   and a proposed read-only receiving proof. No dependency or adapter added.
