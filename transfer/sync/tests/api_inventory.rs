@@ -139,22 +139,16 @@ const CRATES: &[CrateSpec] = &[
     },
 ];
 
-/// Compiler auto-traits and ubiquitous blanket traits excluded from explicit trait-impl listings
-/// to keep the inventory focused on authored API contracts.
+/// Compiler auto-traits and structural derive traits excluded from explicit trait-impl listings
+/// to keep the inventory focused on authored API contracts. Blanket impls (such as std's blanket
+/// `Any`, `Borrow`, `Into`, `TryFrom`, `TryInto`, `ToOwned`, `ToString`) are already skipped via
+/// `blanket_impl`, so authored `TryFrom`/`From`/`Into` impls remain tracked.
 const IGNORED_TRAITS: &[&str] = &[
-    "Any",
-    "Borrow",
-    "BorrowMut",
     "Freeze",
-    "Into",
     "RefUnwindSafe",
     "Send",
     "StructuralPartialEq",
     "Sync",
-    "ToOwned",
-    "ToString",
-    "TryFrom",
-    "TryInto",
     "Unpin",
     "UnwindSafe",
 ];
@@ -1128,13 +1122,23 @@ fn public_api_inventory_matches_checked_in_snapshot() {
         .expect("canonicalize workspace root");
     let inventory_path = workspace_root.join("doc/api/v1-surface.txt");
     let update = std::env::var("UPDATE_API_INVENTORY").as_deref() == Ok("1");
+    let require = std::env::var("REQUIRE_API_INVENTORY").as_deref() == Ok("1");
 
     if !inventory_path.exists() && !update {
+        assert!(
+            !require,
+            "REQUIRE_API_INVENTORY=1 set, but checked-in snapshot is missing at {}",
+            inventory_path.display()
+        );
         // Running from an unpacked .crate archive outside the workspace repository.
         return;
     }
 
     let Some(mode) = detect_nightly_cargo() else {
+        assert!(
+            !require,
+            "REQUIRE_API_INVENTORY=1 set, but no nightly cargo toolchain was detected"
+        );
         eprintln!(
             "skipping rustdoc JSON API inventory check: no nightly cargo toolchain available"
         );

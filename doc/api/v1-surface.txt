@@ -711,6 +711,7 @@ impl core::cmp::PartialEq for diff_dirs_tree_inspect::Visit
 impl core::convert::From<&str> for diff_dirs_tree_inspect::PolicyError
 impl core::convert::From<alloc::string::String> for diff_dirs_tree_inspect::PolicyError
 impl core::convert::From<diff_dirs_tree_observe::error::Error> for diff_dirs_tree_inspect::Error
+impl core::convert::TryFrom<alloc::collections::btree::map::BTreeMap<std::path::PathBuf, diff_dirs_tree_inspect::DeclaredDirectory>> for diff_dirs_tree_inspect::DirectoryManifest
 impl core::default::Default for diff_dirs_tree_inspect::CorrespondenceScratch
 impl core::default::Default for diff_dirs_tree_inspect::DeclaredRole
 impl core::default::Default for diff_dirs_tree_inspect::Demand
