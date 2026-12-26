@@ -14,7 +14,10 @@ sources:
   - resource: /design/performance-safety/wave4-decision0.gem4nh.md
     title: "Wave 4 joint decision and verified pair receipts (diff-dirs 9344c7a3 + jj-waltz b328ba13)."
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Performance-first brief, multi-tree qualification, port recheck and live receiver metrics."
+    title: "Performance-first brief, multi-tree qualification, port recheck and links from live metrics to the revised explanation design."
+  - resource: /design/roadmap/explain1.gpt63ax.md
+    revision: a0eea636
+    title: "Two-receiver failure, quiet-repeat inspection and the proposed reporting budget."
   - resource: /design/roadmap/explain0.gpt63a.md
     revision: 50ce6b22
     title: "Targeted checks on the landed pair and the remaining reporting opportunities."
@@ -59,6 +62,11 @@ on `a34c6ee5` + JW `75bc2bec`: real workspace tests, both preview orders
 and detection of the removed `TryFrom` implementation. See [two files,
 three outcomes](../roadmap/explain0.gpt63a.md#two-files-three-outcomes)
 for why a selected action, an application and a visible write need distinct labels.
+
+[Explanation revision 1](../roadmap/explain1.gpt63ax.md#what-id-want-to-see)
+shows a failed reseed where both receivers installed a file before one
+was abandoned. Its [proposed checks](../roadmap/explain1.gpt63ax.md#proof-before-promotion)
+cover how to preserve that credit and account for shared routes once.
 
 ## After the API changes · 24 December
 

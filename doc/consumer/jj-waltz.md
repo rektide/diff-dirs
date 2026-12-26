@@ -14,7 +14,10 @@ sources:
   - resource: /design/performance-safety/wave4-decision0.gem4nh.md
     title: "Wave 4 joint correctness/performance decision and verified pair receipts (diff-dirs 9344c7a3 + jj-waltz b328ba13)."
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Traced multi-name add, confirmed the landed API port and compared selected work to visible results on real JW reports."
+    title: "Traced multi-name add, confirmed the landed API port and connected the receiver readout and root accounting proposal."
+  - resource: /design/roadmap/explain1.gpt63ax.md
+    revision: a0eea636
+    title: "Measured differences between provider and JW counters and a bounded trial for per-root choices."
   - resource: /design/roadmap/explain0.gpt63a.md
     revision: 50ce6b22
     title: "JW outcome readout, two-file experiment and qualification of the port."
@@ -129,12 +132,20 @@ commissioned broader scope and actual implementation receipts.
 
 **December 26: JW `75bc2bec` / provider `a34c6ee5`.**
 The [port is in and the earlier controls passed](/design/roadmap/explain0.gpt63a.md#the-three-earlier-priorities).
-For the current schema, [read a run](/design/roadmap/explain0.gpt63a.md#read-a-run-today).
+For the current schema, [read a saved result](/design/roadmap/explain1.gpt63ax.md#read-a-saved-result-today).
 JW counts ordinary choices while selecting. A later refusal can leave
 `planned=1`, `applications=0` and no visible writes. A directory and two
 equal files can contribute three retained boundaries. See the [tested
 example](/design/roadmap/explain0.gpt63a.md#two-files-three-outcomes) before
 using these counts to explain the cost of a refresh.
+
+The [two-workspace replay](/design/roadmap/explain1.gpt63ax.md#what-the-two-receivers-tell-us)
+shows why plain `ordinary=0` can accompany a deletion: the field counts
+reflinks. The [proposed readout](/design/roadmap/explain1.gpt63ax.md#where-to-land-it)
+would show visible effects by kind and keep workspace outcome separate.
+For [attribution by root](/design/roadmap/explain1.gpt63ax.md#how-far-to-take-attribution),
+JW can count choices in its selector; explaining publication after an
+interruption needs evidence from the writer.
 
 **December 24 follow-up: JW `0baebf36` / provider `2a07dc1c`.**
 This combination fails to compile after the configuration and policy API

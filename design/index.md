@@ -12,7 +12,10 @@ sources:
   - resource: "agy://0206d7f1-fa76-41cf-8d41-a9eab7113b8a"
     title: "Updated design index with Wave 4 reviews and joint decision."
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Connect both reviews, multi-tree qualification, the landed consumer port and the reconciliation metrics guide."
+    title: "Connect both reviews, multi-tree qualification, the landed consumer port and both revisions of the reconciliation metrics guide."
+  - resource: /design/roadmap/explain1.gpt63ax.md
+    revision: a0eea636
+    title: "Astra xhigh's two-workspace replay, receiver display and proposed selected-root accounting."
   - resource: /design/roadmap/explain0.gpt63a.md
     revision: 50ce6b22
     title: "Verified 26 December pair, example outcomes and proposed explanation work."
@@ -114,9 +117,12 @@ sources:
 
 The [root specification](../README.md) owns the current public contract.
 
-- [26 December — explain a reconciliation](roadmap/explain0.gpt63a.md):
-  metrics available now, a `jq` readout, and the remaining receiver and
-  selected-root explanations. [All three earlier priorities](roadmap/explain0.gpt63a.md#the-three-earlier-priorities)
+- [Explain a reconciliation · revision 1](roadmap/explain1.gpt63ax.md):
+  a receiver readout for success, partial failure and rollback. Two workspaces
+  with identical totals needed repairs in different directories; see the
+  [proposed root breakdown](roadmap/explain1.gpt63ax.md#the-next-measurement-which-roots).
+- [26 December — original metrics assessment](roadmap/explain0.gpt63a.md):
+  two files, three outcomes. [All three earlier priorities](roadmap/explain0.gpt63a.md#the-three-earlier-priorities)
   passed targeted checks on `a34c6ee5` + JW `75bc2bec`.
 - [24 December follow-up — tightened API and JW port](performance-safety/recheck3.gpt63a.md):
   which fixes held, why that pair failed to build, what worked in
@@ -676,8 +682,9 @@ implementation completion.
 
 ## Measurement methods — parent proposals and commissioned waves
 
-- [Read an actual reconciliation](roadmap/explain0.gpt63a.md#read-a-run-today):
-  what the receiver saw, what became visible and where to look for shared work.
+- [Read a saved JW result](roadmap/explain1.gpt63ax.md#read-a-saved-result-today):
+  a tested schema 2 filter. Compare [the provider counters](roadmap/explain1.gpt63ax.md#what-the-provider-already-knows)
+  to see why a repeat with no installs can do more comparisons.
 - [Parent phase-class counters proposal](performance/phase-counters-parent0.glm53max.md):
   feature-gated per-class count/duration accumulators with optional log-bucket
   histograms at the comparator, observation and effect seams, emitted through the
