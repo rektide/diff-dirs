@@ -5,7 +5,7 @@ description: Current library adoption, demonstrated help, sharing limits and arc
 resource: /doc/consumer/jj-waltz.md
 status: maintained-assessment
 generated: { by: "model:openai/gpt-6-astra#xhigh", at: 2026-10-28 }
-updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-24" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-26" }
 sources:
   - resource: "agy://66eb7505-c2bd-4d06-ba5f-1c7a4cc04845"
     title: "Wave 4 coordinator join and consumer account sync on diff-dirs 9344c7a3 + jj-waltz b328ba13."
@@ -14,7 +14,10 @@ sources:
   - resource: /design/performance-safety/wave4-decision0.gem4nh.md
     title: "Wave 4 joint correctness/performance decision and verified pair receipts (diff-dirs 9344c7a3 + jj-waltz b328ba13)."
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Traced multi-name add, isolated pair-probe attribution and confirmed its repair on a disposable port to the tightened provider."
+    title: "Traced multi-name add, confirmed the landed API port and compared selected work to visible results on real JW reports."
+  - resource: /design/roadmap/explain0.gpt63a.md
+    revision: 50ce6b22
+    title: "JW outcome readout, two-file experiment and qualification of the port."
   - resource: /design/performance-safety/recheck3.gpt63a.md
     revision: f210a5b6
     title: "Consumer build incompatibility and four-file API port with real CLI replays."
@@ -123,6 +126,15 @@ The [active delivery](/design/architecture/delivery0.gpt6ax.md) now owns the
 commissioned broader scope and actual implementation receipts.
 
 ## Current contextual adoption
+
+**December 26: JW `75bc2bec` / provider `a34c6ee5`.**
+The [port is in and the earlier controls passed](/design/roadmap/explain0.gpt63a.md#the-three-earlier-priorities).
+For the current schema, [read a run](/design/roadmap/explain0.gpt63a.md#read-a-run-today).
+JW counts ordinary choices while selecting. A later refusal can leave
+`planned=1`, `applications=0` and no visible writes. A directory and two
+equal files can contribute three retained boundaries. See the [tested
+example](/design/roadmap/explain0.gpt63a.md#two-files-three-outcomes) before
+using these counts to explain the cost of a refresh.
 
 **December 24 follow-up: JW `0baebf36` / provider `2a07dc1c`.**
 This combination fails to compile after the configuration and policy API

@@ -5,7 +5,7 @@ description: "Four-wave build, final-pair review, open design decisions, origina
 resource: /design/performance-safety/README.md
 status: proposed
 generated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-22" }
-updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-24" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-26" }
 sources:
   - resource: "agy://66eb7505-c2bd-4d06-ba5f-1c7a4cc04845"
     title: "Linked completed Wave 4 correctness/performance reviews and joint baseline decision."
@@ -14,7 +14,10 @@ sources:
   - resource: /design/performance-safety/wave4-decision0.gem4nh.md
     title: "Wave 4 joint decision and verified pair receipts (diff-dirs 9344c7a3 + jj-waltz b328ba13)."
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Performance-first brief, owner's multi-tree 1.0 direction, real JW qualification and trial port after the API changes."
+    title: "Performance-first brief, multi-tree qualification, port recheck and live receiver metrics."
+  - resource: /design/roadmap/explain0.gpt63a.md
+    revision: 50ce6b22
+    title: "Targeted checks on the landed pair and the remaining reporting opportunities."
   - resource: /design/performance-safety/recheck3.gpt63a.md
     revision: f210a5b6
     title: "Tightened provider, consumer build break, isolated port and remaining preview and inventory issues."
@@ -48,6 +51,14 @@ sources:
 ---
 
 # Correctness and failure safety on a fast path
+
+## After the JW port · 26 December
+
+[The three previous priorities passed](../roadmap/explain0.gpt63a.md#the-three-earlier-priorities)
+on `a34c6ee5` + JW `75bc2bec`: real workspace tests, both preview orders
+and detection of the removed `TryFrom` implementation. See [two files,
+three outcomes](../roadmap/explain0.gpt63a.md#two-files-three-outcomes)
+for why a selected action, an application and a visible write need distinct labels.
 
 ## After the API changes · 24 December
 

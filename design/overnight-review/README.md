@@ -5,10 +5,13 @@ description: "Compare the original findings, the fixes that landed, the correcte
 resource: /design/overnight-review/README.md
 status: maintained
 generated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-15" }
-updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-24" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-26" }
 sources:
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Connected the original findings to the four-wave build, measured JW qualification and follow-up after the public API changes."
+    title: "Connected the original findings to the four-wave build and rechecked the landed provider and consumer fixes."
+  - resource: /design/roadmap/explain0.gpt63a.md
+    revision: 50ce6b22
+    title: "26 December pair verification and a readout of a real reconciliation."
   - resource: /design/performance-safety/recheck3.gpt63a.md
     revision: f210a5b6
     title: "Provider corrections and external JW trial migration."
@@ -42,9 +45,10 @@ sources:
 
 # Rebuild reviews · 15–24 December 2026
 
-**Considering 1.0?** Start with the [API and JW follow-up](../performance-safety/recheck3.gpt63a.md).
-It distinguishes the [working multi-workspace pair](../performance-safety/recheck2.gpt63a.md)
-from the later provider and the trial consumer port. Compare the
+**Considering 1.0?** Start with the [26 December checks on the landed pair](../roadmap/explain0.gpt63a.md#the-three-earlier-priorities).
+The [API and JW follow-up](../performance-safety/recheck3.gpt63a.md)
+records the preceding break and trial port after [multi-workspace qualification](../performance-safety/recheck2.gpt63a.md).
+Compare the
 [acceptance scenario](../roadmap/multi-tree-v1-0.gpt63a.md) with the
 [23 December failures](../performance-safety/recheck1.gpt63a.md).
 

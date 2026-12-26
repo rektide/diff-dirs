@@ -5,14 +5,17 @@ description: Reading paths through consumer fit, I/O research, implementation de
 resource: /design/index.md
 status: maintained
 generated: { by: "model:openai/gpt-6.1-sol#xhigh", at: 2026-10-18 }
-updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-24" }
+updated: { by: "model:openai/gpt-6.3-astra", at: "2026-12-26" }
 sources:
   - resource: "agy://66eb7505-c2bd-4d06-ba5f-1c7a4cc04845"
     title: "Linked Wave 4 correctness review, performance review, and joint baseline decision."
   - resource: "agy://0206d7f1-fa76-41cf-8d41-a9eab7113b8a"
     title: "Updated design index with Wave 4 reviews and joint decision."
   - resource: "opencode://ses_d846bc251ffejWyc2jcgqXghe7"
-    title: "Connect both reviews, the four-wave plan, multi-tree qualification and the follow-up API and consumer tests."
+    title: "Connect both reviews, multi-tree qualification, the landed consumer port and the reconciliation metrics guide."
+  - resource: /design/roadmap/explain0.gpt63a.md
+    revision: 50ce6b22
+    title: "Verified 26 December pair, example outcomes and proposed explanation work."
   - resource: /design/performance-safety/recheck3.gpt63a.md
     revision: f210a5b6
     title: "24 December provider fixes, actual consumer break, trial port and preview requirements."
@@ -111,8 +114,12 @@ sources:
 
 The [root specification](../README.md) owns the current public contract.
 
+- [26 December — explain a reconciliation](roadmap/explain0.gpt63a.md):
+  metrics available now, a `jq` readout, and the remaining receiver and
+  selected-root explanations. [All three earlier priorities](roadmap/explain0.gpt63a.md#the-three-earlier-priorities)
+  passed targeted checks on `a34c6ee5` + JW `75bc2bec`.
 - [24 December follow-up — tightened API and JW port](performance-safety/recheck3.gpt63a.md):
-  which fixes held, why the current pair fails to build, what worked in
+  which fixes held, why that pair failed to build, what worked in
   the trial migration and what the new inventory misses.
 - [24 December — multi-workspace qualification](performance-safety/recheck2.gpt63a.md):
   actual `jw add` and `jw reseed` work counts, repaired cases, two remaining
@@ -669,6 +676,8 @@ implementation completion.
 
 ## Measurement methods — parent proposals and commissioned waves
 
+- [Read an actual reconciliation](roadmap/explain0.gpt63a.md#read-a-run-today):
+  what the receiver saw, what became visible and where to look for shared work.
 - [Parent phase-class counters proposal](performance/phase-counters-parent0.glm53max.md):
   feature-gated per-class count/duration accumulators with optional log-bucket
   histograms at the comparator, observation and effect seams, emitted through the
